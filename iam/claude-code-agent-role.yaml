@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  IAM role for Claude Code Agent sessions.
+  This role is assumed by users with the Admin SSO permission set.
+  It grants ReadOnlyAccess by default, with session policies providing further restriction.
+
+Parameters:
+  RoleName:
+    Type: String
+    Default: ClaudeCodeAgent
+    Description: Name of the IAM role
+  
+  PermissionSetName:
+    Type: String
+    Default: AdministratorAccess
+    Description: |
+      Name of the IAM Identity Center permission set that can assume this role.
+      The trust policy uses ArnLike to match roles created by Identity Center.
+
+Resources:
+  ClaudeCodeAgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Role for Claude Code Agent sessions with session-policy restrictions
+      MaxSessionDuration: 3600  # 1 hour (max for role chaining)
+      
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowAssumeFromAdminSSO
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - sts:AssumeRole
+              - sts:SetSourceIdentity
+              - sts:TagSession
+            Condition:
+              ArnLike:
+                # Match SSO-created roles for the specified permission set
+                # Format: AWSReservedSSO_<PermissionSetName>_<RandomSuffix>
+                aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+              StringLike:
+                # Require session name to start with "claude-"
+                sts:RoleSessionName: 'claude-*'
+      
+      # ReadOnlyAccess as baseline - session policies can further restrict
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/ReadOnlyAccess
+      
+      Tags:
+        - Key: Purpose
+          Value: claude-session
+        - Key: ManagedBy
+          Value: claude-session-tool
+
+  # Policy to prevent the role from assuming itself (defense in depth)
+  DenySelfAssume:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: DenySelfAssume
+      Roles:
+        - !Ref ClaudeCodeAgentRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenySelfAssume
+            Effect: Deny
+            Action:
+              - sts:AssumeRole
+            Resource:
+              - !GetAtt ClaudeCodeAgentRole.Arn
+
+Outputs:
+  RoleArn:
+    Description: ARN of the Claude Code Agent role
+    Value: !GetAtt ClaudeCodeAgentRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleArn'
+  
+  RoleName:
+    Description: Name of the Claude Code Agent role
+    Value: !Ref ClaudeCodeAgentRole
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleName'

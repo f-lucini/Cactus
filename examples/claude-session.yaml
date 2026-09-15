@@ -1,0 +1,59 @@
+# claude-session configuration file
+# Location: ~/.claude-session/claude-session.yaml
+#
+# Precedence: CLI flag > config file > built-in default
+# 
+# This file is read by the tool on the host and is NEVER mounted into the container.
+
+# ---------------------------------------------------------------------------
+# Main settings (available in the current release)
+# ---------------------------------------------------------------------------
+
+# AWS profile to use for authentication
+# This profile must be configured with AWS SSO (run: aws sso login)
+# Default: default
+source_profile: default
+
+# Name of the IAM role to assume in the target account
+# This role must trust the SSO role from source_profile
+# Default: ClaudeCodeAgent
+role_name: ClaudeCodeAgent
+
+# AWS region (null = use region from source profile)
+# Default: null
+region: null
+
+# ---------------------------------------------------------------------------
+# Debug settings
+# ---------------------------------------------------------------------------
+
+# Override credential renewal interval (seconds)
+# Use this to test credential rotation with a short interval
+# Example: Set to 60 to renew every 60 seconds instead of 20 minutes before expiration
+# Default: null (use standard 20-minute threshold)
+# debug_renewal_seconds: 60
+
+# ---------------------------------------------------------------------------
+# Future settings (not yet implemented - for reference only)
+# ---------------------------------------------------------------------------
+
+# profiles: [dev-payments, dev-orders]  # Multi-account support
+# policies:
+#   default:
+#     managed: [ReadOnlyAccess]
+#   rules:
+#     - match: "prod-*"
+#       managed: [job-function/ViewOnlyAccess]
+
+# escalation_guard: low  # low | high
+
+# analysis:
+#   auto: false
+#   delay_minutes: 15
+#   level: critical
+
+# sandbox_context: false
+
+# permission_requests:
+#   enabled: false
+#   ai_review: false

@@ -1,0 +1,39 @@
+{
+  "name": "Claude Code Session",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.11"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropics.claude-code"
+      ]
+    }
+  },
+  "mounts": [
+    {
+      "source": "${localEnv:HOME}/.claude-session/active/aws",
+      "target": "/run/claude-session/aws",
+      "type": "bind",
+      "consistency": "cached"
+    },
+    {
+      "source": "${localEnv:HOME}/.claude-session/claude-config",
+      "target": "/home/vscode/.claude",
+      "type": "bind",
+      "consistency": "cached"
+    }
+  ],
+  "containerEnv": {
+    "AWS_CONFIG_FILE": "/run/claude-session/aws/config",
+    "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
+    "AWS_SDK_LOAD_CONFIG": "1",
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+  },
+  "postCreateCommand": "echo 'AWS credentials available via credential_process. Run: aws sts get-caller-identity'"
+}

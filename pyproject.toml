@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-session"
+version = "0.1.0"
+description = "Run Claude Code in a devcontainer with temporary AWS credentials"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Your Name", email = "you@example.com"}
+]
+keywords = ["aws", "claude", "devcontainer", "security", "iam"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Build Tools",
+]
+dependencies = [
+    "boto3>=1.28.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "moto[sts]>=4.0",
+]
+
+[project.scripts]
+claude-session = "claude_session.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/yourusername/claude-session"
+Documentation = "https://github.com/yourusername/claude-session#readme"
+Repository = "https://github.com/yourusername/claude-session"
+Issues = "https://github.com/yourusername/claude-session/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["claude_session*"]
+
+[tool.setuptools.package-data]
+claude_session = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
+[tool.coverage.run]
+source = ["claude-session"]
+branch = true
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise NotImplementedError",
+    "if TYPE_CHECKING:",
+]
