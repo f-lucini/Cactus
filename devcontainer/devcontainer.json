@@ -1,12 +1,6 @@
 {
   "name": "Claude Code Session",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-  "features": {
-    "ghcr.io/devcontainers/features/aws-cli:1": {},
-    "ghcr.io/devcontainers/features/python:1": {
-      "version": "3.11"
-    }
-  },
   "customizations": {
     "vscode": {
       "extensions": [
@@ -18,12 +12,16 @@
     {
       "source": "${localEnv:HOME}/.claude-session/active/aws",
       "target": "/run/claude-session/aws",
-      "type": "bind",
-      "consistency": "cached"
+      "type": "bind"
     },
     {
       "source": "${localEnv:HOME}/.claude-session/claude-config",
       "target": "/home/vscode/.claude",
+      "type": "bind"
+    },
+    {
+      "source": "${localWorkspaceFolder}/.devcontainer",
+      "target": "/workspace/.devcontainer",
       "type": "bind",
       "consistency": "cached"
     }
@@ -35,5 +33,5 @@
     "AWS_EC2_METADATA_DISABLED": "true",
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
   },
-  "postCreateCommand": "echo 'AWS credentials available via credential_process. Run: aws sts get-caller-identity'"
+  "postCreateCommand": "sudo chattr +i /workspace/.devcontainer/devcontainer.json 2>/dev/null || sudo chmod 444 /workspace/.devcontainer/devcontainer.json; curl -fsSL 'https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip' -o '/tmp/awscliv2.zip' && unzip -q /tmp/awscliv2.zip -d /tmp && sudo /tmp/aws/install && rm -rf /tmp/aws /tmp/awscliv2.zip || echo 'Note: AWS CLI install requires network access'"
 }

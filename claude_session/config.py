@@ -124,19 +124,7 @@ def ensure_directories() -> dict[str, Path]:
     Ensure required directories exist and return their paths.
     
     Returns:
-        Dictionary with paths: base, active, active_aws, sessions.
+        Dictionary with paths: base, active, active_aws, sessions, claude_config.
     """
-    base = Path.home() / ".claude-session"
-    active = base / "active"
-    active_aws = active / "aws"
-    sessions = base / "sessions"
-    
-    for d in [base, active, active_aws, sessions]:
-        d.mkdir(parents=True, exist_ok=True)
-    
-    return {
-        "base": base,
-        "active": active,
-        "active_aws": active_aws,
-        "sessions": sessions,
-    }
+    from .setup import ensure_claude_session_dirs
+    return ensure_claude_session_dirs()

@@ -11,7 +11,6 @@ import pytest
 from claude_session.session import (
     SessionMetadata,
     build_role_arn,
-    extract_source_identity,
     generate_session_id,
     load_metadata,
     save_metadata,
@@ -32,34 +31,6 @@ class TestGenerateSessionId:
         """Should generate unique IDs."""
         ids = [generate_session_id() for _ in range(100)]
         assert len(set(ids)) == 100
-
-
-class TestExtractSourceIdentity:
-    """Test source identity extraction from ARNs."""
-
-    def test_sso_assumed_role(self):
-        """Should extract username from SSO assumed role ARN."""
-        arn = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AdministratorAccess_abc123/user@example.com"
-        identity = extract_source_identity(arn)
-        assert identity == "user@example.com"
-
-    def test_regular_assumed_role(self):
-        """Should extract session name from regular assumed role ARN."""
-        arn = "arn:aws:sts::123456789012:assumed-role/MyRole/my-session"
-        identity = extract_source_identity(arn)
-        assert identity == "my-session"
-
-    def test_iam_user(self):
-        """Should handle IAM user ARN."""
-        arn = "arn:aws:iam::123456789012:user/my-user"
-        identity = extract_source_identity(arn)
-        assert identity == "my-user"
-
-    def test_root_user(self):
-        """Should handle root user ARN."""
-        arn = "arn:aws:iam::123456789012:root"
-        identity = extract_source_identity(arn)
-        assert identity == "root"
 
 
 class TestBuildRoleArn:

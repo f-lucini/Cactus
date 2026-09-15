@@ -134,17 +134,14 @@ class TestAssumeRole:
                 "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeAgent",
                 "RoleSessionName": "claude-test123",
                 "DurationSeconds": 3600,
-                "SourceIdentity": "user@example.com",
-                "Tags": [{"Key": "claude-session", "Value": "claude-test123"}],
-                "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}],
+                "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/PowerUserAccess"}],
             },
         )
         
         params = AssumeRoleParams(
             role_arn="arn:aws:iam::123456789012:role/ClaudeCodeAgent",
             session_name="claude-test123",
-            source_identity="user@example.com",
-            policy_arns=["arn:aws:iam::aws:policy/ReadOnlyAccess"],
+            policy_arns=["arn:aws:iam::aws:policy/PowerUserAccess"],
         )
         
         with stubber:
@@ -187,8 +184,6 @@ class TestAssumeRole:
                 "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeAgent",
                 "RoleSessionName": "claude-test123",
                 "DurationSeconds": 3600,
-                "SourceIdentity": "user@example.com",
-                "Tags": [{"Key": "claude-session", "Value": "claude-test123"}],
                 "Policy": inline_policy,
             },
         )
@@ -196,7 +191,6 @@ class TestAssumeRole:
         params = AssumeRoleParams(
             role_arn="arn:aws:iam::123456789012:role/ClaudeCodeAgent",
             session_name="claude-test123",
-            source_identity="user@example.com",
             inline_policy=inline_policy,
         )
         

@@ -57,16 +57,9 @@ class AssumeRoleParams:
     
     role_arn: str
     session_name: str
-    source_identity: str
-    session_tag_key: str = "claude-session"
-    session_tag_value: str = ""
     policy_arns: list[str] = field(default_factory=list)
     inline_policy: Optional[str] = None
     duration_seconds: int = MAX_ROLE_CHAIN_DURATION
-    
-    def __post_init__(self):
-        if not self.session_tag_value:
-            self.session_tag_value = self.session_name
 
 
 def assume_role(
@@ -74,7 +67,10 @@ def assume_role(
     params: AssumeRoleParams,
 ) -> SessionCredentials:
     """
-    Call sts:AssumeRole with session policy and traceability tags.
+    Call sts:AssumeRole with session policy.
+    
+    Traceability is provided via RoleSessionName (claude-<session-id>),
+    which appears in CloudTrail without requiring special permissions.
     
     Args:
         sts_client: boto3 STS client.
@@ -91,18 +87,6 @@ def assume_role(
         "RoleSessionName": params.session_name,
         "DurationSeconds": params.duration_seconds,
     }
-    
-    # Set SourceIdentity for traceability
-    if params.source_identity:
-        kwargs["SourceIdentity"] = params.source_identity
-    
-    # Add session tags
-    kwargs["Tags"] = [
-        {
-            "Key": params.session_tag_key,
-            "Value": params.session_tag_value,
-        }
-    ]
     
     # Add session policy (managed policy ARNs)
     if params.policy_arns:

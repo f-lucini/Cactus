@@ -188,11 +188,10 @@ source_profile: file-profile
 
 
 class TestEnsureDirectories:
-    """Test directory creation."""
+    """Test directory creation via ensure_directories wrapper."""
 
     def test_creates_directories(self, tmp_path, monkeypatch):
         """Should create all required directories."""
-        # Patch Path.home() to use tmp_path
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         
         dirs = ensure_directories()
@@ -201,6 +200,7 @@ class TestEnsureDirectories:
         assert dirs["active"].exists()
         assert dirs["active_aws"].exists()
         assert dirs["sessions"].exists()
+        assert dirs["claude_config"].exists()
 
     def test_returns_correct_paths(self, tmp_path, monkeypatch):
         """Should return correct path structure."""
@@ -212,3 +212,4 @@ class TestEnsureDirectories:
         assert dirs["active"] == tmp_path / ".claude-session" / "active"
         assert dirs["active_aws"] == tmp_path / ".claude-session" / "active" / "aws"
         assert dirs["sessions"] == tmp_path / ".claude-session" / "sessions"
+        assert dirs["claude_config"] == tmp_path / ".claude-session" / "claude-config"

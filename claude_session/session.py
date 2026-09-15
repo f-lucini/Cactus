@@ -121,24 +121,6 @@ def get_caller_identity(profile: str, region: Optional[str] = None) -> dict[str,
     return sts.get_caller_identity()
 
 
-def extract_source_identity(caller_arn: str) -> str:
-    """
-    Extract a source identity from the caller ARN.
-    
-    For SSO roles, extracts the username portion.
-    Example: arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AdministratorAccess_abc123/user@example.com
-    -> user@example.com
-    """
-    # assumed-role ARNs have format: arn:aws:sts::<account>:assumed-role/<role-name>/<session-name>
-    if ":assumed-role/" in caller_arn:
-        parts = caller_arn.split("/")
-        if len(parts) >= 3:
-            return parts[-1]  # session name, typically the username for SSO
-    
-    # Fallback: use the last part of the ARN
-    return caller_arn.split("/")[-1] if "/" in caller_arn else caller_arn.split(":")[-1]
-
-
 def build_role_arn(account_id: str, role_name: str) -> str:
     """Build IAM role ARN from account ID and role name."""
     return f"arn:aws:iam::{account_id}:role/{role_name}"
@@ -197,8 +179,8 @@ class Session:
     Manages credential lifecycle, rotation, and cleanup.
     """
     
-    # Default session policy for Main: ReadOnlyAccess
-    DEFAULT_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    # Default session policy: PowerUserAccess (no IAM changes allowed)
+    DEFAULT_POLICY_ARN = "arn:aws:iam::aws:policy/PowerUserAccess"
     
     def __init__(
         self,
@@ -254,7 +236,6 @@ class Session:
         
         account_id = identity["Account"]
         caller_arn = identity["Arn"]
-        source_identity = extract_source_identity(caller_arn)
         
         print(f"Account: {account_id}")
         print(f"Caller: {caller_arn}")
@@ -277,12 +258,10 @@ class Session:
         )
         sts = session.client("sts")
         
-        # AssumeRole parameters
+        # AssumeRole parameters (traceability via RoleSessionName only)
         params = AssumeRoleParams(
             role_arn=role_arn,
             session_name=self.session_id,
-            source_identity=source_identity,
-            session_tag_value=self.session_id,
             policy_arns=policy_arns,
         )
         

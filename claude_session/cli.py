@@ -7,6 +7,7 @@ from typing import Optional
 
 from .config import Config, DEFAULT_CONFIG_PATH
 from .session import Session
+from .setup import ensure_claude_session_dirs, setup_devcontainer, run_setup
 
 
 def main() -> int:
@@ -58,6 +59,24 @@ def main() -> int:
         default=None,
         help="Description of the task for this session",
     )
+    start_parser.add_argument(
+        "--no-setup",
+        action="store_true",
+        help="Skip auto-setup of devcontainer.json",
+    )
+    
+    # setup command
+    setup_parser = subparsers.add_parser(
+        "setup",
+        help="Set up claude-session directories and optionally a workspace",
+    )
+    setup_parser.add_argument(
+        "workspace",
+        type=str,
+        nargs="?",
+        default=None,
+        help="Path to workspace to set up (optional)",
+    )
     
     # stop command
     stop_parser = subparsers.add_parser(
@@ -74,6 +93,8 @@ def main() -> int:
     
     if args.command == "start":
         return cmd_start(args)
+    elif args.command == "setup":
+        return cmd_setup(args)
     elif args.command == "stop":
         return cmd_stop(args)
     
@@ -91,11 +112,22 @@ def cmd_start(args) -> int:
         print(f"Error: Workspace path is not a directory: {workspace}")
         return 1
     
+    # Ensure claude-session directories exist
+    ensure_claude_session_dirs()
+    
+    # Auto-setup devcontainer if needed
+    if not args.no_setup:
+        devcontainer_path = workspace / ".devcontainer" / "devcontainer.json"
+        if not devcontainer_path.exists():
+            print(f"Creating .devcontainer/devcontainer.json in {workspace}")
+            setup_devcontainer(workspace)
+    
     # Check for devcontainer.json
     devcontainer_path = workspace / ".devcontainer" / "devcontainer.json"
     if not devcontainer_path.exists():
-        print(f"Warning: No .devcontainer/devcontainer.json found in {workspace}")
-        print("You may need to create one. See docs/SETUP.md for instructions.")
+        print(f"Error: No .devcontainer/devcontainer.json found in {workspace}")
+        print("Run: claude-session setup <workspace>")
+        return 1
     
     # Load config
     cli_overrides = {
@@ -131,6 +163,18 @@ def cmd_start(args) -> int:
         session.stop()
         return 1
     
+    return 0
+
+
+def cmd_setup(args) -> int:
+    """Handle the setup command."""
+    workspace = Path(args.workspace).resolve() if args.workspace else None
+    
+    if workspace and not workspace.exists():
+        print(f"Error: Workspace path does not exist: {workspace}")
+        return 1
+    
+    run_setup(workspace)
     return 0
 
 
