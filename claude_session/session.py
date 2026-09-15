@@ -27,6 +27,7 @@ from .credentials import (
     write_credential_file,
     DEFAULT_RENEWAL_THRESHOLD,
 )
+from .launchers import launch_devcontainer
 
 
 def generate_session_id() -> str:
@@ -292,8 +293,8 @@ class Session:
         
         self._running = True
         
-        # Print instructions for opening VS Code
-        self._print_vscode_instructions()
+        # Try to auto-open VS Code
+        self._launch_ide()
         
         # Wait for stop signal
         print("\nSession active. Press Ctrl+C to stop.")
@@ -384,20 +385,25 @@ class Session:
         """Handle rotation errors."""
         print(f"\nRotation error: {error}")
     
-    def _print_vscode_instructions(self) -> None:
-        """Print instructions for opening VS Code in the devcontainer."""
+    def _launch_ide(self) -> None:
+        """Try to auto-open VS Code in devcontainer."""
         print("\n" + "=" * 60)
         print("SESSION STARTED")
         print("=" * 60)
         print(f"\nSession ID: {self.session_id}")
         print(f"Workspace: {self.workspace_path}")
-        print(f"\nTo open VS Code in the devcontainer:")
-        print(f"  1. Open VS Code")
-        print(f"  2. Open the folder: {self.workspace_path}")
-        print(f"  3. When prompted, click 'Reopen in Container'")
-        print(f"     Or use Command Palette: 'Dev Containers: Reopen in Container'")
-        print("\nThe container will have AWS credentials with ReadOnlyAccess.")
-        print("=" * 60)
+        print(f"Policy: PowerUserAccess")
+        print("\nLaunching VS Code...")
+        
+        success, message = launch_devcontainer(self.workspace_path)
+        
+        if success:
+            print(f"\n{message}")
+        else:
+            # Fallback to manual instructions
+            print(message)
+        
+        print("\n" + "=" * 60)
     
     def _wait_for_stop(self) -> None:
         """Wait for Ctrl+C or other stop signal."""
