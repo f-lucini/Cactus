@@ -1,22 +1,23 @@
 """
 VS Code launcher for WSL (Windows Subsystem for Linux).
 
-Opens VS Code on Windows host and tells it to reopen in devcontainer.
+Opens VS Code on Windows host directly in a devcontainer using the
+vscode-remote://dev-container+ URI scheme.
 """
 
+import json
 import os
 import subprocess
-import time
 from pathlib import Path
 from typing import Tuple
 
 
 def launch(workspace_path: str) -> Tuple[bool, str]:
     """
-    Launch VS Code from WSL with the workspace in a devcontainer.
+    Launch VS Code from WSL directly in a devcontainer.
     
-    Uses the `code` command which is typically available in WSL when VS Code
-    is installed on Windows with the "Add to PATH" option.
+    Uses `code --folder-uri vscode-remote://dev-container+<hex>/path` to open
+    VS Code directly attached to the devcontainer, no "Reopen in Container" needed.
     
     Args:
         workspace_path: Absolute path to the workspace directory (WSL path).
@@ -28,14 +29,13 @@ def launch(workspace_path: str) -> Tuple[bool, str]:
     if not _is_code_available():
         return False, _get_manual_instructions(workspace_path)
     
-    # Method 1: Try using devcontainer CLI if available
-    success, msg = _try_devcontainer_cli(workspace_path)
+    # Build and launch with devcontainer URI
+    success, msg = _try_devcontainer_uri(workspace_path)
     if success:
         return True, msg
     
-    # Method 2: Open folder and instruct user to reopen in container
-    # VS Code's "code" command from WSL opens the Windows VS Code
-    success, msg = _try_code_folder(workspace_path)
+    # Fallback: Try devcontainer CLI if available
+    success, msg = _try_devcontainer_cli(workspace_path)
     if success:
         return True, msg
     
@@ -55,9 +55,97 @@ def _is_code_available() -> bool:
         return False
 
 
+def _get_wsl_distro() -> str:
+    """Get the current WSL distribution name."""
+    # WSL_DISTRO_NAME is set by WSL automatically
+    return os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
+
+
+def _wsl_path_to_unc(wsl_path: str) -> str:
+    """
+    Convert a WSL path to Windows UNC path format.
+    
+    Example: /home/user/project -> \\\\wsl.localhost\\Ubuntu\\home\\user\\project
+    """
+    distro = _get_wsl_distro()
+    # Normalize path and convert forward slashes to backslashes
+    normalized = wsl_path.replace("/", "\\")
+    return f"\\\\wsl.localhost\\{distro}{normalized}"
+
+
+def _build_devcontainer_uri(workspace_path: str) -> str:
+    """
+    Build the vscode-remote://dev-container+ URI for direct devcontainer opening.
+    
+    The URI format is:
+    vscode-remote://dev-container+<hex-encoded-json>/workspaces/<folder-name>
+    
+    Where the hex-encoded JSON contains:
+    {
+        "hostPath": "<windows-unc-path-to-workspace>"
+    }
+    
+    Note: We only include hostPath. The configFile field causes issues with wslpath
+    when VS Code tries to convert paths. VS Code will find devcontainer.json
+    automatically from the hostPath.
+    """
+    workspace = Path(workspace_path).resolve()
+    folder_name = workspace.name
+    
+    # Convert WSL path to Windows UNC format for hostPath
+    host_path = _wsl_path_to_unc(str(workspace))
+    
+    # Build the configuration JSON - only hostPath is needed
+    # VS Code will find .devcontainer/devcontainer.json automatically
+    config = {
+        "hostPath": host_path
+    }
+    
+    # Hex-encode the JSON (UTF-8 bytes -> hex string)
+    config_json = json.dumps(config, separators=(',', ':'))  # compact JSON
+    config_hex = config_json.encode('utf-8').hex()
+    
+    # Build the full URI
+    # The path after the hex is the workspace folder inside the container
+    # By default, VS Code mounts to /workspaces/<folder-name>
+    uri = f"vscode-remote://dev-container+{config_hex}/workspaces/{folder_name}"
+    
+    return uri
+
+
+def _try_devcontainer_uri(workspace_path: str) -> Tuple[bool, str]:
+    """
+    Open VS Code directly in devcontainer using the vscode-remote URI scheme.
+    
+    This is the preferred method as it opens directly in the container
+    without requiring "Reopen in Container".
+    """
+    try:
+        uri = _build_devcontainer_uri(workspace_path)
+        
+        result = subprocess.run(
+            ["code", "--folder-uri", uri],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        
+        if result.returncode == 0:
+            return True, "VS Code opened directly in devcontainer."
+        
+        # If it failed, return the error for debugging
+        error_msg = result.stderr.strip() if result.stderr else "Unknown error"
+        return False, f"Failed to open with URI: {error_msg}"
+        
+    except subprocess.TimeoutExpired:
+        return False, "Timeout waiting for VS Code to open"
+    except Exception as e:
+        return False, f"Error: {e}"
+
+
 def _try_devcontainer_cli(workspace_path: str) -> Tuple[bool, str]:
     """
-    Try to use the devcontainer CLI to open directly in container.
+    Fallback: Try to use the devcontainer CLI to open directly in container.
     
     The devcontainer CLI can open VS Code directly in a devcontainer.
     It's installed separately: npm install -g @devcontainers/cli
@@ -73,7 +161,6 @@ def _try_devcontainer_cli(workspace_path: str) -> Tuple[bool, str]:
             return False, ""
         
         # Use devcontainer CLI to open in VS Code
-        # This builds the container if needed and opens VS Code attached to it
         result = subprocess.run(
             ["devcontainer", "open", workspace_path],
             capture_output=True,
@@ -90,68 +177,22 @@ def _try_devcontainer_cli(workspace_path: str) -> Tuple[bool, str]:
         return False, ""
 
 
-def _try_code_folder(workspace_path: str) -> Tuple[bool, str]:
-    """
-    Open VS Code with the folder and use Remote-Containers extension.
-    
-    Uses VS Code's URI scheme to open directly in devcontainer.
-    """
-    try:
-        # Convert WSL path to a format VS Code understands
-        # VS Code on Windows can handle WSL paths via the Remote-WSL extension
-        # But for devcontainer, we need a different approach
-        
-        # Option 1: Use vscode:// URI scheme with dev-container
-        # Format: vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=<path>
-        # This doesn't work for local folders, only git URLs
-        
-        # Option 2: Open folder normally, then rely on VS Code to prompt
-        # "Reopen in Container"
-        
-        # First, just open the folder
-        result = subprocess.run(
-            ["code", workspace_path],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        
-        if result.returncode != 0:
-            return False, ""
-        
-        # Give VS Code a moment to start
-        time.sleep(2)
-        
-        # Try to trigger "Reopen in Container" via command
-        # VS Code CLI supports --goto but not direct commands
-        # The best we can do is open the folder; VS Code will prompt to reopen
-        
-        return True, """VS Code opened with workspace.
-When prompted, click 'Reopen in Container'.
-Or use Command Palette (Ctrl+Shift+P): 'Dev Containers: Reopen in Container'"""
-        
-    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-        return False, ""
-
-
 def _get_manual_instructions(workspace_path: str) -> str:
-    """Get manual instructions for WSL users."""
-    return f"""
-Could not auto-open VS Code. To open manually:
+    """Get manual instructions for WSL users (only shown on error)."""
+    uri = _build_devcontainer_uri(workspace_path)
+    return f"""Could not auto-open VS Code in devcontainer.
 
-  1. From WSL terminal, run:
-     code {workspace_path}
+To open manually, run from WSL terminal:
 
-  2. When VS Code opens, you'll see a prompt:
-     "Folder contains a Dev Container configuration file."
-     Click 'Reopen in Container'
+  code --folder-uri "{uri}"
 
-  Or use Command Palette (Ctrl+Shift+P):
-     'Dev Containers: Reopen in Container'
+Or from Windows PowerShell/CMD:
 
-If 'code' command is not found:
-  - Open VS Code on Windows
-  - Press Ctrl+Shift+P
-  - Run 'Shell Command: Install code command in PATH'
-  - Restart your WSL terminal
+  code --folder-uri "{uri}"
+
+If 'code' command is not found in WSL:
+  1. Open VS Code on Windows
+  2. Press Ctrl+Shift+P
+  3. Run 'Shell Command: Install code command in PATH'
+  4. Restart your WSL terminal
 """

@@ -1,9 +1,82 @@
 """Tests for IDE launchers."""
 
+import json
 from unittest.mock import patch, MagicMock
 import pytest
 
 from claude_session.launchers import detect_platform, launch_devcontainer
+from claude_session.launchers.wsl import (
+    _get_wsl_distro,
+    _wsl_path_to_unc,
+    _build_devcontainer_uri,
+)
+
+
+class TestWSLHelpers:
+    """Test WSL-specific helper functions."""
+
+    def test_get_wsl_distro_from_env(self):
+        """Should get distro name from WSL_DISTRO_NAME env var."""
+        with patch.dict("os.environ", {"WSL_DISTRO_NAME": "Ubuntu-24.04"}):
+            result = _get_wsl_distro()
+        assert result == "Ubuntu-24.04"
+
+    def test_get_wsl_distro_default(self):
+        """Should return Ubuntu as default when env var not set."""
+        with patch.dict("os.environ", {}, clear=True):
+            result = _get_wsl_distro()
+        assert result == "Ubuntu"
+
+    def test_wsl_path_to_unc(self):
+        """Should convert WSL path to Windows UNC format."""
+        with patch.dict("os.environ", {"WSL_DISTRO_NAME": "Ubuntu-24.04"}):
+            result = _wsl_path_to_unc("/home/user/project")
+        assert result == "\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project"
+
+    def test_wsl_path_to_unc_root(self):
+        """Should handle root path."""
+        with patch.dict("os.environ", {"WSL_DISTRO_NAME": "Debian"}):
+            result = _wsl_path_to_unc("/")
+        assert result == "\\\\wsl.localhost\\Debian\\"
+
+    def test_build_devcontainer_uri_format(self, tmp_path):
+        """Should build valid vscode-remote URI."""
+        workspace = str(tmp_path)
+        folder_name = tmp_path.name
+        
+        with patch.dict("os.environ", {"WSL_DISTRO_NAME": "Ubuntu-24.04"}):
+            uri = _build_devcontainer_uri(workspace)
+        
+        # Check URI format
+        assert uri.startswith("vscode-remote://dev-container+")
+        assert uri.endswith(f"/workspaces/{folder_name}")
+        
+        # Extract and decode hex part
+        hex_part = uri.split("+")[1].split("/")[0]
+        decoded = json.loads(bytes.fromhex(hex_part).decode("utf-8"))
+        
+        # Verify JSON structure
+        assert "hostPath" in decoded
+        assert "\\\\wsl.localhost\\Ubuntu-24.04\\" in decoded["hostPath"]
+
+    def test_build_devcontainer_uri_no_configfile(self, tmp_path):
+        """Should not include configFile in JSON (causes wslpath issues)."""
+        workspace = str(tmp_path)
+        
+        # Create devcontainer.json
+        devcontainer_dir = tmp_path / ".devcontainer"
+        devcontainer_dir.mkdir()
+        (devcontainer_dir / "devcontainer.json").write_text("{}")
+        
+        with patch.dict("os.environ", {"WSL_DISTRO_NAME": "Ubuntu"}):
+            uri = _build_devcontainer_uri(workspace)
+        
+        # Extract and decode hex part
+        hex_part = uri.split("+")[1].split("/")[0]
+        decoded = json.loads(bytes.fromhex(hex_part).decode("utf-8"))
+        
+        # configFile should NOT be present (causes wslpath errors)
+        assert "configFile" not in decoded
 
 
 class TestDetectPlatform:
