@@ -159,6 +159,11 @@ The tool will automatically:
 3. When prompted, click **"Reopen in Container"**
    - Or use Command Palette (`Ctrl+Shift+P`) → "Dev Containers: Reopen in Container"
 
+**First time only:**
+- The Claude Code extension installs automatically
+- You need to sign in to Claude Code once (click the Claude icon in the sidebar)
+- Your login is saved to `~/.claude-session/claude-config/` and persists across sessions
+
 ### 4. Verify AWS Access
 
 In the container terminal:

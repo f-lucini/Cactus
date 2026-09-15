@@ -26,6 +26,7 @@ aws cloudformation deploy \
 claude-session start /path/to/your/project
 
 # 4. In VS Code: "Reopen in Container" when prompted
+#    First time: sign in to Claude Code (saved for future sessions)
 ```
 
 See [docs/SETUP.md](docs/SETUP.md) for detailed setup instructions.
