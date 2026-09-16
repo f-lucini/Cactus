@@ -16,7 +16,7 @@ source_profile: default
 
 # Name of the IAM role to assume in the target account
 # This role must trust the SSO role from source_profile
-# Default: ClaudeCodeAgent
+# Default: ClaudeCodeSession
 role_name: ClaudeCodeSession
 
 # AWS region (null = use region from source profile)

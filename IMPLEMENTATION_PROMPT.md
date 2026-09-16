@@ -193,6 +193,7 @@ The hardening rules are:
 **M1. Claude UI in VS Code inside the container**
 - A `devcontainer.json` template with the Claude Code extension, AWS CLI, and the mounts and environment from 4.4.
 - `claude-session start <workspace>` prepares the session. It opens VS Code in the container when that is possible. If automatic opening fails (for example with WSL paths), it prints clear "Reopen in Container" instructions. A reliable manual path is acceptable.
+- **Git protection (default: enabled):** The tool protects `.git/config` and `.git/hooks/` using `chattr +i` to prevent the container from creating malicious git hooks that would execute on the host, or adding malicious git aliases. Use `--no-git-protection` to disable this (e.g., if Claude needs to configure git remotes).
 - Acceptance: the Claude Code panel works in the container, and `aws sts get-caller-identity` run by Claude returns `assumed-role/ClaudeCodeAgent/claude-<id>`.
 
 **M2. Single account, `default` host profile**

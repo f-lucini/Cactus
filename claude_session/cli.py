@@ -1,20 +1,36 @@
 """Command-line interface for claude-session."""
 
-import argparse
 import sys
 from pathlib import Path
 from typing import Optional
 
 from .config import Config, DEFAULT_CONFIG_PATH
+from .devcontainer import WorkspaceSafetyError
 from .session import Session
-from .setup import ensure_claude_session_dirs, setup_devcontainer, run_setup
+from .setup import ensure_claude_session_dirs, run_setup
 
 
 def main() -> int:
     """Main entry point for the CLI."""
+    import argparse
+    
+    # Check if first arg looks like a path (not a subcommand)
+    # This allows: claude-session ~/my-project
+    args_list = sys.argv[1:]
+    
+    # If first arg exists and is not a known subcommand and not a flag
+    if args_list and not args_list[0].startswith('-') and args_list[0] not in ('start', 'setup', 'stop', 'help', '--help', '-h'):
+        # Treat as implicit start command
+        args_list = ['start'] + args_list
+    
     parser = argparse.ArgumentParser(
         prog="claude-session",
         description="Run Claude Code in a devcontainer with temporary AWS credentials.",
+        epilog="Examples:\n"
+               "  claude-session ~/my-project          Start session (shorthand)\n"
+               "  claude-session start ~/my-project    Start session (explicit)\n"
+               "  claude-session setup                 Setup directories only\n",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -30,19 +46,19 @@ def main() -> int:
         help="Path to the workspace directory",
     )
     start_parser.add_argument(
-        "--config",
+        "--config", "-c",
         type=Path,
         default=None,
         help=f"Path to config file (default: {DEFAULT_CONFIG_PATH})",
     )
     start_parser.add_argument(
-        "--profile",
+        "--profile", "-p",
         type=str,
         default=None,
         help="AWS profile to use (overrides config file)",
     )
     start_parser.add_argument(
-        "--role",
+        "--role", "-r",
         type=str,
         default=None,
         help="IAM role name to assume (overrides config file)",
@@ -54,15 +70,10 @@ def main() -> int:
         help="AWS region (overrides config file)",
     )
     start_parser.add_argument(
-        "--task",
+        "--task", "-t",
         type=str,
         default=None,
         help="Description of the task for this session",
-    )
-    start_parser.add_argument(
-        "--no-setup",
-        action="store_true",
-        help="Skip auto-setup of devcontainer.json",
     )
     
     # setup command
@@ -89,7 +100,7 @@ def main() -> int:
         help="Session ID to stop (if not the current foreground session)",
     )
     
-    args = parser.parse_args()
+    args = parser.parse_args(args_list)
     
     if args.command == "start":
         return cmd_start(args)
@@ -104,30 +115,29 @@ def main() -> int:
 def cmd_start(args) -> int:
     """Handle the start command."""
     # Validate workspace path
-    workspace = Path(args.workspace).resolve()
+    workspace = Path(args.workspace).expanduser().resolve()
+    
     if not workspace.exists():
-        print(f"Error: Workspace path does not exist: {workspace}")
-        return 1
+        # Ask user if they want to create it
+        print(f"Workspace path does not exist: {workspace}")
+        try:
+            response = input("Create directory? [y/N] ").strip().lower()
+            if response in ("y", "yes"):
+                workspace.mkdir(parents=True, exist_ok=True)
+                print(f"Created: {workspace}")
+            else:
+                print("Aborted.")
+                return 1
+        except (KeyboardInterrupt, EOFError):
+            print("\nAborted.")
+            return 1
+    
     if not workspace.is_dir():
         print(f"Error: Workspace path is not a directory: {workspace}")
         return 1
     
     # Ensure claude-session directories exist
     ensure_claude_session_dirs()
-    
-    # Auto-setup devcontainer if needed
-    if not args.no_setup:
-        devcontainer_path = workspace / ".devcontainer" / "devcontainer.json"
-        if not devcontainer_path.exists():
-            print(f"Creating .devcontainer/devcontainer.json in {workspace}")
-            setup_devcontainer(workspace)
-    
-    # Check for devcontainer.json
-    devcontainer_path = workspace / ".devcontainer" / "devcontainer.json"
-    if not devcontainer_path.exists():
-        print(f"Error: No .devcontainer/devcontainer.json found in {workspace}")
-        print("Run: claude-session setup <workspace>")
-        return 1
     
     # Load config
     cli_overrides = {
@@ -168,13 +178,29 @@ def cmd_start(args) -> int:
 
 def cmd_setup(args) -> int:
     """Handle the setup command."""
-    workspace = Path(args.workspace).resolve() if args.workspace else None
+    workspace = Path(args.workspace).expanduser().resolve() if args.workspace else None
     
     if workspace and not workspace.exists():
-        print(f"Error: Workspace path does not exist: {workspace}")
-        return 1
+        # Ask user if they want to create it
+        print(f"Workspace path does not exist: {workspace}")
+        try:
+            response = input("Create directory? [y/N] ").strip().lower()
+            if response in ("y", "yes"):
+                workspace.mkdir(parents=True, exist_ok=True)
+                print(f"Created: {workspace}")
+            else:
+                print("Aborted.")
+                return 1
+        except (KeyboardInterrupt, EOFError):
+            print("\nAborted.")
+            return 1
     
-    run_setup(workspace)
+    try:
+        run_setup(workspace)
+    except WorkspaceSafetyError as e:
+        print(f"Error: {e}")
+        return 1
+
     return 0
 
 

@@ -8,13 +8,123 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from claude_session.devcontainer import generate_devcontainer_json
 from claude_session.session import (
+    CREDENTIALS_FILE,
     SessionMetadata,
     build_role_arn,
     generate_session_id,
     load_metadata,
+    migrate_shared_auth,
+    powershell_literal,
     save_metadata,
 )
+
+
+class TestMigrateSharedAuth:
+    """Only the login token may stay in the shared directory."""
+
+    def test_keeps_the_token(self, tmp_path):
+        auth = tmp_path / "claude-auth"
+        auth.mkdir()
+        (auth / CREDENTIALS_FILE).write_text("{}")
+
+        assert migrate_shared_auth(auth) == []
+        assert (auth / CREDENTIALS_FILE).exists()
+
+    def test_moves_leaked_session_state_aside(self, tmp_path):
+        """IDE lock files carry a usable websocket token for another session."""
+        auth = tmp_path / "claude-auth"
+        (auth / "ide").mkdir(parents=True)
+        (auth / "ide" / "57608.lock").write_text('{"authToken": "secret"}')
+        (auth / "sessions").mkdir()
+        (auth / CREDENTIALS_FILE).write_text("{}")
+
+        moved = migrate_shared_auth(auth)
+
+        assert sorted(moved) == ["ide", "sessions"]
+        assert not (auth / "ide").exists()
+        assert (auth / CREDENTIALS_FILE).exists()
+        assert (tmp_path / "claude-auth-legacy" / "ide" / "57608.lock").exists()
+
+    def test_is_idempotent(self, tmp_path):
+        auth = tmp_path / "claude-auth"
+        (auth / "ide").mkdir(parents=True)
+        (auth / CREDENTIALS_FILE).write_text("{}")
+
+        migrate_shared_auth(auth)
+        assert migrate_shared_auth(auth) == []
+
+    def test_does_not_follow_symlinks_out(self, tmp_path):
+        """A dangling symlink left by an older container is moved, not followed."""
+        import sys
+
+        if sys.platform == "win32":
+            pytest.skip("symlinks need privileges on Windows")
+
+        outside = tmp_path / "keep-me"
+        outside.mkdir()
+        (outside / "data").write_text("important")
+
+        auth = tmp_path / "claude-auth"
+        auth.mkdir()
+        (auth / "projects").symlink_to(outside)
+
+        migrate_shared_auth(auth)
+
+        assert (outside / "data").read_text() == "important"
+        assert (tmp_path / "claude-auth-legacy" / "projects").is_symlink()
+
+
+class TestPowershellLiteral:
+    """Workspace directory names reach a host PowerShell command."""
+
+    def test_quotes_plainly(self):
+        assert powershell_literal("my-project") == "'my-project'"
+
+    def test_escapes_single_quotes(self):
+        assert powershell_literal("it's") == "'it''s'"
+
+    def test_neutralises_injection(self):
+        """Quotes are doubled, so the literal never closes early."""
+        assert powershell_literal("x'; Remove-Item C:\\") == "'x''; Remove-Item C:\\'"
+
+    def test_strips_control_characters(self):
+        assert "\n" not in powershell_literal("a\nb")
+
+
+class TestDevcontainerIsolation:
+    """The mounts are the security boundary between sessions."""
+
+    def test_network_is_pinned_when_available(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "hash123", "claude-session-hash123")
+
+        assert "--network=claude-session-hash123" in config["runArgs"]
+
+    def test_falls_back_to_default_bridge_without_docker(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "hash123", None)
+
+        assert not any(a.startswith("--network=") for a in config["runArgs"])
+
+    def test_two_workspaces_get_separate_claude_homes(self, tmp_path):
+        a = generate_devcontainer_json(tmp_path, "aaaaaaaaaaaa")
+        b = generate_devcontainer_json(tmp_path, "bbbbbbbbbbbb")
+
+        def claude_home_mount(config):
+            return next(m for m in config["mounts"] if "target=/home/vscode/.claude," in m)
+
+        assert claude_home_mount(a) != claude_home_mount(b)
+
+    def test_git_mounts_only_when_present(self, tmp_path):
+        without = generate_devcontainer_json(tmp_path, "hash123")
+        assert not any(".git/hooks" in m for m in without["mounts"])
+
+        (tmp_path / ".git" / "hooks").mkdir(parents=True)
+        (tmp_path / ".git" / "config").write_text("[core]\n")
+
+        with_git = generate_devcontainer_json(tmp_path, "hash123")
+        assert any(".git/hooks" in m and "readonly" in m for m in with_git["mounts"])
+        assert any(".git/config" in m and "readonly" in m for m in with_git["mounts"])
 
 
 class TestGenerateSessionId:
@@ -38,8 +148,8 @@ class TestBuildRoleArn:
 
     def test_build_role_arn(self):
         """Should build correct role ARN."""
-        arn = build_role_arn("123456789012", "ClaudeCodeAgent")
-        assert arn == "arn:aws:iam::123456789012:role/ClaudeCodeAgent"
+        arn = build_role_arn("123456789012", "ClaudeCodeSession")
+        assert arn == "arn:aws:iam::123456789012:role/ClaudeCodeSession"
 
 
 class TestSessionMetadata:

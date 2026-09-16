@@ -32,12 +32,11 @@ def launch(workspace_path: str) -> Tuple[bool, str]:
 def _is_code_available() -> bool:
     """Check if VS Code is available."""
     try:
-        # On Windows, 'code' might be 'code.cmd'
+        # Use subprocess without shell=True for security
         result = subprocess.run(
-            ["where", "code"],
+            ["cmd", "/c", "where", "code"],
             capture_output=True,
             timeout=5,
-            shell=True,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -47,13 +46,12 @@ def _is_code_available() -> bool:
 def _try_code_folder(workspace_path: str) -> Tuple[bool, str]:
     """Open VS Code with the folder."""
     try:
-        # On Windows, use shell=True for the code command
+        # Avoid shell=True - use list form to prevent command injection
         result = subprocess.run(
-            f'code "{workspace_path}"',
+            ["code", workspace_path],
             capture_output=True,
             text=True,
             timeout=30,
-            shell=True,
         )
         
         if result.returncode != 0:

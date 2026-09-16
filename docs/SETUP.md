@@ -92,7 +92,7 @@ aws cloudformation deploy \
 ```
 
 **Role options:**
-- `RoleName`: Name of the role (default: `ClaudeCodeAgent`)
+- `RoleName`: Name of the role (default: `ClaudeCodeSession`)
 - `PermissionSetName`: SSO permission set that can assume the role (default: `AdministratorAccess`)
 - `SessionPolicyArn`: Maximum permissions for the role:
   - `arn:aws:iam::aws:policy/ReadOnlyAccess` - Read only
@@ -126,9 +126,12 @@ claude-session setup /path/to/your/project
 
 This creates:
 - `~/.claude-session/active/aws/` - Credential files (mounted into container)
-- `~/.claude-session/claude-config/` - Claude Code config (persists login)
+- `~/.claude-session/claude-auth/` - Your Claude login token, shared across sessions
+- `~/.claude-session/workspaces/<hash>/claude-data/` - Per-workspace `~/.claude`
 - `~/.claude-session/sessions/` - Session metadata
 - `.devcontainer/devcontainer.json` in your project (if workspace specified)
+
+All of these are created mode `0700`: they hold credentials.
 
 ## First Session
 
@@ -162,7 +165,12 @@ The tool will automatically:
 **First time only:**
 - The Claude Code extension installs automatically
 - You need to sign in to Claude Code once (click the Claude icon in the sidebar)
-- Your login is saved to `~/.claude-session/claude-config/` and persists across sessions
+- The login token is saved to `~/.claude-session/claude-auth/.credentials.json`
+  and shared across sessions, so you do not sign in again
+
+Everything else Claude Code writes - conversation history, IDE lock files, MCP
+configuration, hooks - stays in the per-workspace directory and is invisible to
+your other sessions. You may be asked to pick a theme once per workspace.
 
 ### 4. Verify AWS Access
 
@@ -172,7 +180,7 @@ In the container terminal:
 # Should show your session credentials
 aws sts get-caller-identity
 
-# Output shows: assumed-role/ClaudeCodeAgent/claude-<session-id>
+# Output shows: assumed-role/ClaudeCodeSession/claude-<session-id>
 ```
 
 ### 5. Stop the Session
@@ -250,7 +258,7 @@ Create `~/.claude-session/claude-session.yaml` (optional):
 
 ```yaml
 source_profile: default
-role_name: ClaudeCodeAgent
+role_name: ClaudeCodeSession
 region: us-east-1
 ```
 
@@ -286,7 +294,16 @@ Make sure systemd is enabled (see WSL Setup above).
 
 ### .devcontainer Protection
 
-The devcontainer.json file is protected from modification inside the container. This prevents Claude from adding mounts that could expose host files like `~/.aws`.
+`.devcontainer/` is bind-mounted read-only inside the container, and the file is
+regenerated from `claude_session/devcontainer.py` on every `claude-session start`.
+A session therefore cannot add mounts that would expose host files like `~/.aws`.
+
+### Host socket forwarding
+
+The Dev Containers extension forwards your host's gpg-agent and X11 socket into
+every dev container. If you are using this tool to confine a session, disable GPG
+agent forwarding in your **local** VS Code settings (Settings → search "gpg",
+under Dev › Containers). X11 has no equivalent switch.
 
 ### Traceability
 

@@ -1,6 +1,7 @@
 """Configuration loading with precedence: CLI flag > config file > built-in default."""
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -9,8 +10,15 @@ import yaml
 
 
 DEFAULT_CONFIG_PATH = Path.home() / ".claude-session" / "claude-session.yaml"
-DEFAULT_ROLE_NAME = "ClaudeCodeAgent"
+DEFAULT_ROLE_NAME = "ClaudeCodeSession"
 DEFAULT_SOURCE_PROFILE = "default"
+
+# The profile name becomes a filename and an AWS config section; the role name
+# becomes part of an ARN. Both are rejected unless they are plain identifiers, so
+# neither can escape its directory nor inject extra config lines.
+PROFILE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$")
+REGION_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
 
 
 @dataclass
@@ -93,20 +101,25 @@ class Config:
         
         if "source_profile" in data:
             value = data["source_profile"]
-            if not isinstance(value, str) or not value:
-                raise ValueError("source_profile must be a non-empty string")
+            if not isinstance(value, str) or not PROFILE_PATTERN.match(value):
+                raise ValueError(
+                    "source_profile must be 1-64 characters of letters, digits, "
+                    "'.', '_', '@' or '-'"
+                )
             config.source_profile = value
-        
+
         if "role_name" in data:
             value = data["role_name"]
-            if not isinstance(value, str) or not value:
-                raise ValueError("role_name must be a non-empty string")
+            if not isinstance(value, str) or not ROLE_NAME_PATTERN.match(value):
+                raise ValueError(
+                    "role_name must be 1-64 characters valid in an IAM role name"
+                )
             config.role_name = value
-        
+
         if "region" in data:
             value = data["region"]
-            if value is not None and (not isinstance(value, str) or not value):
-                raise ValueError("region must be null or a non-empty string")
+            if value is not None and (not isinstance(value, str) or not REGION_PATTERN.match(value)):
+                raise ValueError("region must be null or an AWS region name")
             config.region = value
         
         if "debug_renewal_seconds" in data:
@@ -124,7 +137,8 @@ def ensure_directories() -> dict[str, Path]:
     Ensure required directories exist and return their paths.
     
     Returns:
-        Dictionary with paths: base, active, active_aws, sessions, claude_config.
+        Dictionary with paths: base, active, active_aws, sessions, claude_auth,
+        workspaces.
     """
     from .setup import ensure_claude_session_dirs
     return ensure_claude_session_dirs()

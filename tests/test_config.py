@@ -83,7 +83,7 @@ another_unknown: 123
         config_file.write_text("""
 source_profile: 123
 """)
-        with pytest.raises(ValueError, match="source_profile must be a non-empty string"):
+        with pytest.raises(ValueError, match="source_profile must be"):
             Config.load(config_path=config_file)
 
     def test_invalid_empty_source_profile(self, tmp_path):
@@ -92,8 +92,25 @@ source_profile: 123
         config_file.write_text("""
 source_profile: ""
 """)
-        with pytest.raises(ValueError, match="source_profile must be a non-empty string"):
+        with pytest.raises(ValueError, match="source_profile must be"):
             Config.load(config_path=config_file)
+
+    @pytest.mark.parametrize("profile", ["../../etc/passwd", "/etc/shadow", "a\nb", "a b"])
+    def test_rejects_unsafe_source_profile(self, tmp_path, profile):
+        """Profile names become filenames and config sections - keep them plain."""
+        with pytest.raises(ValueError, match="source_profile must be"):
+            Config.load(
+                config_path=tmp_path / "nonexistent.yaml",
+                cli_overrides={"source_profile": profile},
+            )
+
+    def test_rejects_unsafe_role_name(self, tmp_path):
+        """Role names end up inside an ARN."""
+        with pytest.raises(ValueError, match="role_name must be"):
+            Config.load(
+                config_path=tmp_path / "nonexistent.yaml",
+                cli_overrides={"role_name": "Role/../../Admin"},
+            )
 
     def test_invalid_role_name_type(self, tmp_path):
         """Should reject non-string role_name."""
@@ -101,7 +118,7 @@ source_profile: ""
         config_file.write_text("""
 role_name: ["list", "value"]
 """)
-        with pytest.raises(ValueError, match="role_name must be a non-empty string"):
+        with pytest.raises(ValueError, match="role_name must be"):
             Config.load(config_path=config_file)
 
     def test_invalid_region(self, tmp_path):
@@ -110,7 +127,7 @@ role_name: ["list", "value"]
         config_file.write_text("""
 region: ""
 """)
-        with pytest.raises(ValueError, match="region must be null or a non-empty string"):
+        with pytest.raises(ValueError, match="region must be"):
             Config.load(config_path=config_file)
 
     def test_null_region_is_valid(self, tmp_path):
@@ -200,7 +217,7 @@ class TestEnsureDirectories:
         assert dirs["active"].exists()
         assert dirs["active_aws"].exists()
         assert dirs["sessions"].exists()
-        assert dirs["claude_config"].exists()
+        assert dirs["claude_auth"].exists()
 
     def test_returns_correct_paths(self, tmp_path, monkeypatch):
         """Should return correct path structure."""
@@ -212,4 +229,4 @@ class TestEnsureDirectories:
         assert dirs["active"] == tmp_path / ".claude-session" / "active"
         assert dirs["active_aws"] == tmp_path / ".claude-session" / "active" / "aws"
         assert dirs["sessions"] == tmp_path / ".claude-session" / "sessions"
-        assert dirs["claude_config"] == tmp_path / ".claude-session" / "claude-config"
+        assert dirs["claude_auth"] == tmp_path / ".claude-session" / "claude-auth"

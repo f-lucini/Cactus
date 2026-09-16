@@ -127,21 +127,21 @@ class TestAssumeRole:
                 },
                 "AssumedRoleUser": {
                     "AssumedRoleId": "AROATEMP:claude-test123",
-                    "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeAgent/claude-test123",
+                    "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeSession/claude-test123",
                 },
             },
             expected_params={
-                "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeAgent",
+                "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeSession",
                 "RoleSessionName": "claude-test123",
                 "DurationSeconds": 3600,
-                "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/PowerUserAccess"}],
+                "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}],
             },
         )
         
         params = AssumeRoleParams(
-            role_arn="arn:aws:iam::123456789012:role/ClaudeCodeAgent",
+            role_arn="arn:aws:iam::123456789012:role/ClaudeCodeSession",
             session_name="claude-test123",
-            policy_arns=["arn:aws:iam::aws:policy/PowerUserAccess"],
+            policy_arns=["arn:aws:iam::aws:policy/ReadOnlyAccess"],
         )
         
         with stubber:
@@ -177,11 +177,11 @@ class TestAssumeRole:
                 },
                 "AssumedRoleUser": {
                     "AssumedRoleId": "AROATEMP:claude-test123",
-                    "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeAgent/claude-test123",
+                    "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeSession/claude-test123",
                 },
             },
             expected_params={
-                "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeAgent",
+                "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeSession",
                 "RoleSessionName": "claude-test123",
                 "DurationSeconds": 3600,
                 "Policy": inline_policy,
@@ -189,7 +189,7 @@ class TestAssumeRole:
         )
         
         params = AssumeRoleParams(
-            role_arn="arn:aws:iam::123456789012:role/ClaudeCodeAgent",
+            role_arn="arn:aws:iam::123456789012:role/ClaudeCodeSession",
             session_name="claude-test123",
             inline_policy=inline_policy,
         )
