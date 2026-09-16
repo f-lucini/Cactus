@@ -1,10 +1,20 @@
 """Configuration loading, precedence and the host directory layout."""
 
 import os
+from pathlib import Path
 
 import pytest
 
-from claude_session.config import DEFAULT_ROLE_NAME, DEFAULT_SOURCE_PROFILE, Config, Layout
+from claude_session.config import (
+    DEFAULT_ANALYZER_IMAGE,
+    DEFAULT_ROLE_NAME,
+    DEFAULT_SESSION_POLICY_ARN,
+    DEFAULT_SOURCE_PROFILE,
+    Config,
+    Layout,
+    PolicySpec,
+    parse_policy_spec,
+)
 
 from .conftest import requires_posix
 
@@ -12,10 +22,16 @@ from .conftest import requires_posix
 class TestDefaults:
     def test_values(self):
         config = Config()
+        assert config.profiles == [DEFAULT_SOURCE_PROFILE]
         assert config.source_profile == DEFAULT_SOURCE_PROFILE
         assert config.role_name == DEFAULT_ROLE_NAME
         assert config.region is None
         assert config.debug_renewal_seconds is None
+        assert config.policies.default == PolicySpec(managed=[DEFAULT_SESSION_POLICY_ARN])
+        assert config.policies.rules == []
+        assert config.policy_override is None
+        assert config.analysis.image == DEFAULT_ANALYZER_IMAGE
+        assert config.analysis.token_file.name == "analyzer-token"
 
     def test_missing_default_file_is_fine(self, tmp_path, monkeypatch):
         monkeypatch.setattr("claude_session.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
@@ -47,9 +63,9 @@ class TestFile:
 
     def test_unknown_keys_warn_on_stderr(self, tmp_path, capsys):
         f = tmp_path / "c.yaml"
-        f.write_text("source_profile: p\nprofiles: [a, b]\nnope: 1\n")
+        f.write_text("source_profile: p\nnope: 1\nescalation_guard: high\n")
         Config.load(config_path=f)
-        assert "ignoring unknown config keys: nope, profiles" in capsys.readouterr().err
+        assert "ignoring unknown config keys: escalation_guard, nope" in capsys.readouterr().err
 
     def test_not_a_mapping(self, tmp_path):
         f = tmp_path / "c.yaml"
@@ -62,6 +78,85 @@ class TestFile:
         f.write_text("source_profile: [unclosed\n")
         with pytest.raises(ValueError, match="not valid YAML"):
             Config.load(config_path=f)
+
+
+class TestProfiles:
+    def test_profiles_wins_over_source_profile(self):
+        config = Config._from_dict({"source_profile": "old", "profiles": ["dev-*", "prod-a"]})
+        assert config.profiles == ["dev-*", "prod-a"]
+        assert config.source_profile == "dev-*"
+
+    def test_single_string_and_duplicates(self):
+        assert Config._from_dict({"profiles": "one"}).profiles == ["one"]
+        assert Config._from_dict({"profiles": ["a", "b", "a"]}).profiles == ["a", "b"]
+
+    @pytest.mark.parametrize("value", [[], "", ["../x"], ["a b"], [1], "a\nb"])
+    def test_rejects_bad_profiles(self, value):
+        with pytest.raises(ValueError, match="profiles"):
+            Config._from_dict({"profiles": value})
+
+
+class TestPolicies:
+    def test_full_section(self, tmp_path):
+        config = Config._from_dict({
+            "policies": {
+                "default": {"managed": ["ReadOnlyAccess"]},
+                "rules": [
+                    {"match": "prod-*", "managed": ["job-function/ViewOnlyAccess"]},
+                    {"match": ["dev-*", "sandbox"], "managed": ["ReadOnlyAccess", "AWSLambda_FullAccess"], "inline": "~/p.json"},
+                    {"match": "inline-only", "inline": str(tmp_path / "x.json")},
+                ],
+            }
+        })
+        assert config.policies.default == PolicySpec(managed=["ReadOnlyAccess"])
+        rules = config.policies.rules
+        assert rules[0].match == ["prod-*"]
+        assert rules[0].spec == PolicySpec(managed=["job-function/ViewOnlyAccess"])
+        assert rules[1].match == ["dev-*", "sandbox"]
+        assert rules[1].spec.managed == ["ReadOnlyAccess", "AWSLambda_FullAccess"]
+        assert rules[1].spec.inline_file == Path("~/p.json").expanduser()
+        assert rules[2].spec == PolicySpec(managed=[], inline_file=tmp_path / "x.json")
+
+    def test_null_default_disables_the_fallback(self):
+        assert Config._from_dict({"policies": {"default": None}}).policies.default is None
+        assert Config._from_dict({"policies": None}).policies.default is not None
+
+    def test_arns_are_accepted(self):
+        spec = parse_policy_spec({"managed": ["arn:aws:iam::123456789012:policy/Custom", "arn:aws:iam::aws:policy/X"]}, "t")
+        assert len(spec.managed) == 2
+
+    @pytest.mark.parametrize(
+        "section,match",
+        [
+            ({"default": {}}, "at least one"),
+            ({"default": {"managed": []}}, "at least one"),
+            ({"default": {"managed": ["a;b"]}}, "not a policy name"),
+            ({"default": {"managed": [f"P{i}" for i in range(11)]}}, "at most 10"),
+            ({"default": {"managed": ["X"], "bogus": 1}}, "unknown keys"),
+            ({"default": {"inline": ""}}, "inline must be a path"),
+            ({"rules": [{"managed": ["X"]}]}, "must be a mapping with 'match'"),
+            ({"rules": [{"match": "", "managed": ["X"]}]}, "match must be"),
+            ({"rules": [{"match": "a", "managed": ["X"]}, {"match": "b"}]}, "at least one"),
+            ({"rules": {"match": "a"}}, "rules must be a list"),
+            ({"extra": 1}, "unknown keys"),
+            ("ReadOnlyAccess", "must be a mapping"),
+        ],
+    )
+    def test_rejects_bad_policies(self, section, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict({"policies": section})
+
+
+class TestAnalysis:
+    def test_values(self, tmp_path):
+        config = Config._from_dict({"analysis": {"image": "my/analyzer:1", "token_file": str(tmp_path / "tok")}})
+        assert config.analysis.image == "my/analyzer:1"
+        assert config.analysis.token_file == tmp_path / "tok"
+
+    @pytest.mark.parametrize("section", [{"image": "Bad Image"}, {"token_file": ""}, {"auto": True}, "x"])
+    def test_rejects_bad_analysis(self, section):
+        with pytest.raises(ValueError, match="analysis"):
+            Config._from_dict({"analysis": section})
 
 
 class TestValidation:
@@ -94,12 +189,12 @@ class TestValidation:
 class TestPrecedence:
     def test_cli_over_file_over_default(self, tmp_path):
         f = tmp_path / "c.yaml"
-        f.write_text("source_profile: file-profile\nrole_name: FileRole\nregion: us-east-1\n")
+        f.write_text("profiles: [file-a, file-b]\nrole_name: FileRole\nregion: us-east-1\n")
         config = Config.load(
             config_path=f,
-            cli_overrides={"source_profile": "cli-profile", "role_name": None, "region": None},
+            cli_overrides={"profiles": ["cli-profile"], "role_name": None, "region": None},
         )
-        assert config.source_profile == "cli-profile"  # CLI
+        assert config.profiles == ["cli-profile"]  # CLI
         assert config.role_name == "FileRole"  # file
         assert config.region == "us-east-1"  # file
 
@@ -107,7 +202,7 @@ class TestPrecedence:
         f = tmp_path / "c.yaml"
         f.write_text("")
         with pytest.raises(ValueError):
-            Config.load(config_path=f, cli_overrides={"source_profile": "../x"})
+            Config.load(config_path=f, cli_overrides={"profiles": ["../x"]})
 
 
 class TestLayout:

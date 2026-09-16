@@ -7,11 +7,11 @@ from typing import Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .config import DEFAULT_CONFIG_PATH, Config, Layout
+from .config import DEFAULT_CONFIG_PATH, Config, Layout, parse_policy_spec
 from .devcontainer import WorkspaceSafetyError
-from .session import Session, SessionError, stop_workspace
+from .session import Session, SessionError, list_sessions, stop_workspace
 
-COMMANDS = ("start", "setup", "stop")
+COMMANDS = ("start", "setup", "stop", "report")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -33,7 +33,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="claude-session",
-        description="Run Claude Code in a devcontainer with temporary, read-only AWS credentials.",
+        description="Run Claude Code in a devcontainer with temporary, restricted AWS credentials.",
         epilog="claude-session <workspace> is shorthand for claude-session start <workspace>.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -41,10 +41,19 @@ def build_parser() -> argparse.ArgumentParser:
     start = sub.add_parser("start", help="start a session and open VS Code in the container")
     start.add_argument("workspace", help="workspace directory")
     start.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
-    start.add_argument("--profile", "-p", help="host AWS profile (overrides source_profile)")
+    start.add_argument(
+        "--profile", "-p", action="append",
+        help="host AWS profile name or glob; repeat for several (overrides profiles / source_profile)",
+    )
     start.add_argument("--role", "-r", help="IAM role name to assume (overrides role_name)")
     start.add_argument("--region", help="AWS region (overrides region)")
+    start.add_argument(
+        "--policy", action="append",
+        help="managed policy name or ARN for every profile, ignoring the rules; repeat for several",
+    )
+    start.add_argument("--policy-file", type=Path, help="inline JSON policy file for every profile, ignoring the rules")
     start.add_argument("--task", "-t", help="task description, recorded in the session metadata")
+    start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table")
     start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
     start.set_defaults(func=cmd_start)
 
@@ -55,6 +64,13 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("workspace", help="workspace directory")
     stop.set_defaults(func=cmd_stop)
 
+    report = sub.add_parser("report", help="offline activity analysis of a finished session")
+    report.add_argument("session_id", nargs="?", help="session id (omit to list recent sessions)")
+    report.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
+    report.add_argument("--no-analysis", action="store_true", help="collect the evidence only, do not run the sandboxed analysis")
+    report.add_argument("--build", action="store_true", help="rebuild the analyzer image even if it exists")
+    report.set_defaults(func=cmd_report)
+
     return parser
 
 
@@ -62,9 +78,15 @@ def cmd_start(args: argparse.Namespace) -> int:
     workspace = resolve_workspace(args.workspace)
     config = Config.load(
         config_path=args.config,
-        cli_overrides={"source_profile": args.profile, "role_name": args.role, "region": args.region},
+        cli_overrides={"profiles": args.profile, "role_name": args.role, "region": args.region},
     )
-    session = Session(config, str(workspace), task_description=args.task, launch_ide=not args.no_ide)
+    if args.policy or args.policy_file:
+        config.policy_override = parse_policy_spec(
+            {"managed": args.policy or [], "inline": str(args.policy_file) if args.policy_file else None}, "--policy",
+        )
+    session = Session(
+        config, str(workspace), task_description=args.task, launch_ide=not args.no_ide, assume_yes=args.yes,
+    )
     try:
         session.start()
         session.wait()
@@ -85,6 +107,25 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 def cmd_stop(args: argparse.Namespace) -> int:
     return 0 if stop_workspace(str(resolve_workspace(args.workspace))) else 1
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from .report import run_report  # boto3 CloudTrail + docker: imported only when needed
+
+    layout = Layout()
+    if not args.session_id:
+        sessions = list_sessions(layout)
+        if not sessions:
+            print("No sessions recorded yet.")
+            return 1
+        print("Recent sessions (claude-session report <session-id>):")
+        for meta in sessions:
+            status = "ended " + meta.end_time[:16] if meta.end_time else "running"
+            print(f"  {meta.session_id}  {meta.start_time[:16]}  {status}  {', '.join(meta.profiles)}  {meta.workspace_path or ''}")
+        return 0
+
+    config = Config.load(config_path=args.config)
+    return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 
 def resolve_workspace(path: str) -> Path:

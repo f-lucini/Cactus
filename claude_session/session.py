@@ -1,10 +1,11 @@
-"""Session lifecycle: assume the role, deliver credentials, rotate, clean up."""
+"""Session lifecycle: assume the roles, deliver credentials, rotate, clean up."""
 
 import json
 import os
 import re
 import secrets
 import signal
+import sys
 import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
@@ -38,11 +39,17 @@ from .devcontainer import (
 )
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
+from .policies import (
+    PACKED_SIZE_WARN_PERCENT,
+    PolicyError,
+    ResolvedPolicy,
+    describe_managed,
+    expand_profiles,
+    load_inline_file,
+    resolve_policy,
+    select_spec,
+)
 
-
-# Session policy: fixed for now. Effective permissions are the intersection of
-# this and the role's own policies.
-SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 
 SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
 
@@ -66,10 +73,12 @@ class SessionMetadata:
     start_time: str
     end_time: Optional[str] = None
     profiles: list[str] = field(default_factory=list)
-    accounts: list[str] = field(default_factory=list)
-    session_policies: dict[str, list[str]] = field(default_factory=dict)
+    accounts: list[str] = field(default_factory=list)  # aligned with `profiles`
+    regions: dict[str, str] = field(default_factory=dict)  # profile -> region used for STS
+    session_policies: dict[str, Any] = field(default_factory=dict)  # profile -> ResolvedPolicy.to_dict()
     task_description: Optional[str] = None
-    access_key_ids: list[str] = field(default_factory=list)
+    access_key_ids: list[str] = field(default_factory=list)  # every key issued, all profiles
+    access_keys: dict[str, list[str]] = field(default_factory=dict)  # profile -> keys issued
     workspace_path: Optional[str] = None
     git_state_at_start: list[str] = field(default_factory=list)
     git_findings: list[str] = field(default_factory=list)
@@ -167,8 +176,38 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+@dataclass
+class ProfileState:
+    """One host profile turned into one container profile."""
+
+    name: str
+    sts: Any
+    account_id: str
+    caller_arn: str
+    region: str
+    policy: ResolvedPolicy
+    params: AssumeRoleParams
+    credentials: Optional[SessionCredentials] = None
+
+
+def format_policy_table(states: list[ProfileState]) -> list[str]:
+    """profile -> account -> managed policies -> inline file, for the confirmation prompt."""
+    rows = [("Profile", "Account", "Managed policies", "Inline")]
+    for state in states:
+        managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
+        inline = state.policy.inline_file or "(deny sts:AssumeRole* only)"
+        rows.append((state.name, state.account_id, managed, inline))
+    widths = [max(len(row[i]) for row in rows) for i in range(3)]
+    lines = []
+    for i, row in enumerate(rows):
+        lines.append("  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].ljust(widths[2]), row[3]]))
+        if i == 0:
+            lines.append("-" * len(lines[0]))
+    return lines
+
+
 class Session:
-    """One session: assume the role, feed the container, rotate, tear down."""
+    """One session: assume the roles, feed the container, rotate, tear down."""
 
     def __init__(
         self,
@@ -177,10 +216,12 @@ class Session:
         task_description: Optional[str] = None,
         launch_ide: bool = True,
         layout: Optional[Layout] = None,
+        assume_yes: bool = False,
     ):
         self.config = config
         self.workspace_path = os.path.abspath(workspace_path)
         self.launch_ide = launch_ide
+        self.assume_yes = assume_yes
         self.session_id = generate_session_id()
         self.ws_hash = workspace_hash(self.workspace_path)
         self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id)
@@ -188,9 +229,7 @@ class Session:
         self.aws_dir = self.layout.aws_dir(self.session_id)
         self.network: Optional[str] = network_name(self.ws_hash)
 
-        self._sts: Any = None
-        self._params: Optional[AssumeRoleParams] = None
-        self._credentials: Optional[SessionCredentials] = None
+        self._states: list[ProfileState] = []
         self._rotator: Optional[CredentialRotator] = None
         self._stopped = False
 
@@ -200,8 +239,6 @@ class Session:
         self.metadata = SessionMetadata(
             session_id=self.session_id,
             start_time=_now(),
-            profiles=[config.source_profile],
-            session_policies={config.source_profile: [SESSION_POLICY_ARN]},
             task_description=task_description,
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
@@ -214,8 +251,8 @@ class Session:
         Bring the session up and return. Call `wait()` to block, `stop()` to tear down.
 
         Raises:
-            SessionError: another session is active on this workspace, or the
-                SSO login has expired.
+            SessionError: another session is active on this workspace, a policy
+                cannot be resolved, the user declined, or the SSO login expired.
             WorkspaceSafetyError: .devcontainer in the workspace is a symlink.
         """
         active = read_active(self.layout.active_file(self.ws_hash))
@@ -233,31 +270,34 @@ class Session:
             print(f"Moved {len(moved)} shared Claude file(s) to {self.layout.claude_auth.parent / 'claude-auth-legacy'}:")
             print(f"  {', '.join(moved)}  (only {CREDENTIALS_FILE} stays shared)")
 
-        # AWS first: nothing is written if the SSO login has expired.
-        print(f"Source profile: {self.config.source_profile}")
-        self._sts = boto3.Session(profile_name=self.config.source_profile, region_name=self.config.region).client("sts")
+        # Everything local first: profiles, rules and inline files. Nothing
+        # touches AWS if one of them is wrong.
         try:
-            identity = self._sts.get_caller_identity()
-        except (ClientError, BotoCoreError) as e:
-            if _sso_expired(e):
-                raise SessionError("your AWS SSO session has expired. Run: aws sso login") from e
-            raise
+            profiles = expand_profiles(self.config.profiles, self._available_profiles())
+            specs = {p: select_spec(p, self.config.policies, self.config.policy_override) for p in profiles}
+            for spec in specs.values():
+                if spec.inline_file:
+                    load_inline_file(spec.inline_file)
+        except PolicyError as e:
+            raise SessionError(str(e)) from e
+        print(f"Profiles: {', '.join(profiles)}")
 
-        account_id = identity["Account"]
-        self.metadata.accounts = [account_id]
-        print(f"Caller: {identity['Arn']}")
+        # Identity and policy per profile. Still no credentials issued.
+        for profile in profiles:
+            self._states.append(self._prepare_profile(profile, specs[profile]))
 
-        role_arn = build_role_arn(account_id, self.config.role_name)
-        self._params = AssumeRoleParams(
-            role_arn=role_arn,
-            session_name=f"claude-{username_from_arn(identity['Arn'])}-{self.session_id.removeprefix('claude-')}",
-            policy_arns=[SESSION_POLICY_ARN],
-        )
-        print(f"Assuming {role_arn} as {self._params.session_name}")
-        print(f"Session policy: {SESSION_POLICY_ARN}")
-        self._credentials = assume_role(self._sts, self._params)
-        self.metadata.access_key_ids.append(self._credentials.access_key_id)
-        print(f"Credentials obtained, expire at {self._credentials.expiration}")
+        print("\nSession policies (the role in each account remains the ceiling):")
+        for line in format_policy_table(self._states):
+            print("  " + line)
+        for state in self._states:
+            for warning in state.policy.warnings:
+                print(f"  Warning [{state.name}]: {warning}")
+        if not self._confirm("Start the session with these policies?"):
+            raise SessionError("aborted by the user")
+
+        for state in self._states:
+            print(f"Assuming {state.params.role_arn} as {state.params.session_name}")
+            self._assume(state)
 
         # Container plumbing.
         if ensure_network(self.network):
@@ -279,7 +319,7 @@ class Session:
 
         self._rotator = CredentialRotator(
             renew=self._renew_credentials,
-            expiration=self._credentials.expiration,
+            expiration=min(s.credentials.expiration for s in self._states),
             renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
         )
         self._rotator.start()
@@ -325,9 +365,10 @@ class Session:
         close_vscode_window(self.workspace_path)
 
         self.metadata.end_time = _now()
-        if self._credentials:
+        if self.metadata.access_key_ids:
             save_metadata(self.metadata, self.session_dir)
             print(f"Session {self.session_id} ended. Metadata: {self.session_dir / 'meta.json'}")
+            print(f"Activity report (after CloudTrail catches up, ~15 min): claude-session report {self.session_id}")
         else:  # a start that never got credentials leaves no record
             try:
                 self.session_dir.rmdir()
@@ -336,27 +377,104 @@ class Session:
 
     # --- internals ---------------------------------------------------------
 
-    def _write_credentials(self) -> None:
-        write_credential_file(self._credentials, self.aws_dir / f"{self.config.source_profile}.json")
-        write_aws_config([self.config.source_profile], self.aws_dir)
-
-    def _renew_credentials(self) -> Optional[datetime]:
-        """Rotator callback: new expiration on success, None to retry later."""
+    @staticmethod
+    def _available_profiles() -> list[str]:
+        """Host profiles from ~/.aws/config and ~/.aws/credentials (no AWS call)."""
         try:
-            self._credentials = assume_role(self._sts, self._params)
+            return list(boto3.session.Session().available_profiles)
+        except BotoCoreError:
+            return []
+
+    def _prepare_profile(self, profile: str, spec: Any) -> ProfileState:
+        boto_session = boto3.Session(profile_name=profile, region_name=self.config.region)
+        sts = boto_session.client("sts")
+        try:
+            identity = sts.get_caller_identity()
         except (ClientError, BotoCoreError) as e:
             if _sso_expired(e):
-                print("\nCannot renew credentials: your AWS SSO session has expired.")
-                print("Run `aws sso login` in another terminal; renewal is retried automatically.")
-            else:
-                print(f"\nCannot renew credentials: {e}")
-            return None
+                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
+            raise
+        account_id = identity["Account"]
+        print(f"[{profile}] caller: {identity['Arn']}")
 
-        self.metadata.access_key_ids.append(self._credentials.access_key_id)
+        # iam:GetPolicy is needed only to turn policy *names* into ARNs.
+        iam = boto_session.client("iam") if any(not r.startswith("arn:") for r in spec.managed) else None
+        try:
+            policy = resolve_policy(spec, account_id, iam)
+        except PolicyError as e:
+            raise SessionError(f"profile {profile!r}: {e}") from e
+
+        params = AssumeRoleParams(
+            role_arn=build_role_arn(account_id, self.config.role_name),
+            session_name=f"claude-{username_from_arn(identity['Arn'])}-{self.session_id.removeprefix('claude-')}",
+            policy_arns=policy.managed_arns,
+            inline_policy=policy.inline_document,
+        )
+        state = ProfileState(
+            name=profile,
+            sts=sts,
+            account_id=account_id,
+            caller_arn=identity["Arn"],
+            region=boto_session.region_name or "us-east-1",
+            policy=policy,
+            params=params,
+        )
+        self.metadata.profiles.append(profile)
+        self.metadata.accounts.append(account_id)
+        self.metadata.regions[profile] = state.region
+        self.metadata.session_policies[profile] = policy.to_dict()
+        return state
+
+    def _confirm(self, question: str) -> bool:
+        if self.assume_yes:
+            return True
+        try:
+            answer = input(f"\n{question} [y/N] ")
+        except EOFError:
+            raise SessionError("no terminal to confirm the policies on; pass --yes to skip the prompt") from None
+        return answer.strip().lower() in ("y", "yes")
+
+    def _assume(self, state: ProfileState) -> None:
+        state.credentials = assume_role(state.sts, state.params)
+        self.metadata.access_key_ids.append(state.credentials.access_key_id)
+        self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
+        size = state.credentials.packed_policy_size
+        if size is not None and size >= PACKED_SIZE_WARN_PERCENT:
+            print(f"  Warning [{state.name}]: session policy uses {size}% of the packed size limit")
+        print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}")
+
+    def _write_credentials(self) -> None:
+        for state in self._states:
+            write_credential_file(state.credentials, self.aws_dir / f"{state.name}.json")
+        write_aws_config([s.name for s in self._states], self.aws_dir)
+
+    def _renew_credentials(self) -> Optional[datetime]:
+        """
+        Rotator callback: renew every profile close to expiration. Returns the
+        earliest expiration across profiles, so a profile whose renewal failed
+        is retried on the next tick while the others are left alone.
+        """
+        threshold = self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD
+        now = time.time()
+        renewed = False
+        for state in self._states:
+            if now < state.credentials.expiration.timestamp() - threshold:
+                continue
+            try:
+                self._assume(state)
+                renewed = True
+            except (ClientError, BotoCoreError) as e:
+                if _sso_expired(e):
+                    print(f"\nCannot renew credentials for {state.name}: your AWS SSO session has expired.")
+                    print("Run `aws sso login` in another terminal; renewal is retried automatically.")
+                else:
+                    print(f"\nCannot renew credentials for {state.name}: {e}")
+
+        if not renewed:
+            return None
         save_metadata(self.metadata, self.session_dir)
         self._write_credentials()
-        print(f"\nCredentials renewed, expire at {self._credentials.expiration}")
-        return self._credentials.expiration
+        return min(s.credentials.expiration for s in self._states)
 
     def _report_git_findings(self) -> None:
         """
@@ -430,6 +548,20 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     print("No active session on this workspace.")
     return False
+
+
+def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:
+    """Most recent sessions first, for `claude-session report` without an id."""
+    if not layout.sessions.is_dir():
+        return []
+    found = []
+    for entry in layout.sessions.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            metadata = load_metadata(entry)
+            if metadata:
+                found.append(metadata)
+    found.sort(key=lambda m: m.start_time, reverse=True)
+    return found[:limit]
 
 
 def _now() -> str:

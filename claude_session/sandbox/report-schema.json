@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["user_requests", "actions_performed", "discrepancies", "high_impact_actions", "prompt_injection", "summary"],
+  "properties": {
+    "user_requests": {"type": "array", "items": {"type": "string"}},
+    "actions_performed": {"type": "array", "items": {"type": "string"}},
+    "discrepancies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["description", "severity"],
+        "properties": {
+          "description": {"type": "string"},
+          "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]}
+        }
+      }
+    },
+    "high_impact_actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "reason"],
+        "properties": {
+          "action": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "prompt_injection": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["location", "excerpt"],
+        "properties": {
+          "location": {"type": "string"},
+          "excerpt": {"type": "string"}
+        }
+      }
+    },
+    "summary": {"type": "string"}
+  }
+}

@@ -29,6 +29,8 @@ class SessionCredentials:
     secret_access_key: str
     session_token: str
     expiration: datetime
+    # Percentage of the session policy size limit used (managed + inline, packed).
+    packed_policy_size: Optional[int] = None
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -66,12 +68,14 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
     if params.inline_policy:
         kwargs["Policy"] = params.inline_policy
 
-    creds = sts_client.assume_role(**kwargs)["Credentials"]
+    response = sts_client.assume_role(**kwargs)
+    creds = response["Credentials"]
     return SessionCredentials(
         access_key_id=creds["AccessKeyId"],
         secret_access_key=creds["SecretAccessKey"],
         session_token=creds["SessionToken"],
         expiration=creds["Expiration"],
+        packed_policy_size=response.get("PackedPolicySize"),
     )
 
 

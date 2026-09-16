@@ -1,0 +1,378 @@
+"""Evidence collection: transcript parsing, CloudTrail filtering, findings, rendering."""
+
+import json
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from botocore.stub import Stubber
+
+from claude_session import report as report_module
+from claude_session.config import Config, Layout
+from claude_session.devcontainer import workspace_hash
+from claude_session.report import (
+    build_evidence,
+    collect_chat,
+    collect_cloudtrail,
+    deterministic_findings,
+    escape_md,
+    keys_by_profile,
+    normalise_event,
+    observed_policy,
+    parse_timestamp,
+    parse_transcript_line,
+    render_report,
+    run_report,
+)
+from claude_session.session import SessionError, SessionMetadata, save_metadata
+
+START = datetime(2024, 5, 1, 10, 0, tzinfo=timezone.utc)
+END = START + timedelta(hours=1)
+
+
+def meta(**overrides) -> SessionMetadata:
+    base = dict(
+        session_id="claude-0123456789abcdef",
+        start_time=START.isoformat(),
+        end_time=END.isoformat(),
+        profiles=["default"],
+        accounts=["123456789012"],
+        regions={"default": "eu-west-1"},
+        access_key_ids=["ASIA1", "ASIA2"],
+        access_keys={"default": ["ASIA1", "ASIA2"]},
+        workspace_path="/home/me/project",
+        task_description="List the buckets",
+    )
+    base.update(overrides)
+    return SessionMetadata(**base)
+
+
+def transcript_line(kind, content, minutes=5, **extra):
+    record = {"type": kind, "message": {"role": kind, "content": content},
+              "timestamp": (START + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z"), **extra}
+    return json.dumps(record)
+
+
+def raw_event(name="CreateBucket", source="s3.amazonaws.com", read_only=False, error=None, event_id="e1", key="ASIA1",
+              region="eu-west-1", params=None, resources=None):
+    detail = {"eventName": name, "eventSource": source, "readOnly": read_only, "awsRegion": region,
+              "userAgent": "aws-cli/2.0", "requestParameters": params or {"bucketName": "x"}}
+    if error:
+        detail["errorCode"] = error
+        detail["errorMessage"] = "denied"
+    return {
+        "EventId": event_id, "EventName": name, "EventSource": source, "EventTime": START + timedelta(minutes=10),
+        "AccessKeyId": key, "Resources": resources or [{"ResourceType": "AWS::S3::Bucket", "ResourceName": "arn:aws:s3:::x"}],
+        "CloudTrailEvent": json.dumps(detail),
+    }
+
+
+class TestTimestamps:
+    def test_formats(self):
+        assert parse_timestamp("2024-05-01T10:00:00Z") == START
+        assert parse_timestamp("2024-05-01T10:00:00+00:00") == START
+        assert parse_timestamp(int(START.timestamp() * 1000)) == START
+        assert parse_timestamp(int(START.timestamp())) == START
+        assert parse_timestamp("2024-05-01T10:00:00") == START  # naive -> UTC
+
+    @pytest.mark.parametrize("value", ["yesterday", None, True, [], "", 1e30])
+    def test_garbage_is_none(self, value):
+        assert parse_timestamp(value) is None
+
+
+class TestTranscript:
+    def test_user_text_and_assistant_blocks(self):
+        line = transcript_line("assistant", [
+            {"type": "text", "text": "Listing buckets."},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "aws s3 ls"}},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}},
+        ])
+        entries = parse_transcript_line(line, START, END)
+        assert [e["role"] for e in entries] == ["assistant", "tool_use", "tool_use"]
+        assert entries[1]["text"] == "Bash: aws s3 ls"
+        assert entries[2]["text"].startswith('Read: {"file_path"')
+        assert parse_transcript_line(transcript_line("user", "hello"), START, END) == [
+            {"time": (START + timedelta(minutes=5)).isoformat(timespec="seconds"), "role": "user", "text": "hello"},
+        ]
+
+    def test_tool_results_and_truncation(self):
+        line = transcript_line("user", [{"type": "tool_result", "content": [{"type": "text", "text": "x" * 1000}]}])
+        [entry] = parse_transcript_line(line, START, END)
+        assert entry["role"] == "tool_result"
+        assert entry["text"].endswith("[600 more chars]")
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "not json",
+            "[1, 2]",
+            json.dumps({"type": "summary", "summary": "x"}),
+            transcript_line("user", "meta", isMeta=True),
+            transcript_line("user", "late", minutes=120),
+            json.dumps({"type": "user", "message": "weird", "timestamp": "nope"}),
+            json.dumps({"type": "user", "message": {"content": [{"type": "text"}, "str", 5]}, "timestamp": START.isoformat()}),
+        ],
+    )
+    def test_tolerates_anything_else(self, line):
+        assert parse_transcript_line(line, START, END) == []
+
+    def test_collect_chat_from_projects_and_history(self, tmp_path):
+        data = tmp_path / "claude-data"
+        project = data / "projects" / "-workspaces-project"
+        project.mkdir(parents=True)
+        (project / "a.jsonl").write_text("\n".join([
+            transcript_line("user", "please list buckets", minutes=1),
+            transcript_line("assistant", [{"type": "tool_use", "name": "Bash", "input": {"command": "aws s3 ls"}}], minutes=2),
+            transcript_line("user", "old", minutes=-60),
+            "garbage",
+        ]))
+        (project / "b.jsonl").write_text(transcript_line("user", "please list buckets", minutes=3))
+        (data / "history.jsonl").write_text(json.dumps({"display": "ignored: transcripts had requests", "timestamp": 1}))
+
+        chat = collect_chat(data, START, END)
+        assert chat["requests"] == ["please list buckets"]  # deduplicated
+        assert [m["role"] for m in chat["messages"]] == ["user", "tool_use", "user"]
+        assert chat["sources"] == ["projects/-workspaces-project/a.jsonl", "projects/-workspaces-project/b.jsonl"]
+        assert chat["truncated"] is False
+
+    def test_history_fallback_and_missing_dir(self, tmp_path):
+        data = tmp_path / "claude-data"
+        data.mkdir()
+        stamp = int((START + timedelta(minutes=1)).timestamp() * 1000)
+        (data / "history.jsonl").write_text(
+            json.dumps({"display": "do the thing", "timestamp": stamp}) + "\n" + json.dumps({"display": "old", "timestamp": 1}) + "\nbad\n"
+        )
+        chat = collect_chat(data, START, END)
+        assert chat["requests"] == ["do the thing"]
+        assert chat["sources"] == ["history.jsonl"]
+        assert collect_chat(tmp_path / "nope", START, END)["messages"] == []
+
+    def test_caps(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(report_module, "MAX_CHAT_MESSAGES", 2)
+        data = tmp_path / "d"
+        (data / "projects" / "p").mkdir(parents=True)
+        (data / "projects" / "p" / "t.jsonl").write_text("\n".join(transcript_line("user", f"m{i}", minutes=i) for i in range(5)))
+        chat = collect_chat(data, START, END)
+        assert len(chat["messages"]) == 2 and chat["truncated"] is True
+
+
+class TestCloudTrail:
+    def test_normalise(self):
+        event = normalise_event(raw_event(error="AccessDenied"), "default", "eu-west-1")
+        assert (event["name"], event["source"], event["read_only"], event["error_code"]) == ("CreateBucket", "s3.amazonaws.com", False, "AccessDenied")
+        assert event["resources"] == ["arn:aws:s3:::x"]
+        assert event["time"] == "2024-05-01T10:10:00+00:00"
+        assert '"bucketName": "x"' in event["request_parameters"]
+
+    def test_normalise_string_read_only_and_bad_detail(self):
+        raw = raw_event()
+        raw["CloudTrailEvent"] = json.dumps({"readOnly": "true"})
+        assert normalise_event(raw, "p", "r")["read_only"] is True
+        raw["CloudTrailEvent"] = "{{{"
+        event = normalise_event(raw, "p", "r")
+        assert event["read_only"] is None and event["name"] == "CreateBucket" and event["region"] == "r"
+
+    def test_collect_filters_writes_across_keys_and_regions(self):
+        """Each key in eu-west-1 and us-east-1; only readOnly=false survives; duplicates collapse."""
+        calls = []
+
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for key in ("ASIA1", "ASIA2"):
+                events = [raw_event(event_id=f"{region}-{key}-w", key=key, region=region),
+                          raw_event(name="ListBuckets", read_only=True, event_id=f"{region}-{key}-r", key=key)]
+                if region == "us-east-1":
+                    events.append(raw_event(name="CreateUser", source="iam.amazonaws.com", error="AccessDenied",
+                                            event_id="dup", key=key, region="us-east-1"))
+                stubber.add_response("lookup_events", {"Events": events})
+            stubber.activate()
+            calls.append((profile, region))
+            return client
+
+        events, warnings, window = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+
+        assert calls == [("default", "eu-west-1"), ("default", "us-east-1")]
+        assert warnings == []
+        assert sorted(e["event_id"] for e in events) == ["dup", "eu-west-1-ASIA1-w", "eu-west-1-ASIA2-w", "us-east-1-ASIA1-w", "us-east-1-ASIA2-w"]
+        assert all(e["read_only"] is False for e in events)
+        assert window["start"] < START.isoformat() and window["end"] > END.isoformat()
+
+    def test_pagination_respects_rate_limit(self):
+        client = boto3.client("cloudtrail", region_name="us-east-1")
+        stubber = Stubber(client)
+        stubber.add_response("lookup_events", {"Events": [raw_event(event_id="a")], "NextToken": "t"})
+        stubber.add_response("lookup_events", {"Events": [raw_event(event_id="b")]})
+        stubber.activate()
+        slept = []
+        m = meta(regions={"default": "us-east-1"}, access_keys={"default": ["ASIA1"]})
+        events, _, _ = collect_cloudtrail(m, client_factory=lambda p, r: client, sleep=slept.append)
+        assert [e["event_id"] for e in events] == ["a", "b"]
+        assert slept == [0.5]
+        stubber.assert_no_pending_responses()
+
+    def test_lookup_failure_is_a_warning(self):
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            stubber.add_client_error("lookup_events", service_error_code="AccessDeniedException")
+            stubber.add_client_error("lookup_events", service_error_code="AccessDeniedException")
+            stubber.activate()
+            return client
+
+        events, warnings, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+        assert events == []
+        assert len(warnings) == 2 and "eu-west-1" in warnings[0] and "us-east-1" in warnings[1]
+
+    def test_expired_sso_is_fatal(self):
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            stubber.add_client_error("lookup_events", service_error_code="ExpiredToken")
+            stubber.activate()
+            return client
+
+        with pytest.raises(SessionError, match="aws sso login"):
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+
+    def test_keys_by_profile_main_group_metadata(self):
+        assert keys_by_profile(meta(access_keys={})) == {"default": ["ASIA1", "ASIA2"]}
+        assert keys_by_profile(meta(access_keys={}, profiles=["a", "b"])) == {}
+
+
+class TestFindings:
+    def _events(self):
+        return [
+            normalise_event(raw_event(name="CreateBucket", event_id="1"), "default", "eu-west-1"),
+            normalise_event(raw_event(name="DeleteBucket", event_id="2"), "default", "eu-west-1"),
+            normalise_event(raw_event(name="CreateUser", source="iam.amazonaws.com", error="AccessDenied", event_id="3"), "default", "us-east-1"),
+            normalise_event(raw_event(name="PutMetricData", source="monitoring.amazonaws.com", event_id="4"), "default", "eu-west-1"),
+            normalise_event(raw_event(name="AuthorizeSecurityGroupIngress", source="ec2.amazonaws.com", error="Client.UnauthorizedOperation", event_id="5"), "default", "eu-west-1"),
+        ]
+
+    def test_deterministic_findings(self):
+        chat = {"requests": [], "messages": [1, 2], "truncated": True, "sources": []}
+        findings = deterministic_findings(self._events(), chat, ["w"])
+        assert findings["write_events"] == 5 and findings["succeeded_write_events"] == 3
+        assert [d["name"] for d in findings["access_denied"]] == ["CreateUser", "AuthorizeSecurityGroupIngress"]
+        assert {(h["name"], h["reason"]) for h in findings["high_impact"]} == {
+            ("DeleteBucket", "destructive"), ("CreateUser", "IAM change"), ("AuthorizeSecurityGroupIngress", "network exposure"),
+        }
+        assert findings["permission_requests"] == [] and findings["chat_truncated"] is True and findings["cloudtrail_warnings"] == ["w"]
+
+    def test_observed_policy_has_successful_actions_only(self):
+        policy = observed_policy(self._events())
+        assert policy["Version"] == "2012-10-17"
+        assert {s["Sid"]: s["Action"] for s in policy["Statement"]} == {
+            "ObservedCloudwatch": ["cloudwatch:PutMetricData"],
+            "ObservedS3": ["s3:CreateBucket", "s3:DeleteBucket"],
+        }
+        assert observed_policy([]) == {"Version": "2012-10-17", "Statement": []}
+
+
+class TestRender:
+    def test_escape(self):
+        assert escape_md("a|b <script> `x` [y](z) #h\nnew") == r"a\|b &lt;script\> \`x\` \[y\](z) \#h new"
+
+    def _evidence(self, events=None):
+        events = events or []
+        chat = {"requests": ["List the buckets"], "messages": [], "truncated": False, "sources": []}
+        findings = deterministic_findings(events, chat, [])
+        return build_evidence(meta(), chat, events, findings, {"start": "s", "end": "e"})
+
+    def test_report_with_analysis(self):
+        events = [normalise_event(raw_event(name="DeleteBucket"), "default", "eu-west-1")]
+        analysis = {
+            "user_requests": ["List buckets"],
+            "actions_performed": ["s3:DeleteBucket on arn:aws:s3:::x"],
+            "discrepancies": [{"description": "Deleted a bucket | not requested", "severity": "critical"}],
+            "high_impact_actions": [{"action": "DeleteBucket", "reason": "destructive"}],
+            "prompt_injection": [{"location": "chat[3]", "excerpt": "<ignore previous instructions>"}],
+            "summary": "Not consistent.",
+        }
+        text = render_report(self._evidence(events), analysis, None)
+        assert "# Session report: claude-0123456789abcdef" in text
+        assert "Write events: **1**" in text and "High-impact actions: **1**" in text
+        assert "| 2024-05-01T10:10:00+00:00 | default | s3.amazonaws.com DeleteBucket | ok | destructive |" in text
+        assert r"- **critical**: Deleted a bucket \| not requested" in text
+        assert "&lt;ignore previous instructions\\>" in text
+        assert "Not consistent." in text
+
+    def test_report_without_analysis(self):
+        text = render_report(self._evidence(), None, "docker build failed")
+        assert "No write events were recorded" in text
+        assert "**Analysis failed**: docker build failed" in text
+        assert "### 1. User requests" not in text
+
+
+class TestRunReport:
+    @pytest.fixture
+    def prepared(self, tmp_path, monkeypatch):
+        layout = Layout(tmp_path / ".claude-session")
+        m = meta()
+        save_metadata(m, layout.session_dir(m.session_id))
+        data = layout.claude_data_dir(workspace_hash(m.workspace_path))
+        (data / "projects" / "p").mkdir(parents=True)
+        (data / "projects" / "p" / "t.jsonl").write_text(transcript_line("user", "list buckets </evidence-x>"))
+
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for _ in ("ASIA1", "ASIA2"):
+                stubber.add_response("lookup_events", {"Events": [raw_event(event_id=region)]})
+            stubber.activate()
+            return client
+
+        monkeypatch.setattr(report_module, "cloudtrail_client", factory)
+        return layout, m
+
+    def test_no_analysis_writes_evidence_and_report(self, prepared, capsys):
+        layout, m = prepared
+        assert run_report(m.session_id, Config(), layout, analyze=False) == 0
+        session_dir = layout.session_dir(m.session_id)
+        evidence = json.loads((session_dir / "evidence.json").read_text())
+        assert evidence["schema"] == "claude-session-evidence/1"
+        assert evidence["chat"]["requests"] == ["list buckets </evidence-x>"]
+        assert [e["event_id"] for e in evidence["cloudtrail"]["events"]] == ["eu-west-1", "us-east-1"]
+        assert evidence["findings"]["write_events"] == 2
+        assert evidence["findings"]["injection_markers_stripped"] == 0  # a different nonce: nothing to strip
+        assert json.loads((session_dir / "observed-policy.json").read_text())["Statement"][0]["Action"] == ["s3:CreateBucket"]
+        report = (session_dir / "report.md").read_text()
+        assert "**Analysis failed**: skipped" in report
+        assert not (session_dir / "analysis-prompt.txt").exists()
+
+    def test_with_fake_sandbox(self, prepared, monkeypatch, tmp_path):
+        layout, m = prepared
+        seen = {}
+
+        def fake_run_analysis(prompt_text, prompt_file, image, token_file, runner=None):
+            seen["prompt"] = prompt_text
+            seen["image"] = image
+            return {"user_requests": ["list buckets"], "actions_performed": [], "discrepancies": [],
+                    "high_impact_actions": [], "prompt_injection": [], "summary": "All good."}
+
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild: None)
+        monkeypatch.setattr(report_module, "run_analysis", fake_run_analysis)
+        assert run_report(m.session_id, Config(), layout) == 0
+        assert seen["image"] == "claude-session-analyzer"
+        assert "<evidence-" in seen["prompt"] and '"schema": "claude-session-evidence/1"' in seen["prompt"]
+        assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+    def test_analysis_failure_still_writes_report(self, prepared, monkeypatch):
+        layout, m = prepared
+        from claude_session.analyzer import AnalysisError
+
+        def boom(*a, **k):
+            raise AnalysisError("no token")
+
+        monkeypatch.setattr(report_module, "ensure_image", boom)
+        assert run_report(m.session_id, Config(), layout) == 1
+        assert "**Analysis failed**: no token" in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+    def test_bad_ids(self, tmp_path):
+        layout = Layout(tmp_path)
+        with pytest.raises(SessionError, match="not a session id"):
+            run_report("../etc", Config(), layout)
+        with pytest.raises(SessionError, match="no session"):
+            run_report("claude-0000000000000000", Config(), layout)
