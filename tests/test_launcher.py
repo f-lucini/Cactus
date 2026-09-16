@@ -1,0 +1,128 @@
+"""VS Code launcher."""
+
+import json
+import subprocess
+from unittest.mock import patch
+
+from claude_session import launcher
+from claude_session.launcher import (
+    close_vscode_window,
+    detect_platform,
+    devcontainer_uri,
+    open_in_devcontainer,
+    powershell_literal,
+    wsl_path_to_unc,
+)
+
+
+def decode_uri(uri: str) -> tuple[dict, str]:
+    assert uri.startswith("vscode-remote://dev-container+")
+    hex_part, _, path = uri.removeprefix("vscode-remote://dev-container+").partition("/")
+    return json.loads(bytes.fromhex(hex_part)), "/" + path
+
+
+class TestDetectPlatform:
+    def test_linux(self):
+        with patch("platform.system", return_value="Linux"), patch("platform.release", return_value="6.1.0-generic"), \
+                patch.object(launcher, "_proc_version", return_value="linux version 6.1.0"):
+            assert detect_platform() == "linux"
+
+    def test_wsl_from_release(self):
+        with patch("platform.system", return_value="Linux"), \
+                patch("platform.release", return_value="5.15.146.1-microsoft-standard-WSL2"):
+            assert detect_platform() == "wsl"
+
+    def test_wsl_from_proc_version(self):
+        with patch("platform.system", return_value="Linux"), patch("platform.release", return_value="6.6.0"), \
+                patch.object(launcher, "_proc_version", return_value="... microsoft ..."):
+            assert detect_platform() == "wsl"
+
+    def test_macos_and_other(self):
+        with patch("platform.system", return_value="Darwin"):
+            assert detect_platform() == "macos"
+        with patch("platform.system", return_value="Windows"):
+            assert detect_platform() == "other"
+
+
+class TestUri:
+    def test_wsl_uses_unc_host_path(self, monkeypatch):
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
+        config, path = decode_uri(devcontainer_uri("/home/user/project"))
+        assert config == {"hostPath": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project"}
+        assert path == "/workspaces/project"
+
+    def test_linux_uses_native_path(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        config, _ = decode_uri(devcontainer_uri("/home/user/project"))
+        assert config == {"hostPath": "/home/user/project"}
+
+    def test_unc_conversion(self, monkeypatch):
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Debian")
+        assert wsl_path_to_unc("/") == "\\\\wsl.localhost\\Debian\\"
+        monkeypatch.delenv("WSL_DISTRO_NAME")
+        assert wsl_path_to_unc("/x").startswith("\\\\wsl.localhost\\Ubuntu\\")
+
+
+class TestOpen:
+    def test_no_code_command_gives_manual_instructions(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
+        ok, message = open_in_devcontainer("/home/u/p")
+        assert not ok
+        assert "code --folder-uri" in message
+        assert "Reopen in Container" in message
+
+    def test_runs_code_with_folder_uri(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        ok, _ = open_in_devcontainer("/home/u/p")
+        assert ok
+        assert calls[0][:2] == ["code", "--folder-uri"]
+        assert decode_uri(calls[0][2])[0] == {"hostPath": "/home/u/p"}
+
+    def test_code_failure_reports_stderr(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no display"))
+        ok, message = open_in_devcontainer("/home/u/p")
+        assert not ok
+        assert "no display" in message
+
+
+class TestClose:
+    def test_only_on_wsl(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        assert close_vscode_window("/home/u/p") is False
+
+    def test_powershell_matches_name_and_dev_container(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
+        scripts = []
+
+        def fake_run(cmd, **kwargs):
+            scripts.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, "closed\n", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert close_vscode_window("/home/u/it's mine") is True
+        assert "$name = 'it''s mine'" in scripts[0]
+        assert "*Dev Container*" in scripts[0]
+
+
+class TestPowershellLiteral:
+    """Workspace directory names reach a host PowerShell command."""
+
+    def test_quotes_and_escapes(self):
+        assert powershell_literal("my-project") == "'my-project'"
+        assert powershell_literal("it's") == "'it''s'"
+        assert powershell_literal("x'; Remove-Item C:\\") == "'x''; Remove-Item C:\\'"
+
+    def test_strips_control_characters(self):
+        assert "\n" not in powershell_literal("a\nb")

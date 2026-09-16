@@ -1,0 +1,108 @@
+"""Shared fixtures."""
+
+import sys
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from botocore.stub import Stubber
+
+from claude_session.config import Layout
+
+POSIX = sys.platform != "win32"
+requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX permissions / symlinks")
+
+
+@pytest.fixture
+def layout(tmp_path) -> Layout:
+    """A throwaway ~/.claude-session."""
+    return Layout(tmp_path / ".claude-session")
+
+
+@pytest.fixture
+def fake_docker(monkeypatch):
+    """
+    Replace every docker CLI call with an in-memory fake.
+
+    Records the commands issued and simulates one container labelled with the
+    workspace path given via `fake_docker.container_for(path)`.
+    """
+    import subprocess
+
+    from claude_session import devcontainer
+
+    class FakeDocker:
+        def __init__(self):
+            self.calls: list[list[str]] = []
+            self.networks: set[str] = set()
+            self.containers: dict[str, str] = {}  # label path -> container id
+            self.available = True
+
+        def container_for(self, workspace_path: str, container_id: str = "abc123def456") -> None:
+            self.containers[workspace_path] = container_id
+
+        def __call__(self, *args: str) -> subprocess.CompletedProcess:
+            self.calls.append(list(args))
+            if not self.available:
+                return subprocess.CompletedProcess(args, 1, "", "docker: not found")
+            cmd = args[0]
+            if cmd == "network":
+                sub, name = args[1], args[-1]
+                if sub == "inspect":
+                    return self._result(0 if name in self.networks else 1)
+                if sub == "create":
+                    self.networks.add(name)
+                    return self._result(0)
+                if sub == "rm":
+                    ok = name in self.networks
+                    self.networks.discard(name)
+                    return self._result(0 if ok else 1)
+            if cmd == "ps":
+                label = next(a for a in args if a.startswith("label=")).split("=", 2)[2]
+                cid = self.containers.get(label, "")
+                return self._result(0, cid + "\n" if cid else "")
+            if cmd == "rm":
+                cid = args[-1]
+                removed = [k for k, v in self.containers.items() if v == cid]
+                for k in removed:
+                    del self.containers[k]
+                return self._result(0 if removed else 1)
+            return self._result(1)
+
+        @staticmethod
+        def _result(code: int, stdout: str = "") -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess([], code, stdout, "")
+
+    fake = FakeDocker()
+    monkeypatch.setattr(devcontainer, "_docker", fake)
+    return fake
+
+
+def stubbed_sts(account: str = "123456789012", caller_arn: str = None, assume_role_responses: int = 1):
+    """An STS client with get_caller_identity and N assume_role responses queued."""
+    caller_arn = caller_arn or f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
+    sts = boto3.client("sts", region_name="us-east-1")
+    stubber = Stubber(sts)
+    stubber.add_response(
+        "get_caller_identity",
+        {"Account": account, "Arn": caller_arn, "UserId": "AROAEXAMPLE:jane.doe"},
+    )
+    for i in range(assume_role_responses):
+        stubber.add_response("assume_role", assume_role_response(f"ASIAEXAMPLE{i:06d}"))
+    stubber.activate()
+    return sts, stubber
+
+
+def assume_role_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int = 60) -> dict:
+    return {
+        "Credentials": {
+            "AccessKeyId": access_key_id,
+            "SecretAccessKey": "secret" * 5,
+            "SessionToken": "token" * 20,
+            "Expiration": datetime.now(timezone.utc) + timedelta(minutes=minutes),
+        },
+        "AssumedRoleUser": {
+            "AssumedRoleId": "AROAEXAMPLE:claude-x",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeSession/claude-x",
+        },
+    }

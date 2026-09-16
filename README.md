@@ -3,180 +3,178 @@
 Run **Claude Code (VS Code extension)** inside a devcontainer with AWS credentials that are:
 
 - **Temporary**: role-chained STS credentials, 1 hour maximum
-- **Restricted**: by an STS session policy (`ReadOnlyAccess` by default)
+- **Restricted**: by the `ReadOnlyAccess` session policy
 - **Rotated automatically**: while the session is open
-- **Traceable**: via `RoleSessionName` in CloudTrail
+- **Traceable**: `RoleSessionName = claude-<user>-<session-id>` in CloudTrail
 
-Everything runs locally on your machine. No AWS infrastructure is deployed except the IAM role that Claude assumes.
+Everything runs locally. The only thing deployed in AWS is the IAM role that Claude assumes.
 
-## Quick Start
+## Quick start
 
 ```bash
-# 1. Install
-pip install -e .
+pip install --user -e .
 
-# 2. Deploy the IAM role (once per account)
+# Once per account: the role Claude assumes
 aws sso login
 aws cloudformation deploy \
   --template-file iam/claude-code-agent-role.yaml \
   --stack-name claude-code-agent \
-  --capabilities CAPABILITY_NAMED_IAM
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides PermissionSetName=<your admin permission set>
 
-# 3. Start a session (auto-creates .devcontainer if missing)
-claude-session start /path/to/your/project
-
-# 4. In VS Code: "Reopen in Container" when prompted
-#    First time: sign in to Claude Code (saved for future sessions)
+# Every session
+claude-session ~/my-project        # writes .devcontainer/devcontainer.json and opens VS Code
+# ... work ...
+# Ctrl+C, or from another terminal:
+claude-session stop ~/my-project
 ```
 
-See [docs/SETUP.md](docs/SETUP.md) for detailed setup instructions.
+The first time, sign in to Claude Code inside the container. The login is saved and shared by every later session on any workspace.
 
-## Security Model
+See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL.
 
-### What the container CAN access
+## Commands
 
-- AWS session credentials with `ReadOnlyAccess` (or your custom session policy)
-- Your project workspace files
-- Your Claude Code **login token**, and nothing else from other sessions
+| Command | What it does |
+|---|---|
+| `claude-session start <ws>` (or just `claude-session <ws>`) | Assume the role, write the credentials, generate `devcontainer.json`, open VS Code, rotate until stopped |
+| `claude-session stop <ws>` | Stop the session running on that workspace from another terminal; also cleans up after a crashed one |
+| `claude-session setup` | Create `~/.claude-session` without starting anything |
 
-### What the container CANNOT access
+`start` options: `--profile/-p`, `--role/-r`, `--region`, `--config/-c`, `--task/-t` (recorded in the session metadata), `--no-ide` (do not open VS Code; use it with the `devcontainer` CLI or open the folder yourself).
 
-- Your `~/.aws` directory (SSO tokens, credentials)
-- The tool configuration file
+## How it works
+
+```
+host                                                    container
+────────────────────────────────────────────────        ──────────────────────────────────────────────
+aws sso login  (your admin permission set, manual)
+claude-session start ~/proj
+  ├─ sts:GetCallerIdentity on the host profile
+  ├─ sts:AssumeRole ClaudeCodeSession
+  │     + session policy ReadOnlyAccess
+  ├─ ~/.claude-session/sessions/<id>/aws/         ──▶ /run/claude-session/aws  (read-only)
+  │       default.json   credential_process file          AWS_CONFIG_FILE=/run/claude-session/aws/config
+  │       config         [default] credential_process=cat ...
+  ├─ ~/.claude-session/workspaces/<hash>/claude-data ──▶ ~/.claude   (per workspace)
+  ├─ ~/.claude-session/claude-auth/.credentials.json ──▶ ~/.claude/.credentials.json  (symlink, shared login)
+  └─ renews 20 min before expiry; Ctrl+C / stop deletes the files and removes the container
+```
+
+Host layout under `~/.claude-session/`:
+
+| Path | Purpose | Mounted |
+|---|---|---|
+| `claude-session.yaml` | Tool config | never |
+| `sessions/<id>/meta.json` | Audit record: times, account, policy, every AccessKeyId issued, git findings | never |
+| `sessions/<id>/aws/` | That session's credentials; deleted at stop | yes, read-only |
+| `claude-auth/.credentials.json` | Claude Code login token, shared by every session | yes, read-write |
+| `workspaces/<hash>/claude-data/` | That workspace's `~/.claude` (history, IDE lock files, MCP config, hooks), kept between sessions | yes, read-write |
+| `workspaces/<hash>/active.json` | pid of the running session (used by `stop` and to refuse a second start) | never |
+
+Credentials are **per session** and Claude state is **per workspace**: two sessions on the same project, one after the other, can run with different policies while the project keeps its Claude history; one session per workspace runs at a time. All of it is mode `0700`; credentials are written atomically (temp file + rename, mode `0600`).
+
+## Security model
+
+### What the container can access
+
+- AWS credentials for **one** profile, restricted to `ReadOnlyAccess`, valid for at most one hour
+- The workspace directory
+- Your Claude Code **login token** — and nothing else from other sessions
+
+### What it cannot access
+
+- Host `~/.aws` (SSO tokens, profiles), the tool config, session metadata
 - Docker socket, SSH agent
-- Other claude-session containers (each gets its own Docker network)
-- Any other session's Claude state: history, IDE lock files, MCP config, hooks
-- `.devcontainer/` (mounted read-only, so the session cannot widen its own confinement)
-- `.git/hooks/` and `.git/config` of the workspace root repo (mounted read-only)
+- Other sessions: separate Docker network, separate `~/.claude`, separate credentials
+- Its own confinement: `.devcontainer/`, `.git/config` and `.git/hooks` of the workspace root repo are mounted read-only
 
-### Session isolation
+### Container hardening
 
-Two sessions opened on two different projects must not be able to reach each
-other. Three things keep them apart:
+| Protection | Why |
+|---|---|
+| `--cap-drop=ALL` plus CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID, AUDIT_WRITE | Minimal capability set the base image needs |
+| `--security-opt=no-new-privileges` | No setuid escalation; `sudo` does not work inside the container |
+| `--network=claude-session-<hash>` | Own network, no route to other sessions' containers |
+| `init: true` | Proper PID 1 |
+| `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `AWS_EC2_METADATA_DISABLED=true` | No static credentials, no IMDS fallback |
+| `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
 
-| Boundary | How |
-|----------|-----|
-| **Claude state** | `~/.claude` is a per-workspace bind mount (`~/.claude-session/workspaces/<hash>/claude-data`). IDE lock files, which contain a working auth token for the IDE websocket, stay inside it. |
-| **Shared secret** | Only `.credentials.json` is shared, reached through a single symlink into `/run/claude-session/claude-auth`. That is what lets you log in once instead of every session. |
-| **Network** | Each container runs on its own `claude-session-<hash>` Docker network, not the default bridge, so it has no route to another session's container. |
+### Permissions: three layers
 
-The first time you start a session after upgrading, anything other than
-`.credentials.json` left in `~/.claude-session/claude-auth/` is moved to
-`~/.claude-session/claude-auth-legacy/`. That directory used to be mounted as
-`~/.claude`, so it accumulated IDE tokens, session keys and prompt history from
-every workspace, all readable by every other session.
+1. **Session policy** `ReadOnlyAccess`, set by the tool on every `AssumeRole`. Fixed for now (`SESSION_POLICY_ARN` in `session.py`).
+2. **Role policy**, the ceiling: `RolePolicyArn` in the CloudFormation template (default `PowerUserAccess`, so a future custom session policy can widen without redeploying the role).
+3. **Role denies** that no session policy can lift: `sts:AssumeRole*`, creating users/keys/roles, attaching policies, `iam:PassRole`, tampering with CloudTrail/Config/GuardDuty. Drop `DenyPassRole` from the template if the agent must deploy Lambdas or ECS tasks.
 
-**The shared token is shared on purpose.** A session can read and overwrite
-`.credentials.json`. That is the price of not logging in every time; if you do
-not want it, delete the file and log in per workspace.
-
-### Container Hardening
-
-| Protection | Description |
-|-----------|-------------|
-| `--cap-drop=ALL` | Drops all Linux capabilities |
-| Minimal caps whitelist | Only CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID, AUDIT_WRITE |
-| `--security-opt=no-new-privileges` | Prevents privilege escalation via setuid binaries |
-| `--network=claude-session-<hash>` | Own network namespace, unreachable from other containers |
-| `init: true` | Proper PID 1 process for zombie reaping |
-| Read-only AWS mount | Credentials cannot be modified from inside container |
-| Read-only `.devcontainer` | The session cannot grant itself new mounts |
-| `.git/hooks` and `.git/config` read-only | Prevents planting code the host later runs |
-| NPM script blocking | `NPM_CONFIG_IGNORE_SCRIPTS=true` prevents npm install attacks |
-| AWS metadata disabled | Blocks IMDS credential theft |
+Effective permissions are the intersection of 1 and 2 minus 3.
 
 ### Traceability
 
-Every `AssumeRole` call sets `RoleSessionName` to `claude-<username>-<session-id>`, making all Claude actions identifiable in CloudTrail.
+`RoleSessionName` is `claude-<user>-<session-id>`, where `<user>` comes from the caller ARN of the host profile, so every call shows up in CloudTrail attributed to both. `meta.json` lists every AccessKeyId a session used.
 
-### Default Session Policy
+`SourceIdentity` and session tags are not set. They require `sts:SetSourceIdentity` and `sts:TagSession` in both the SSO permission set and the role trust policy, which the first test environment did not grant, and the session name already carries the same information.
 
-The default session policy is `ReadOnlyAccess`. Claude can read but not modify
-AWS resources. To change it, edit `Session.DEFAULT_POLICY_ARN`; it is not yet a
-config key.
-
-On top of whatever policy you pick, the IAM role itself denies anything that
-would outlive the session: `sts:AssumeRole`, creating users or access keys,
-attaching policies, `iam:PassRole`, and disabling CloudTrail/GuardDuty. Drop the
-`DenyPassRole` statement from `iam/claude-code-agent-role.yaml` if the agent has
-to deploy Lambdas or ECS tasks.
-
-## Threat Model
+## Threat model
 
 The question this tool answers: *Claude runs with an AWS role and a shell. What
-can go wrong, and what stops it?*
+can go wrong, and what stops it?* Assume the model is steered by content it
+reads — a file in the repo, a web page, an EC2 tag returned by the CLI. Every
+control has to hold against *Claude itself* acting maliciously.
 
-### Attacker model
-
-Assume the model is steered by content it reads: a file in the repo, a web page,
-an issue description, even an EC2 tag or S3 object name returned by the AWS CLI.
-Prompt injection is not an edge case here; it is the normal way this goes wrong.
-So every control below has to hold against *Claude itself* acting maliciously,
-not just against a human.
-
-### 1. AWS CLI access
+### 1. AWS access
 
 | Risk | Control |
-|------|---------|
+|---|---|
 | Credentials outlive the session | 1h STS credentials, rotated, files deleted on stop |
-| Agent widens its own permissions | Session policy ∩ role policy, plus explicit IAM denies on the role |
+| Agent widens its own permissions | Session policy ∩ role policy, plus explicit denies on the role |
 | Agent mints lasting credentials | `DenyCredentialPersistence` on the role |
-| Agent reaches the host's SSO tokens | `~/.aws` never mounted; `AWS_SHARED_CREDENTIALS_FILE=/dev/null` |
-| IMDS credential theft | `AWS_EC2_METADATA_DISABLED=true` |
-| Actions cannot be attributed | `RoleSessionName` carries user and session id into CloudTrail |
-| **Credentials exfiltrated before expiry** | **Not prevented.** Anything reachable in the container can be sent out. 1h TTL and CloudTrail are the answer. |
+| Agent reaches the host's SSO tokens | `~/.aws` never mounted |
+| Actions cannot be attributed | `RoleSessionName` carries user and session id |
+| **Credentials exfiltrated before expiry** | **Not prevented.** 1h TTL and CloudTrail are the answer |
 
 ### 2. Code modification
 
 | Risk | Control |
-|------|---------|
-| Session widens its own confinement | `.devcontainer/` read-only inside the container; regenerated on every start |
-| Code planted in `.git` runs on your host | `.git/hooks` and `.git/config` read-only; everything else reported at stop (see below) |
+|---|---|
+| Session widens its own confinement | `.devcontainer/` read-only; regenerated on every start |
+| Code planted in `.git` runs on your host | `.git/hooks` and `.git/config` read-only; everything else reported at stop (below) |
 | `npm install` postinstall scripts | `NPM_CONFIG_IGNORE_SCRIPTS=true` |
-| Malicious workspace attacks the host tool | `claude-session` never follows a symlink out of the workspace and never moves files on the host |
-| **Deferred execution** | **Not prevented.** Code written in the workspace runs when *you* run it. Review diffs. |
+| Malicious workspace attacks the host tool | The tool never follows a symlink out of the workspace and never moves files on the host |
+| **Deferred execution** | **Not prevented.** Code written in the workspace runs when *you* run it — including `.claude/settings.json` hooks and `.vscode/tasks.json` if you open the project on the host. Review diffs |
 
 ### 3. Prompt injection and cross-session reach
 
 | Risk | Control |
-|------|---------|
-| Injected instructions persist into your *other* projects | `~/.claude` is per-workspace: `CLAUDE.md`, `settings.json` hooks, `commands/`, `agents/` and MCP config cannot be written for another session to load |
-| Session hijacks another session's IDE | IDE lock file (port + auth token) stays in the per-workspace mount, and the two containers are on different networks |
+|---|---|
+| Injected instructions persist into your other projects | `~/.claude` is per workspace: `CLAUDE.md`, hooks, `commands/`, `agents/` and MCP config cannot be planted for another session |
+| Session hijacks another session's IDE | IDE lock file (port + auth token) stays in the per-workspace mount; containers are on different networks |
 | Injected content reads another project's source | Only this workspace is mounted |
-| **Injected content acts within this session** | **Not prevented.** Inside its own container and its own AWS role, Claude does what it is told. That is what the role restrictions are for. |
+| **Injected content acts within this session** | **Not prevented.** That is what the role restrictions are for |
 
 ### Known gaps
 
-| Risk | Description | Mitigation |
-|------|-------------|------------|
-| **Container escape** | Container is containment, not a strong security boundary | Use VMs for untrusted code |
-| **VS Code RPC escape** | "Reopen in Container" gives the container indirect host access via the editor's RPC channel | Use the terminal workflow |
-| **Forwarded host sockets** | Dev Containers forwards the host's gpg-agent and X11 socket into *every* devcontainer, this one included. A gpg-agent is a signing oracle. | Disable GPG agent forwarding in your **local** VS Code settings (Settings → search "gpg" under Dev › Containers). X11 has [no toggle upstream](https://github.com/microsoft/vscode-remote-release/issues/11098) |
-| **Network exfiltration** | The container's own network still has outbound internet | Add iptables rules (below) |
-| **AWS CLI install** | Downloaded over TLS at container start without signature verification | Bake it into a custom image if this matters to you |
-
-### VS Code RPC Escape
-
-When using "Reopen in Container" in VS Code/Cursor, the container has indirect host access via the editor's RPC channel. This is [by design](https://github.com/microsoft/vscode-remote-release/issues/6608#issuecomment-1112960548).
-
-For maximum security, use the terminal-only workflow with `devcontainer CLI` instead of VS Code.
+| Gap | Mitigation |
+|---|---|
+| Container escape: a container is containment, not a security boundary | Use a VM for untrusted code |
+| VS Code RPC: "Reopen in Container" gives the container indirect host access through the editor ([by design](https://github.com/microsoft/vscode-remote-release/issues/6608#issuecomment-1112960548)) | Terminal-only workflow with `--no-ide` and the `devcontainer` CLI |
+| Dev Containers forwards the host gpg-agent and X11 socket into every container | Disable GPG agent forwarding in your **local** VS Code settings (Dev › Containers); X11 has [no toggle](https://github.com/microsoft/vscode-remote-release/issues/11098) |
+| Outbound internet is open | See below |
+| AWS CLI is downloaded over TLS at container start, unsigned | Bake it into a custom image if this matters |
+| The shared login token can be read or replaced by any session | Delete `claude-auth/.credentials.json` and sign in per workspace |
 
 ## How `.git` is handled
 
 Git is the one place where the container can write a file that *your host* later
 executes: a hook, or a config key like `core.sshCommand`, `core.pager`, an alias
-or a `filter.*` command. It fires the next time you run git in that workspace,
-outside the container.
+or a `filter.*` command.
 
-Two mechanisms, deliberately split by cost:
-
-**Prevention, where it is cheap.** The workspace root repo's `.git/hooks` and
+**Prevention where it is cheap**: the workspace root repo's `.git/hooks` and
 `.git/config` are mounted read-only. This costs you `pre-commit install` and
-`git config` inside the container, and nothing else.
+`git config` inside the container, nothing else.
 
-**Reporting, everywhere else.** At session start and at session stop,
-`claude-session` snapshots every repo in the workspace — nested repos and
-submodules included — and prints what the session added or changed:
+**Reporting everywhere else**: at start and at stop the tool snapshots every repo
+in the workspace — nested repos and submodules included — and prints what the
+session added or changed:
 
 ```
 ============================================================
@@ -188,40 +186,18 @@ YOUR HOST, outside the container:
   new repo  /home/me/project/tool/.git
 ```
 
-The full list is also written to the session's `meta.json`.
+The list is also saved in `meta.json`. Nothing is moved or deleted: a legitimate
+`git init` + `git remote add` looks the same as a malicious one, and only you can tell.
 
-The audit never moves or deletes anything. An earlier version quarantined these
-files automatically, which broke every legitimate `git init` + `git remote add`
-the agent did, and — because it resolved `.git` symlinks on the host — could be
-steered into moving files from outside the workspace. Reporting gives you the
-same information before it matters, without either problem.
+## Optional hardening
 
-## Optional Security Improvements
+**Outbound filtering.** Add `--cap-add=NET_ADMIN` and `--cap-add=NET_RAW` to
+`runArgs`, then inside the container allow only what you need:
 
-These are additional hardening measures you can apply based on your threat model.
-
-### 1. Outbound Network Filtering (iptables)
-
-Each session already has its own Docker network, so it cannot reach other
-containers. This goes further and restricts the **internet**.
-
-**Problem**: Claude can exfiltrate credentials or data to external servers before you notice.
-
-**Fix**: Add to `runArgs` in devcontainer.json:
-```json
-"runArgs": [
-  // ...existing...
-  "--cap-add=NET_ADMIN",
-  "--cap-add=NET_RAW"
-]
-```
-
-Then inside the container:
 ```bash
-# Allow only Anthropic API, GitHub, and package registries
 sudo iptables -A OUTPUT -o lo -j ACCEPT
 sudo iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
-for host in api.anthropic.com github.com registry.npmjs.org pypi.org; do
+for host in api.anthropic.com github.com registry.npmjs.org pypi.org sts.amazonaws.com; do
   for ip in $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u); do
     sudo iptables -A OUTPUT -d "$ip" -j ACCEPT
   done
@@ -229,108 +205,62 @@ done
 sudo iptables -A OUTPUT -j DROP
 ```
 
-**Trade-off**: Adds capabilities, rules lost on restart, DNS still allows some exfil.
+Note that `no-new-privileges` blocks `sudo`; run the rules from a `postStartCommand` as root or bake them into an image. Rules are lost when the container is removed.
 
-### 2. Mount `~/.gitconfig` Read-Only
+**Git identity.** Mount `~/.gitconfig` read-only:
+`source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly`.
 
-**Problem**: Git identity not available inside container.
+`devcontainer.json` is regenerated on every start, so put such changes into
+`claude_session/devcontainer.py` rather than the file.
 
-**Fix**: Add to `mounts` array:
-```json
-"source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly"
-```
+## Configuration
 
-**Note**: This exposes your git email/name to the container, which is usually acceptable.
-
-### 3. Do Not Share the Claude Login At All
-
-**Problem**: `.credentials.json` is shared between sessions, so any session can
-read or replace your Claude login token.
-
-**Fix**: Delete `~/.claude-session/claude-auth/.credentials.json`. Each workspace
-then keeps its own token in its per-workspace `~/.claude`.
-
-**Trade-off**: You sign in to Claude Code once per workspace.
-
-### 4. Turn Off Host Socket Forwarding
-
-**Problem**: The Dev Containers extension forwards your host's gpg-agent (and
-X11) into the container. A reachable gpg-agent will sign on request.
-
-**Fix**: In your **local** VS Code settings (not the container's), disable GPG
-agent forwarding under Dev › Containers. There is no equivalent switch for X11;
-if that matters, drive the container with the `devcontainer` CLI instead of the
-extension.
-
-## Usage
-
-### Start a Session
-
-```bash
-# Basic usage (auto-creates .devcontainer if missing)
-claude-session start /path/to/workspace
-
-# With specific profile
-claude-session start /path/to/workspace --profile my-sso-profile
-
-# With task description (for audit purposes)
-claude-session start /path/to/workspace --task "Implement feature X"
-```
-
-### Setup Only
-
-```bash
-# Set up directories only
-claude-session setup
-
-# Set up directories and workspace
-claude-session setup /path/to/workspace
-```
-
-### Configuration File
-
-Create `~/.claude-session/claude-session.yaml`:
+`~/.claude-session/claude-session.yaml` (or `--config`). Precedence: CLI flag > file > default.
 
 ```yaml
-source_profile: default
-role_name: ClaudeCodeSession
-region: us-east-1
+source_profile: default      # host profile to authenticate with
+role_name: ClaudeCodeSession # role to assume in that account
+region: null                 # null = the profile's region
+# debug_renewal_seconds: 3590   # renew when fewer than N seconds remain (testing rotation)
 ```
+
+Unknown keys are ignored with a warning. Invalid values fail before any AWS call. See [examples/claude-session.yaml](examples/claude-session.yaml).
 
 ## Compatibility
 
-### What Works
+`credential_process` is part of the standard credential chain, so this works with AWS CLI v2, every current official SDK (boto3, JS v3, Go v2, Java v2, .NET, Rust), Terraform, CDK, and MCP servers built on those SDKs — **as long as they run inside the container**. An MCP server started on the host uses your admin credentials.
 
-The `credential_process` method is supported by:
-- AWS CLI v2
-- All current official AWS SDKs (Python boto3, JavaScript v3, Go v2, Java v2, .NET, Rust)
-- Terraform, AWS CDK
-- MCP servers using the official SDKs (when run inside the container)
+Inside the container the profile is named `default`; tools that need `AWS_PROFILE` can leave it unset. Tools that read `~/.aws/credentials` directly do not work, by design.
 
-### What Doesn't Work
+## Testing
 
-- Tools that read `~/.aws/credentials` directly (intentional)
-- MCP servers running on the host (they would use your credentials)
+```bash
+pytest                                   # unit tests, no Docker or AWS needed
+CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e -v -s   # end-to-end
+```
+
+The end-to-end test starts a real session on a temporary workspace with the host
+profile `default`, brings the generated `devcontainer.json` up with the Dev
+Containers CLI (`devcontainer` on PATH, or `npx @devcontainers/cli`), and checks
+through `docker exec` that: the identity is `assumed-role/ClaudeCodeSession/claude-<user>-<id>`,
+only the session profile is visible, the credential and `.devcontainer` mounts are
+read-only, `sudo` fails, the container has the expected capabilities/network/labels,
+a renewed key reaches the container and works, and `claude-session stop` removes
+credentials, container, network and records the end time. The only AWS calls are
+`sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is
+created or modified. It takes about a minute.
+
+## Deviations from the original design
+
+- **Role name** is `ClaudeCodeSession` (template default), not `ClaudeCodeAgent`.
+- **Credentials are per session** (`sessions/<id>/aws/`) rather than in one fixed directory: with a fixed directory two concurrent sessions overwrote each other's files and the first `stop` deleted the second session's credentials, and a per-session directory is what a per-session policy needs. The Claude login is still shared.
+- **Git protection uses read-only bind mounts** instead of `chattr +i`: it needs no root, works on every Docker host, and the container cannot undo it.
+- **`SourceIdentity` / session tags** are not set (see Traceability).
+- **VS Code** is opened with `code --folder-uri vscode-remote://dev-container+...`, which attaches straight to the container; the `--no-ide` flag skips it.
 
 ## Requirements
 
-- Python 3.10+
-- Docker (with systemd on WSL)
-- VS Code with Dev Containers extension
-- AWS CLI v2 (for `aws sso login`)
-- AWS SSO account
-
-## WSL Users
-
-Enable systemd in `/etc/wsl.conf`:
-```ini
-[boot]
-systemd=true
-```
-
-Then restart WSL: `wsl --shutdown`
-
-See [docs/SETUP.md](docs/SETUP.md#wsl-setup) for full WSL instructions.
+Python 3.10+, Docker, VS Code with the Dev Containers extension, AWS CLI v2 for `aws sso login`. On WSL: Docker Engine inside WSL with systemd enabled, projects on the WSL filesystem, `claude-session` run from the WSL shell.
 
 ## License
 

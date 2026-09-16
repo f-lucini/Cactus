@@ -25,7 +25,7 @@ The following are assumed to be in place:
 
 - AWS CLI v2, Docker, VS Code with the Dev Containers extension.
 - The user runs `aws sso login` **manually** on the host, using their **Admin** IAM Identity Center permission set.
-- A dedicated IAM role for Claude exists in each target account (default name `ClaudeCodeAgent`). Its trust policy trusts the user's Admin SSO role. A sample CloudFormation template for this role is part of Main (story M2).
+- A dedicated IAM role for Claude exists in each target account (default name `ClaudeCodeSession`). Its trust policy trusts the user's Admin SSO role. A sample CloudFormation template for this role is part of Main (story M2).
 
 The **first test environment** is Windows with WSL Ubuntu. Docker Engine runs inside WSL (not Docker Desktop), and VS Code is a Windows app connected to WSL.
 
@@ -44,15 +44,23 @@ The **first test environment** is Windows with WSL Ubuntu. Docker Engine runs in
 host (Linux / WSL / macOS)                              devcontainer
 ────────────────────────────────────────────────        ───────────────────────────────────────
 aws sso login  (Admin permission set, manual)
-claude-session start
+claude-session start <workspace>
   ├─ reads ~/.claude-session/claude-session.yaml
-  ├─ per selected profile: sts:AssumeRole ClaudeCodeAgent
+  ├─ per selected profile: sts:AssumeRole ClaudeCodeSession
   │     + session policy (default: ReadOnlyAccess)
-  ├─ atomic write ~/.claude-session/active/aws/<profile>.json ──▶ /run/claude-session (read-only)
-  │                                                               AWS_CONFIG_FILE -> session profiles only
-  │                                                               credential_process = cat <profile>.json
-  └─ (Optional O5) watches ~/.claude-session/requests/ ◀──────── /run/claude-session-requests (read-write)
+  ├─ atomic write ~/.claude-session/sessions/<id>/aws/<profile>.json ──▶ /run/claude-session/aws (read-only)
+  │                                                                     AWS_CONFIG_FILE -> session profiles only
+  │                                                                     credential_process = cat <profile>.json
+  ├─ ~/.claude-session/workspaces/<hash>/claude-data ──────────────▶ ~/.claude (per workspace, kept between sessions)
+  ├─ ~/.claude-session/claude-auth/.credentials.json ──────────────▶ ~/.claude/.credentials.json (symlink, shared login)
+  └─ (Optional O5) watches ~/.claude-session/sessions/<id>/requests/ ◀── /run/claude-session-requests (read-write)
 ```
+
+Credentials are per session and Claude state is per workspace, so the same
+project can be opened in successive sessions with different policies while
+keeping its Claude history. One session per workspace runs at a time
+(`workspaces/<hash>/active.json` holds the pid; `claude-session stop <workspace>`
+sends SIGTERM to it, or cleans up after a dead one).
 
 ### 4.2 Configuration file
 
@@ -65,8 +73,9 @@ claude-session start
 ```yaml
 # ~/.claude-session/claude-session.yaml
 source_profile: default            # Main: single host profile
-role_name: ClaudeCodeAgent
+role_name: ClaudeCodeSession
 region: null                       # null = region of the host profile
+debug_renewal_seconds: null        # Main: renew when fewer than N seconds remain (testing only)
 
 profiles: [dev-payments, dev-orders]   # Improve I1: host profile names or globs (replaces source_profile)
 
@@ -106,19 +115,15 @@ permission_requests:               # Optional O5, O6
 {"Version": 1, "AccessKeyId": "...", "SecretAccessKey": "...", "SessionToken": "...", "Expiration": "..."}
 ```
 
-The files live in the fixed directory `~/.claude-session/active/aws/`, which is bind-mounted **read-only** into the container. The container also gets a generated AWS config that contains **only the session profiles**, each named like the corresponding host profile, with `credential_process = cat /run/claude-session/aws/<profile>.json`. There is no HTTP server and no token. The `credential_process` idea comes from [iam-agent-proxy](https://github.com/engseclabs/iam-agent-proxy), but here the permission boundary is enforced by AWS through the session policy.
+The files live in the per-session directory `~/.claude-session/sessions/<id>/aws/`, which is bind-mounted **read-only** at `/run/claude-session/aws`; `devcontainer.json` is regenerated on every start with that session's path. The container also gets a generated AWS config that contains **only the session profiles**, with `credential_process = cat /run/claude-session/aws/<profile>.json`. The first profile is written as `[default]`; further profiles (Improve I1) keep the host profile name. There is no HTTP server and no token. The `credential_process` idea comes from [iam-agent-proxy](https://github.com/engseclabs/iam-agent-proxy), but here the permission boundary is enforced by AWS through the session policy.
 
 **Rotation.** The tool calls `AssumeRole` with `DurationSeconds=3600`, which is the maximum for role chaining. It renews when about 20 minutes remain. The write is atomic (temp file + rename, mode `0600`). The sleep loop uses short steps so that it survives laptop sleep. If renewal fails (for example because the SSO session expired), the tool prints a clear message asking the user to run `aws sso login`, then retries.
 
-**Traceability.** Every `AssumeRole` call sets:
+**Traceability.** Every `AssumeRole` call sets `RoleSessionName=claude-<user>-<session-id>`, where `<user>` is taken from the caller ARN of the host profile. `SourceIdentity` and session tags are **not** set: they need `sts:SetSourceIdentity` / `sts:TagSession` in both the permission set and the trust policy, which the first test environment did not grant, and the session name already carries the same information. Revisit if a permission set allows them.
 
-- `RoleSessionName=claude-<session-id>`;
-- `SourceIdentity=<Identity Center username>`, taken from the caller ARN of the host profile;
-- a session tag `claude-session=<session-id>`.
+Each session has a host-only directory `~/.claude-session/sessions/<id>/` containing `meta.json`: start/end time, profiles, accounts, resolved session policies, the task description, **every AccessKeyId issued**, and the git audit (see M1).
 
-Each session has a host-only directory `~/.claude-session/sessions/<id>/` containing `meta.json`: start/end time, profiles, accounts, resolved session policies, the task description, and **every AccessKeyId issued**.
-
-**Session end.** Ctrl-C, or a `stop` command, must: delete all credential files, stop the container (found by the `devcontainer.local_folder` label), and record the end time.
+**Session end.** Ctrl-C, or `claude-session stop <workspace>`, must: delete the credential files, remove the container (found by the `devcontainer.local_folder` label) and its network, and record the end time.
 
 ### 4.4 Container environment
 
@@ -126,10 +131,11 @@ Each session has a host-only directory `~/.claude-session/sessions/<id>/` contai
 |---|---|---|
 | `AWS_CONFIG_FILE` | `/run/claude-session/aws/config` | Only the session profiles are visible. |
 | `AWS_SHARED_CREDENTIALS_FILE` | `/dev/null` | No static credentials. |
-| `AWS_PROFILE` | first session profile | Default profile for tools. |
+| `AWS_PROFILE` | not set | The first session profile is written as `[default]`, so tools need no `AWS_PROFILE`. |
 | `AWS_SDK_LOAD_CONFIG` | `1` | Older SDKs (e.g. JS v2) otherwise ignore the config file. |
 | `AWS_EC2_METADATA_DISABLED` | `true` | SDKs skip the instance metadata service. On a laptop this avoids timeouts when credentials are missing. On an EC2 host it prevents silent fallback to the instance role, which has no session policy. This is defense in depth only: on EC2, also enforce IMDSv2 with hop limit 1 (document this). |
-| `CLAUDE_CONFIG_DIR` | persistent bind-mounted host directory | Claude login and transcripts survive container rebuilds. |
+| `CLAUDE_CONFIG_DIR` | `/home/vscode/.claude`, a per-workspace bind mount | Transcripts, IDE lock files, MCP config and hooks survive container rebuilds and stay invisible to other workspaces. The login token is the only shared file, reached through a symlink into `/run/claude-session/claude-auth`. |
+| `NPM_CONFIG_IGNORE_SCRIPTS` | `true` | `npm install` cannot run lifecycle scripts. |
 
 ### 4.5 Compatibility
 
@@ -146,7 +152,8 @@ Tools that read `~/.aws/credentials` directly will not work. This is intended. D
 - The container sees **only the session profiles**: one in Main, several from the same organization in Improve. Each is backed by session credentials restricted by a resolved session policy. **Fail-closed:** a profile without a resolvable policy gets no credentials.
 - Credentials exist only while a session is active.
 - Session policies are decided on the host. The container can only *request* changes (Optional O5), and only the user can approve them.
-- The only container-writable path shared with the host is the permission-request directory (Optional O5). The host treats everything read from it as untrusted input.
+- The container-writable paths shared with the host are the workspace, its own `~/.claude`, the shared login token and (Optional O5) the permission-request directory. The host tool never parses the first three, and treats everything read from the last as untrusted input.
+- The container cannot change its own confinement: `.devcontainer/` is mounted read-only and regenerated on every start.
 - Docker socket, SSH agent and host credentials are not exposed to the container by the tool.
 - The tool never uses agent session credentials for its own operations. CloudTrail lookups use the host profile.
 - The analysis agent always runs in the sandbox described in 4.7.
@@ -181,7 +188,7 @@ A **shared-directory channel** was chosen over a host network endpoint.
 
 The hardening rules are:
 
-- **Two directories.** Requests go into `~/.claude-session/requests/<id>/`, mounted read-write at `/run/claude-session-requests`. Responses are written by the host into `~/.claude-session/active/responses/`, which the container sees read-only. This makes it impossible for the agent to plant a symlink that the host would then write through.
+- **Two directories.** Requests go into `~/.claude-session/sessions/<id>/requests/`, mounted read-write at `/run/claude-session-requests`. Responses are written by the host into `~/.claude-session/sessions/<id>/responses/`, which the container sees read-only. This makes it impossible for the agent to plant a symlink that the host would then write through.
 - **Untrusted parsing.** The host processes only regular files: `lstat` check, symlinks rejected, name pattern `req-<n>.json`, size cap (for example 64 KB), and a cap on pending files. Files that fail validation are logged and ignored.
 - **Atomic writes.** The container writes a `.tmp` file and renames it. The host ignores `.tmp` files.
 - **Polling.** The host polls every 1–2 s. A directory listing of a small folder has negligible cost.
@@ -191,15 +198,15 @@ The hardening rules are:
 ### Main (implement now, then stop for testing)
 
 **M1. Claude UI in VS Code inside the container**
-- A `devcontainer.json` template with the Claude Code extension, AWS CLI, and the mounts and environment from 4.4.
-- `claude-session start <workspace>` prepares the session. It opens VS Code in the container when that is possible. If automatic opening fails (for example with WSL paths), it prints clear "Reopen in Container" instructions. A reliable manual path is acceptable.
-- **Git protection (default: enabled):** The tool protects `.git/config` and `.git/hooks/` using `chattr +i` to prevent the container from creating malicious git hooks that would execute on the host, or adding malicious git aliases. Use `--no-git-protection` to disable this (e.g., if Claude needs to configure git remotes).
-- Acceptance: the Claude Code panel works in the container, and `aws sts get-caller-identity` run by Claude returns `assumed-role/ClaudeCodeAgent/claude-<id>`.
+- `devcontainer.json` is generated by the tool (`claude_session/devcontainer.py`, the single definition of what the container sees) with the Claude Code extension, the AWS CLI installed at start, and the mounts and environment from 4.4. It is rewritten on every start.
+- `claude-session start <workspace>` prepares the session and opens VS Code attached to the container with `code --folder-uri vscode-remote://dev-container+…` (host path in UNC form on WSL). If that fails it prints the exact command and the "Reopen in Container" fallback. `--no-ide` skips the editor.
+- **Git protection:** the workspace root repo's `.git/config` and `.git/hooks/` are bind-mounted read-only, so the container cannot plant hooks or config that the host would execute later. Every other repo in the workspace (nested, submodules) is snapshotted at start and diffed at stop; new or changed hooks and dangerous config keys are printed and saved in `meta.json`, never moved or deleted.
+- Acceptance: the Claude Code panel works in the container, and `aws sts get-caller-identity` run by Claude returns `assumed-role/ClaudeCodeSession/claude-<user>-<id>`.
 
 **M2. Single account, `default` host profile**
 - The source profile comes from `source_profile` (default `default`) or `--profile`.
 - The account id comes from `sts get-caller-identity`. The role ARN is built from `role_name`.
-- Provide `iam/claude-code-agent-role.yaml`. Its trust policy allows the Admin SSO role through `aws:PrincipalArn` `ArnLike` on `AWSReservedSSO_<PermissionSet>_*`, with the permission set name as a parameter (default `AdministratorAccess`). It requires `sts:SetSourceIdentity` and `sts:TagSession`, and a `RoleSessionName` matching `claude-*`. The role must not be able to assume itself.
+- Provide `iam/claude-code-agent-role.yaml`. Its trust policy allows the Admin SSO role through `aws:PrincipalArn` `ArnLike` on `AWSReservedSSO_<PermissionSet>_*`, with the permission set name as a parameter (default `AdministratorAccess`), and requires a `RoleSessionName` matching `claude-*`. `RolePolicyArn` (default `PowerUserAccess`) is the ceiling; inline denies on the role block role assumption, credential persistence, `iam:PassRole` and audit tampering whatever the ceiling is.
 - Acceptance: a session starts with only `aws sso login` done beforehand.
 
 **M3. Read-only session policy**
@@ -334,7 +341,7 @@ The hardening rules are:
 - **L2.** Automatic revocation of an active AWS session, for example a deny on the session tag or `aws:TokenIssueTime`.
 - **L3.** Egress domain control for the work container (allowlist such as `*.amazonaws.com`, Anthropic endpoints, package registries), optionally reused for the analysis sandbox.
 - **L4.** Container hardening that limits the ability to reach the host.
-- **L5.** Multiple concurrent containers and sessions (for example for different organizations), which requires per-session mount paths.
+- **L5.** Multiple concurrent sessions on the **same** workspace (for example for different organizations). Credential paths are already per session; what is missing is a per-session container and network name instead of the workspace-based ones, and a `devcontainer.json` that is not shared by the two.
 - **L6.** A live detection architecture that follows the session and sends notifications (messaging integration) for discrepancies and security issues.
 - **L7.** Tamper-resistant chat logging, where the agent cannot modify it, replacing reliance on the local transcript.
 - **L8. (last)** Amazon Bedrock as an alternative analyzer. The call must be a single tool-less `Converse` invocation.
@@ -353,20 +360,28 @@ The hardening rules are:
 ## 7. Repository layout (suggested)
 
 ```
-claude-session/            host tool (Python 3, boto3, pyyaml)
-devcontainer/              devcontainer.json template
+claude_session/            host tool (Python 3, boto3, pyyaml)
+  cli.py                   start / stop / setup
+  config.py                config file + host directory layout
+  credentials.py           AssumeRole, credential_process files, rotation
+  devcontainer.py          devcontainer.json generation, docker helpers
+  gitguard.py              git audit (hooks and dangerous config keys)
+  launcher.py              open/close VS Code on the container
+  session.py               session lifecycle and meta.json
 container-bin/claude-perm  mounted read-only into the container (O5)
 analyzer/                  Dockerfile + prompts + JSON schema (I2)
 iam/                       CloudFormation role template
 examples/                  annotated claude-session.yaml, policy files
 docs/SETUP.md
-tests/
+tests/                     unit tests (STS stubbed, docker faked)
+tests/e2e/                 opt-in end-to-end test: real session, Dev Containers CLI, docker exec
 ```
 
 ## 8. Testing and definition of done
 
 **For every group**
-- Unit tests for the pure logic: config loading and precedence, profile/policy resolution, credential file writing, session-policy composition, transcript parsing, event filtering, request validation and file-channel hardening (symlinks, oversize files, bad names). STS and CloudTrail are stubbed with `botocore.stub.Stubber` or `moto`.
+- Unit tests for the pure logic: config loading and precedence, profile/policy resolution, credential file writing, session-policy composition, transcript parsing, event filtering, request validation and file-channel hardening (symlinks, oversize files, bad names). STS and CloudTrail are stubbed with `botocore.stub.Stubber`; docker calls are faked (`tests/conftest.py`).
+- The end-to-end test (`CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e`) keeps passing. It uses the host profile `default` and only `sts:GetCallerIdentity` / `sts:AssumeRole`; it must never create or modify AWS resources.
 - `README.md` and `docs/SETUP.md` updated.
 - A short summary for the user: what was built, how to test it, and known limits.
 

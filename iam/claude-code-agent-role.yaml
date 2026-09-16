@@ -1,42 +1,41 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: |
-  IAM role for Claude Code Agent sessions.
-  This role is assumed by users via AWS SSO with a session policy restriction.
-  Traceability is via RoleSessionName (claude-<session-id>) in CloudTrail.
+  IAM role assumed by claude-session on behalf of a user signed in through
+  IAM Identity Center. Every session is restricted by a session policy
+  (ReadOnlyAccess) and identified in CloudTrail by
+  RoleSessionName = claude-<user>-<session-id>.
 
 Parameters:
   RoleName:
     Type: String
     Default: ClaudeCodeSession
-    Description: Name of the IAM role
-  
+    Description: Name of the IAM role (must match role_name in the tool config).
+
   PermissionSetName:
     Type: String
     Default: AdministratorAccess
     Description: |
-      Name of the IAM Identity Center permission set that can assume this role.
-      The trust policy uses ArnLike to match roles created by Identity Center.
-  
-  SessionPolicyArn:
+      IAM Identity Center permission set whose SSO role may assume this role.
+      Matched with ArnLike on AWSReservedSSO_<PermissionSetName>_*.
+
+  RolePolicyArn:
     Type: String
     Default: arn:aws:iam::aws:policy/PowerUserAccess
     Description: |
-      AWS managed policy ARN to attach to the role.
-      This is the maximum permissions the role can have.
-      Session policies can further restrict but not exceed this.
-      Options:
-        - arn:aws:iam::aws:policy/ReadOnlyAccess (most restrictive)
-        - arn:aws:iam::aws:policy/PowerUserAccess (default, no IAM changes)
-        - arn:aws:iam::aws:policy/AdministratorAccess (full access)
+      Managed policy attached to the role: the ceiling for any session.
+      The tool further restricts every session to ReadOnlyAccess with a
+      session policy, so PowerUserAccess here leaves room for custom session
+      policies later without redeploying the role.
+      Options: ReadOnlyAccess, PowerUserAccess (default), AdministratorAccess.
 
 Resources:
   ClaudeCodeSessionRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Ref RoleName
-      Description: Role for Claude Code Agent sessions with session-policy restrictions
-      MaxSessionDuration: 3600  # 1 hour (max for role chaining)
-      
+      Description: Role for claude-session sessions (restricted by a session policy)
+      MaxSessionDuration: 3600  # 1 hour: the maximum for role chaining
+
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -48,16 +47,15 @@ Resources:
               - sts:AssumeRole
             Condition:
               ArnLike:
-                # Match SSO-created roles for the specified permission set
-                # Format: AWSReservedSSO_<PermissionSetName>_<RandomSuffix>
+                # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>
                 aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
               StringLike:
-                # Require session name to start with "claude-" (format: claude-username-sessionhex)
+                # The tool always uses claude-<user>-<session-id>
                 sts:RoleSessionName: 'claude-*'
-      
+
       ManagedPolicyArns:
-        - !Ref SessionPolicyArn
-      
+        - !Ref RolePolicyArn
+
       Tags:
         - Key: Purpose
           Value: claude-session
@@ -65,7 +63,7 @@ Resources:
           Value: claude-session-tool
 
   # The session lasts at most one hour. These denies stop the agent from turning
-  # that hour into lasting access, whatever SessionPolicyArn is set to.
+  # that hour into lasting access, whatever RolePolicyArn is set to.
   DenyPrivilegeEscalation:
     Type: AWS::IAM::Policy
     Properties:

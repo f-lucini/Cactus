@@ -1,112 +1,118 @@
-"""Session management: create, track, and clean up sessions."""
+"""Session lifecycle: assume the role, deliver credentials, rotate, clean up."""
 
 import json
 import os
 import re
 import secrets
 import signal
-import subprocess
-import sys
-import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, ensure_directories
+from .config import Config, Layout, restrict
 from .credentials import (
+    DEFAULT_RENEWAL_THRESHOLD,
     AssumeRoleParams,
     CredentialRotator,
     SessionCredentials,
     assume_role,
+    atomic_write,
     delete_credential_files,
     write_aws_config,
     write_credential_file,
-    DEFAULT_RENEWAL_THRESHOLD,
 )
 from .devcontainer import (
     CREDENTIALS_FILE,
-    WorkspaceSafetyError,
     ensure_network,
     find_container_by_workspace,
-    generate_devcontainer_json,
-    generate_workspace_hash,
     network_name,
     remove_container,
     remove_network,
-    stop_container,
+    workspace_hash,
     write_devcontainer_json,
 )
-from .gitguard import describe_findings, find_git_dirs, snapshot_git_state
-from .launchers import launch_devcontainer
+from .gitguard import describe_findings, snapshot_git_state
+from .launcher import close_vscode_window, open_in_devcontainer
+
+
+# Session policy: fixed for now. Effective permissions are the intersection of
+# this and the role's own policies.
+SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+
+SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
+
+
+class SessionError(Exception):
+    """A user-facing error: message only, no traceback."""
+
+
+def _sso_expired(error: Exception) -> bool:
+    """botocore reports an expired SSO login either as a ClientError or as its own exception type."""
+    if isinstance(error, ClientError):
+        return error.response.get("Error", {}).get("Code") in SSO_EXPIRED_CODES
+    return isinstance(error, (UnauthorizedSSOTokenError, SSOTokenLoadError))
+
+
+@dataclass
+class SessionMetadata:
+    """Audit record of a session, persisted to meta.json on the host."""
+
+    session_id: str
+    start_time: str
+    end_time: Optional[str] = None
+    profiles: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)
+    session_policies: dict[str, list[str]] = field(default_factory=dict)
+    task_description: Optional[str] = None
+    access_key_ids: list[str] = field(default_factory=list)
+    workspace_path: Optional[str] = None
+    git_state_at_start: list[str] = field(default_factory=list)
+    git_findings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SessionMetadata":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def save_metadata(metadata: SessionMetadata, session_dir: Path) -> None:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write(session_dir / "meta.json", json.dumps(metadata.to_dict(), indent=2), 0o600)
+
+
+def load_metadata(session_dir: Path) -> Optional[SessionMetadata]:
+    meta_path = session_dir / "meta.json"
+    if not meta_path.exists():
+        return None
+    with open(meta_path, "r", encoding="utf-8") as f:
+        return SessionMetadata.from_dict(json.load(f))
 
 
 def generate_session_id() -> str:
-    """Generate a unique session ID: claude-<random hex>."""
     return f"claude-{secrets.token_hex(8)}"
 
 
-def get_username_from_arn(caller_arn: str) -> str:
+def username_from_arn(caller_arn: str) -> str:
     """
-    Extract username from AWS caller ARN.
+    Last path element of the caller ARN, sanitised for RoleSessionName.
 
-    Examples:
-        arn:aws:iam::123456789012:user/john.doe -> john.doe
-        arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin/john.doe -> john.doe
-        arn:aws:sts::123456789012:assumed-role/MyRole/session-name -> session-name
-
-    Returns:
-        Username or last part of ARN, sanitized for RoleSessionName.
+        arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_x/john.doe -> john.doe
+        arn:aws:iam::123:user/john.doe                                -> john.doe
     """
-    # Get the last part after the final /
-    parts = caller_arn.split("/")
-    if len(parts) >= 2:
-        username = parts[-1]
-    else:
-        # Fallback: use last part after :
-        username = caller_arn.split(":")[-1]
-
-    # Sanitize for RoleSessionName (alphanumeric, =,.@- only, max 64 chars)
-    username = re.sub(r'[^a-zA-Z0-9=,.@\-]', '-', username)
-    return username[:32]  # Leave room for session ID
+    username = caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    return re.sub(r"[^a-zA-Z0-9=,.@\-]", "-", username)[:32]
 
 
-def ensure_workspace_claude_data(base_dir: Path, workspace_hash: str) -> Path:
-    """
-    Ensure the per-workspace Claude home exists.
-
-    This directory is mounted as ~/.claude inside the container, so everything
-    Claude Code writes - history, IDE lock files with their websocket auth token,
-    MCP config, hooks - stays scoped to this workspace.
-
-    Args:
-        base_dir: Base claude-session directory (~/.claude-session).
-        workspace_hash: Hash of workspace path.
-
-    Returns:
-        Path to claude-data directory.
-    """
-    claude_data_dir = base_dir / "workspaces" / workspace_hash / "claude-data"
-
-    # Create subdirectories that Claude Code expects
-    (claude_data_dir / "projects").mkdir(parents=True, exist_ok=True)
-    (claude_data_dir / "statsig").mkdir(parents=True, exist_ok=True)
-    _restrict(claude_data_dir)
-
-    # Create empty files if they don't exist
-    todos_file = claude_data_dir / "todos.json"
-    if not todos_file.exists():
-        todos_file.write_text("[]")
-
-    settings_file = claude_data_dir / "settings.json"
-    if not settings_file.exists():
-        settings_file.write_text("{}")
-
-    return claude_data_dir
+def build_role_arn(account_id: str, role_name: str) -> str:
+    return f"arn:aws:iam::{account_id}:role/{role_name}"
 
 
 def migrate_shared_auth(auth_dir: Path) -> list[str]:
@@ -115,408 +121,254 @@ def migrate_shared_auth(auth_dir: Path) -> list[str]:
 
     Earlier versions mounted this directory as ~/.claude, so it accumulated IDE
     lock files (which contain a usable websocket auth token), session keys and
-    prompt history from every workspace - all readable by every other session.
-    Anything that is not the token is moved aside rather than deleted.
+    prompt history from every workspace. Everything but the token is moved to
+    a sibling `claude-auth-legacy` directory, never deleted and never followed.
 
     Returns:
-        Names of the entries that were moved out.
+        Names of the entries that were moved.
     """
     if not auth_dir.is_dir():
         return []
 
     legacy_dir = auth_dir.parent / "claude-auth-legacy"
     moved = []
-
     for entry in sorted(auth_dir.iterdir()):
         if entry.name == CREDENTIALS_FILE:
             continue
-
         legacy_dir.mkdir(parents=True, exist_ok=True)
-        _restrict(legacy_dir)
-
+        restrict(legacy_dir)
         dest = legacy_dir / entry.name
         if dest.exists() or dest.is_symlink():
             dest = legacy_dir / f"{entry.name}.{int(time.time())}"
-
         try:
             entry.rename(dest)
             moved.append(entry.name)
         except OSError as e:
             print(f"Warning: could not move {entry} out of the shared auth dir: {e}")
-
     return moved
 
 
-def _restrict(path: Path) -> None:
-    """Best-effort 0700 on a directory we own (no-op where chmod is meaningless)."""
+def read_active(active_file: Path) -> Optional[dict[str, Any]]:
+    """The {session_id, pid} record of a running session, or None."""
     try:
-        path.chmod(0o700)
-    except (OSError, NotImplementedError):
-        pass
-
-
-@dataclass
-class SessionMetadata:
-    """Metadata for a session, persisted to meta.json."""
-
-    session_id: str
-    start_time: str
-    end_time: Optional[str] = None
-    profiles: list[str] = field(default_factory=list)
-    accounts: list[str] = field(default_factory=list)
-    session_policies: dict[str, list[str]] = field(default_factory=dict)  # profile -> policy ARNs
-    task_description: Optional[str] = None
-    access_key_ids: list[str] = field(default_factory=list)
-    workspace_path: Optional[str] = None
-    git_state_at_start: list[str] = field(default_factory=list)  # gitguard snapshot tokens
-    git_findings: list[str] = field(default_factory=list)  # what the session introduced
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        return {
-            "session_id": self.session_id,
-            "start_time": self.start_time,
-            "end_time": self.end_time,
-            "profiles": self.profiles,
-            "accounts": self.accounts,
-            "session_policies": self.session_policies,
-            "task_description": self.task_description,
-            "access_key_ids": self.access_key_ids,
-            "workspace_path": self.workspace_path,
-            "git_state_at_start": self.git_state_at_start,
-            "git_findings": self.git_findings,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SessionMetadata":
-        """Create from dictionary."""
-        return cls(
-            session_id=data["session_id"],
-            start_time=data["start_time"],
-            end_time=data.get("end_time"),
-            profiles=data.get("profiles", []),
-            accounts=data.get("accounts", []),
-            session_policies=data.get("session_policies", {}),
-            task_description=data.get("task_description"),
-            access_key_ids=data.get("access_key_ids", []),
-            workspace_path=data.get("workspace_path"),
-            git_state_at_start=data.get("git_state_at_start", []),
-            git_findings=data.get("git_findings", []),
-        )
-
-
-def save_metadata(metadata: SessionMetadata, session_dir: Path) -> None:
-    """Save session metadata to meta.json."""
-    session_dir.mkdir(parents=True, exist_ok=True)
-    meta_path = session_dir / "meta.json"
-
-    content = json.dumps(metadata.to_dict(), indent=2)
-    fd, temp_path = tempfile.mkstemp(dir=session_dir, prefix=".meta-", suffix=".tmp")
-    try:
-        os.write(fd, content.encode("utf-8"))
-        os.close(fd)
-        os.chmod(temp_path, 0o600)
-        os.rename(temp_path, meta_path)
-    except Exception:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
-        raise
-
-
-def load_metadata(session_dir: Path) -> Optional[SessionMetadata]:
-    """Load session metadata from meta.json."""
-    meta_path = session_dir / "meta.json"
-    if not meta_path.exists():
+        data = json.loads(active_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
-
-    with open(meta_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    return SessionMetadata.from_dict(data)
+    return data if isinstance(data, dict) and "pid" in data else None
 
 
-def get_caller_identity(profile: str, region: Optional[str] = None) -> dict[str, str]:
-    """
-    Get caller identity for a profile.
-
-    Returns:
-        Dictionary with Account, Arn, UserId.
-    """
-    session = boto3.Session(profile_name=profile, region_name=region)
-    sts = session.client("sts")
-    return sts.get_caller_identity()
-
-
-def build_role_arn(account_id: str, role_name: str) -> str:
-    """Build IAM role ARN from account ID and role name."""
-    return f"arn:aws:iam::{account_id}:role/{role_name}"
-
-
-def powershell_literal(value: str) -> str:
-    """
-    Quote a string for safe interpolation into a PowerShell script.
-
-    Workspace directory names reach the host shell, and a repository can be
-    cloned into a directory whose name is chosen by someone else.
-    """
-    cleaned = "".join(ch for ch in value if ch.isprintable())
-    return "'" + cleaned.replace("'", "''") + "'"
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 class Session:
-    """
-    A claude-session instance.
-
-    Manages credential lifecycle, rotation, and cleanup.
-    """
-
-    # Default session policy: ReadOnlyAccess (safe default)
-    DEFAULT_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    """One session: assume the role, feed the container, rotate, tear down."""
 
     def __init__(
         self,
         config: Config,
         workspace_path: str,
         task_description: Optional[str] = None,
+        launch_ide: bool = True,
+        layout: Optional[Layout] = None,
     ):
         self.config = config
         self.workspace_path = os.path.abspath(workspace_path)
-        self.task_description = task_description
-
+        self.launch_ide = launch_ide
         self.session_id = generate_session_id()
-        self.workspace_hash = generate_workspace_hash(self.workspace_path)
-        self.network = network_name(self.workspace_hash)
-        self.dirs = ensure_directories()
-        self.session_dir = self.dirs["sessions"] / self.session_id
+        self.ws_hash = workspace_hash(self.workspace_path)
+        self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id)
+        self.session_dir = self.layout.session_dir(self.session_id)
+        self.aws_dir = self.layout.aws_dir(self.session_id)
+        self.network: Optional[str] = network_name(self.ws_hash)
 
-        # Ensure workspace-specific claude-data directory exists
-        self.claude_data_dir = ensure_workspace_claude_data(self.dirs["base"], self.workspace_hash)
-
-        # Ensure claude-auth directory exists
-        self.claude_auth_dir = self.dirs["claude_auth"]
-        self.claude_auth_dir.mkdir(parents=True, exist_ok=True)
-        _restrict(self.claude_auth_dir)
-
+        self._sts: Any = None
+        self._params: Optional[AssumeRoleParams] = None
         self._credentials: Optional[SessionCredentials] = None
         self._rotator: Optional[CredentialRotator] = None
-        self._running = False
-        self._username: Optional[str] = None  # Set during start() from caller identity
+        self._stopped = False
 
-        # Snapshot of everything git will execute on the host, to diff at stop
+        # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
-        self._git_protected_paths: list[str] = []
 
-        # Metadata
         self.metadata = SessionMetadata(
             session_id=self.session_id,
-            start_time=datetime.now(timezone.utc).isoformat(),
+            start_time=_now(),
             profiles=[config.source_profile],
-            workspace_path=self.workspace_path,
+            session_policies={config.source_profile: [SESSION_POLICY_ARN]},
             task_description=task_description,
+            workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
         )
 
+    # --- lifecycle ---------------------------------------------------------
+
     def start(self) -> None:
         """
-        Start the session.
+        Bring the session up and return. Call `wait()` to block, `stop()` to tear down.
 
-        - Isolates the shared Claude auth directory down to the login token
-        - Creates a dedicated Docker network
-        - Generates devcontainer.json with security mounts
-        - Validates the source profile
-        - Assumes the target role
-        - Writes credential files
-        - Starts credential rotation
-        - Opens VS Code in the devcontainer
+        Raises:
+            SessionError: another session is active on this workspace, or the
+                SSO login has expired.
+            WorkspaceSafetyError: .devcontainer in the workspace is a symlink.
         """
-        print(f"Starting session {self.session_id}")
-        print(f"Workspace hash: {self.workspace_hash}")
-
-        # One-time cleanup of installs that shared the whole ~/.claude directory
-        moved = migrate_shared_auth(self.claude_auth_dir)
-        if moved:
-            legacy_dir = self.claude_auth_dir.parent / "claude-auth-legacy"
-            print(f"\nMoved {len(moved)} shared Claude file(s) out of {self.claude_auth_dir}:")
-            print(f"  {', '.join(moved)}")
-            print(f"They are kept in {legacy_dir}; only {CREDENTIALS_FILE} stays shared.")
-
-        # Dedicated network, so this container cannot reach other sessions
-        if ensure_network(self.network):
-            print(f"Network: {self.network} (isolated)")
-        else:
-            self.network = None
-            print("Warning: could not create a dedicated Docker network.")
-            print("         The container will use the default bridge and may reach other containers.")
-
-        # Generate devcontainer.json with conditional readonly mounts
-        workspace = Path(self.workspace_path)
-        try:
-            self._git_protected_paths = write_devcontainer_json(
-                workspace, self.workspace_hash, self.network
+        active = read_active(self.layout.active_file(self.ws_hash))
+        if active and pid_alive(int(active["pid"])):
+            raise SessionError(
+                f"session {active['session_id']} is already active on this workspace (pid {active['pid']}).\n"
+                f"Stop it with: claude-session stop {self.workspace_path}"
             )
-        except WorkspaceSafetyError as e:
-            print(f"\nError: {e}")
-            raise SystemExit(1)
 
-        if self._git_protected_paths:
-            print(f"Generated devcontainer.json with readonly mounts for: {', '.join(self._git_protected_paths)}")
-        else:
-            print("Generated devcontainer.json (no git files to protect)")
+        print(f"Starting session {self.session_id}")
+        print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
 
-        # Get caller identity from source profile
-        print(f"Using source profile: {self.config.source_profile}")
+        moved = migrate_shared_auth(self.layout.claude_auth)
+        if moved:
+            print(f"Moved {len(moved)} shared Claude file(s) to {self.layout.claude_auth.parent / 'claude-auth-legacy'}:")
+            print(f"  {', '.join(moved)}  (only {CREDENTIALS_FILE} stays shared)")
+
+        # AWS first: nothing is written if the SSO login has expired.
+        print(f"Source profile: {self.config.source_profile}")
+        self._sts = boto3.Session(profile_name=self.config.source_profile, region_name=self.config.region).client("sts")
         try:
-            identity = get_caller_identity(self.config.source_profile, self.config.region)
-        except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code in ("ExpiredToken", "ExpiredTokenException"):
-                print("\nError: Your AWS SSO session has expired.")
-                print("Please run: aws sso login")
-                print("Then try again.")
-                raise SystemExit(1)
+            identity = self._sts.get_caller_identity()
+        except (ClientError, BotoCoreError) as e:
+            if _sso_expired(e):
+                raise SessionError("your AWS SSO session has expired. Run: aws sso login") from e
             raise
 
         account_id = identity["Account"]
-        caller_arn = identity["Arn"]
-
-        # Extract username from caller ARN
-        self._username = get_username_from_arn(caller_arn)
-
-        print(f"Account: {account_id}")
-        print(f"Caller: {caller_arn}")
-        print(f"Username: {self._username}")
-
         self.metadata.accounts = [account_id]
+        print(f"Caller: {identity['Arn']}")
 
-        # Build target role ARN
         role_arn = build_role_arn(account_id, self.config.role_name)
-        print(f"Assuming role: {role_arn}")
-
-        # Session policy
-        policy_arns = [self.DEFAULT_POLICY_ARN]
-        self.metadata.session_policies = {self.config.source_profile: policy_arns}
-        print(f"Session policy: {policy_arns}")
-
-        # Create STS client with source profile
-        session = boto3.Session(
-            profile_name=self.config.source_profile,
-            region_name=self.config.region,
-        )
-        sts = session.client("sts")
-
-        # AssumeRole parameters with username in session name for traceability
-        # Format: claude-username-xxxxxxxx (e.g., claude-jane.doe-a1b2c3d4)
-        session_hex = self.session_id.replace("claude-", "")  # Remove "claude-" prefix from session_id
-        role_session_name = f"claude-{self._username}-{session_hex}"
-
-        params = AssumeRoleParams(
+        self._params = AssumeRoleParams(
             role_arn=role_arn,
-            session_name=role_session_name,
-            policy_arns=policy_arns,
+            session_name=f"claude-{username_from_arn(identity['Arn'])}-{self.session_id.removeprefix('claude-')}",
+            policy_arns=[SESSION_POLICY_ARN],
         )
-
-        # Assume the role
-        self._credentials = assume_role(sts, params)
+        print(f"Assuming {role_arn} as {self._params.session_name}")
+        print(f"Session policy: {SESSION_POLICY_ARN}")
+        self._credentials = assume_role(self._sts, self._params)
         self.metadata.access_key_ids.append(self._credentials.access_key_id)
+        print(f"Credentials obtained, expire at {self._credentials.expiration}")
 
-        print(f"Role session name: {role_session_name}")
-        print(f"Credentials obtained, expires: {self._credentials.expiration}")
+        # Container plumbing.
+        if ensure_network(self.network):
+            print(f"Network: {self.network}")
+        else:
+            self.network = None
+            print("Warning: could not create a Docker network; the container will use the default bridge.")
 
-        # Write credential files
+        protected = write_devcontainer_json(Path(self.workspace_path), self.ws_hash, self.session_id, self.network)
+        print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
+
         self._write_credentials()
-
-        # Save metadata
+        atomic_write(
+            self.layout.active_file(self.ws_hash),
+            json.dumps({"session_id": self.session_id, "pid": os.getpid()}),
+            0o600,
+        )
         save_metadata(self.metadata, self.session_dir)
 
-        # Start rotation
-        renewal_threshold = self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD
-
-        def renew_callback() -> bool:
-            return self._renew_credentials(sts, params)
-
         self._rotator = CredentialRotator(
-            renew_callback=renew_callback,
-            renewal_threshold=renewal_threshold,
-            on_error=self._on_rotation_error,
+            renew=self._renew_credentials,
+            expiration=self._credentials.expiration,
+            renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
         )
-        self._rotator.start(self._credentials.expiration)
+        self._rotator.start()
 
-        self._running = True
+        print("\n" + "=" * 60 + f"\nSESSION {self.session_id} STARTED\n" + "=" * 60)
+        if self.launch_ide:
+            _ok, message = open_in_devcontainer(self.workspace_path)
+            print(message)
 
-        # Try to auto-open VS Code
-        self._launch_ide()
+    def wait(self) -> None:
+        """Block until Ctrl+C or SIGTERM (which `claude-session stop` sends)."""
+        def on_sigterm(_sig, _frame):
+            raise KeyboardInterrupt
 
-        # Wait for stop signal
+        signal.signal(signal.SIGTERM, on_sigterm)
         print("\nSession active. Press Ctrl+C to stop.")
-        self._wait_for_stop()
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            # A second Ctrl+C must not interrupt the teardown.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     def stop(self) -> None:
-        """
-        Stop the session.
-
-        - Stops credential rotation
-        - Deletes credential files
-        - Reports what the session added to any .git in the workspace
-        - Removes the container and its network
-        - Records end time
-        """
-        if not self._running:
+        """Tear down. Idempotent, and safe after a partial start()."""
+        if self._stopped:
             return
-
+        self._stopped = True
         print("\nStopping session...")
-        self._running = False
 
-        # Stop rotation
         if self._rotator:
             self._rotator.stop()
 
-        # Delete credential files
-        delete_credential_files(
-            self.dirs["active_aws"],
-            [self.config.source_profile],
-        )
+        delete_credential_files(self.aws_dir)
+        self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
         print("Credential files deleted.")
 
-        # Report git changes the host would execute (never touch them ourselves)
         self._report_git_findings()
+        teardown_container(self.workspace_path, self.ws_hash)
+        close_vscode_window(self.workspace_path)
 
-        # Remove container to force rebuild on next start
-        container_id = find_container_by_workspace(self.workspace_path)
-        if container_id:
-            print(f"Removing container {container_id[:12]} to force rebuild...")
-            if remove_container(container_id):
-                print("Container removed. Next start will rebuild with current security settings.")
+        self.metadata.end_time = _now()
+        if self._credentials:
+            save_metadata(self.metadata, self.session_dir)
+            print(f"Session {self.session_id} ended. Metadata: {self.session_dir / 'meta.json'}")
+        else:  # a start that never got credentials leaves no record
+            try:
+                self.session_dir.rmdir()
+            except OSError:
+                pass
+
+    # --- internals ---------------------------------------------------------
+
+    def _write_credentials(self) -> None:
+        write_credential_file(self._credentials, self.aws_dir / f"{self.config.source_profile}.json")
+        write_aws_config([self.config.source_profile], self.aws_dir)
+
+    def _renew_credentials(self) -> Optional[datetime]:
+        """Rotator callback: new expiration on success, None to retry later."""
+        try:
+            self._credentials = assume_role(self._sts, self._params)
+        except (ClientError, BotoCoreError) as e:
+            if _sso_expired(e):
+                print("\nCannot renew credentials: your AWS SSO session has expired.")
+                print("Run `aws sso login` in another terminal; renewal is retried automatically.")
             else:
-                print("Warning: Could not remove container. Please rebuild manually.")
+                print(f"\nCannot renew credentials: {e}")
+            return None
 
-        # The network only exists for this workspace; removal fails while in use
-        remove_network(network_name(self.workspace_hash))
-
-        # Close VS Code window connected to this workspace
-        self._close_vscode()
-
-        # Record end time
-        self.metadata.end_time = datetime.now(timezone.utc).isoformat()
+        self.metadata.access_key_ids.append(self._credentials.access_key_id)
         save_metadata(self.metadata, self.session_dir)
-
-        print(f"\nSession {self.session_id} ended.")
-        print(f"Session metadata saved to: {self.session_dir / 'meta.json'}")
+        self._write_credentials()
+        print(f"\nCredentials renewed, expire at {self._credentials.expiration}")
+        return self._credentials.expiration
 
     def _report_git_findings(self) -> None:
         """
         Diff the git state against the session start and report what is new.
 
         Nothing is moved or deleted: a legitimate `git init` plus `git remote add`
-        looks the same as a malicious one, and breaking the first to contain the
-        second costs more than it buys. The user gets the list and decides.
+        looks the same as a malicious one. The user gets the list and decides.
         """
         findings = snapshot_git_state(Path(self.workspace_path)) - self._git_state_at_start
         self.metadata.git_findings = sorted(findings)
-
         if not findings:
             return
-
         print("\n" + "=" * 60)
         print("GIT REVIEW: this session added or changed files that git runs on")
         print("YOUR HOST, outside the container:")
@@ -524,135 +376,61 @@ class Session:
         for line in describe_findings(findings):
             print(line)
         print("\nReview them before running git in this workspace on the host.")
-        print(f"The full list is in {self.session_dir / 'meta.json'}.")
 
-    def _write_credentials(self) -> None:
-        """Write credential files and AWS config."""
-        if not self._credentials:
-            return
 
-        # Write credential file for the profile
-        cred_path = self.dirs["active_aws"] / f"{self.config.source_profile}.json"
-        write_credential_file(self._credentials, cred_path)
-
-        # Write AWS config
-        write_aws_config([self.config.source_profile], self.dirs["active_aws"])
-
-    def _renew_credentials(self, sts: Any, params: AssumeRoleParams) -> bool:
-        """Renew credentials by calling AssumeRole again."""
-        try:
-            print("\nRenewing credentials...")
-            self._credentials = assume_role(sts, params)
-            self.metadata.access_key_ids.append(self._credentials.access_key_id)
-            save_metadata(self.metadata, self.session_dir)
-
-            self._write_credentials()
-
-            if self._rotator:
-                self._rotator.update_expiration(self._credentials.expiration)
-
-            print(f"Credentials renewed, expires: {self._credentials.expiration}")
-            return True
-        except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code in ("ExpiredToken", "ExpiredTokenException"):
-                print("\n" + "=" * 60)
-                print("ERROR: Your AWS SSO session has expired.")
-                print("Please run: aws sso login")
-                print("Then credentials will be renewed automatically.")
-                print("=" * 60)
-            else:
-                print(f"\nError renewing credentials: {e}")
-            return False
-
-    def _on_rotation_error(self, error: Exception) -> None:
-        """Handle rotation errors."""
-        print(f"\nRotation error: {error}")
-
-    def _launch_ide(self) -> None:
-        """Try to auto-open VS Code in devcontainer."""
-        print("\n" + "=" * 60)
-        print("SESSION STARTED")
-        print("=" * 60)
-        print(f"\nSession ID: {self.session_id}")
-        print(f"Workspace: {self.workspace_path}")
-        print(f"Policy: ReadOnlyAccess")
-        print("\nLaunching VS Code...")
-
-        success, message = launch_devcontainer(self.workspace_path)
-
-        if success:
-            print(f"\n{message}")
+def teardown_container(workspace_path: str, ws_hash: str) -> None:
+    """Remove the workspace's container (so the next start rebuilds) and its network."""
+    container_id = find_container_by_workspace(workspace_path)
+    if container_id:
+        if remove_container(container_id):
+            print(f"Container {container_id[:12]} removed.")
         else:
-            # Fallback to manual instructions
-            print(message)
+            print(f"Warning: could not remove container {container_id[:12]}; remove it manually.")
+    remove_network(network_name(ws_hash))
 
-        print("\n" + "=" * 60)
 
-    def _close_vscode(self) -> None:
-        """Close the VS Code window connected to this devcontainer."""
-        print("Closing VS Code window...")
+def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout: float = 30) -> bool:
+    """
+    `claude-session stop`: signal the running session, or clean up after a dead one.
 
-        workspace_name = Path(self.workspace_path).name
+    Returns:
+        True if something was stopped or cleaned up.
+    """
+    workspace_path = os.path.abspath(workspace_path)
+    layout = layout or Layout()
+    ws_hash = workspace_hash(workspace_path)
+    active_file = layout.active_file(ws_hash)
+    active = read_active(active_file)
 
-        # Try to close only the specific VS Code window using window title matching
-        # The title format is typically: "workspace_name [Dev Container: ...] - Visual Studio Code"
-        try:
-            # Use wmctrl on Linux/WSL to close specific window by title
-            result = subprocess.run(
-                ["wmctrl", "-c", workspace_name],
-                capture_output=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                print("VS Code window closed.")
-                return
-        except FileNotFoundError:
-            pass  # wmctrl not installed
-        except subprocess.TimeoutExpired:
-            pass
+    if active and pid_alive(int(active["pid"])):
+        print(f"Stopping session {active['session_id']} (pid {active['pid']})...")
+        os.kill(int(active["pid"]), signal.SIGTERM)
+        deadline = time.time() + timeout
+        while active_file.exists() and time.time() < deadline:
+            time.sleep(0.5)
+        if active_file.exists():
+            print("Warning: the session did not stop in time; cleaning up anyway.")
+        else:
+            print(f"Session {active['session_id']} stopped.")
+            return True
 
-        # Fallback for WSL: use PowerShell with more precise window matching
-        try:
-            # Match window title that contains both workspace name AND "Dev Container"
-            # This avoids closing other VS Code windows
-            ps_script = f'''
-$name = {powershell_literal(workspace_name)}
-$windows = Get-Process Code -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowTitle -like "*$name*" -and $_.MainWindowTitle -like "*Dev Container*" }}
-if ($windows) {{
-    $windows | ForEach-Object {{ $_.CloseMainWindow() | Out-Null }}
-    "closed"
-}} else {{
-    "not_found"
-}}
-'''
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if "closed" in result.stdout:
-                print("VS Code window closed.")
-                return
-        except (subprocess.TimeoutExpired, FileNotFoundError):
-            pass
-        except Exception:
-            pass
+    # No live process: clean up whatever a crashed session left behind.
+    active_file.unlink(missing_ok=True)
+    teardown_container(workspace_path, ws_hash)
 
-        print("Note: VS Code may show 'disconnected' - close it manually if needed.")
+    if active:
+        session_dir = layout.session_dir(active["session_id"])
+        delete_credential_files(layout.aws_dir(active["session_id"]))
+        metadata = load_metadata(session_dir)
+        if metadata and not metadata.end_time:
+            metadata.end_time = _now()
+            save_metadata(metadata, session_dir)
+        print(f"Cleaned up after session {active['session_id']}.")
+        return True
 
-    def _wait_for_stop(self) -> None:
-        """Wait for Ctrl+C or other stop signal."""
-        def signal_handler(sig, frame):
-            self.stop()
-            sys.exit(0)
+    print("No active session on this workspace.")
+    return False
 
-        signal.signal(signal.SIGINT, signal_handler)
-        signal.signal(signal.SIGTERM, signal_handler)
 
-        try:
-            while self._running:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            self.stop()
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()

@@ -34,7 +34,6 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    "moto[sts]>=4.0",
 ]
 
 [project.scripts]
@@ -57,10 +56,13 @@ claude_session = ["py.typed"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
-addopts = "-v --tb=short"
+addopts = "--tb=short"
+markers = [
+    "e2e: end-to-end tests against real Docker and AWS (opt in with CLAUDE_SESSION_E2E=1)",
+]
 
 [tool.coverage.run]
-source = ["claude-session"]
+source = ["claude_session"]
 branch = true
 
 [tool.coverage.report]

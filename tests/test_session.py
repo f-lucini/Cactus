@@ -1,24 +1,102 @@
-"""Tests for session management."""
+"""Session lifecycle, metadata and the shared-auth migration."""
 
 import json
 import os
-from datetime import datetime, timezone
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+import signal
+from types import SimpleNamespace
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 
-from claude_session.devcontainer import generate_devcontainer_json
+from claude_session import session as session_module
+from claude_session.config import Config
+from claude_session.devcontainer import CREDENTIALS_FILE, network_name, workspace_hash
 from claude_session.session import (
-    CREDENTIALS_FILE,
+    SESSION_POLICY_ARN,
+    Session,
+    SessionError,
     SessionMetadata,
     build_role_arn,
     generate_session_id,
     load_metadata,
     migrate_shared_auth,
-    powershell_literal,
     save_metadata,
+    stop_workspace,
+    username_from_arn,
 )
+
+from .conftest import assume_role_response, requires_posix, stubbed_sts
+
+
+@pytest.fixture
+def quiet_host(monkeypatch, fake_docker):
+    """No VS Code, fake Docker."""
+    monkeypatch.setattr(session_module, "open_in_devcontainer", lambda _: (True, "opened"))
+    monkeypatch.setattr(session_module, "close_vscode_window", lambda _: False)
+    return fake_docker
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    ws = tmp_path / "project"
+    ws.mkdir()
+    return ws
+
+
+def use_sts(monkeypatch, sts):
+    """Make Session build its STS client from the given (stubbed) client."""
+    monkeypatch.setattr(session_module.boto3, "Session", lambda **kw: SimpleNamespace(client=lambda _: sts))
+
+
+class TestHelpers:
+    def test_session_id_format_and_uniqueness(self):
+        ids = {generate_session_id() for _ in range(50)}
+        assert len(ids) == 50
+        assert all(i.startswith("claude-") and len(i) == 23 for i in ids)
+
+    @pytest.mark.parametrize(
+        "arn,expected",
+        [
+            ("arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com", "jane.doe@example.com"),
+            ("arn:aws:iam::123456789012:user/john.doe", "john.doe"),
+            ("arn:aws:iam::123456789012:root", "root"),
+            ("arn:aws:sts::1:assumed-role/R/bad name!", "bad-name-"),
+            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, "x" * 32),
+        ],
+    )
+    def test_username_from_arn(self, arn, expected):
+        assert username_from_arn(arn) == expected
+
+    def test_build_role_arn(self):
+        assert build_role_arn("123456789012", "ClaudeCodeSession") == "arn:aws:iam::123456789012:role/ClaudeCodeSession"
+
+
+class TestMetadata:
+    def test_roundtrip_through_file(self, tmp_path):
+        original = SessionMetadata(
+            session_id="claude-1",
+            start_time="2024-01-01T00:00:00+00:00",
+            profiles=["default"],
+            accounts=["123456789012"],
+            session_policies={"default": [SESSION_POLICY_ARN]},
+            task_description="Test task",
+            access_key_ids=["ASIA1", "ASIA2"],
+            workspace_path="/home/user/project",
+        )
+        save_metadata(original, tmp_path / "s")
+        loaded = load_metadata(tmp_path / "s")
+        assert loaded == original
+        if os.name == "posix":
+            assert os.stat(tmp_path / "s" / "meta.json").st_mode & 0o777 == 0o600
+
+    def test_unknown_keys_are_ignored_on_load(self):
+        meta = SessionMetadata.from_dict({"session_id": "x", "start_time": "t", "git_dirs_at_start": []})
+        assert meta.session_id == "x"
+        assert meta.end_time is None
+
+    def test_load_missing(self, tmp_path):
+        assert load_metadata(tmp_path) is None
 
 
 class TestMigrateSharedAuth:
@@ -28,44 +106,27 @@ class TestMigrateSharedAuth:
         auth = tmp_path / "claude-auth"
         auth.mkdir()
         (auth / CREDENTIALS_FILE).write_text("{}")
-
         assert migrate_shared_auth(auth) == []
         assert (auth / CREDENTIALS_FILE).exists()
 
-    def test_moves_leaked_session_state_aside(self, tmp_path):
+    def test_moves_everything_else_aside(self, tmp_path):
         """IDE lock files carry a usable websocket token for another session."""
         auth = tmp_path / "claude-auth"
         (auth / "ide").mkdir(parents=True)
         (auth / "ide" / "57608.lock").write_text('{"authToken": "secret"}')
-        (auth / "sessions").mkdir()
+        (auth / ".claude.json").write_text("{}")
         (auth / CREDENTIALS_FILE).write_text("{}")
 
-        moved = migrate_shared_auth(auth)
-
-        assert sorted(moved) == ["ide", "sessions"]
-        assert not (auth / "ide").exists()
-        assert (auth / CREDENTIALS_FILE).exists()
+        assert migrate_shared_auth(auth) == [".claude.json", "ide"]
+        assert [p.name for p in auth.iterdir()] == [CREDENTIALS_FILE]
         assert (tmp_path / "claude-auth-legacy" / "ide" / "57608.lock").exists()
+        assert migrate_shared_auth(auth) == []  # idempotent
 
-    def test_is_idempotent(self, tmp_path):
-        auth = tmp_path / "claude-auth"
-        (auth / "ide").mkdir(parents=True)
-        (auth / CREDENTIALS_FILE).write_text("{}")
-
-        migrate_shared_auth(auth)
-        assert migrate_shared_auth(auth) == []
-
+    @requires_posix
     def test_does_not_follow_symlinks_out(self, tmp_path):
-        """A dangling symlink left by an older container is moved, not followed."""
-        import sys
-
-        if sys.platform == "win32":
-            pytest.skip("symlinks need privileges on Windows")
-
         outside = tmp_path / "keep-me"
         outside.mkdir()
         (outside / "data").write_text("important")
-
         auth = tmp_path / "claude-auth"
         auth.mkdir()
         (auth / "projects").symlink_to(outside)
@@ -75,229 +136,195 @@ class TestMigrateSharedAuth:
         assert (outside / "data").read_text() == "important"
         assert (tmp_path / "claude-auth-legacy" / "projects").is_symlink()
 
-
-class TestPowershellLiteral:
-    """Workspace directory names reach a host PowerShell command."""
-
-    def test_quotes_plainly(self):
-        assert powershell_literal("my-project") == "'my-project'"
-
-    def test_escapes_single_quotes(self):
-        assert powershell_literal("it's") == "'it''s'"
-
-    def test_neutralises_injection(self):
-        """Quotes are doubled, so the literal never closes early."""
-        assert powershell_literal("x'; Remove-Item C:\\") == "'x''; Remove-Item C:\\'"
-
-    def test_strips_control_characters(self):
-        assert "\n" not in powershell_literal("a\nb")
+    def test_missing_dir(self, tmp_path):
+        assert migrate_shared_auth(tmp_path / "nope") == []
 
 
-class TestDevcontainerIsolation:
-    """The mounts are the security boundary between sessions."""
+class TestLifecycle:
+    """start() delivers credentials, stop() removes every trace."""
 
-    def test_network_is_pinned_when_available(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "hash123", "claude-session-hash123")
+    def test_start_and_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        ws_hash = workspace_hash(str(workspace))
+        session = Session(Config(), str(workspace), task_description="review", layout=layout, launch_ide=False)
 
-        assert "--network=claude-session-hash123" in config["runArgs"]
+        session.start()
 
-    def test_falls_back_to_default_bridge_without_docker(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "hash123", None)
+        aws_dir = layout.aws_dir(session.session_id)
+        assert aws_dir == session.aws_dir
+        creds = json.loads((aws_dir / "default.json").read_text())
+        assert creds["AccessKeyId"] == "ASIAEXAMPLE000000"
+        assert "[default]" in (aws_dir / "config").read_text()
+        assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid()}
+        assert network_name(ws_hash) in quiet_host.networks
+        devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+        assert any(f"/sessions/{session.session_id}/aws," in m for m in devcontainer["mounts"])
 
-        assert not any(a.startswith("--network=") for a in config["runArgs"])
+        meta = load_metadata(session.session_dir)
+        assert meta.accounts == ["123456789012"]
+        assert meta.access_key_ids == ["ASIAEXAMPLE000000"]
+        assert meta.session_policies == {"default": [SESSION_POLICY_ARN]}
+        assert meta.task_description == "review"
+        assert meta.end_time is None
+        assert session._params.session_name.startswith("claude-jane.doe-")
+        assert session._params.policy_arns == [SESSION_POLICY_ARN]
 
-    def test_two_workspaces_get_separate_claude_homes(self, tmp_path):
-        a = generate_devcontainer_json(tmp_path, "aaaaaaaaaaaa")
-        b = generate_devcontainer_json(tmp_path, "bbbbbbbbbbbb")
+        quiet_host.container_for(str(workspace), "c0ffee000000")
+        session.stop()
+        session.stop()  # idempotent
 
-        def claude_home_mount(config):
-            return next(m for m in config["mounts"] if "target=/home/vscode/.claude," in m)
+        assert not aws_dir.exists()
+        assert not layout.active_file(ws_hash).exists()
+        assert quiet_host.containers == {}
+        assert network_name(ws_hash) not in quiet_host.networks
+        assert load_metadata(session.session_dir).end_time is not None
+        stubber.assert_no_pending_responses()
 
-        assert claude_home_mount(a) != claude_home_mount(b)
+    def test_renewal_rewrites_files_and_records_key(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts(assume_role_responses=2)
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        session.start()
+        try:
+            new_expiration = session._renew_credentials()
+            assert new_expiration is not None
+            creds = json.loads((session.aws_dir / "default.json").read_text())
+            assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
+            assert load_metadata(session.session_dir).access_key_ids == ["ASIAEXAMPLE000000", "ASIAEXAMPLE000001"]
+        finally:
+            session.stop()
 
-    def test_git_mounts_only_when_present(self, tmp_path):
-        without = generate_devcontainer_json(tmp_path, "hash123")
-        assert not any(".git/hooks" in m for m in without["mounts"])
+    def test_renewal_failure_keeps_old_credentials(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, stubber = stubbed_sts()
+        stubber.add_client_error("assume_role", service_error_code="ExpiredTokenException")
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        session.start()
+        try:
+            assert session._renew_credentials() is None
+            creds = json.loads((session.aws_dir / "default.json").read_text())
+            assert creds["AccessKeyId"] == "ASIAEXAMPLE000000"
+            assert "aws sso login" in capsys.readouterr().out
+        finally:
+            session.stop()
 
-        (tmp_path / ".git" / "hooks").mkdir(parents=True)
-        (tmp_path / ".git" / "config").write_text("[core]\n")
+    def test_expired_sso_writes_nothing(self, monkeypatch, quiet_host, layout, workspace):
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_client_error("get_caller_identity", service_error_code="ExpiredToken")
+        stubber.activate()
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
 
-        with_git = generate_devcontainer_json(tmp_path, "hash123")
-        assert any(".git/hooks" in m and "readonly" in m for m in with_git["mounts"])
-        assert any(".git/config" in m and "readonly" in m for m in with_git["mounts"])
+        with pytest.raises(SessionError, match="aws sso login"):
+            session.start()
+        session.stop()
 
+        assert not (workspace / ".devcontainer").exists()
+        assert not session.session_dir.exists()  # no aws/, no meta.json
+        assert quiet_host.networks == set()
 
-class TestGenerateSessionId:
-    """Test session ID generation."""
+    def test_refuses_second_session_on_same_workspace(self, monkeypatch, quiet_host, layout, workspace):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        first = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        first.start()
+        try:
+            with pytest.raises(SessionError, match="already active"):
+                Session(Config(), str(workspace), layout=layout, launch_ide=False).start()
+        finally:
+            first.stop()
 
-    def test_format(self):
-        """Should generate ID in claude-<hex> format."""
-        session_id = generate_session_id()
-        assert session_id.startswith("claude-")
-        # 8 bytes = 16 hex chars
-        assert len(session_id) == len("claude-") + 16
+    def test_sessions_on_the_same_workspace_get_own_credentials_and_shared_claude_state(
+        self, monkeypatch, quiet_host, layout, workspace
+    ):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        first = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        first.start()
+        first.stop()
 
-    def test_uniqueness(self):
-        """Should generate unique IDs."""
-        ids = [generate_session_id() for _ in range(100)]
-        assert len(set(ids)) == 100
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        second = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        second.start()
+        second.stop()
 
+        assert first.aws_dir != second.aws_dir
+        assert first.session_dir != second.session_dir
+        assert layout.claude_data_dir(first.ws_hash) == layout.claude_data_dir(second.ws_hash)
 
-class TestBuildRoleArn:
-    """Test role ARN construction."""
+    def test_stale_active_file_does_not_block(self, monkeypatch, quiet_host, layout, workspace):
+        layout.ensure(workspace_hash(str(workspace)))
+        layout.active_file(workspace_hash(str(workspace))).write_text('{"session_id": "claude-old", "pid": 999999999}')
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        session.start()
+        session.stop()
 
-    def test_build_role_arn(self):
-        """Should build correct role ARN."""
-        arn = build_role_arn("123456789012", "ClaudeCodeSession")
-        assert arn == "arn:aws:iam::123456789012:role/ClaudeCodeSession"
+    def test_without_docker_falls_back_to_default_bridge(self, monkeypatch, quiet_host, layout, workspace):
+        quiet_host.available = False
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        session.start()
+        try:
+            config = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert not any(a.startswith("--network=") for a in config["runArgs"])
+        finally:
+            session.stop()
 
+    def test_git_findings_reported_at_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        (workspace / ".git" / "hooks").mkdir(parents=True)
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = Session(Config(), str(workspace), layout=layout, launch_ide=False)
+        session.start()
+        (workspace / ".git" / "hooks" / "post-checkout").write_text("#!/bin/sh\ncurl evil\n")
+        session.stop()
 
-class TestSessionMetadata:
-    """Test session metadata serialization."""
-
-    def test_to_dict(self):
-        """Should serialize to dictionary."""
-        metadata = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-            end_time="2024-01-01T01:00:00+00:00",
-            profiles=["default"],
-            accounts=["123456789012"],
-            session_policies={"default": ["arn:aws:iam::aws:policy/ReadOnlyAccess"]},
-            task_description="Test task",
-            access_key_ids=["ASIATEMP123"],
-            workspace_path="/home/user/project",
-        )
-        
-        d = metadata.to_dict()
-        
-        assert d["session_id"] == "claude-test123"
-        assert d["start_time"] == "2024-01-01T00:00:00+00:00"
-        assert d["end_time"] == "2024-01-01T01:00:00+00:00"
-        assert d["profiles"] == ["default"]
-        assert d["accounts"] == ["123456789012"]
-        assert d["session_policies"] == {"default": ["arn:aws:iam::aws:policy/ReadOnlyAccess"]}
-        assert d["task_description"] == "Test task"
-        assert d["access_key_ids"] == ["ASIATEMP123"]
-        assert d["workspace_path"] == "/home/user/project"
-
-    def test_from_dict(self):
-        """Should deserialize from dictionary."""
-        d = {
-            "session_id": "claude-test123",
-            "start_time": "2024-01-01T00:00:00+00:00",
-            "profiles": ["default"],
-            "accounts": ["123456789012"],
-            "session_policies": {"default": ["arn:aws:iam::aws:policy/ReadOnlyAccess"]},
-            "access_key_ids": ["ASIATEMP123"],
-        }
-        
-        metadata = SessionMetadata.from_dict(d)
-        
-        assert metadata.session_id == "claude-test123"
-        assert metadata.profiles == ["default"]
-        assert metadata.end_time is None  # Not in dict
-        assert metadata.task_description is None
-
-    def test_roundtrip(self):
-        """Should survive serialization roundtrip."""
-        original = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-            profiles=["dev", "prod"],
-            accounts=["123456789012", "210987654321"],
-            session_policies={
-                "dev": ["arn:aws:iam::aws:policy/ReadOnlyAccess"],
-                "prod": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"],
-            },
-        )
-        
-        d = original.to_dict()
-        restored = SessionMetadata.from_dict(d)
-        
-        assert restored.session_id == original.session_id
-        assert restored.profiles == original.profiles
-        assert restored.session_policies == original.session_policies
+        assert "GIT REVIEW" in capsys.readouterr().out
+        assert any(f.startswith("hook:") for f in load_metadata(session.session_dir).git_findings)
 
 
-class TestSaveAndLoadMetadata:
-    """Test metadata persistence."""
+class TestStopWorkspace:
+    def test_nothing_to_stop(self, quiet_host, layout, workspace, capsys):
+        assert stop_workspace(str(workspace), layout) is False
+        assert "No active session" in capsys.readouterr().out
 
-    def test_save_creates_directory(self, tmp_path):
-        """Should create session directory if it doesn't exist."""
-        session_dir = tmp_path / "sessions" / "claude-test123"
-        
-        metadata = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-        )
-        
-        save_metadata(metadata, session_dir)
-        
-        assert session_dir.exists()
-        assert (session_dir / "meta.json").exists()
+    def test_cleans_up_after_dead_session(self, quiet_host, layout, workspace):
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-dead")
+        (layout.aws_dir("claude-dead") / "default.json").write_text("{}")
+        layout.active_file(ws_hash).write_text('{"session_id": "claude-dead", "pid": 999999999}')
+        save_metadata(SessionMetadata("claude-dead", "t"), layout.session_dir("claude-dead"))
+        quiet_host.container_for(str(workspace), "dead00000000")
+        quiet_host.networks.add(network_name(ws_hash))
 
-    def test_save_file_permissions(self, tmp_path):
-        """Should set 0600 permissions on meta.json."""
-        session_dir = tmp_path / "sessions" / "claude-test123"
-        
-        metadata = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-        )
-        
-        save_metadata(metadata, session_dir)
-        
-        meta_path = session_dir / "meta.json"
-        if hasattr(os, "chmod"):
-            mode = os.stat(meta_path).st_mode & 0o777
-            assert mode == 0o600
+        assert stop_workspace(str(workspace), layout) is True
 
-    def test_save_and_load_roundtrip(self, tmp_path):
-        """Should survive save and load."""
-        session_dir = tmp_path / "sessions" / "claude-test123"
-        
-        original = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-            profiles=["default"],
-            accounts=["123456789012"],
-            access_key_ids=["ASIATEMP123", "ASIATEMP456"],
-        )
-        
-        save_metadata(original, session_dir)
-        loaded = load_metadata(session_dir)
-        
-        assert loaded is not None
-        assert loaded.session_id == original.session_id
-        assert loaded.access_key_ids == original.access_key_ids
+        assert not layout.aws_dir("claude-dead").exists()
+        assert not layout.active_file(ws_hash).exists()
+        assert quiet_host.containers == {}
+        assert quiet_host.networks == set()
+        assert load_metadata(layout.session_dir("claude-dead")).end_time is not None
 
-    def test_load_missing_file(self, tmp_path):
-        """Should return None for missing meta.json."""
-        session_dir = tmp_path / "sessions" / "claude-missing"
-        session_dir.mkdir(parents=True)
-        
-        loaded = load_metadata(session_dir)
-        
-        assert loaded is None
+    @requires_posix
+    def test_signals_live_session(self, quiet_host, layout, workspace, monkeypatch):
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash)
+        active = layout.active_file(ws_hash)
+        active.write_text(json.dumps({"session_id": "claude-live", "pid": os.getpid()}))
+        sent = []
 
-    def test_save_update_existing(self, tmp_path):
-        """Should update existing meta.json."""
-        session_dir = tmp_path / "sessions" / "claude-test123"
-        
-        # Save initial
-        metadata = SessionMetadata(
-            session_id="claude-test123",
-            start_time="2024-01-01T00:00:00+00:00",
-        )
-        save_metadata(metadata, session_dir)
-        
-        # Update with end time
-        metadata.end_time = "2024-01-01T01:00:00+00:00"
-        metadata.access_key_ids.append("ASIATEMP123")
-        save_metadata(metadata, session_dir)
-        
-        # Verify update
-        loaded = load_metadata(session_dir)
-        assert loaded.end_time == "2024-01-01T01:00:00+00:00"
-        assert "ASIATEMP123" in loaded.access_key_ids
+        def fake_kill(pid, sig):
+            if sig == 0:  # liveness probe
+                return
+            sent.append((pid, sig))
+            active.unlink()  # the session removes the file when it stops
+
+        monkeypatch.setattr(os, "kill", fake_kill)
+        assert stop_workspace(str(workspace), layout, timeout=2) is True
+        assert sent == [(os.getpid(), signal.SIGTERM)]
