@@ -2,8 +2,10 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: |
   IAM role assumed by claude-session on behalf of a user signed in through
   IAM Identity Center. Every session is restricted by a session policy
-  (ReadOnlyAccess) and identified in CloudTrail by
-  RoleSessionName = claude-<user>-<session-id>.
+  (ReadOnlyAccess by default, or the policies mapped to the profile) and
+  identified in CloudTrail by RoleSessionName = claude-<user>-<session-id>.
+  Deploy it once per account that sessions should reach; the role's own
+  policy is the ceiling for any session policy.
 
 Parameters:
   RoleName:
@@ -23,9 +25,10 @@ Parameters:
     Default: arn:aws:iam::aws:policy/PowerUserAccess
     Description: |
       Managed policy attached to the role: the ceiling for any session.
-      The tool further restricts every session to ReadOnlyAccess with a
-      session policy, so PowerUserAccess here leaves room for custom session
-      policies later without redeploying the role.
+      The tool further restricts every session with a session policy
+      (ReadOnlyAccess unless the config maps something else to the profile),
+      so PowerUserAccess here leaves room for custom session policies
+      without redeploying the role.
       Options: ReadOnlyAccess, PowerUserAccess (default), AdministratorAccess.
 
 Resources:
@@ -73,6 +76,8 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          # The tool adds the same deny to every session's inline policy, so a
+          # role deployed without this template is still covered.
           - Sid: DenyAssumeRole
             Effect: Deny
             Action:

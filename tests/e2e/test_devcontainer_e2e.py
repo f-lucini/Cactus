@@ -7,8 +7,10 @@ generated devcontainer.json up exactly as VS Code would. Every check then runs
 through `docker exec`.
 
 AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
-`sts:AssumeRole` with the ReadOnlyAccess session policy. No resource is created
-or modified.
+`sts:AssumeRole` with the ReadOnlyAccess session policy (plus one denied
+`sts:AssumeRole` attempt from inside the container). No resource is created
+or modified. `claude-session report` is not exercised here: it needs
+CloudTrail delivery time and an analyzer token.
 
 Opt in with:
 
@@ -115,7 +117,7 @@ def session(environment, tmp_path_factory):
     ws_hash = workspace_hash(str(workspace))
     log = open(workspace.parent / "claude-session.log", "w+", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "claude_session", "start", str(workspace), "--no-ide", "--config", str(config_file),
+        [sys.executable, "-m", "claude_session", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file),
          "--task", "e2e test"],
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -176,6 +178,23 @@ class TestCredentialsInsideContainer:
         assert identity["Account"] == session["host_identity"]["Account"]
         assert f":assumed-role/{ROLE_NAME}/claude-" in identity["Arn"]
         assert identity["Arn"].endswith(f"-{session_hex}"), identity["Arn"]
+
+    def test_metadata_records_the_resolved_policy(self, session):
+        meta = load_metadata(session["layout"].session_dir(session["session_id"]))
+        policy = meta.session_policies[PROFILE]
+        assert policy["managed"] == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+        assert policy["inline"]["Statement"][-1]["Sid"] == "ClaudeSessionDenyAssumeRole"
+        assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
+
+    def test_role_assumption_is_denied_inside(self, session):
+        """The inline session deny (I4) and the role deny both block sts:AssumeRole."""
+        account = session["host_identity"]["Account"]
+        result = session["container"].sh(
+            f"aws sts assume-role --role-arn arn:aws:iam::{account}:role/{ROLE_NAME} --role-session-name claude-hop",
+            check=False,
+        )
+        assert result.returncode != 0
+        assert "AccessDenied" in result.stderr
 
     def test_only_the_session_profile_is_visible(self, session):
         profiles = session["container"].sh("aws configure list-profiles").stdout.split()

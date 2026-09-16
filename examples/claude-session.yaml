@@ -5,17 +5,45 @@
 # The file stays on the host and is never mounted into the container.
 # Unknown keys are ignored with a warning; invalid values fail before any AWS call.
 
-# Host AWS profile used to authenticate (must have a valid `aws sso login`).
-# CLI: --profile / -p
-source_profile: default
+# Host AWS profiles to turn into container profiles (must have a valid
+# `aws sso login`). Names or globs matched against ~/.aws/config; each one
+# becomes a container profile with the same name, backed by its own AssumeRole
+# in that account. The first one is also [default] inside the container.
+# CLI: --profile / -p (repeatable). Single-profile alias: source_profile: default
+profiles: [default]
 
-# IAM role to assume in that account. Must match RoleName of the deployed stack.
+# IAM role to assume in every account. Must match RoleName of the deployed stack.
 # CLI: --role / -r
 role_name: ClaudeCodeSession
 
-# AWS region for the STS calls. null = the region of source_profile.
+# AWS region for the STS calls. null = the region of each profile.
 # CLI: --region
 region: null
+
+# Session policy per profile: the first matching rule wins, `default` is the
+# fallback, and --policy / --policy-file replace the whole mapping for every
+# profile. A profile that gets no policy (no rule and `default: null`) stops
+# the session. The role in each account stays the ceiling whatever is here.
+#
+#   managed: policy names (AWS managed, or customer managed in that account,
+#            resolved with iam:GetPolicy) or full ARNs; 10 at most
+#   inline:  a JSON policy file. The tool always appends a deny on
+#            sts:AssumeRole*, sts:GetFederationToken (see README, "Inline deny").
+policies:
+  default:
+    managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
+  rules: []
+  # rules:
+  #   - match: "prod-*"
+  #     managed: [job-function/ViewOnlyAccess]
+  #   - match: ["dev-*", "sandbox"]
+  #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
+  #     inline: ~/.claude-session/policies/dev-extra.json
+
+# `claude-session report`: the sandboxed analysis.
+analysis:
+  image: claude-session-analyzer                 # built locally from claude_session/sandbox/Dockerfile
+  token_file: ~/.claude-session/analyzer-token   # `claude setup-token` output or an API key, mode 0600
 
 # Debug: renew when fewer than N seconds remain before the credentials expire.
 # The default is 1200 (20 minutes). 3590 renews about 10 s after every AssumeRole,
