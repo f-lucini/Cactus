@@ -9,12 +9,16 @@ back and is validated here before anything is rendered.
 import json
 import os
 import secrets
+import shutil
 import stat
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .config import restrict
 from .credentials import atomic_write
+from .login import CREDENTIALS_FILE, has_login, sync_login
 
 
 ANALYZER_DIR = Path(__file__).resolve().parent / "sandbox"
@@ -22,6 +26,8 @@ SYSTEM_PROMPT_FILE = ANALYZER_DIR / "system-prompt.md"
 SCHEMA_FILE = ANALYZER_DIR / "report-schema.json"
 
 PROMPT_MOUNT = "/evidence/prompt.txt"
+# CLAUDE_CONFIG_DIR of the sandbox image: where a copy of the shared login is mounted.
+LOGIN_MOUNT = "/home/analyzer/.claude"
 BUILD_TIMEOUT = 15 * 60
 RUN_TIMEOUT = 15 * 60
 TOKEN_MAX_BYTES = 4096
@@ -43,7 +49,60 @@ def _run(command: list[str], env: Optional[dict[str, str]], timeout: int) -> sub
         return subprocess.CompletedProcess(command, returncode=1, stdout="", stderr=str(e))
 
 
-# --- token ------------------------------------------------------------------
+# --- authentication ---------------------------------------------------------
+
+
+@dataclass
+class Auth:
+    """
+    How the sandbox authenticates: a token in the environment (the token file),
+    or a copy of the shared Claude login mounted as its config directory.
+    """
+
+    env_var: Optional[str] = None
+    token: Optional[str] = None
+    login_dir: Optional[Path] = None  # host directory holding the copy, mounted read-write at LOGIN_MOUNT
+
+    @property
+    def description(self) -> str:
+        return f"token file ({self.env_var})" if self.env_var else "shared Claude login"
+
+
+def resolve_auth(token_file: Path, login_file: Optional[Path], work_dir: Path) -> Auth:
+    """
+    The token file wins when it exists. Without it, the login of the sessions
+    (`claude-auth/.credentials.json`) is copied into `work_dir/analysis-login/`
+    for the sandbox; the caller syncs it back and deletes it with `finish_auth`.
+
+    Raises:
+        AnalysisError: neither is usable.
+    """
+    if token_file.exists() or token_file.is_symlink():
+        env_var, token = read_token(token_file)
+        return Auth(env_var=env_var, token=token)
+    if login_file is not None and has_login(login_file):
+        login_dir = work_dir / "analysis-login"
+        shutil.rmtree(login_dir, ignore_errors=True)
+        login_dir.mkdir(parents=True)
+        restrict(login_dir)
+        sync_login(login_file, login_dir / CREDENTIALS_FILE)
+        return Auth(login_dir=login_dir)
+    raise AnalysisError(
+        f"no Claude login to run the analysis with: sign in to Claude Code in a session (its login, "
+        f"{login_file}, is reused here), or put the output of `claude setup-token` or an Anthropic API key "
+        f"in {token_file}, mode 0600."
+    )
+
+
+def finish_auth(auth: Auth, login_file: Optional[Path]) -> None:
+    """A token refreshed by the sandbox goes back to the shared login; the copy is deleted."""
+    if auth.login_dir is None:
+        return
+    try:
+        if login_file is not None:
+            sync_login(login_file, auth.login_dir / CREDENTIALS_FILE)
+    finally:
+        shutil.rmtree(auth.login_dir, ignore_errors=True)
 
 
 def read_token(token_file: Path) -> tuple[str, str]:
@@ -109,12 +168,14 @@ def wrap_evidence(evidence_text: str, nonce: str) -> tuple[str, int]:
 # --- run --------------------------------------------------------------------
 
 
-def docker_run_command(image: str, prompt_file: Path, token_var: str, system_prompt: str, schema: str) -> list[str]:
+def docker_run_command(image: str, prompt_file: Path, auth: Auth, system_prompt: str, schema: str) -> list[str]:
     """
-    The `docker run` invocation. The token is passed through the environment
-    (`-e NAME` without a value) so it never appears on a command line.
+    The `docker run` invocation. A token is passed through the environment
+    (`-e NAME` without a value) so it never appears on a command line; a login
+    copy is mounted read-write as the CLI's config directory (a refreshed token
+    must be written back) and the container runs as the host user, who owns it.
     """
-    return [
+    command = [
         "docker", "run", "--rm",
         "--read-only",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
@@ -124,7 +185,14 @@ def docker_run_command(image: str, prompt_file: Path, token_var: str, system_pro
         "--pids-limit", "128",
         "--memory", "1g",
         "--cpus", "2",
-        "-e", token_var,
+    ]
+    if auth.env_var:
+        command += ["-e", auth.env_var]
+    else:
+        command += ["-v", f"{auth.login_dir}:{LOGIN_MOUNT}"]
+        if hasattr(os, "getuid"):
+            command += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    return command + [
         "-v", f"{prompt_file}:{PROMPT_MOUNT}:ro",
         "--entrypoint", "sh",
         image,
@@ -145,22 +213,30 @@ def run_analysis(
     prompt_file: Path,
     image: str,
     token_file: Path,
+    login_file: Optional[Path] = None,
     runner: Runner = _run,
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
 
+    Args:
+        token_file: `claude setup-token` output or an API key; used when it exists.
+        login_file: the shared Claude login of the sessions, the fallback.
+
     Raises:
-        AnalysisError: token, docker or output problems.
+        AnalysisError: authentication, docker or output problems.
     """
-    token_var, token = read_token(token_file)
-    atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
-    command = docker_run_command(
-        image, prompt_file, token_var, SYSTEM_PROMPT_FILE.read_text(encoding="utf-8"),
-        json.dumps(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")), separators=(",", ":")),
-    )
-    env = {**os.environ, token_var: token}
-    result = runner(command, env, RUN_TIMEOUT)
+    auth = resolve_auth(token_file, login_file, prompt_file.parent)
+    try:
+        atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
+        command = docker_run_command(
+            image, prompt_file, auth, SYSTEM_PROMPT_FILE.read_text(encoding="utf-8"),
+            json.dumps(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")), separators=(",", ":")),
+        )
+        env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
+        result = runner(command, env, RUN_TIMEOUT)
+    finally:
+        finish_auth(auth, login_file)
     if result.returncode != 0:
         raise AnalysisError(f"analyzer exited with {result.returncode}:\n{(result.stderr or result.stdout)[-2000:]}")
     return parse_output(result.stdout)

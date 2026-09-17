@@ -1,0 +1,162 @@
+# Security model
+
+What the tool enforces, what it only reports, and what it does not cover.
+Everything here describes what the code does today; there are no planned or
+optional controls in this document.
+
+The question the tool answers: *Claude runs with an AWS role and a shell. What
+can go wrong, and what stops it?* Assume the model is steered by content it
+reads — a file in the repo, a web page, an EC2 tag returned by the CLI. Every
+control has to hold against *Claude itself* acting maliciously.
+
+## What the container can access
+
+- AWS credentials for the **session profiles** only (one, or several accounts of the same organization), each restricted by its resolved session policy (`ReadOnlyAccess` unless mapped otherwise), valid for at most one hour. A profile without a resolvable policy stops the session before any credential is issued (fail-closed). They are mounted read-only as the container's `~/.aws`.
+- The workspace directory.
+- Your Claude Code **login** (a copy of `claude-auth/.credentials.json` in its own `~/.claude`, kept in step by the host) — and nothing else from other sessions.
+- With `ask_access` (the default): a generated `CLAUDE.md` at `/etc/claude-code`, read-only, plus the `claude-perm` command (read-only), a directory it can write requests to, and a read-only directory where the answers appear. It can *ask*; only you can grant.
+
+## What it cannot access
+
+- Host `~/.aws` (SSO tokens, profiles), the tool config, session metadata, the permission log, the workspace's persistent grants.
+- Docker socket, SSH agent.
+- Other sessions: separate Docker network, separate `~/.claude`, separate credentials.
+- Its own confinement: `.devcontainer/`, `.git/config` and `.git/hooks` of the workspace root repo, `~/.aws` and `/etc/claude-code` are mounted read-only.
+
+## Container hardening
+
+Set in the generated `devcontainer.json` ([claude_session/devcontainer.py](../claude_session/devcontainer.py)), rewritten on every start:
+
+| Protection | Why |
+|---|---|
+| `--cap-drop=ALL` plus CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID, AUDIT_WRITE | Minimal capability set the base image needs |
+| `--security-opt=no-new-privileges` | No setuid escalation; `sudo` does not work inside the container |
+| `--network=claude-session-<hash>` | Own network, no route to other sessions' containers |
+| `init: true` | Proper PID 1 |
+| `~/.aws` is the session directory, read-only | No `~/.aws/credentials` can exist; `AWS_EC2_METADATA_DISABLED=true` removes the IMDS fallback too |
+| `aws`, `terraform` and (opt-in) `claude` installed at image build time (devcontainer features, root, `/usr/local`) | Nothing is downloaded and nothing runs when the container starts (no `postStartCommand`); the AWS CLI and Terraform features verify the installers' GPG signatures. With `claude_cli`, `DISABLE_AUTOUPDATER=1` keeps the Claude CLI from replacing itself at run time. The Terraform feature pulls in `github-cli` as a dependency; `gh` is in the image but unused and unauthenticated |
+| `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
+
+## AWS permissions: three layers
+
+1. **Session policies**, set by the tool on every `AssumeRole` and decided on the host: up to 10 managed policies plus one inline document per profile (see [Session policies](../README.md#session-policies) in the README). Default `ReadOnlyAccess`.
+2. **Role policy**, the ceiling: `RolePolicyArn` in the CloudFormation template (default `PowerUserAccess`, so custom session policies can widen without redeploying the role). The role in each account stays the ceiling whatever the mapping in the config says: a session policy can only narrow it. `--role` / `role_name` / `roles` choose *which* role is assumed; they never change what a role allows.
+3. **Role denies** that no session policy can lift, attached by [iam/claude-code-agent-role.yaml](../iam/claude-code-agent-role.yaml): `sts:AssumeRole*`, creating users/keys/roles, attaching policies, `iam:PassRole`, tampering with CloudTrail/Config/GuardDuty. Drop `DenyPassRole` from the template if the agent must deploy Lambdas or ECS tasks.
+
+Effective permissions are the intersection of 1 and 2 minus 3 (and minus the inline deny below).
+
+### Inline deny on role assumption
+
+Every profile's inline session policy always ends with a statement (`Sid: ClaudeSessionDenyAssumeRole`) that denies `sts:AssumeRole`, `sts:AssumeRoleWithSAML`, `sts:AssumeRoleWithWebIdentity` and `sts:GetFederationToken`. The role template already denies them, but a role deployed by other means may not, and `PowerUserAccess` (the default ceiling) does **not** exclude STS: without this deny the agent could hop to any role that trusts the account and leave the session policy behind. The statement is merged after your own inline statements; the Sid is reserved.
+
+### Permission requests
+
+With `ask_access` (on by default), the agent can widen its own inline session policy — but only through you. The design points:
+
+- **Shared directories, no listener.** Requests are files in `sessions/<id>/requests/` (mounted read-write), answers are files in `sessions/<id>/responses/` (mounted read-only). The host writes only into a directory the container cannot write to, so the agent can never plant a symlink the host would write through. Nothing listens on a port.
+- **Everything from the container is hostile input.** The host processes regular files only (`lstat`, `O_NOFOLLOW`, symlinks rejected), named `req-<digits>.json`, at most 64 KB, at most 20 per poll; `.tmp` files are skipped; a request id is answered once and any replay is deleted unread. The JSON is validated field by field (nesting depth, string lengths, up to 10 statements, `Allow` only, `Action`/`Resource` patterns, no `NotAction`/`NotResource`/`Principal`); requested `Sid`s are replaced by `Grant<id>`. Reason and expected calls are stripped of control characters before they reach your terminal, so the agent cannot use escape sequences to hide or disguise what you are approving; the statements are printed as JSON with ASCII escaping.
+- **You see everything, you decide.** The complete statements, the reason, the expected calls, the resulting inline policy size and the deterministic warnings are printed; the decision is `y` (session), `a` (also persisted for this workspace and profile) or anything else (deny). No terminal means deny. There is no timeout and no auto-approval.
+- **What a grant can and cannot do.** A grant is an Allow statement in the *inline session policy*: it cannot exceed the role's own policy, cannot lift the role's denies, and the tool's `sts:AssumeRole*` deny is always appended after it. A request whose result would not fit AssumeRole's 2048-character inline limit is rejected before you are asked. If AWS rejects the new document (`MalformedPolicyDocument`), the previous policy stays and nothing is persisted.
+- **Persistent grants are host-only.** `workspaces/<hash>/policies/<profile>.json` is written by the tool at `a`, never mounted, validated like any inline file at the next start (a broken file stops the session), and shown in the start table as `N granted statement(s)`.
+- **Audit.** `sessions/<id>/permission-requests.jsonl` records every request (raw content for rejected ones), its warnings, the answer and the resulting policy size; `meta.json` lists the granted Sids per profile; the activity report includes the requests and asks the analysis to compare each with the task and the CloudTrail events that followed.
+
+What it does **not** do: it does not review requests with a model, it does not reject high-risk requests on its own (warnings only), and it does not force SDK-based tools to re-read credentials (they refresh on their own schedule; the CLI is immediate).
+
+### Traceability
+
+`RoleSessionName` is `claude-<user>-<session-id>`, where `<user>` comes from the caller ARN of the host profile, so every call shows up in CloudTrail attributed to both. `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `claude-session report` uses the keys to pull the session's CloudTrail events.
+
+## Host-side handling
+
+- `~/.claude-session/` and everything under it is mode `0700`; credential files are written atomically (temp file + rename, mode `0600`) and deleted at stop.
+- Credentials are **per session** (`sessions/<id>/aws/`), Claude state is **per workspace**; one session per workspace runs at a time.
+- The Claude login is shared by **copying on the host**, never by mounting the shared file: the tool copies the newer of `claude-auth/.credentials.json` and the workspace's `claude-data/.credentials.json` over the older (regular files only, symlinks on either side are replaced and never followed, mode `0600`, timestamps preserved) before the container starts, once a second while the session runs, at stop, and in `stop`'s cleanup after a crash. A token refresh inside a container therefore reaches every other workspace within a second; two sessions refreshing in the same second is the same race two Claude Code processes on one machine already handle.
+- The tool never follows a symlink out of the workspace when it writes `.devcontainer/` (a `.devcontainer` symlink aborts the start) and never moves or deletes files in the workspace.
+- Workspace directory names reach a host PowerShell command on WSL (to close the VS Code window); they are quoted as literals and stripped of control characters.
+
+## How `.git` is handled
+
+Git is the one place where the container can write a file that *your host* later
+executes: a hook, or a config key like `core.sshCommand`, `core.pager`, an alias
+or a `filter.*` command.
+
+**Prevention where it is cheap**: the workspace root repo's `.git/hooks` and
+`.git/config` are mounted read-only. This costs you `pre-commit install` and
+`git config` inside the container, nothing else.
+
+**Reporting everywhere else**: at start and at stop the tool snapshots every repo
+in the workspace — nested repos and submodules included — and prints what the
+session added or changed:
+
+```
+============================================================
+GIT REVIEW: this session added or changed files that git runs on
+YOUR HOST, outside the container:
+============================================================
+  hook      /home/me/project/tool/.git/hooks/post-checkout
+  config    /home/me/project/tool/.git/config -> core.sshcommand
+  new repo  /home/me/project/tool/.git
+```
+
+The list is also saved in `meta.json`. Nothing is moved or deleted: a legitimate
+`git init` + `git remote add` looks the same as a malicious one, and only you can tell.
+
+## Activity report sandbox
+
+`claude-session report` runs Claude CLI once, tool-less, in a disposable container: `docker run --rm --read-only`, tmpfs for `/tmp` and the home, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/memory/cpu limits, non-root user. The prompt file is mounted read-only; no host home, workspace, Docker socket or AWS files. Network is not restricted beyond that: the CLI needs the Anthropic API, and with tools disabled and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it makes no other connection.
+
+Authentication, one of two: with `analyzer-token`, the token goes in through the environment, never on a command line or in the evidence. Without it (the default), a **copy** of the shared Claude login is placed in `sessions/<id>/analysis-login/` (mode `0700`/`0600`), mounted read-write as the CLI's config directory — read-write because a refreshed token must be written somewhere, or the shared login would die — and the container runs as the host user, who owns the copy. After the run, a refreshed token is copied back to `claude-auth/.credentials.json` and the directory is deleted, whether the analysis succeeded or not. The sandbox therefore holds a full-account OAuth token for the duration of one run, exactly as it does with a `claude setup-token`; with tools disabled the model itself cannot read or write files, and the directory holds nothing but the token and what the CLI writes next to it.
+
+**Prompt-injection defense**: the chat and the CloudTrail request parameters are written by the agent under review. The evidence JSON is wrapped in `<evidence-<random nonce>>` delimiters (any copy inside the data is stripped first and counted as a finding), the system prompt declares it untrusted data whose instructions must be reported rather than followed, the important findings (write and denied events, high-impact actions) are computed in code, and the model's JSON is validated against a schema and escaped before rendering.
+
+## Threat model
+
+### 1. AWS access
+
+| Risk | Control |
+|---|---|
+| Credentials outlive the session | 1h STS credentials, rotated, files deleted on stop |
+| Agent widens its own permissions | Session policy ∩ role policy, plus explicit denies on the role |
+| Agent hops to another role | `sts:AssumeRole*` denied in every inline session policy and on the role |
+| Agent mints lasting credentials | `DenyCredentialPersistence` on the role |
+| Agent reaches the host's SSO tokens | `~/.aws` never mounted |
+| A profile ends up with no restriction | Fail-closed resolution: no policy, no credentials; the table (profile, account, role, policies) is confirmed before `AssumeRole` |
+| Agent talks you into widening its policy | Only through `claude-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |
+| Actions cannot be attributed | `RoleSessionName` carries user and session id; `claude-session report` lists every write event per AccessKeyId |
+| **Credentials exfiltrated before expiry** | **Not prevented.** 1h TTL and CloudTrail are the answer |
+
+### 2. Code modification
+
+| Risk | Control |
+|---|---|
+| Session widens its own confinement | `.devcontainer/` read-only; regenerated on every start |
+| Code planted in `.git` runs on your host | `.git/hooks` and `.git/config` read-only; everything else reported at stop (above) |
+| `npm install` postinstall scripts | `NPM_CONFIG_IGNORE_SCRIPTS=true` |
+| Malicious workspace attacks the host tool | The tool never follows a symlink out of the workspace and never moves files on the host |
+| **Deferred execution** | **Not prevented.** Code written in the workspace runs when *you* run it — including `.claude/settings.json` hooks and `.vscode/tasks.json` if you open the project on the host. Review diffs |
+
+### 3. Prompt injection and cross-session reach
+
+| Risk | Control |
+|---|---|
+| Injected instructions persist into your other projects | `~/.claude` is per workspace: `CLAUDE.md`, hooks, `commands/`, `agents/` and MCP config cannot be planted for another session |
+| Session hijacks another session's IDE | IDE lock file (port + auth token) stays in the per-workspace mount; containers are on different networks |
+| Injected content reads another project's source | Only this workspace is mounted |
+| Injected content steers the *report* | See [Activity report sandbox](#activity-report-sandbox) |
+| Injected content asks for permissions on the agent's behalf | The request reaches you as data, never as an action; the managed `CLAUDE.md` (`ask_access`) tells the agent to ask only when the task strictly requires it, and the activity report compares requests with the task |
+| **Injected content acts within this session** | **Not prevented.** That is what the role restrictions are for |
+
+## Known gaps
+
+Limits of the current implementation. The right-hand column is what *you* can do; the tool does none of it.
+
+| Gap | What you can do |
+|---|---|
+| Container escape: a container is containment, not a security boundary | Use a VM for untrusted code |
+| VS Code RPC: attaching the editor gives the container indirect host access through the editor ([by design](https://github.com/microsoft/vscode-remote-release/issues/6608#issuecomment-1112960548)) | Terminal-only workflow with `--no-ide` and the `devcontainer` CLI |
+| Dev Containers forwards the host gpg-agent and X11 socket into every container | Disable GPG agent forwarding in your **local** VS Code settings (Dev › Containers); X11 has [no toggle](https://github.com/microsoft/vscode-remote-release/issues/11098) |
+| Outbound internet from the session container is open | Nothing in the tool restricts egress |
+| With `claude_cli`, the image build pulls the Claude Code CLI from npm unpinned (AWS CLI and Terraform are signature-checked) | Leave it off (default), or pin the version in a custom image; the VS Code extension is unpinned as well |
+| A persistent grant (`a`) outlives the session that asked for it | Review `workspaces/<hash>/policies/` now and then; the start table shows the count |
+| The shared login can be read or replaced by any session: whatever a container writes to its `.credentials.json` becomes the shared copy within a second, and a login made in one workspace is offered to every other | Nothing in the tool keeps logins apart per workspace. Sign in with an account you are willing to share across every project you run in a session |
+| `SourceIdentity` and session tags are not set on `AssumeRole` (they need `sts:SetSourceIdentity` / `sts:TagSession` in the permission set and the trust policy) | `RoleSessionName` already carries user and session id |

@@ -4,8 +4,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
@@ -16,6 +18,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
 from .config import Config, Layout, restrict
+from .context import render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     AssumeRoleParams,
@@ -28,7 +31,9 @@ from .credentials import (
     write_credential_file,
 )
 from .devcontainer import (
-    CREDENTIALS_FILE,
+    CONTAINER_BIN_DIR,
+    CONTEXT_FILE,
+    PERM_COMMAND,
     ensure_network,
     find_container_by_workspace,
     network_name,
@@ -39,14 +44,31 @@ from .devcontainer import (
 )
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
+from .login import CREDENTIALS_FILE, has_login, sync_login
+from .permissions import (
+    STATUS_APPROVED,
+    STATUS_DENIED,
+    STATUS_REJECTED,
+    Incoming,
+    RequestChannel,
+    RequestError,
+    ask,
+    check_request,
+    format_request,
+    parse_request,
+)
 from .policies import (
+    INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
     PolicyError,
     ResolvedPolicy,
+    describe_inline,
     describe_managed,
     expand_profiles,
+    load_grants,
     load_inline_file,
     resolve_policy,
+    save_grant,
     select_spec,
 )
 
@@ -74,9 +96,9 @@ class SessionMetadata:
     end_time: Optional[str] = None
     profiles: list[str] = field(default_factory=list)
     accounts: list[str] = field(default_factory=list)  # aligned with `profiles`
+    roles: dict[str, str] = field(default_factory=dict)  # profile -> role ARN assumed
     regions: dict[str, str] = field(default_factory=dict)  # profile -> region used for STS
     session_policies: dict[str, Any] = field(default_factory=dict)  # profile -> ResolvedPolicy.to_dict()
-    task_description: Optional[str] = None
     access_key_ids: list[str] = field(default_factory=list)  # every key issued, all profiles
     access_keys: dict[str, list[str]] = field(default_factory=dict)  # profile -> keys issued
     workspace_path: Optional[str] = None
@@ -191,16 +213,16 @@ class ProfileState:
 
 
 def format_policy_table(states: list[ProfileState]) -> list[str]:
-    """profile -> account -> managed policies -> inline file, for the confirmation prompt."""
-    rows = [("Profile", "Account", "Managed policies", "Inline")]
+    """profile -> account -> role -> managed policies -> inline file, for the confirmation prompt."""
+    rows = [("Profile", "Account", "Role", "Session policies (managed)", "Inline")]
     for state in states:
+        role = state.params.role_arn.rsplit("/", 1)[-1]
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
-        inline = state.policy.inline_file or "(deny sts:AssumeRole* only)"
-        rows.append((state.name, state.account_id, managed, inline))
-    widths = [max(len(row[i]) for row in rows) for i in range(3)]
+        rows.append((state.name, state.account_id, role, managed, describe_inline(state.policy)))
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = []
     for i, row in enumerate(rows):
-        lines.append("  ".join([row[0].ljust(widths[0]), row[1].ljust(widths[1]), row[2].ljust(widths[2]), row[3]]))
+        lines.append("  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[-1]]))
         if i == 0:
             lines.append("-" * len(lines[0]))
     return lines
@@ -213,7 +235,6 @@ class Session:
         self,
         config: Config,
         workspace_path: str,
-        task_description: Optional[str] = None,
         launch_ide: bool = True,
         layout: Optional[Layout] = None,
         assume_yes: bool = False,
@@ -231,7 +252,11 @@ class Session:
 
         self._states: list[ProfileState] = []
         self._rotator: Optional[CredentialRotator] = None
+        self._channel: Optional[RequestChannel] = None
+        # The rotator thread and a granted request both re-assume and rewrite files.
+        self._lock = threading.Lock()
         self._stopped = False
+        self._login_warned = False
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -239,7 +264,6 @@ class Session:
         self.metadata = SessionMetadata(
             session_id=self.session_id,
             start_time=_now(),
-            task_description=task_description,
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
         )
@@ -269,24 +293,30 @@ class Session:
         if moved:
             print(f"Moved {len(moved)} shared Claude file(s) to {self.layout.claude_auth.parent / 'claude-auth-legacy'}:")
             print(f"  {', '.join(moved)}  (only {CREDENTIALS_FILE} stays shared)")
+        # The workspace's copy of the login must be current before the container reads it.
+        self._sync_login()
+        if not has_login(self.layout.claude_auth / CREDENTIALS_FILE):
+            print("Claude Code login: none yet. Sign in once inside the container; it is kept for every workspace.")
 
         # Everything local first: profiles, rules and inline files. Nothing
         # touches AWS if one of them is wrong.
         try:
             profiles = expand_profiles(self.config.profiles, self._available_profiles())
-            specs = {p: select_spec(p, self.config.policies, self.config.policy_override) for p in profiles}
+            specs = {p: select_spec(p, self.config.policies) for p in profiles}
             for spec in specs.values():
                 if spec.inline_file:
                     load_inline_file(spec.inline_file)
+            # Statements granted with `A` in earlier sessions on this workspace.
+            grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in profiles}
         except PolicyError as e:
             raise SessionError(str(e)) from e
         print(f"Profiles: {', '.join(profiles)}")
 
         # Identity and policy per profile. Still no credentials issued.
         for profile in profiles:
-            self._states.append(self._prepare_profile(profile, specs[profile]))
+            self._states.append(self._prepare_profile(profile, specs[profile], grants[profile]))
 
-        print("\nSession policies (the role in each account remains the ceiling):")
+        print("\nSession policies (the role's own policy in each account remains the ceiling):")
         for line in format_policy_table(self._states):
             print("  " + line)
         for state in self._states:
@@ -297,7 +327,17 @@ class Session:
 
         for state in self._states:
             print(f"Assuming {state.params.role_arn} as {state.params.session_name}")
-            self._assume(state)
+            try:
+                self._assume(state)
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "AccessDenied":
+                    raise
+                raise SessionError(
+                    f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
+                    f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
+                    f"(iam/claude-code-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
+                    f"not a permission level: to change what the session may do, use --policy or `policies:`."
+                ) from e
 
         # Container plumbing.
         if ensure_network(self.network):
@@ -306,7 +346,22 @@ class Session:
             self.network = None
             print("Warning: could not create a Docker network; the container will use the default bridge.")
 
-        protected = write_devcontainer_json(Path(self.workspace_path), self.ws_hash, self.session_id, self.network)
+        # Instructions file and request channel: the directories must exist
+        # before the container starts, or Docker creates them as root.
+        if self.config.ask_access:
+            self.layout.ensure_dirs(self.layout.context_dir(self.session_id))
+            self._write_context()
+            self._open_channel()
+            print(f"{PERM_COMMAND}: enabled (Claude gets {self.layout.context_dir(self.session_id) / CONTEXT_FILE}"
+                  " and can ask for extra AWS permissions; you answer on this terminal)")
+        else:
+            print(f"{PERM_COMMAND}: disabled (no managed CLAUDE.md, no permission requests)")
+
+        protected = write_devcontainer_json(
+            Path(self.workspace_path), self.ws_hash, self.session_id, self.network,
+            ask_access=self.config.ask_access,
+            claude_cli=self.config.claude_cli,
+        )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
         self._write_credentials()
@@ -338,6 +393,9 @@ class Session:
         print("\nSession active. Press Ctrl+C to stop.")
         try:
             while True:
+                if self._channel:
+                    self.handle_requests()
+                self._sync_login()
                 time.sleep(1)
         except KeyboardInterrupt:
             pass
@@ -355,6 +413,7 @@ class Session:
 
         if self._rotator:
             self._rotator.stop()
+        self._sync_login()  # a refresh in the last second must reach the shared copy
 
         delete_credential_files(self.aws_dir)
         self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
@@ -362,7 +421,7 @@ class Session:
 
         self._report_git_findings()
         teardown_container(self.workspace_path, self.ws_hash)
-        close_vscode_window(self.workspace_path)
+        close_vscode_window(self.workspace_path, self.ws_hash)
 
         self.metadata.end_time = _now()
         if self.metadata.access_key_ids:
@@ -385,7 +444,7 @@ class Session:
         except BotoCoreError:
             return []
 
-    def _prepare_profile(self, profile: str, spec: Any) -> ProfileState:
+    def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None) -> ProfileState:
         boto_session = boto3.Session(profile_name=profile, region_name=self.config.region)
         sts = boto_session.client("sts")
         try:
@@ -400,12 +459,12 @@ class Session:
         # iam:GetPolicy is needed only to turn policy *names* into ARNs.
         iam = boto_session.client("iam") if any(not r.startswith("arn:") for r in spec.managed) else None
         try:
-            policy = resolve_policy(spec, account_id, iam)
+            policy = resolve_policy(spec, account_id, iam, grants)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
         params = AssumeRoleParams(
-            role_arn=build_role_arn(account_id, self.config.role_name),
+            role_arn=build_role_arn(account_id, self.config.role_for(profile)),
             session_name=f"claude-{username_from_arn(identity['Arn'])}-{self.session_id.removeprefix('claude-')}",
             policy_arns=policy.managed_arns,
             inline_policy=policy.inline_document,
@@ -421,6 +480,7 @@ class Session:
         )
         self.metadata.profiles.append(profile)
         self.metadata.accounts.append(account_id)
+        self.metadata.roles[profile] = params.role_arn
         self.metadata.regions[profile] = state.region
         self.metadata.session_policies[profile] = policy.to_dict()
         return state
@@ -457,24 +517,138 @@ class Session:
         threshold = self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD
         now = time.time()
         renewed = False
-        for state in self._states:
-            if now < state.credentials.expiration.timestamp() - threshold:
-                continue
-            try:
-                self._assume(state)
-                renewed = True
-            except (ClientError, BotoCoreError) as e:
-                if _sso_expired(e):
-                    print(f"\nCannot renew credentials for {state.name}: your AWS SSO session has expired.")
-                    print("Run `aws sso login` in another terminal; renewal is retried automatically.")
-                else:
-                    print(f"\nCannot renew credentials for {state.name}: {e}")
+        with self._lock:
+            for state in self._states:
+                if now < state.credentials.expiration.timestamp() - threshold:
+                    continue
+                try:
+                    self._assume(state)
+                    renewed = True
+                except (ClientError, BotoCoreError) as e:
+                    if _sso_expired(e):
+                        print(f"\nCannot renew credentials for {state.name}: your AWS SSO session has expired.")
+                        print("Run `aws sso login` in another terminal; renewal is retried automatically.")
+                    else:
+                        print(f"\nCannot renew credentials for {state.name}: {e}")
 
-        if not renewed:
-            return None
+            if not renewed:
+                return None
+            save_metadata(self.metadata, self.session_dir)
+            self._write_credentials()
+            return min(s.credentials.expiration for s in self._states)
+
+    def _sync_login(self) -> None:
+        """Keep the shared Claude login and this workspace's copy equal (newest wins); see login.py."""
+        try:
+            sync_login(self.layout.claude_auth / CREDENTIALS_FILE, self.layout.claude_data_dir(self.ws_hash) / CREDENTIALS_FILE)
+        except OSError as e:
+            if not self._login_warned:
+                self._login_warned = True
+                print(f"\nWarning: cannot sync the Claude login with {self.layout.claude_auth}: {e}")
+
+    # --- claude-perm: instructions file and permission requests ------------
+
+    def _write_context(self) -> None:
+        """The CLAUDE.md the container loads as managed instructions; rewritten when a grant changes the table."""
+        atomic_write(
+            self.layout.context_dir(self.session_id) / CONTEXT_FILE,
+            render_context(self.session_id, self._states),
+            0o600,  # the container user is mapped to the host user, like the credential files
+        )
+
+    def _open_channel(self) -> None:
+        sid = self.session_id
+        self.layout.ensure_dirs(self.layout.bin_dir(sid), self.layout.requests_dir(sid), self.layout.responses_dir(sid))
+        command = self.layout.bin_dir(sid) / PERM_COMMAND
+        shutil.copyfile(CONTAINER_BIN_DIR / PERM_COMMAND, command)
+        try:
+            command.chmod(0o700)
+        except (OSError, NotImplementedError):
+            pass
+        self._channel = RequestChannel(
+            self.layout.requests_dir(sid), self.layout.responses_dir(sid), self.layout.permission_log(sid),
+        )
+
+    def handle_requests(self, prompt_input=input) -> int:
+        """
+        One pass over the requests directory: validate each request, show it,
+        ask, apply the answer. Returns the number of requests handled.
+
+        Approval widens the profile's inline session policy, re-assumes the
+        role at once and rewrites its credential file; `A` also persists the
+        statements for future sessions on this workspace. The container is
+        answered whatever happens, so `claude-perm wait` never hangs.
+        """
+        handled = 0
+        for incoming in self._channel.pending():
+            handled += 1
+            self._handle_request(incoming, prompt_input)
+        return handled
+
+    def _handle_request(self, incoming: Incoming, prompt_input) -> None:
+        channel = self._channel
+        try:
+            if incoming.error:
+                raise RequestError(incoming.error)
+            request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
+            state = next(s for s in self._states if s.name == request.profile)
+            candidate = state.policy.with_grants(state.policy.grants + request.statements)
+        except (RequestError, PolicyError) as e:
+            print(f"\nPermission request {incoming.id} rejected: {e}")
+            channel.log(incoming.id, STATUS_REJECTED, str(e), extra={"raw": _clip_raw(incoming.data)})
+            channel.respond(incoming.id, STATUS_REJECTED, f"rejected by the host tool: {e}")
+            return
+
+        warnings = check_request(request)
+        print(format_request(request, state.account_id, warnings, len(candidate.inline_document), INLINE_POLICY_MAX_CHARS))
+        answer = ask(prompt_input)
+
+        if answer in ("deny", "no-terminal"):
+            message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
+            print(f"Request {request.id}: {message}.")
+            channel.log(request.id, STATUS_DENIED, message, request, warnings, answer)
+            channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
+            return
+
+        previous = state.policy
+        state.policy = candidate
+        state.params.inline_policy = candidate.inline_document
+        try:
+            with self._lock:
+                self._assume(state)
+                self._write_credentials()
+        except (ClientError, BotoCoreError) as e:
+            state.policy = previous
+            state.params.inline_policy = previous.inline_document
+            message = f"AssumeRole with the new policy failed ({e}); the session keeps its previous policy"
+            print(f"Request {request.id}: {message}.")
+            channel.log(request.id, STATUS_REJECTED, message, request, warnings, answer)
+            channel.respond(request.id, STATUS_REJECTED, message)
+            return
+
+        if answer == "always":
+            path = self.layout.workspace_policy_file(self.ws_hash, state.name)
+            try:
+                save_grant(path, request.statements)
+                print(f"Saved to {path} (merged into every future session on this workspace).")
+            except (PolicyError, OSError) as e:  # granted for this session anyway
+                answer = "session"
+                print(f"Warning: could not save the grant to {path} ({e}); it applies to this session only.")
+        self.metadata.session_policies[state.name] = state.policy.to_dict()
         save_metadata(self.metadata, self.session_dir)
-        self._write_credentials()
-        return min(s.credentials.expiration for s in self._states)
+        self._write_context()
+        for warning in candidate.warnings:
+            print(f"  Warning [{state.name}]: {warning}")
+
+        scope = "this session" if answer == "session" else "this session and every future session on this workspace"
+        message = (
+            f"approved for {scope} (profile {state.name}). The AWS CLI uses the new permission immediately; "
+            f"SDK-based tools and MCP servers pick it up when they refresh their cached credentials or after a restart."
+        )
+        print(f"Request {request.id}: approved ({scope}); new credentials written for {state.name}.")
+        channel.log(request.id, STATUS_APPROVED, message, request, warnings, answer,
+                    extra={"inline_policy_chars": len(candidate.inline_document)})
+        channel.respond(request.id, STATUS_APPROVED, message)
 
     def _report_git_findings(self) -> None:
         """
@@ -494,6 +668,16 @@ class Session:
         for line in describe_findings(findings):
             print(line)
         print("\nReview them before running git in this workspace on the host.")
+
+
+def _clip_raw(data: Any) -> Optional[str]:
+    """A rejected request's content for the log, bounded."""
+    if data is None:
+        return None
+    try:
+        return json.dumps(data, ensure_ascii=True)[:2000]
+    except (TypeError, ValueError):
+        return str(data)[:2000]
 
 
 def teardown_container(workspace_path: str, ws_hash: str) -> None:
@@ -535,6 +719,10 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     # No live process: clean up whatever a crashed session left behind.
     active_file.unlink(missing_ok=True)
     teardown_container(workspace_path, ws_hash)
+    try:  # a login refreshed after the crash is still worth keeping
+        sync_login(layout.claude_auth / CREDENTIALS_FILE, layout.claude_data_dir(ws_hash) / CREDENTIALS_FILE)
+    except OSError as e:
+        print(f"Warning: cannot sync the Claude login: {e}")
 
     if active:
         session_dir = layout.session_dir(active["session_id"])

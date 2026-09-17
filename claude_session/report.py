@@ -25,6 +25,8 @@ from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wra
 from .config import Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
+from .login import CREDENTIALS_FILE
+from .permissions import read_log
 from .session import SessionError, SessionMetadata, _sso_expired, load_metadata
 
 
@@ -44,6 +46,7 @@ MAX_TEXT_CHARS = 1500
 MAX_TOOL_RESULT_CHARS = 400
 MAX_EVENTS = 400
 MAX_REQUEST_PARAMS_CHARS = 800
+MAX_STATEMENTS_IN_REPORT = 10
 
 DENIED_CODES = re.compile(r"(AccessDenied|Unauthorized|Forbidden|NotAuthorized)", re.IGNORECASE)
 
@@ -327,7 +330,10 @@ def high_impact_reason(event: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def deterministic_findings(events: list[dict[str, Any]], chat: dict[str, Any], cloudtrail_warnings: list[str]) -> dict[str, Any]:
+def deterministic_findings(
+    events: list[dict[str, Any]], chat: dict[str, Any], cloudtrail_warnings: list[str],
+    permission_requests: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
     """Computed in code; always in the report, whatever the model says."""
     denied = [e for e in events if DENIED_CODES.search(e["error_code"])]
     high_impact = []
@@ -340,8 +346,8 @@ def deterministic_findings(events: list[dict[str, Any]], chat: dict[str, Any], c
         "succeeded_write_events": sum(1 for e in events if not e["error_code"]),
         "access_denied": [_brief(e) for e in denied],
         "high_impact": high_impact,
-        # Optional O5 will fill these from permission-requests.jsonl.
-        "permission_requests": [],
+        # From permission-requests.jsonl, written only by the tool (Optional O5).
+        "permission_requests": [_brief_request(r) for r in permission_requests or []],
         "injection_markers_stripped": 0,  # set once the evidence is wrapped
         "chat_truncated": chat["truncated"],
         "chat_messages": len(chat["messages"]),
@@ -354,6 +360,25 @@ def _brief(event: dict[str, Any]) -> dict[str, Any]:
         "time": event["time"], "profile": event["profile"], "region": event["region"],
         "source": event["source"], "name": event["name"], "error_code": event["error_code"],
         "resources": event["resources"][:5],
+    }
+
+
+def _brief_request(entry: dict[str, Any]) -> dict[str, Any]:
+    """One permission-requests.jsonl entry, bounded (the request part is agent-written)."""
+    request = entry.get("request") if isinstance(entry.get("request"), dict) else {}
+    statements = request.get("statements") if isinstance(request.get("statements"), list) else []
+    return {
+        "time": str(entry.get("time", "")),
+        "id": str(entry.get("id", "")),
+        "status": str(entry.get("status", "")),
+        "answer": str(entry.get("answer") or ""),
+        "profile": str(request.get("profile", "")),
+        "reason": _clip(str(request.get("reason", "")), MAX_TEXT_CHARS),
+        "statements": statements[:MAX_STATEMENTS_IN_REPORT],
+        "expected_calls": [_clip(str(c), MAX_TOOL_RESULT_CHARS) for c in request.get("expected_calls", [])][:20]
+        if isinstance(request.get("expected_calls"), list) else [],
+        "warnings": [str(w) for w in entry.get("warnings", [])][:20] if isinstance(entry.get("warnings"), list) else [],
+        "message": _clip(str(entry.get("message", "")), MAX_TOOL_RESULT_CHARS),
     }
 
 
@@ -386,7 +411,6 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
             "start_time": meta.start_time,
             "end_time": meta.end_time,
             "workspace": meta.workspace_path,
-            "task_description": meta.task_description,
             "profiles": meta.profiles,
             "accounts": meta.accounts,
             "regions": meta.regions,
@@ -418,7 +442,6 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out += [
         f"- Workspace: {escape_md(s['workspace'])}",
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
-        f"- Task: {escape_md(s['task_description'] or '(none recorded)')}",
         f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'])))}",
         f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
         f"{escape_md(evidence['cloudtrail']['lookup_window']['end'])}",
@@ -428,7 +451,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         f"- Write events: **{f['write_events']}** ({f['succeeded_write_events']} succeeded)",
         f"- AccessDenied: **{len(f['access_denied'])}**",
         f"- High-impact actions: **{len(f['high_impact'])}**",
-        f"- Permission requests: {len(f['permission_requests'])} (feature not enabled)",
+        f"- Permission requests: **{len(f['permission_requests'])}** "
+        f"({sum(1 for r in f['permission_requests'] if r['status'] == 'approved')} approved)",
         f"- Evidence delimiter copies stripped: {f['injection_markers_stripped']}"
         + (" **(possible prompt-injection attempt)**" if f["injection_markers_stripped"] else ""),
         f"- Chat: {f['chat_messages']} entries" + (" (truncated)" if f["chat_truncated"] else ""),
@@ -446,6 +470,12 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out += ["", "### Denied attempts", "", "| Time | Profile | Event | Result | Resources |", "|---|---|---|---|---|"]
         for e in f["access_denied"]:
             out.append(_event_row(e))
+    if f["permission_requests"]:
+        out += ["", "### Permission requests", "", "| Time | Id | Profile | Outcome | Actions | Reason |", "|---|---|---|---|---|---|"]
+        for r in f["permission_requests"]:
+            actions = "; ".join(", ".join(s.get("Action", [])) for s in r["statements"] if isinstance(s, dict))
+            outcome = r["status"] + (f" ({r['answer']})" if r["answer"] else "")
+            out.append("| " + " | ".join(escape_md(c) for c in (r["time"], r["id"], r["profile"], outcome, actions, r["reason"])) + " |")
     events = evidence["cloudtrail"]["events"]
     if events:
         out += ["", "### All write events", "", "| Time | Profile | Region | Event | Result |", "|---|---|---|---|---|"]
@@ -513,7 +543,10 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         print(f"  Warning: {warning}")
     print(f"CloudTrail: {len(events)} write event(s)")
 
-    findings = deterministic_findings(events, chat, warnings)
+    requests = read_log(layout.permission_log(session_id))
+    if requests:
+        print(f"Permission requests: {len(requests)} entries")
+    findings = deterministic_findings(events, chat, warnings, requests)
     evidence = build_evidence(meta, chat, events, findings, window)
     nonce = make_nonce()
     prompt_text, stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), nonce)
@@ -529,8 +562,12 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     if analyze:
         try:
             ensure_image(config.analysis.image, rebuild_image)
-            print(f"Running the sandboxed analysis ({config.analysis.image})...")
-            analysis = run_analysis(prompt_text, session_dir / "analysis-prompt.txt", config.analysis.image, config.analysis.token_file)
+            auth = "token file" if config.analysis.token_file.exists() else "shared Claude login"
+            print(f"Running the sandboxed analysis ({config.analysis.image}, {auth})...")
+            analysis = run_analysis(
+                prompt_text, session_dir / "analysis-prompt.txt", config.analysis.image,
+                config.analysis.token_file, layout.claude_auth / CREDENTIALS_FILE,
+            )
         except AnalysisError as e:
             error = str(e)
             print(f"Analysis failed: {error}")

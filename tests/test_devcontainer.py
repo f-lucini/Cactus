@@ -7,8 +7,11 @@ import pytest
 
 from claude_session import devcontainer
 from claude_session.devcontainer import (
-    AUTH_MOUNT,
     CLAUDE_HOME,
+    CONTEXT_MOUNT,
+    PERM_COMMAND_MOUNT,
+    REQUESTS_MOUNT,
+    RESPONSES_MOUNT,
     WorkspaceSafetyError,
     ensure_network,
     find_container_by_workspace,
@@ -22,8 +25,8 @@ from claude_session.credentials import AWS_MOUNT
 from .conftest import requires_posix
 
 
-def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="claude-s1"):
-    return devcontainer.generate_devcontainer_json(workspace, ws_hash, session_id, network)
+def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="claude-s1", **flags):
+    return devcontainer.generate_devcontainer_json(workspace, ws_hash, session_id, network, **flags)
 
 
 def write_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="claude-s1"):
@@ -60,20 +63,51 @@ class TestGenerate:
         assert "/workspaces/aaaaaaaaaaaa/claude-data" in a
         assert a != b
 
-    def test_only_the_login_token_is_shared(self, tmp_path):
+    def test_login_is_not_wired_inside_the_container(self, tmp_path):
+        """The shared login is synced by the host into claude-data: no auth mount, no symlink, nothing at start."""
         config = generate_devcontainer_json(tmp_path, "h")
-        mount_for(config, AUTH_MOUNT)
-        post_start = config["postStartCommand"]
-        assert f'ln -sfn "{AUTH_MOUNT}/.credentials.json" "$HOME/.claude/.credentials.json"' in post_start
+        assert not any("claude-auth" in m for m in config["mounts"])
+        assert "postStartCommand" not in config and "postCreateCommand" not in config
 
-    def test_post_start_steps_are_independent(self, tmp_path):
-        """A failed AWS CLI download must not skip the token wiring."""
-        post_start = generate_devcontainer_json(tmp_path, "h")["postStartCommand"]
-        assert " && ln -sfn" not in post_start
-        assert "; ln -sfn" in post_start
+    def test_aws_cli_comes_from_a_feature_not_a_download(self, tmp_path):
+        """The AWS CLI is installed at build time into the default location; no Claude CLI by default."""
+        config = generate_devcontainer_json(tmp_path, "h")
+        assert config["features"] == {
+            "ghcr.io/devcontainers/features/aws-cli:1": {},
+            "ghcr.io/devcontainers/features/terraform:1": {"tflint": "none", "terragrunt": "none"},
+        }
+        assert "remoteEnv" not in config  # nothing to add to PATH
+        assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]
 
-    def test_aws_cli_install_is_arch_aware(self, tmp_path):
-        assert "awscli-exe-linux-$(uname -m).zip" in generate_devcontainer_json(tmp_path, "h")["postStartCommand"]
+    def test_claude_cli_is_opt_in(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "h", claude_cli=True)
+        assert set(config["features"]) == {
+            "ghcr.io/devcontainers/features/aws-cli:1",
+            "ghcr.io/devcontainers/features/terraform:1",
+            "ghcr.io/devcontainers/features/node:1",
+            "ghcr.io/anthropics/devcontainer-features/claude-code:1",
+        }
+        assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # no self-replacement at run time
+
+    def test_aws_files_at_the_default_location(self, tmp_path):
+        """~/.aws is the session directory, read-only: no AWS_CONFIG_FILE needed, no credentials file possible."""
+        config = generate_devcontainer_json(tmp_path, "h")
+        assert AWS_MOUNT == "/home/vscode/.aws"
+        assert mount_for(config, AWS_MOUNT).endswith("readonly")
+        assert "AWS_CONFIG_FILE" not in config["containerEnv"]
+        assert "AWS_SHARED_CREDENTIALS_FILE" not in config["containerEnv"]
+
+    def test_context_and_channel_mounts_come_together(self, tmp_path):
+        """`ask_access` is one switch: the instructions file and the request channel, or neither."""
+        plain = generate_devcontainer_json(tmp_path, "h")["mounts"]
+        assert not any(CONTEXT_MOUNT in m or REQUESTS_MOUNT in m or PERM_COMMAND_MOUNT in m for m in plain)
+
+        config = generate_devcontainer_json(tmp_path, "h", ask_access=True)
+        assert mount_for(config, CONTEXT_MOUNT) == f"source=${{localEnv:HOME}}/.claude-session/sessions/claude-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
+        assert mount_for(config, PERM_COMMAND_MOUNT).endswith("readonly")
+        assert mount_for(config, RESPONSES_MOUNT).endswith("readonly")
+        requests = mount_for(config, REQUESTS_MOUNT)
+        assert "readonly" not in requests and "/sessions/claude-s1/requests," in requests
 
     def test_devcontainer_dir_is_read_only(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h")
@@ -101,17 +135,18 @@ class TestGenerate:
 
     def test_container_env(self, tmp_path):
         env = generate_devcontainer_json(tmp_path, "h")["containerEnv"]
-        assert env["AWS_CONFIG_FILE"] == f"{AWS_MOUNT}/config"
-        assert env["AWS_SHARED_CREDENTIALS_FILE"] == "/dev/null"
         assert env["AWS_SDK_LOAD_CONFIG"] == "1"
         assert env["AWS_EC2_METADATA_DISABLED"] == "true"
         assert env["CLAUDE_CONFIG_DIR"] == CLAUDE_HOME
         assert env["NPM_CONFIG_IGNORE_SCRIPTS"] == "true"
 
     def test_no_host_secrets_mounted(self, tmp_path):
-        mounts = generate_devcontainer_json(tmp_path, "h")["mounts"]
-        for forbidden in ("/.aws", "docker.sock", "/.ssh", "/.gitconfig"):
-            assert not any(forbidden in m for m in mounts), forbidden
+        """Only the session's own aws/ directory reaches ~/.aws; the host's never does."""
+        mounts = generate_devcontainer_json(tmp_path, "h", ask_access=True)["mounts"]
+        sources = [m.split(",")[0].removeprefix("source=") for m in mounts]
+        for forbidden in ("/.aws", "docker.sock", "/.ssh", "/.gitconfig", "claude-auth"):
+            assert not any(forbidden in s for s in sources), forbidden
+        assert all(s.startswith(("${localEnv:HOME}/.claude-session/", "${localWorkspaceFolder}")) for s in sources)
 
 
 class TestWrite:
@@ -119,7 +154,7 @@ class TestWrite:
         (tmp_path / ".git" / "hooks").mkdir(parents=True)
         protected = write_devcontainer_json(tmp_path, "h", "net")
         data = json.loads((tmp_path / ".devcontainer" / "devcontainer.json").read_text())
-        assert data["name"] == "Claude Code Session"
+        assert data["name"] == "Claude Code Session h"  # the hash lets `stop` find the VS Code window
         assert protected == [".git/hooks"]
 
     def test_overwrites_existing(self, tmp_path):

@@ -17,8 +17,10 @@ DEFAULT_RENEWAL_THRESHOLD = 20 * 60
 # Maximum duration for role chaining.
 MAX_ROLE_CHAIN_DURATION = 3600
 
-# Where the aws/ directory of the workspace is mounted inside the container.
-AWS_MOUNT = "/run/claude-session/aws"
+# Where the session's aws/ directory is mounted inside the container: the AWS
+# CLI and SDK default location, read-only, so no AWS_CONFIG_FILE is needed and
+# nothing can add a credentials file next to it.
+AWS_MOUNT = "/home/vscode/.aws"
 
 
 @dataclass

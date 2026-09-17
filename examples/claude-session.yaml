@@ -9,26 +9,37 @@
 # `aws sso login`). Names or globs matched against ~/.aws/config; each one
 # becomes a container profile with the same name, backed by its own AssumeRole
 # in that account. The first one is also [default] inside the container.
-# CLI: --profile / -p (repeatable). Single-profile alias: source_profile: default
+# CLI: -p PROFILE[=POLICY] (repeatable). Single-profile alias: source_profile: default
 profiles: [default]
 
 # IAM role to assume in every account. Must match RoleName of the deployed stack.
-# CLI: --role / -r
+# This is the role's *name*; what the session may do is set by `policies` below
+# (or -p PROFILE=POLICY). CLI: --role / -r
 role_name: ClaudeCodeSession
+
+# Accounts whose stack was deployed with a different RoleName: profile name or
+# glob -> role name, first match wins; everything else uses role_name.
+# CLI: -r PROFILE=ROLE (repeatable; checked before these entries)
+roles: {}
+# roles:
+#   "prod-*": ClaudeReadOnly
 
 # AWS region for the STS calls. null = the region of each profile.
 # CLI: --region
 region: null
 
-# Session policy per profile: the first matching rule wins, `default` is the
-# fallback, and --policy / --policy-file replace the whole mapping for every
-# profile. A profile that gets no policy (no rule and `default: null`) stops
-# the session. The role in each account stays the ceiling whatever is here.
+# Session policy per profile: the first matching rule wins and `default` is the
+# fallback. On the CLI, -p PROFILE=POLICY adds a rule in front of these and
+# --policy-file [PROFILE=]PATH lays an inline file over the result. A profile
+# that gets no policy (no rule and `default: null`) stops the session. The role
+# in each account stays the ceiling whatever is here.
 #
 #   managed: policy names (AWS managed, or customer managed in that account,
-#            resolved with iam:GetPolicy) or full ARNs; 10 at most
+#            resolved with iam:GetPolicy), short forms (readonly, poweruser:
+#            case-insensitive, "Access" appended, matched with iam:ListPolicies)
+#            or full ARNs; 10 at most
 #   inline:  a JSON policy file. The tool always appends a deny on
-#            sts:AssumeRole*, sts:GetFederationToken (see README, "Inline deny").
+#            sts:AssumeRole*, sts:GetFederationToken (see docs/SECURITY.md, "Inline deny").
 policies:
   default:
     managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
@@ -43,7 +54,32 @@ policies:
 # `claude-session report`: the sandboxed analysis.
 analysis:
   image: claude-session-analyzer                 # built locally from claude_session/sandbox/Dockerfile
-  token_file: ~/.claude-session/analyzer-token   # `claude setup-token` output or an API key, mode 0600
+  # Optional. When the file exists: `claude setup-token` output or an API key,
+  # mode 0600. When it does not: the Claude login shared by the sessions
+  # (~/.claude-session/claude-auth/.credentials.json) is used.
+  token_file: ~/.claude-session/analyzer-token
+
+# claude-perm, on by default. Two things, one switch:
+# - a CLAUDE.md describing this session (profiles, accounts, roles, session
+#   policies, the rules: denies are enforced by AWS, do not work around them or
+#   look for other credentials, how to ask for more) mounted read-only at
+#   /etc/claude-code/CLAUDE.md, where Claude Code loads managed instructions
+#   that no user or project setting can exclude;
+# - the `claude-perm` command in the container, so Claude can ask you for an
+#   extra AWS permission (Allow statements for one session profile). The full
+#   request is printed on the terminal running the session and you answer:
+#   y = this session,  a = always on this workspace (saved to
+#   ~/.claude-session/workspaces/<hash>/policies/<profile>.json and merged into
+#   every later session there),  n = no.  Approval re-runs AssumeRole with the
+#   widened inline policy; the role stays the ceiling.
+# false mounts neither. CLI: --ask-access / -a true|false
+ask_access: true
+
+# Build the Claude Code CLI (`claude` in the container terminal) into the image,
+# with Node.js. The VS Code extension does not need it, and it adds several
+# minutes to the first build, so it is off by default. AWS CLI and Terraform are
+# always in the image. CLI: --claude-cli
+claude_cli: false
 
 # Debug: renew when fewer than N seconds remain before the credentials expire.
 # The default is 1200 (20 minutes). 3590 renews about 10 s after every AssumeRole,

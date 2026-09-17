@@ -1,5 +1,6 @@
 """VS Code launcher."""
 
+import base64
 import json
 import subprocess
 from unittest.mock import patch
@@ -102,18 +103,38 @@ class TestClose:
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         assert close_vscode_window("/home/u/p") is False
 
-    def test_powershell_matches_name_and_dev_container(self, monkeypatch):
+    def test_powershell_matches_name_hash_and_dev_container(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
         scripts = []
 
         def fake_run(cmd, **kwargs):
-            scripts.append(cmd[-1])
+            assert cmd[:2] == ["powershell.exe", "-NoProfile"] and "-EncodedCommand" in cmd
+            scripts.append(base64.b64decode(cmd[-1]).decode("utf-16-le"))
             return subprocess.CompletedProcess(cmd, 0, "closed\n", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        assert close_vscode_window("/home/u/it's mine") is True
-        assert "$name = 'it''s mine'" in scripts[0]
-        assert "*Dev Container*" in scripts[0]
+        assert close_vscode_window("/home/u/it's mine", "abc123def456") is True
+        script = scripts[0]
+        assert "$name = 'it''s mine'" in script
+        assert "$hash = 'abc123def456'" in script
+        # Every top-level window is enumerated: MainWindowTitle sees one window per process.
+        assert "EnumWindows" in script and "MainWindowTitle" not in script
+        assert "Contains('Dev Container')" in script
+        assert "'Code', 'Code - Insiders'" in script
+
+    def test_nothing_closed(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+        assert close_vscode_window("/home/u/p") is False
+
+    def test_powershell_failure(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
+
+        def fake_run(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, 30)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert close_vscode_window("/home/u/p") is False
 
 
 class TestPowershellLiteral:

@@ -12,8 +12,14 @@ from claude_session.config import (
     DEFAULT_SOURCE_PROFILE,
     Config,
     Layout,
+    PoliciesConfig,
+    PolicyRule,
     PolicySpec,
+    apply_cli_policies,
+    parse_permission_args,
     parse_policy_spec,
+    parse_role_args,
+    split_profile_prefix,
 )
 
 from .conftest import requires_posix
@@ -29,7 +35,8 @@ class TestDefaults:
         assert config.debug_renewal_seconds is None
         assert config.policies.default == PolicySpec(managed=[DEFAULT_SESSION_POLICY_ARN])
         assert config.policies.rules == []
-        assert config.policy_override is None
+        assert config.roles == {}
+        assert config.role_for("anything") == DEFAULT_ROLE_NAME
         assert config.analysis.image == DEFAULT_ANALYZER_IMAGE
         assert config.analysis.token_file.name == "analyzer-token"
 
@@ -96,6 +103,113 @@ class TestProfiles:
             Config._from_dict({"profiles": value})
 
 
+class TestRoles:
+    """`roles:` maps profile globs to the IAM role assumed in that account."""
+
+    def test_first_matching_glob_wins(self):
+        config = Config._from_dict({"role_name": "Base", "roles": {"prod-*": "ProdRole", "prod-legacy": "Never", "dev": "DevRole"}})
+        assert config.role_for("prod-legacy") == "ProdRole"
+        assert config.role_for("dev") == "DevRole"
+        assert config.role_for("sandbox") == "Base"
+
+    def test_null_section(self):
+        assert Config._from_dict({"roles": None}).roles == {}
+
+    @pytest.mark.parametrize(
+        "section,match",
+        [
+            (["ProdRole"], "must be a mapping"),
+            ({"../x": "Role"}, "not a valid profile"),
+            ({"prod-*": "Role/../Admin"}, "not a valid IAM role name"),
+            ({"prod-*": None}, "not a valid IAM role name"),
+        ],
+    )
+    def test_rejects_bad_roles(self, section, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict({"roles": section})
+
+    def test_cli_roles_are_checked_before_the_file(self, tmp_path):
+        f = tmp_path / "c.yaml"
+        f.write_text("roles:\n  'prod-*': FileProd\n  'dev-*': FileDev\n")
+        config = Config.load(config_path=f, cli_overrides={"roles": {"prod-*": "CliProd", "sandbox": "CliSandbox"}})
+        assert list(config.roles.items()) == [("prod-*", "CliProd"), ("sandbox", "CliSandbox"), ("dev-*", "FileDev")]
+
+
+class TestSplitProfilePrefix:
+    def test_prefix_forms(self):
+        assert split_profile_prefix("PowerUserAccess") == (None, "PowerUserAccess")
+        assert split_profile_prefix("dev-*=PowerUserAccess") == ("dev-*", "PowerUserAccess")
+        assert split_profile_prefix("prod=arn:aws:iam::aws:policy/ReadOnlyAccess") == ("prod", "arn:aws:iam::aws:policy/ReadOnlyAccess")
+        assert split_profile_prefix("dev=~/p.json") == ("dev", "~/p.json")
+
+    def test_values_with_equals_but_no_profile_are_kept_whole(self):
+        assert split_profile_prefix("=x") == (None, "=x")
+        assert split_profile_prefix("dev=") == (None, "dev=")
+        assert split_profile_prefix("/tmp/a=b.json") == (None, "/tmp/a=b.json")
+
+
+class TestParseRoleArgs:
+    def test_bare_and_prefixed(self):
+        assert parse_role_args([]) == (None, {})
+        assert parse_role_args(["R"]) == ("R", {})
+        assert parse_role_args(["R", "prod-*=P", "dev=D"]) == ("R", {"prod-*": "P", "dev": "D"})
+        assert parse_role_args(["R", "R"]) == ("R", {})
+
+    def test_rejects_conflicts_and_bad_names(self):
+        with pytest.raises(ValueError, match="PROFILE=NAME"):
+            parse_role_args(["A", "B"])
+        with pytest.raises(ValueError, match="not a valid IAM role name"):
+            parse_role_args(["prod=bad role"])
+
+
+class TestParsePermissionArgs:
+    def test_profiles_with_and_without_policies(self):
+        profiles, managed = parse_permission_args(["dev=poweruser", "prod", "dev=AWSLambda_FullAccess", "sandbox-*=readonly", "prod"])
+        assert profiles == ["dev", "prod", "sandbox-*"]
+        assert managed == {"dev": ["poweruser", "AWSLambda_FullAccess"], "sandbox-*": ["readonly"]}
+
+    def test_empty(self):
+        assert parse_permission_args([]) == ([], {})
+
+    def test_arn_value(self):
+        assert parse_permission_args(["prod=arn:aws:iam::aws:policy/ReadOnlyAccess"]) == (
+            ["prod"], {"prod": ["arn:aws:iam::aws:policy/ReadOnlyAccess"]},
+        )
+
+
+class TestApplyCliPolicies:
+    FILE = PoliciesConfig(
+        default=PolicySpec(managed=["FileDefault"]),
+        rules=[PolicyRule(match=["prod-*"], spec=PolicySpec(managed=["FileProd"]))],
+    )
+
+    def test_profiles_with_policies_become_leading_rules(self):
+        result = apply_cli_policies(self.FILE, {"dev-*": ["PowerUserAccess", "AWSLambda_FullAccess"]}, [])
+        assert result.default == self.FILE.default  # profiles given without a policy fall through to it
+        assert [r.match for r in result.rules] == [["dev-*"], ["prod-*"]]
+        assert result.rules[0].spec == PolicySpec(managed=["PowerUserAccess", "AWSLambda_FullAccess"])
+        assert result.rules[1] is self.FILE.rules[0]
+        assert result.inline_overrides == {}
+
+    def test_inline_files_are_overlays(self):
+        result = apply_cli_policies(self.FILE, {}, ["dev=~/extra.json", "all.json"])
+        assert result.rules == self.FILE.rules
+        assert list(result.inline_overrides.items()) == [("dev", Path("~/extra.json").expanduser()), ("*", Path("all.json"))]
+
+    def test_rejects_two_inline_files_for_one_target(self):
+        with pytest.raises(ValueError, match="two inline files for every profile"):
+            apply_cli_policies(PoliciesConfig(), {}, ["a.json", "b.json"])
+        with pytest.raises(ValueError, match="two inline files for dev"):
+            apply_cli_policies(PoliciesConfig(), {}, ["dev=a.json", "dev=b.json"])
+        assert apply_cli_policies(PoliciesConfig(), {}, ["dev=a.json", "dev=a.json"]).inline_overrides == {"dev": Path("a.json")}
+
+    def test_rejects_bad_names(self):
+        with pytest.raises(ValueError, match="-p dev=.managed"):
+            apply_cli_policies(PoliciesConfig(), {"dev": ["bad;name"]}, [])
+        with pytest.raises(ValueError, match="at most 10"):
+            apply_cli_policies(PoliciesConfig(), {"dev": [f"P{i}" for i in range(11)]}, [])
+
+
 class TestPolicies:
     def test_full_section(self, tmp_path):
         config = Config._from_dict({
@@ -159,6 +273,42 @@ class TestAnalysis:
             Config._from_dict({"analysis": section})
 
 
+class TestClaudePermAndCli:
+    def test_defaults(self):
+        """The instructions file and the request channel are on unless switched off; the CLI is opt-in."""
+        config = Config()
+        assert config.ask_access is True
+        assert config.claude_cli is False
+
+    def test_claude_cli(self):
+        assert Config._from_dict({"claude_cli": True}).claude_cli is True
+        with pytest.raises(ValueError, match="claude_cli must be"):
+            Config._from_dict({"claude_cli": "yes"})
+
+    def test_ask_access(self):
+        assert Config._from_dict({"ask_access": False}).ask_access is False
+        assert Config._from_dict({"ask_access": True}).ask_access is True
+        with pytest.raises(ValueError, match="ask_access must be"):
+            Config._from_dict({"ask_access": "yes"})
+
+    def test_cli_flag_overrides_the_file(self, tmp_path):
+        f = tmp_path / "c.yaml"
+        f.write_text("ask_access: false\n")
+        assert Config.load(config_path=f, cli_overrides={"ask_access": True}).ask_access is True
+        assert Config.load(config_path=f, cli_overrides={"ask_access": None}).ask_access is False
+
+    def test_old_keys_are_ignored_with_a_pointer(self, tmp_path, capsys):
+        """`sandbox_context` and `permission_requests` were merged into `ask_access`."""
+        f = tmp_path / "c.yaml"
+        f.write_text("sandbox_context: true\npermission_requests:\n  enabled: false\n")
+        config = Config.load(config_path=f)
+        assert config.ask_access is True  # the default; the old keys change nothing
+        err = capsys.readouterr().err
+        assert "`sandbox_context` was replaced by `ask_access`" in err
+        assert "`permission_requests` was replaced by `ask_access`" in err
+        assert "unknown config keys" not in err
+
+
 class TestValidation:
     @pytest.mark.parametrize("profile", [123, "", "../../etc/passwd", "/etc/shadow", "a\nb", "a b"])
     def test_rejects_unsafe_source_profile(self, profile):
@@ -214,6 +364,13 @@ class TestLayout:
         assert layout.aws_dir("claude-1") == tmp_path / "sessions" / "claude-1" / "aws"
         assert layout.claude_data_dir("h") == tmp_path / "workspaces" / "h" / "claude-data"
         assert layout.active_file("h") == tmp_path / "workspaces" / "h" / "active.json"
+        assert layout.workspace_policy_file("h", "dev") == tmp_path / "workspaces" / "h" / "policies" / "dev.json"
+        session = tmp_path / "sessions" / "claude-1"
+        assert layout.context_dir("claude-1") == session / "context"
+        assert layout.bin_dir("claude-1") == session / "bin"
+        assert layout.requests_dir("claude-1") == session / "requests"
+        assert layout.responses_dir("claude-1") == session / "responses"
+        assert layout.permission_log("claude-1") == session / "permission-requests.jsonl"
 
     def test_default_is_under_home(self, tmp_path, monkeypatch):
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)

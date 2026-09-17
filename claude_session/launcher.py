@@ -7,12 +7,14 @@ WSL the host path in the URI is the Windows UNC form of the workspace, because
 the editor runs on Windows.
 """
 
+import base64
 import json
 import os
 import platform
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 
 def detect_platform() -> str:
@@ -86,33 +88,86 @@ def _manual_instructions(uri: str, reason: str) -> str:
     )
 
 
-def close_vscode_window(workspace_path: str) -> bool:
-    """
-    Close the VS Code window attached to this workspace's container.
+# Every VS Code window belongs to the one main process, and .NET's
+# MainWindowTitle reports only the first of them. EnumWindows lists them all,
+# so the window of this session's container is found even when the session
+# was started from a terminal in another VS Code window.
+_ENUM_WINDOWS_TYPE = """
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ClaudeSessionWin {
+    delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    const uint WM_CLOSE = 0x0010;
+    public static List<string> List() {
+        var rows = new List<string>();
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h)) return true;
+            int n = GetWindowTextLength(h);
+            if (n == 0) return true;
+            var sb = new StringBuilder(n + 1);
+            GetWindowText(h, sb, sb.Capacity);
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            rows.Add(pid + "\\t" + h.ToInt64() + "\\t" + sb);
+            return true;
+        }, IntPtr.Zero);
+        return rows;
+    }
+    public static bool Close(long hWnd) { return PostMessage(new IntPtr(hWnd), WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
+}
+"""
 
-    Implemented on WSL only, through PowerShell on the Windows side; the title
-    must contain both the workspace name and "Dev Container" so other windows
-    are left alone. Elsewhere VS Code just shows a "disconnected" dialog.
+
+def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None) -> bool:
+    """
+    Close the VS Code window attached to this workspace's container, and only that one.
+
+    Implemented on WSL only, through PowerShell on the Windows side. A window
+    qualifies when it belongs to VS Code and its title carries "Dev Container"
+    plus the workspace name; when the devcontainer name (which holds `ws_hash`)
+    shows up in a title, that is preferred, so two workspaces with the same
+    directory name are told apart. Elsewhere VS Code just shows a
+    "disconnected" dialog.
     """
     if detect_platform() != "wsl":
         return False
 
     script = (
+        f"Add-Type -TypeDefinition @'\n{_ENUM_WINDOWS_TYPE}\n'@\n"
         f"$name = {powershell_literal(Path(workspace_path).name)}\n"
-        "$windows = Get-Process Code -ErrorAction SilentlyContinue | Where-Object {"
-        ' $_.MainWindowTitle -like "*$name*" -and $_.MainWindowTitle -like "*Dev Container*" }\n'
-        "if ($windows) { $windows | ForEach-Object { $_.CloseMainWindow() | Out-Null }; 'closed' }"
+        f"$hash = {powershell_literal(ws_hash or '')}\n"
+        "$codePids = @(Get-Process -Name 'Code', 'Code - Insiders' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })\n"
+        "$windows = @([ClaudeSessionWin]::List() | ForEach-Object {\n"
+        "  $parts = $_ -split \"`t\", 3\n"
+        "  if ($codePids -contains [int]$parts[0] -and $parts[2].Contains('Dev Container') -and $parts[2].Contains($name)) {\n"
+        "    [pscustomobject]@{ Handle = [long]$parts[1]; Title = $parts[2] }\n"
+        "  }\n"
+        "})\n"
+        "if ($hash) { $exact = @($windows | Where-Object { $_.Title.Contains($hash) }); if ($exact) { $windows = $exact } }\n"
+        "foreach ($w in $windows) { if ([ClaudeSessionWin]::Close($w.Handle)) { 'closed' } }\n"
     )
     try:
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encode_powershell(script)],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,  # Add-Type compiles the helper on every call: a few seconds
         )
     except (subprocess.TimeoutExpired, OSError):
         return False
     return "closed" in result.stdout
+
+
+def encode_powershell(script: str) -> str:
+    """-EncodedCommand form: base64 of UTF-16LE, so the script crosses the WSL/Windows boundary intact."""
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
 def powershell_literal(value: str) -> str:

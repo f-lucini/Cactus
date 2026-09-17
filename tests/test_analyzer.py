@@ -8,14 +8,17 @@ import pytest
 
 from claude_session.analyzer import (
     ANALYZER_DIR,
+    LOGIN_MOUNT,
     PROMPT_MOUNT,
     SCHEMA_FILE,
     SYSTEM_PROMPT_FILE,
     AnalysisError,
+    Auth,
     docker_run_command,
     ensure_image,
     parse_output,
     read_token,
+    resolve_auth,
     run_analysis,
     validate_analysis,
     wrap_evidence,
@@ -87,6 +90,50 @@ class TestToken:
             read_token(f)
 
 
+class TestResolveAuth:
+    """The token file when it exists, else a copy of the sessions' shared login, else a clear error."""
+
+    def test_token_file_wins(self, tmp_path):
+        token = tmp_path / "tok"
+        token.write_text("sk-ant-api03-k")
+        os.chmod(token, 0o600)
+        login = tmp_path / "claude-auth" / ".credentials.json"
+        login.parent.mkdir()
+        login.write_text("{}")
+        auth = resolve_auth(token, login, tmp_path / "work")
+        assert (auth.env_var, auth.token, auth.login_dir) == ("ANTHROPIC_API_KEY", "sk-ant-api03-k", None)
+        assert not (tmp_path / "work").exists()
+
+    def test_shared_login_is_copied_for_the_sandbox(self, tmp_path):
+        login = tmp_path / "claude-auth" / ".credentials.json"
+        login.parent.mkdir()
+        login.write_text('{"claudeAiOauth": {"accessToken": "a"}}')
+        auth = resolve_auth(tmp_path / "no-token", login, tmp_path / "work")
+        assert auth.env_var is None and auth.token is None
+        assert auth.login_dir == tmp_path / "work" / "analysis-login"
+        copy = auth.login_dir / ".credentials.json"
+        assert copy.read_text() == login.read_text()
+        if os.name == "posix":
+            assert os.stat(auth.login_dir).st_mode & 0o777 == 0o700
+            assert os.stat(copy).st_mode & 0o777 == 0o600
+        assert auth.description == "shared Claude login"
+
+    def test_bad_token_file_is_not_skipped_over(self, tmp_path):
+        """An unusable token file is an error, not a reason to fall back silently."""
+        token = tmp_path / "tok"
+        token.write_text("")
+        os.chmod(token, 0o600)
+        login = tmp_path / ".credentials.json"
+        login.write_text("{}")
+        with pytest.raises(AnalysisError, match="single token"):
+            resolve_auth(token, login, tmp_path / "work")
+
+    def test_neither_names_both_options(self, tmp_path):
+        with pytest.raises(AnalysisError, match=r"sign in to Claude Code in a session.*claude setup-token") as info:
+            resolve_auth(tmp_path / "tok", tmp_path / "auth" / ".credentials.json", tmp_path / "work")
+        assert str(tmp_path / "tok") in str(info.value)
+
+
 class TestImage:
     def test_existing_image_is_not_rebuilt(self):
         runner = FakeRunner([ok()])
@@ -121,14 +168,16 @@ class TestPrompt:
 
 class TestDockerCommand:
     def test_hardening_and_flags(self, tmp_path):
-        cmd = docker_run_command("img", tmp_path / "p.txt", "ANTHROPIC_API_KEY", "SYS", "{}")
+        cmd = docker_run_command("img", tmp_path / "p.txt", Auth(env_var="ANTHROPIC_API_KEY", token="k"), "SYS", "{}")
         text = " ".join(cmd)
         assert cmd[:3] == ["docker", "run", "--rm"]
         assert "--read-only" in cmd and "--cap-drop ALL" in text and "no-new-privileges:true" in text
         assert "--pids-limit 128" in text and "--memory 1g" in text
         assert "type=tmpfs,destination=/home/analyzer" in text and "/tmp:rw,noexec,nosuid" in text
         assert cmd[cmd.index("-e") + 1] == "ANTHROPIC_API_KEY"  # name only: the value stays in the environment
+        assert "k" not in cmd
         assert cmd[cmd.index("-v") + 1] == f"{tmp_path / 'p.txt'}:{PROMPT_MOUNT}:ro"
+        assert "--user" not in cmd and LOGIN_MOUNT not in text
         assert not any("docker.sock" in a or ".aws" in a for a in cmd)
         claude_args = cmd[cmd.index("sh", cmd.index("-c")) + 1:]
         assert claude_args[:3] == ["-p", "--output-format", "json"]
@@ -136,6 +185,16 @@ class TestDockerCommand:
                             ("--system-prompt", "SYS"), ("--json-schema", "{}")):
             assert claude_args[claude_args.index(flag) + 1] == value
         assert "--strict-mcp-config" in claude_args
+
+    def test_shared_login_is_mounted_as_the_config_dir(self, tmp_path):
+        """Read-write (a refreshed token must come back) and as the host user, who owns the copy."""
+        cmd = docker_run_command("img", tmp_path / "p.txt", Auth(login_dir=tmp_path / "login"), "SYS", "{}")
+        assert "-e" not in cmd
+        assert f"{tmp_path / 'login'}:{LOGIN_MOUNT}" in cmd
+        assert not any(a.startswith(f"{tmp_path / 'login'}:") and a.endswith(":ro") for a in cmd)
+        if hasattr(os, "getuid"):
+            assert cmd[cmd.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+        assert f"{tmp_path / 'p.txt'}:{PROMPT_MOUNT}:ro" in cmd
 
     def test_run_analysis_end_to_end_with_fake_docker(self, tmp_path):
         token = tmp_path / "tok"
@@ -152,6 +211,40 @@ class TestDockerCommand:
         assert "sk-ant-api03-k" not in " ".join(command)
         assert (tmp_path / "prompt.txt").read_text() == "PROMPT"
         assert timeout > 60
+
+    def test_run_analysis_with_the_shared_login(self, tmp_path):
+        """No token file: the sessions' login is copied in, a refreshed token is copied back, the copy is deleted."""
+        login = tmp_path / "claude-auth" / ".credentials.json"
+        login.parent.mkdir()
+        login.write_text('{"claudeAiOauth": {"refreshToken": "old"}}')
+        os.utime(login, ns=(1_000, 1_000))
+        work = tmp_path / "session"
+        work.mkdir()
+        envelope = {"type": "result", "is_error": False, "result": "done", "structured_output": GOOD}
+        seen = {}
+
+        def runner(command, env, timeout):
+            seen["command"], seen["env"] = command, env
+            copy = work / "analysis-login" / ".credentials.json"
+            assert copy.read_text() == '{"claudeAiOauth": {"refreshToken": "old"}}'
+            copy.write_text('{"claudeAiOauth": {"refreshToken": "refreshed by the sandbox"}}')  # the CLI refreshed
+            return ok(json.dumps(envelope))
+
+        assert run_analysis("P", work / "prompt.txt", "img", tmp_path / "no-token", login, runner=runner) == GOOD
+
+        assert f"{work / 'analysis-login'}:{LOGIN_MOUNT}" in seen["command"]
+        assert seen["env"] is None  # nothing to add to the environment
+        assert login.read_text() == '{"claudeAiOauth": {"refreshToken": "refreshed by the sandbox"}}'
+        assert not (work / "analysis-login").exists()
+
+    def test_login_copy_is_removed_even_when_the_sandbox_fails(self, tmp_path):
+        login = tmp_path / ".credentials.json"
+        login.write_text("{}")
+        work = tmp_path / "session"
+        work.mkdir()
+        with pytest.raises(AnalysisError, match="exited with 1"):
+            run_analysis("P", work / "p.txt", "img", tmp_path / "no-token", login, runner=FakeRunner([fail("auth")]))
+        assert not (work / "analysis-login").exists()
 
     def test_run_analysis_docker_failure(self, tmp_path):
         token = tmp_path / "tok"

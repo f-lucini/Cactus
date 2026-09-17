@@ -1,5 +1,6 @@
 """Configuration file and host directory layout."""
 
+import fnmatch
 import re
 import sys
 from dataclasses import dataclass, field
@@ -33,7 +34,12 @@ IMAGE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$")
 
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
 
-KNOWN_KEYS = {"source_profile", "profiles", "role_name", "region", "debug_renewal_seconds", "policies", "analysis"}
+KNOWN_KEYS = {
+    "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
+    "ask_access", "claude_cli",
+}
+# Keys from earlier versions and what replaced them; ignored with a warning.
+LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
 
 
 @dataclass
@@ -63,6 +69,9 @@ class PoliciesConfig:
 
     default: Optional[PolicySpec] = field(default_factory=lambda: PolicySpec(managed=[DEFAULT_SESSION_POLICY_ARN]))
     rules: list[PolicyRule] = field(default_factory=list)
+    # --policy-file: profile glob -> inline file, laid over whatever rule or
+    # default the profile gets ("*" is the bare form). First match wins.
+    inline_overrides: dict[str, Path] = field(default_factory=dict)
 
 
 @dataclass
@@ -80,19 +89,33 @@ class Config:
     # Host profiles (names or globs). `source_profile` is the Main-group single
     # profile and is used only when `profiles` is not set.
     profiles: list[str] = field(default_factory=lambda: [DEFAULT_SOURCE_PROFILE])
+    # The IAM role assumed in every account, unless `roles` maps the profile
+    # to another one (profile glob -> role name, first match wins).
     role_name: str = DEFAULT_ROLE_NAME
+    roles: dict[str, str] = field(default_factory=dict)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
     policies: PoliciesConfig = field(default_factory=PoliciesConfig)
-    # --policy / --policy-file: one policy for every profile, ignoring the rules.
-    policy_override: Optional[PolicySpec] = None
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
+    # `claude-perm` inside the container: a generated CLAUDE.md with the session's
+    # policies and rules (managed instructions) plus the command Claude uses to
+    # ask you for an extra AWS permission. One switch, on by default.
+    ask_access: bool = True
+    # Build the Claude Code CLI into the image (the VS Code extension needs no CLI).
+    claude_cli: bool = False
 
     @property
     def source_profile(self) -> str:
         """The first profile: it becomes [default] inside the container."""
         return self.profiles[0]
+
+    def role_for(self, profile: str) -> str:
+        """The IAM role name to assume for a (concrete) host profile."""
+        for pattern, role in self.roles.items():
+            if fnmatch.fnmatchcase(profile, pattern):
+                return role
+        return self.role_name
 
     @classmethod
     def load(
@@ -104,6 +127,8 @@ class Config:
         Load the config file, then apply non-None CLI overrides on top.
 
         A missing default file is fine; a missing file given explicitly is an error.
+        `roles` is the one key that merges rather than replaces: the CLI's
+        entries are checked before the file's.
 
         Raises:
             ValueError: invalid values or unreadable file.
@@ -116,8 +141,11 @@ class Config:
             data = cls._read_file(DEFAULT_CONFIG_PATH)
 
         for key, value in (cli_overrides or {}).items():
-            if value is not None:
-                data[key] = value
+            if value is None:
+                continue
+            if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
+                value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
+            data[key] = value
 
         return cls._from_dict(data)
 
@@ -134,6 +162,9 @@ class Config:
         if not isinstance(data, dict):
             raise ValueError(f"config file must be a YAML mapping, got {type(data).__name__}")
 
+        for key in sorted(set(data) & set(LEGACY_KEYS)):
+            print(f"Warning: `{key}` was replaced by `{LEGACY_KEYS[key]}` (on by default); ignoring it", file=sys.stderr)
+            del data[key]
         unknown = sorted(set(data) - KNOWN_KEYS)
         if unknown:
             print(f"Warning: ignoring unknown config keys: {', '.join(unknown)}", file=sys.stderr)
@@ -160,6 +191,9 @@ class Config:
                 raise ValueError("role_name must be 1-64 characters valid in an IAM role name")
             config.role_name = value
 
+        if "roles" in data:
+            config.roles = _parse_roles(data["roles"])
+
         if "region" in data:
             value = data["region"]
             if value is not None and (not isinstance(value, str) or not REGION_PATTERN.match(value)):
@@ -178,6 +212,16 @@ class Config:
         if "analysis" in data:
             config.analysis = _parse_analysis(data["analysis"])
 
+        if "ask_access" in data:
+            if not isinstance(data["ask_access"], bool):
+                raise ValueError("ask_access must be true or false")
+            config.ask_access = data["ask_access"]
+
+        if "claude_cli" in data:
+            if not isinstance(data["claude_cli"], bool):
+                raise ValueError("claude_cli must be true or false")
+            config.claude_cli = data["claude_cli"]
+
         return config
 
 
@@ -190,6 +234,113 @@ def _parse_profiles(value: Any) -> list[str]:
         if not PROFILE_GLOB_PATTERN.match(pattern):
             raise ValueError(f"profiles: {pattern!r} is not a valid profile name or glob")
     return list(dict.fromkeys(value))  # keep order, drop duplicates
+
+
+def _parse_roles(value: Any) -> dict[str, str]:
+    """`roles:` - profile glob -> IAM role name, in order of precedence."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("roles must be a mapping of profile name or glob -> IAM role name")
+    roles: dict[str, str] = {}
+    for pattern, role in value.items():
+        if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
+            raise ValueError(f"roles: {pattern!r} is not a valid profile name or glob")
+        if not isinstance(role, str) or not ROLE_NAME_PATTERN.match(role):
+            raise ValueError(f"roles: {role!r} for {pattern!r} is not a valid IAM role name")
+        roles[pattern] = role
+    return roles
+
+
+def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
+    """
+    `PROFILE=VALUE` -> (profile glob, value); a bare VALUE -> (None, value).
+
+    Used by --role, --policy and --policy-file. The prefix is only taken as a
+    profile when it is a valid profile name or glob, so a value that happens
+    to contain '=' (IAM allows it in policy and role names) is left alone.
+    """
+    prefix, sep, rest = value.partition("=")
+    if sep and rest and PROFILE_GLOB_PATTERN.match(prefix):
+        return prefix, rest
+    return None, value
+
+
+def parse_role_args(values: list[str]) -> tuple[Optional[str], dict[str, str]]:
+    """`--role [PROFILE=]NAME` (repeated) -> (role_name for every profile, per-profile roles)."""
+    role_name: Optional[str] = None
+    roles: dict[str, str] = {}
+    for value in values:
+        profile, role = split_profile_prefix(value)
+        if not ROLE_NAME_PATTERN.match(role):
+            raise ValueError(f"--role: {role!r} is not a valid IAM role name")
+        if profile is None:
+            if role_name is not None and role_name != role:
+                raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; use PROFILE=NAME")
+            role_name = role
+        else:
+            roles[profile] = role
+    return role_name, roles
+
+
+def parse_permission_args(values: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """
+    `-p PROFILE[=POLICY]` (repeated) -> (profiles in order, profile -> managed policies).
+
+    A profile given without a policy is included with whatever the config maps
+    to it; one given with several policies (repeated `-p`) gets all of them.
+    """
+    profiles: list[str] = []
+    managed: dict[str, list[str]] = {}
+    for value in values:
+        profile, policy = split_profile_prefix(value)
+        if profile is None:  # no "=": the whole value is the profile
+            profile, policy = value, None
+        if profile not in profiles:
+            profiles.append(profile)
+        if policy is not None:
+            managed.setdefault(profile, []).append(policy)
+    return profiles, managed
+
+
+def apply_cli_policies(
+    policies: PoliciesConfig, managed: dict[str, list[str]], inline_files: list[str],
+) -> PoliciesConfig:
+    """
+    `-p PROFILE=POLICY` and `--policy-file [PROFILE=]PATH` on top of the file's
+    `policies:` section.
+
+    Each profile with a policy becomes a rule checked before every rule of the
+    file; a profile without one falls through to the file's rules and default.
+    Inline files are laid over the policy a profile ends up with (the bare form
+    over every profile), replacing the file's `inline` for it if there was one.
+    The role stays the ceiling either way.
+    """
+    rules = [
+        PolicyRule(match=[profile], spec=parse_policy_spec({"managed": refs}, f"-p {profile}="))
+        for profile, refs in managed.items()
+    ]
+    overrides: dict[str, Path] = {}
+    everyone: Optional[Path] = None
+    for value in inline_files:
+        profile, path = split_profile_prefix(value)
+        if not path.strip():
+            raise ValueError("--policy-file: the path is empty")
+        if profile is None:
+            if everyone is not None and everyone != Path(path).expanduser():
+                raise ValueError("--policy-file: two inline files for every profile; one is allowed")
+            everyone = Path(path).expanduser()
+        elif overrides.get(profile, Path(path).expanduser()) != Path(path).expanduser():
+            raise ValueError(f"--policy-file: two inline files for {profile}; one is allowed")
+        else:
+            overrides[profile] = Path(path).expanduser()
+    if everyone is not None:
+        overrides["*"] = everyone
+    return PoliciesConfig(
+        default=policies.default,
+        rules=rules + list(policies.rules),
+        inline_overrides={**overrides, **{k: v for k, v in policies.inline_overrides.items() if k not in overrides}},
+    )
 
 
 def parse_policy_spec(value: Any, where: str) -> PolicySpec:
@@ -282,11 +433,18 @@ class Layout:
 
         sessions/<session-id>/meta.json        audit record, host only
         sessions/<session-id>/aws/             credential_process files, mounted read-only
+        sessions/<session-id>/context/         CLAUDE.md for the container (ask_access), mounted read-only
+        sessions/<session-id>/bin/claude-perm  the request command (ask_access), mounted read-only
+        sessions/<session-id>/requests/        permission requests written by the container, mounted read-write
+        sessions/<session-id>/responses/       answers written by the tool, mounted read-only
+        sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
         sessions/<session-id>/evidence.json    report input (claude-session report), host only
         sessions/<session-id>/report.md        analysis result, host only
-        claude-auth/.credentials.json          Claude login token, shared by all sessions
+        claude-auth/.credentials.json          Claude login, shared: copied to and from every workspace's
+                                               claude-data by the host, never mounted (see login.py)
         workspaces/<hash>/claude-data/         the container's ~/.claude, kept between sessions
         workspaces/<hash>/active.json          pid of the running session, if any
+        workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
 
     Credentials are per session, so two sessions on the same project can run
@@ -315,6 +473,21 @@ class Layout:
     def aws_dir(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "aws"
 
+    def context_dir(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / "context"
+
+    def bin_dir(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / "bin"
+
+    def requests_dir(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / "requests"
+
+    def responses_dir(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / "responses"
+
+    def permission_log(self, session_id: str) -> Path:
+        return self.session_dir(session_id) / "permission-requests.jsonl"
+
     def workspace_dir(self, workspace_hash: str) -> Path:
         return self.workspaces / workspace_hash
 
@@ -324,6 +497,9 @@ class Layout:
     def active_file(self, workspace_hash: str) -> Path:
         return self.workspace_dir(workspace_hash) / "active.json"
 
+    def workspace_policy_file(self, workspace_hash: str, profile: str) -> Path:
+        return self.workspace_dir(workspace_hash) / "policies" / f"{profile}.json"
+
     def ensure(self, workspace_hash: Optional[str] = None, session_id: Optional[str] = None) -> "Layout":
         """Create the base directories, plus the workspace and session ones when given."""
         dirs = [self.base, self.sessions, self.claude_auth, self.workspaces]
@@ -331,10 +507,15 @@ class Layout:
             dirs += [self.workspace_dir(workspace_hash), self.claude_data_dir(workspace_hash)]
         if session_id:
             dirs += [self.session_dir(session_id), self.aws_dir(session_id)]
+        self.ensure_dirs(*dirs)
+        return self
+
+    @staticmethod
+    def ensure_dirs(*dirs: Path) -> None:
+        """Create directories (mode 0700) before Docker gets a chance to create them as root."""
         for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
             restrict(d)
-        return self
 
 
 def restrict(path: Path) -> None:

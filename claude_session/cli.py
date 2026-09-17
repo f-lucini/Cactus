@@ -7,7 +7,15 @@ from typing import Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .config import DEFAULT_CONFIG_PATH, Config, Layout, parse_policy_spec
+from .config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_ROLE_NAME,
+    Config,
+    Layout,
+    apply_cli_policies,
+    parse_permission_args,
+    parse_role_args,
+)
 from .devcontainer import WorkspaceSafetyError
 from .session import Session, SessionError, list_sessions, stop_workspace
 
@@ -35,25 +43,48 @@ def build_parser() -> argparse.ArgumentParser:
         prog="claude-session",
         description="Run Claude Code in a devcontainer with temporary, restricted AWS credentials.",
         epilog="claude-session <workspace> is shorthand for claude-session start <workspace>.",
+        allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    start = sub.add_parser("start", help="start a session and open VS Code in the container")
-    start.add_argument("workspace", help="workspace directory")
+    start = sub.add_parser(
+        "start",
+        allow_abbrev=False,  # --policy must not silently mean --policy-file
+        help="start a session and open VS Code in the container",
+        description="Start a session on a workspace directory and open VS Code in the container.",
+        epilog=(
+            "Examples: -p dev=poweruser -p prod   (dev with PowerUserAccess, prod with the configured policy);  "
+            "-p 'dev-*=ReadOnlyAccess' -p 'dev-*=AWSLambda_FullAccess'   (two policies for the matching profiles)."
+        ),
+    )
+    start.add_argument("workspace", help="workspace directory (asks before creating a missing one)")
     start.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
     start.add_argument(
-        "--profile", "-p", action="append",
-        help="host AWS profile name or glob; repeat for several (overrides profiles / source_profile)",
+        "--permission", "-p", action="append", metavar="PROFILE[=POLICY]",
+        help="host AWS profile (name or glob) to include, with the managed policy for its session: "
+             "a short form (readonly, poweruser), a policy name or an ARN. Without =POLICY the profile gets the "
+             "policy from the config (ReadOnlyAccess by default). Repeat for several profiles or policies",
     )
-    start.add_argument("--role", "-r", help="IAM role name to assume (overrides role_name)")
+    start.add_argument(
+        "--policy-file", action="append", metavar="[PROFILE=]PATH",
+        help="inline JSON policy file added to the session policy of the matching profiles (of every profile without PROFILE=)",
+    )
+    start.add_argument(
+        "--role", "-r", action="append", metavar="[PROFILE=]ROLE",
+        help=f"IAM role name to assume in each account (default {DEFAULT_ROLE_NAME}); "
+             "with PROFILE= only for the matching profiles",
+    )
     start.add_argument("--region", help="AWS region (overrides region)")
     start.add_argument(
-        "--policy", action="append",
-        help="managed policy name or ARN for every profile, ignoring the rules; repeat for several",
+        "--ask-access", "-a", type=parse_bool, metavar="true|false", default=None,
+        help="tell Claude the session's policies and rules (a managed CLAUDE.md) and let it ask you for extra AWS "
+             "access with `claude-perm`; you answer y/a/n on this terminal. Default true; false mounts neither",
     )
-    start.add_argument("--policy-file", type=Path, help="inline JSON policy file for every profile, ignoring the rules")
-    start.add_argument("--task", "-t", help="task description, recorded in the session metadata")
-    start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table")
+    start.add_argument(
+        "--claude-cli", action="store_true", default=None,
+        help="also build the Claude Code CLI into the container image (slower first build; the extension needs no CLI)",
+    )
+    start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
     start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
     start.set_defaults(func=cmd_start)
 
@@ -75,18 +106,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    workspace = resolve_workspace(args.workspace)
+    workspace = resolve_workspace(args.workspace, create=True, assume_yes=args.yes)
+    profiles, permissions = parse_permission_args(args.permission or [])
+    role_name, roles = parse_role_args(args.role or [])
     config = Config.load(
         config_path=args.config,
-        cli_overrides={"profiles": args.profile, "role_name": args.role, "region": args.region},
+        cli_overrides={
+            "profiles": profiles or None, "role_name": role_name, "roles": roles or None, "region": args.region,
+            "ask_access": args.ask_access,
+            "claude_cli": args.claude_cli,
+        },
     )
-    if args.policy or args.policy_file:
-        config.policy_override = parse_policy_spec(
-            {"managed": args.policy or [], "inline": str(args.policy_file) if args.policy_file else None}, "--policy",
-        )
-    session = Session(
-        config, str(workspace), task_description=args.task, launch_ide=not args.no_ide, assume_yes=args.yes,
-    )
+    if permissions or args.policy_file:
+        config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
+    session = Session(config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes)
     try:
         session.start()
         session.wait()
@@ -128,13 +161,41 @@ def cmd_report(args: argparse.Namespace) -> int:
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 
-def resolve_workspace(path: str) -> Path:
+def parse_bool(value: str) -> bool:
+    """`--flag true|false` (also yes/no, on/off, 1/0, any case)."""
+    lowered = value.strip().lower()
+    if lowered in ("true", "yes", "on", "1"):
+        return True
+    if lowered in ("false", "no", "off", "0"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {value!r}")
+
+
+def resolve_workspace(path: str, create: bool = False, assume_yes: bool = False) -> Path:
+    """
+    Absolute workspace path. With `create`, a missing directory is made (a new
+    project) after asking on the terminal; `assume_yes` skips the question.
+    """
     workspace = Path(path).expanduser().resolve()
     if workspace.is_dir():
         return workspace
     if workspace.exists():
         raise ValueError(f"{workspace} is not a directory")
-    raise ValueError(f"workspace does not exist: {workspace}")
+    if not create:
+        raise ValueError(f"workspace does not exist: {workspace}")
+    if not assume_yes:
+        try:
+            answer = input(f"Workspace {workspace} does not exist. Create it? [y/N] ")
+        except EOFError:
+            raise ValueError(f"workspace does not exist: {workspace} (no terminal to confirm; pass --yes to create it)") from None
+        if answer.strip().lower() not in ("y", "yes"):
+            raise ValueError(f"workspace does not exist: {workspace}")
+    try:
+        workspace.mkdir(parents=True)
+    except OSError as e:
+        raise ValueError(f"cannot create workspace {workspace}: {e}") from e
+    print(f"Created workspace directory {workspace}")
+    return workspace
 
 
 if __name__ == "__main__":

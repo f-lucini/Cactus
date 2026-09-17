@@ -9,15 +9,17 @@ through `docker exec`.
 AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
 `sts:AssumeRole` with the ReadOnlyAccess session policy (plus one denied
 `sts:AssumeRole` attempt from inside the container). No resource is created
-or modified. `claude-session report` is not exercised here: it needs
-CloudTrail delivery time and an analyzer token.
+or modified. Permission requests are enabled, but every request is denied
+(the session has no terminal), so the policy never widens.
+`claude-session report` is not exercised here: it needs CloudTrail delivery
+time and an analyzer token.
 
 Opt in with:
 
     CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e -s
 
-The first run downloads the Dev Containers CLI (npx) and the AWS CLI inside the
-container; allow a few minutes.
+The first run downloads the Dev Containers CLI (npx) and builds the image with
+its features; allow a few minutes.
 """
 
 import json
@@ -31,8 +33,9 @@ from pathlib import Path
 import pytest
 
 from claude_session.config import Layout
-from claude_session.devcontainer import AUTH_MOUNT, network_name, workspace_hash
+from claude_session.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name, workspace_hash
 from claude_session.credentials import AWS_MOUNT
+from claude_session.login import CREDENTIALS_FILE
 from claude_session.session import load_metadata, read_active
 
 pytestmark = pytest.mark.e2e
@@ -40,7 +43,6 @@ pytestmark = pytest.mark.e2e
 PROFILE = "default"
 ROLE_NAME = "ClaudeCodeSession"
 CONTAINER_USER = "vscode"
-CONTAINER_PATH = "/home/vscode/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 def run(cmd: list[str], timeout: int = 60, check: bool = True, **kwargs) -> subprocess.CompletedProcess:
@@ -89,8 +91,9 @@ class Container:
         self.id = container_id
 
     def sh(self, script: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess:
+        """Runs with the image's own PATH: the tools are installed at default locations."""
         return run(
-            ["docker", "exec", "-u", CONTAINER_USER, "-e", f"PATH={CONTAINER_PATH}", self.id, "bash", "-c", script],
+            ["docker", "exec", "-u", CONTAINER_USER, self.id, "bash", "-c", script],
             timeout=timeout,
             check=check,
         )
@@ -111,14 +114,15 @@ def session(environment, tmp_path_factory):
 
     config_file = workspace.parent / "claude-session.yaml"
     # Renew almost immediately and then every tick, so rotation is observable.
+    # `ask_access` is on by default, so `claude-perm` can be exercised from inside.
     config_file.write_text(f"source_profile: {PROFILE}\nrole_name: {ROLE_NAME}\ndebug_renewal_seconds: 3590\n")
 
     layout = Layout()
     ws_hash = workspace_hash(str(workspace))
     log = open(workspace.parent / "claude-session.log", "w+", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "claude_session", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file),
-         "--task", "e2e test"],
+        [sys.executable, "-m", "claude_session", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file)],
+        stdin=subprocess.DEVNULL,  # no terminal: a permission request must be denied, never block
         stdout=log,
         stderr=subprocess.STDOUT,
     )
@@ -144,15 +148,13 @@ def session(environment, tmp_path_factory):
 
         up = run(
             [*environment["cli"], "up", "--workspace-folder", str(workspace)],
-            timeout=900, check=False,
+            timeout=1800, check=False,  # a cold build installs three features
         )
         assert up.returncode == 0, f"devcontainer up failed:\n{up.stdout}\n{up.stderr}"
         result = json.loads(up.stdout.strip().splitlines()[-1])
         assert result["outcome"] == "success", result
         container = Container(result["containerId"])
         state["container"] = container
-        # postStartCommand (AWS CLI install) may still be running; wait for the binary.
-        wait_for(lambda: container.sh("command -v aws", check=False).returncode == 0, timeout=300, what="aws cli")
 
         yield state
     finally:
@@ -200,15 +202,28 @@ class TestCredentialsInsideContainer:
         profiles = session["container"].sh("aws configure list-profiles").stdout.split()
         assert profiles == ["default"]
 
-    def test_no_host_aws_files(self, session):
-        """Nothing from the host ~/.aws reaches the container. (The CLI creates ~/.aws/cli/cache itself.)"""
-        for path in ("~/.aws/config", "~/.aws/credentials", "~/.aws/sso"):
-            assert session["container"].sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
+    def test_aws_dir_is_the_session_one(self, session):
+        """~/.aws holds the session config and credential files only; nothing from the host ~/.aws."""
+        container = session["container"]
+        assert AWS_MOUNT == "/home/vscode/.aws"
+        entries = set(container.sh(f"ls -A {AWS_MOUNT}").stdout.split())
+        assert entries == {"config", f"{PROFILE}.json"}
+        assert container.sh(f"cat {AWS_MOUNT}/config").stdout == (session["aws_dir"] / "config").read_text()
+        for path in ("~/.aws/credentials", "~/.aws/sso"):
+            assert container.sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
+
+    def test_tools_are_installed_at_the_default_locations(self, session):
+        """AWS CLI from the feature; the Claude CLI only with `claude_cli: true`, which this session does not set."""
+        container = session["container"]
+        assert container.sh("command -v aws").stdout.strip() == "/usr/local/bin/aws"
+        assert container.sh("aws --version").stdout.startswith("aws-cli/2.")
+        assert container.sh("command -v terraform").stdout.strip() == "/usr/local/bin/terraform"
+        assert container.sh("terraform version").stdout.startswith("Terraform v")
+        assert container.sh("command -v claude", check=False).returncode != 0
 
     def test_environment(self, session):
         env = dict(line.split("=", 1) for line in session["container"].sh("env").stdout.splitlines() if "=" in line)
-        assert env["AWS_CONFIG_FILE"] == f"{AWS_MOUNT}/config"
-        assert env["AWS_SHARED_CREDENTIALS_FILE"] == "/dev/null"
+        assert "AWS_CONFIG_FILE" not in env and "AWS_SHARED_CREDENTIALS_FILE" not in env
         assert env["AWS_EC2_METADATA_DISABLED"] == "true"
         assert env["CLAUDE_CONFIG_DIR"] == "/home/vscode/.claude"
         assert env["NPM_CONFIG_IGNORE_SCRIPTS"] == "true"
@@ -263,9 +278,38 @@ class TestConfinement:
         session["container"].sh(f"echo hi > /workspaces/{name}/from-container.txt")
         assert (session["workspace"] / "from-container.txt").read_text() == "hi\n"
 
-    def test_login_token_is_a_symlink_into_the_shared_mount(self, session):
-        target = session["container"].sh("readlink ~/.claude/.credentials.json").stdout.strip()
-        assert target == f"{AUTH_MOUNT}/.credentials.json"
+    def test_login_is_a_plain_file_synced_by_the_host(self, session):
+        """No auth mount, no symlink: the workspace copy equals the shared one, and a rewrite flows back."""
+        container = session["container"]
+        info = container.inspect()
+        assert not any("claude-auth" in m["Source"] for m in info["Mounts"])
+        shared = session["layout"].claude_auth / CREDENTIALS_FILE
+        if not shared.is_file():
+            pytest.skip("no shared Claude login on this host (sign in once in a session)")
+        assert container.sh(f"cat ~/.claude/{CREDENTIALS_FILE}").stdout == shared.read_text()
+        assert container.sh(f"test -L ~/.claude/{CREDENTIALS_FILE} || echo plain").stdout.strip() == "plain"
+
+        # Claude Code rewrites the file on a token refresh (new inode): the host copies it back within a
+        # second. This is the real ~/.claude-session, so the content and the timestamp are put back
+        # afterwards (a newer shared copy would otherwise be pushed into every other workspace).
+        original, mtime = shared.read_text(), os.stat(shared).st_mtime_ns
+        local = session["layout"].claude_data_dir(session["ws_hash"]) / CREDENTIALS_FILE
+        path = f"~/.claude/{CREDENTIALS_FILE}"
+        try:
+            container.sh(f"cp {path} /tmp/c && printf ' ' >> /tmp/c && mv /tmp/c {path}")
+            wait_for(lambda: shared.read_text() == original + " ", timeout=10, what="the rewritten login to reach claude-auth")
+            container.sh(f"head -c -1 {path} > /tmp/c && mv /tmp/c {path}")  # drop that byte again, new inode again
+            wait_for(lambda: shared.read_text() == original, timeout=10, what="the second rewrite to reach claude-auth")
+        finally:
+            for _ in range(3):  # the sync tick may land between the two utime calls; then just do it again
+                shared.write_text(original)
+                local.write_text(original)
+                os.utime(shared, ns=(mtime, mtime))
+                os.utime(local, ns=(mtime, mtime))
+                time.sleep(1.5)
+                if os.stat(shared).st_mtime_ns == mtime and shared.read_text() == original:
+                    break
+            assert os.stat(shared).st_mtime_ns == mtime and shared.read_text() == original
 
     def test_sudo_is_not_possible(self, session):
         """no-new-privileges blocks setuid, so root is out of reach even with passwordless sudo."""
@@ -290,6 +334,46 @@ class TestConfinement:
         assert int(cap_eff, 16) & ~allowed == 0, cap_eff
 
 
+class TestSandboxContextAndPermissionRequests:
+    def test_managed_instructions_are_mounted_read_only(self, session):
+        container = session["container"]
+        text = container.sh("cat /etc/claude-code/CLAUDE.md").stdout
+        assert session["session_id"] in text and "claude-perm request" in text
+        assert container.sh("touch /etc/claude-code/x", check=False).returncode != 0
+
+    def test_request_round_trip_is_denied_without_a_terminal(self, session):
+        """The container writes a request, the host answers (EOF on stdin = deny), `wait` reads it back."""
+        container = session["container"]
+        request = json.dumps({
+            "reason": "e2e: exercise the channel",
+            "statements": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}],
+            "expected_calls": ["aws s3 ls"],
+        })
+        request_id = container.sh(f"printf '%s' '{request}' | claude-perm request").stdout.strip()
+        assert request_id.isdigit()
+        answer = json.loads(container.sh(f"claude-perm wait {request_id}", timeout=90).stdout)
+        assert answer["id"] == request_id
+        assert answer["status"] == "denied", answer
+        assert "no terminal" in answer["message"]
+
+        assert container.sh(f"touch {RESPONSES_MOUNT}/x", check=False).returncode != 0  # responses are read-only
+        log = [json.loads(l) for l in session["layout"].permission_log(session["session_id"]).read_text().splitlines()]
+        assert [e["id"] for e in log] == [request_id] and log[0]["status"] == "denied"
+        assert not (session["layout"].requests_dir(session["session_id"]) / f"req-{request_id}.json").exists()
+
+    def test_malformed_request_is_rejected(self, session):
+        container = session["container"]
+        request_id = container.sh("echo '{\"reason\": 1}' | claude-perm request").stdout.strip()
+        answer = json.loads(container.sh(f"claude-perm wait {request_id}", timeout=90).stdout)
+        assert answer["status"] == "rejected" and "'reason'" in answer["message"]
+
+    def test_symlink_in_requests_is_ignored(self, session):
+        container = session["container"]
+        container.sh(f"ln -sf /etc/passwd {REQUESTS_MOUNT}/req-1.json")
+        answer = json.loads(container.sh("claude-perm wait 1", timeout=90).stdout)
+        assert answer["status"] == "rejected" and "not a regular file" in answer["message"]
+
+
 class TestStop:
     def test_stop_removes_every_trace(self, session):
         """Runs last: after this the session is gone."""
@@ -307,4 +391,4 @@ class TestStop:
         meta = load_metadata(layout.session_dir(session["session_id"]))
         assert meta.end_time is not None
         assert len(meta.access_key_ids) >= 2
-        assert meta.task_description == "e2e test"
+        assert meta.roles == {PROFILE: f"arn:aws:iam::{session['host_identity']['Account']}:role/{ROLE_NAME}"}

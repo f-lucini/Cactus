@@ -2,8 +2,8 @@
 devcontainer.json generation and the few Docker calls the tool needs.
 
 This module is the single definition of what the container can see. Everything
-under ~/.claude is per workspace; the only thing shared between sessions is the
-Claude login token, reached through one symlink into a dedicated mount.
+under ~/.claude is per workspace; the Claude login is shared between workspaces
+by the host (see login.py), not through the container.
 """
 
 import hashlib
@@ -18,9 +18,33 @@ from .launcher import detect_platform, wsl_path_to_unc
 
 
 CLAUDE_HOME = "/home/vscode/.claude"
-AUTH_MOUNT = "/run/claude-session/claude-auth"
-CREDENTIALS_FILE = ".credentials.json"
+# Where Claude Code loads managed (organization-level) instructions on Linux;
+# they cannot be excluded by user or project settings.
+CONTEXT_MOUNT = "/etc/claude-code"
+CONTEXT_FILE = "CLAUDE.md"
+# Permission request channel (`ask_access`): two directories, one command.
+REQUESTS_MOUNT = "/run/claude-session/requests"
+RESPONSES_MOUNT = "/run/claude-session/responses"
+PERM_COMMAND = "claude-perm"
+PERM_COMMAND_MOUNT = f"/usr/local/bin/{PERM_COMMAND}"
+CONTAINER_BIN_DIR = Path(__file__).resolve().parent / "container-bin"
+
 IMAGE = "mcr.microsoft.com/devcontainers/base:ubuntu"
+# Installed at image build time (as root, into /usr/local), so the tools sit
+# on the default PATH and nothing is downloaded when the container starts.
+FEATURES = {
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    # Terraform alone (no tflint/terragrunt): one signed binary in /usr/local/bin.
+    "ghcr.io/devcontainers/features/terraform:1": {"tflint": "none", "terragrunt": "none"},
+}
+# Optional (`claude_cli: true`): the Claude Code CLI for the terminal. The VS
+# Code extension works without it. It needs Node from the node feature (the
+# feature's own fallback, apt nodejs, ships without npm on current Ubuntu) and
+# makes the first build several minutes longer.
+CLAUDE_CLI_FEATURES = {
+    "ghcr.io/devcontainers/features/node:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
+}
 
 DOCKER_TIMEOUT = 30
 
@@ -39,6 +63,8 @@ def generate_devcontainer_json(
     ws_hash: str,
     session_id: str,
     network: Optional[str] = None,
+    ask_access: bool = False,
+    claude_cli: bool = False,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -46,22 +72,35 @@ def generate_devcontainer_json(
     Args:
         network: Docker network to pin the container to. None means Docker's
             default bridge (only when the network could not be created).
+        ask_access: mount the session's CLAUDE.md as managed instructions and
+            the `claude-perm` command with its request channel.
+        claude_cli: also build the Claude Code CLI into the image.
     """
     base = f"${{localEnv:HOME}}/{BASE_DIR_NAME}"
+    session = f"{base}/sessions/{session_id}"
     in_container = "/workspaces/${localWorkspaceFolderBasename}"
     git_dir = workspace_path / ".git"
 
     mounts = [
-        # This session's credentials, read-only: the container must not rewrite them.
-        f"source={base}/sessions/{session_id}/aws,target={AWS_MOUNT},type=bind,readonly",
+        # This session's credentials at the AWS default location, read-only: the
+        # container can neither rewrite them nor add a credentials file.
+        f"source={session}/aws,target={AWS_MOUNT},type=bind,readonly",
         # The whole Claude home is per workspace: history, IDE lock files (which
-        # carry the IDE websocket auth token), MCP config, agents and hooks.
+        # carry the IDE websocket auth token), MCP config, agents and hooks. The
+        # login token inside it is kept in step with the shared copy by the host.
         f"source={base}/workspaces/{ws_hash}/claude-data,target={CLAUDE_HOME},type=bind",
-        # Shared on purpose, so you log in to Claude once. Holds the token only.
-        f"source={base}/claude-auth,target={AUTH_MOUNT},type=bind",
         # The container must not edit its own confinement rules.
         f"source=${{localWorkspaceFolder}}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly",
     ]
+    if ask_access:
+        mounts += [
+            f"source={session}/context,target={CONTEXT_MOUNT},type=bind,readonly",
+            f"source={session}/bin/{PERM_COMMAND},target={PERM_COMMAND_MOUNT},type=bind,readonly",
+            # Requests go one way, answers the other: the container can never
+            # plant a symlink where the host writes.
+            f"source={session}/requests,target={REQUESTS_MOUNT},type=bind",
+            f"source={session}/responses,target={RESPONSES_MOUNT},type=bind,readonly",
+        ]
     # Git hooks and config are executed by the *host* when you later run git here.
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
@@ -84,26 +123,27 @@ def generate_devcontainer_json(
         # websocket or any other container on the default bridge.
         run_args.append(f"--network={network}")
 
-    creds_in_home = f"$HOME/.claude/{CREDENTIALS_FILE}"
-    creds_shared = f"{AUTH_MOUNT}/{CREDENTIALS_FILE}"
-    post_start = [
-        # AWS CLI v2 into the user's home (no sudo: no-new-privileges blocks setuid).
-        "command -v aws >/dev/null 2>&1 || ("
-        "curl -fsSL \"https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip\" -o /tmp/awscliv2.zip"
-        " && unzip -o -q /tmp/awscliv2.zip -d /tmp"
-        " && /tmp/aws/install -i $HOME/.local/aws-cli -b $HOME/.local/bin"
-        " && rm -rf /tmp/aws /tmp/awscliv2.zip)",
-        # If Claude Code replaced the symlink with a real file (token refresh),
-        # push the newer token back to the shared copy before re-linking.
-        f'if [ -f "{creds_in_home}" ] && [ ! -L "{creds_in_home}" ] && [ "{creds_in_home}" -nt "{creds_shared}" ];'
-        f' then cp -f "{creds_in_home}" "{creds_shared}" && chmod 600 "{creds_shared}"; fi',
-        f'ln -sfn "{creds_shared}" "{creds_in_home}"',
-        "aws --version",
-    ]
+    container_env = {
+        "AWS_SDK_LOAD_CONFIG": "1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "CLAUDE_CONFIG_DIR": CLAUDE_HOME,
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+    }
+    features = dict(FEATURES)
+    if claude_cli:
+        features.update(CLAUDE_CLI_FEATURES)
+        # The CLI was installed at build time; it must not download a newer
+        # copy of itself at run time (rebuild the container to update).
+        container_env["DISABLE_AUTOUPDATER"] = "1"
 
+    # No postStartCommand: every tool is in the image and the login needs no
+    # wiring inside the container, so nothing runs at start.
     return {
-        "name": "Claude Code Session",
+        # The name ends up in the VS Code window title ("[Dev Container: ...]"),
+        # which is how the tool finds this session's window to close it at stop.
+        "name": f"Claude Code Session {ws_hash}",
         "image": IMAGE,
+        "features": features,
         "init": True,
         "updateRemoteUserUID": True,
         "customizations": {"vscode": {"extensions": ["anthropic.claude-code"]}},
@@ -111,18 +151,7 @@ def generate_devcontainer_json(
         "mounts": mounts,
         "workspaceMount": f"source=${{localWorkspaceFolder}},target={in_container},type=bind,consistency=cached",
         "workspaceFolder": in_container,
-        "containerEnv": {
-            "AWS_CONFIG_FILE": f"{AWS_MOUNT}/config",
-            "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
-            "AWS_SDK_LOAD_CONFIG": "1",
-            "AWS_EC2_METADATA_DISABLED": "true",
-            "CLAUDE_CONFIG_DIR": CLAUDE_HOME,
-            "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        },
-        "remoteEnv": {"PATH": "/home/vscode/.local/bin:${containerEnv:PATH}"},
-        # Joined with ";" so a failed AWS CLI download (corporate proxy, say)
-        # cannot skip the token wiring that follows.
-        "postStartCommand": "; ".join(post_start),
+        "containerEnv": container_env,
     }
 
 
@@ -131,6 +160,8 @@ def write_devcontainer_json(
     ws_hash: str,
     session_id: str,
     network: Optional[str] = None,
+    ask_access: bool = False,
+    claude_cli: bool = False,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -150,7 +181,7 @@ def write_devcontainer_json(
             raise WorkspaceSafetyError(f"{path} is a symlink. Refusing to write through it - remove it and re-run.")
 
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
-    config = generate_devcontainer_json(workspace_path, ws_hash, session_id, network)
+    config = generate_devcontainer_json(workspace_path, ws_hash, session_id, network, ask_access, claude_cli)
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     return [f".git/{p}" for p in ("hooks", "config") if any(f"/.git/{p}," in m for m in config["mounts"])]

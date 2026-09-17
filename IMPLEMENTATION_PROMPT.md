@@ -237,7 +237,6 @@ The hardening rules are:
 **I1. Multi-account in the same organization**
 - `profiles` (config) or repeated `--profile` selects several host profiles, with glob patterns allowed. Each becomes a container profile with the **same name**, backed by its own `AssumeRole` on `role_name` in that account.
 - A single rotation loop renews all profiles.
-- **Same organization check:** read `sso_start_url` (directly or through `sso_session`) of every selected host profile, on the host only. Refuse to start if the values differ. Confirm each account with `get-caller-identity`.
 - **Guaranteed restriction:** resolve a session policy for every profile using `policies.rules`: first match wins, `policies.default` is the fallback, and `--policy` overrides everything for all profiles. The built-in default is `ReadOnlyAccess`. If a policy cannot be resolved, the session does not start (fail-closed).
 - Before starting, print a table (profile → account → managed policies → inline file) and ask for confirmation.
 - Document that the role in each account remains the ceiling, independently of the mapping.

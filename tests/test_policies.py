@@ -1,6 +1,7 @@
 """Profile expansion, rule selection, name resolution and inline composition."""
 
 import json
+import os
 
 import boto3
 import pytest
@@ -13,11 +14,14 @@ from claude_session.policies import (
     INLINE_POLICY_MAX_CHARS,
     PolicyError,
     compose_inline,
+    describe_inline,
     describe_managed,
     expand_profiles,
+    load_grants,
     load_inline_file,
     resolve_managed,
     resolve_policy,
+    save_grant,
     select_spec,
 )
 
@@ -40,6 +44,22 @@ def stubbed_iam(*responses):
             stubber.add_client_error("get_policy", service_error_code="NoSuchEntity", expected_params={"PolicyArn": arn})
     stubber.activate()
     return iam, stubber
+
+
+def add_list_policies(stubber, scope, names, account="aws"):
+    """One iam:ListPolicies page for `scope`; a name may carry a path (job-function/ViewOnlyAccess)."""
+    policies = []
+    for full in names:
+        path, _, name = full.rpartition("/")
+        policies.append({
+            "PolicyName": name,
+            "Path": f"/{path}/" if path else "/",
+            "Arn": f"arn:aws:iam::{account}:policy/{full}",
+            "PolicyId": "ANPA" + name[:10].upper().ljust(17, "X"),
+        })
+    stubber.add_response(
+        "list_policies", {"Policies": policies, "IsTruncated": False}, {"Scope": scope},
+    )
 
 
 def allow_doc(*actions, sid=None):
@@ -90,12 +110,20 @@ class TestSelectSpec:
         with pytest.raises(PolicyError, match="no policy rule matches"):
             select_spec("sandbox", policies)
 
-    def test_override_beats_everything(self):
-        override = PolicySpec(managed=["Override"])
-        assert select_spec("prod-payments", self.POLICIES, override) is override
-
     def test_builtin_default(self):
         assert select_spec("anything", PoliciesConfig()).managed == [DEFAULT_SESSION_POLICY_ARN]
+
+    def test_inline_override_is_laid_over_the_selected_spec(self, tmp_path):
+        """--policy-file replaces the inline file of whatever rule or default the profile gets."""
+        policies = PoliciesConfig(
+            default=PolicySpec(managed=["Default"], inline_file=tmp_path / "from-config.json"),
+            rules=self.POLICIES.rules,
+            inline_overrides={"prod-*": tmp_path / "prod.json", "*": tmp_path / "all.json"},
+        )
+        assert select_spec("prod-x", policies) == PolicySpec(managed=["Prod"], inline_file=tmp_path / "prod.json")
+        assert select_spec("dev-x", policies) == PolicySpec(managed=["Second"], inline_file=tmp_path / "all.json")
+        assert select_spec("sandbox", policies) == PolicySpec(managed=["Default"], inline_file=tmp_path / "all.json")
+        assert policies.default.inline_file == tmp_path / "from-config.json"  # the config object is untouched
 
 
 class TestResolveManaged:
@@ -122,9 +150,64 @@ class TestResolveManaged:
         stubber.assert_no_pending_responses()
 
     def test_unknown_name_fails_closed(self):
-        iam, _ = stubbed_iam(("arn:aws:iam::aws:policy/Nope", False), (f"arn:aws:iam::{ACCOUNT}:policy/Nope", False))
-        with pytest.raises(PolicyError, match="neither an AWS managed policy nor"):
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/Nope", False), (f"arn:aws:iam::{ACCOUNT}:policy/Nope", False))
+        add_list_policies(stubber, "AWS", ["ReadOnlyAccess"])
+        add_list_policies(stubber, "Local", ["TeamPolicy"])
+        with pytest.raises(PolicyError, match="neither an AWS managed policy nor.*short form"):
             resolve_managed(["Nope"], ACCOUNT, iam)
+        stubber.assert_no_pending_responses()
+
+    @pytest.mark.parametrize(
+        "ref,expected",
+        [
+            ("readonly", RO),
+            ("ReadOnly", RO),
+            ("read-only", RO),
+            ("readonlyaccess", RO),
+            ("POWERUSER", "arn:aws:iam::aws:policy/PowerUserAccess"),
+            ("viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
+            ("job-function/viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
+        ],
+    )
+    def test_short_forms_match_case_and_access_suffix(self, ref, expected):
+        """`readonly` -> ReadOnlyAccess without a dictionary: case-insensitive, 'Access' appended if needed."""
+        iam, stubber = stubbed_iam((f"arn:aws:iam::aws:policy/{ref}", False), (f"arn:aws:iam::{ACCOUNT}:policy/{ref}", False))
+        add_list_policies(stubber, "AWS", ["AmazonS3ReadOnlyAccess", "ReadOnlyAccess", "PowerUserAccess", "job-function/ViewOnlyAccess"])
+        assert resolve_managed([ref], ACCOUNT, iam) == [expected]
+        stubber.assert_no_pending_responses()
+
+    def test_short_form_falls_back_to_customer_managed_and_lists_once(self):
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/team", False), (f"arn:aws:iam::{ACCOUNT}:policy/team", False))
+        add_list_policies(stubber, "AWS", ["ReadOnlyAccess"])
+        add_list_policies(stubber, "Local", ["TeamAccess", "OtherAccess"], account=ACCOUNT)
+        # The second name: two exact misses, then the cached listings (no further ListPolicies).
+        stubber.add_client_error("get_policy", service_error_code="NoSuchEntity", expected_params={"PolicyArn": "arn:aws:iam::aws:policy/other"})
+        stubber.add_client_error("get_policy", service_error_code="NoSuchEntity", expected_params={"PolicyArn": f"arn:aws:iam::{ACCOUNT}:policy/other"})
+        assert resolve_managed(["team", "other"], ACCOUNT, iam) == [
+            f"arn:aws:iam::{ACCOUNT}:policy/TeamAccess", f"arn:aws:iam::{ACCOUNT}:policy/OtherAccess",
+        ]
+        stubber.assert_no_pending_responses()  # one ListPolicies per scope, not per name
+
+    def test_exact_normalized_name_beats_access_suffix_and_aws_beats_customer(self):
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/audit", False), (f"arn:aws:iam::{ACCOUNT}:policy/audit", False))
+        add_list_policies(stubber, "AWS", ["AuditAccess", "Audit"])
+        assert resolve_managed(["audit"], ACCOUNT, iam) == ["arn:aws:iam::aws:policy/Audit"]
+
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/audit", False), (f"arn:aws:iam::{ACCOUNT}:policy/audit", False))
+        add_list_policies(stubber, "AWS", ["AuditAccess"])
+        assert resolve_managed(["audit"], ACCOUNT, iam) == ["arn:aws:iam::aws:policy/AuditAccess"]  # Local never listed
+
+    def test_ambiguous_short_form_is_an_error(self):
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/x", False), (f"arn:aws:iam::{ACCOUNT}:policy/x", False))
+        add_list_policies(stubber, "AWS", ["X-Access", "XAccess"])
+        with pytest.raises(PolicyError, match="ambiguous.*X-Access.*XAccess"):
+            resolve_managed(["x"], ACCOUNT, iam)
+
+    def test_list_denied_is_an_error_not_a_guess(self):
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/x", False), (f"arn:aws:iam::{ACCOUNT}:policy/x", False))
+        stubber.add_client_error("list_policies", service_error_code="AccessDenied")
+        with pytest.raises(PolicyError, match="iam:ListPolicies failed.*AccessDenied"):
+            resolve_managed(["x"], ACCOUNT, iam)
 
     def test_access_denied_on_lookup_is_an_error_not_a_guess(self):
         iam = boto3.client("iam", region_name="us-east-1")
@@ -222,6 +305,58 @@ class TestResolvePolicy:
         iam, _ = stubbed_iam()
         with pytest.raises(PolicyError, match="no Allow statement"):
             resolve_policy(PolicySpec(inline_file=f), ACCOUNT, iam)
+
+    def test_grants_go_between_the_custom_statements_and_the_deny(self, tmp_path):
+        f = tmp_path / "extra.json"
+        f.write_text(json.dumps(allow_doc("lambda:InvokeFunction", sid="Custom")))
+        grant = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::b/*"]}
+        iam, _ = stubbed_iam()
+        resolved = resolve_policy(PolicySpec(managed=[RO], inline_file=f), ACCOUNT, iam, [grant])
+        statements = json.loads(resolved.inline_document)["Statement"]
+        assert [s["Sid"] for s in statements] == ["Custom", "Grant1", ASSUME_ROLE_DENY_SID]
+        assert resolved.grants == [grant] and resolved.custom == allow_doc("lambda:InvokeFunction", sid="Custom")
+        assert resolved.to_dict()["grants"] == ["Grant1"]
+        assert describe_inline(resolved) == f"{f} + 1 granted statement(s)"
+
+        widened = resolved.with_grants([grant, {**grant, "Sid": "Grant2"}])
+        assert [s["Sid"] for s in json.loads(widened.inline_document)["Statement"]] == ["Custom", "Grant1", "Grant2", ASSUME_ROLE_DENY_SID]
+        assert resolved.grants == [grant]  # the original is untouched
+
+    def test_grants_alone_count_as_an_allow(self):
+        grant = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["*"]}
+        resolved = resolve_policy(PolicySpec(managed=["arn:aws:iam::aws:policy/X"]), ACCOUNT, None, [grant])
+        assert resolved.grants == [grant]
+        with pytest.raises(PolicyError, match="no Allow statement"):
+            resolve_policy(PolicySpec(managed=[]), ACCOUNT, None, [{**grant, "Effect": "Deny"}])
+
+
+class TestGrantsFile:
+    """workspaces/<hash>/policies/<profile>.json: written by `A`, merged at every start."""
+
+    def test_missing_means_none(self, tmp_path):
+        assert load_grants(tmp_path / "none.json") == []
+
+    def test_save_appends_and_load_reads_back(self, tmp_path):
+        path = tmp_path / "policies" / "default.json"
+        first = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::b/*"]}
+        second = {"Sid": "Grant2", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::b/*"]}
+        save_grant(path, [first])
+        save_grant(path, [second])
+        assert load_grants(path) == [first, second]
+        document = json.loads(path.read_text())
+        assert document["Version"] == "2012-10-17"
+        if os.name == "posix":
+            assert os.stat(path).st_mode & 0o777 == 0o600
+            assert os.stat(path.parent).st_mode & 0o777 == 0o700
+
+    def test_hand_edited_file_is_validated_like_an_inline_file(self, tmp_path):
+        path = tmp_path / "default.json"
+        path.write_text(json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:*"}]}))
+        with pytest.raises(PolicyError, match="needs Resource"):
+            load_grants(path)
+        path.write_text(json.dumps({"Version": "2012-10-17", "Statement": [{"Sid": ASSUME_ROLE_DENY_SID, "Effect": "Deny", "Action": "*", "Resource": "*"}]}))
+        with pytest.raises(PolicyError, match="reserved"):
+            load_grants(path)
 
 
 def test_describe_managed():

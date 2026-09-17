@@ -11,8 +11,16 @@ import pytest
 from botocore.stub import Stubber
 
 from claude_session import session as session_module
-from claude_session.config import DEFAULT_SESSION_POLICY_ARN, Config, PoliciesConfig, PolicyRule, PolicySpec
-from claude_session.devcontainer import CREDENTIALS_FILE, network_name, workspace_hash
+from claude_session.config import (
+    DEFAULT_SESSION_POLICY_ARN,
+    Config,
+    PoliciesConfig,
+    PolicyRule,
+    PolicySpec,
+)
+from claude_session.credentials import AWS_MOUNT
+from claude_session.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
+from claude_session.login import CREDENTIALS_FILE
 from claude_session.policies import ASSUME_ROLE_DENY_SID
 from claude_session.session import (
     Session,
@@ -38,7 +46,7 @@ RO = DEFAULT_SESSION_POLICY_ARN
 def quiet_host(monkeypatch, fake_docker):
     """No VS Code, fake Docker, no host ~/.aws lookup."""
     monkeypatch.setattr(session_module, "open_in_devcontainer", lambda _: (True, "opened"))
-    monkeypatch.setattr(session_module, "close_vscode_window", lambda _: False)
+    monkeypatch.setattr(session_module, "close_vscode_window", lambda *_: False)
     monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
     # Renewal is driven by hand in these tests; the thread must not race them.
     monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
@@ -104,7 +112,6 @@ class TestMetadata:
             accounts=["123456789012"],
             regions={"default": "eu-west-1"},
             session_policies={"default": {"managed": [RO], "inline": {}, "inline_file": None}},
-            task_description="Test task",
             access_key_ids=["ASIA1", "ASIA2"],
             access_keys={"default": ["ASIA1", "ASIA2"]},
             workspace_path="/home/user/project",
@@ -116,7 +123,8 @@ class TestMetadata:
             assert os.stat(tmp_path / "s" / "meta.json").st_mode & 0o777 == 0o600
 
     def test_unknown_keys_are_ignored_on_load(self):
-        meta = SessionMetadata.from_dict({"session_id": "x", "start_time": "t", "git_dirs_at_start": []})
+        """Includes keys from earlier versions, such as task_description."""
+        meta = SessionMetadata.from_dict({"session_id": "x", "start_time": "t", "git_dirs_at_start": [], "task_description": "old"})
         assert meta.session_id == "x"
         assert meta.end_time is None
 
@@ -185,7 +193,7 @@ class TestLifecycle:
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts, region="eu-west-1")
         ws_hash = workspace_hash(str(workspace))
-        session = make_session(Config(), workspace, layout, task_description="review")
+        session = make_session(Config(), workspace, layout)
 
         session.start()
 
@@ -208,7 +216,6 @@ class TestLifecycle:
         assert meta.session_policies["default"]["managed"] == [RO]
         assert meta.session_policies["default"]["inline"]["Statement"][0]["Sid"] == ASSUME_ROLE_DENY_SID
         assert meta.session_policies["default"]["inline_file"] is None
-        assert meta.task_description == "review"
         assert meta.end_time is None
         params = session._states[0].params
         assert params.session_name.startswith("claude-jane.doe-")
@@ -250,8 +257,8 @@ class TestLifecycle:
         try:
             assert [s.name for s in session._states] == ["dev-a", "prod-x"]
             config_text = (session.aws_dir / "config").read_text()
-            assert "[default]\ncredential_process = cat /run/claude-session/aws/dev-a.json" in config_text
-            assert "[profile prod-x]\ncredential_process = cat /run/claude-session/aws/prod-x.json" in config_text
+            assert f"[default]\ncredential_process = cat {AWS_MOUNT}/dev-a.json" in config_text
+            assert f"[profile prod-x]\ncredential_process = cat {AWS_MOUNT}/prod-x.json" in config_text
             assert (session.aws_dir / "dev-a.json").exists() and (session.aws_dir / "prod-x.json").exists()
 
             meta = load_metadata(session.session_dir)
@@ -266,22 +273,40 @@ class TestLifecycle:
         finally:
             session.stop()
 
-    def test_policy_override_applies_to_all_profiles(self, monkeypatch, quiet_host, layout, workspace):
-        stubs = {"dev-a": stubbed_sts(account="1" * 12), "dev-b": stubbed_sts(account="2" * 12)}
+    def test_role_per_profile(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """`roles` picks the IAM role by profile; the table and meta.json show which one."""
+        stubs = {"dev-a": stubbed_sts(account="1" * 12), "prod-x": stubbed_sts(account="2" * 12)}
         use_aws(monkeypatch, lambda p: {"sts": stubs[p][0]})
-        override = PolicySpec(managed=["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"])
-        config = Config(
-            profiles=["dev-a", "dev-b"],
-            policies=PoliciesConfig(rules=[PolicyRule(match=["dev-a"], spec=PolicySpec(managed=[RO]))]),
-            policy_override=override,
-        )
+        config = Config(profiles=["dev-a", "prod-x"], role_name="ClaudeDev", roles={"prod-*": "ClaudeReadOnly"})
         session = make_session(config, workspace, layout)
         session.start()
         try:
-            for state in session._states:
-                assert state.params.policy_arns == override.managed
+            assert session._states[0].params.role_arn == "arn:aws:iam::111111111111:role/ClaudeDev"
+            assert session._states[1].params.role_arn == "arn:aws:iam::222222222222:role/ClaudeReadOnly"
+            meta = load_metadata(session.session_dir)
+            assert meta.roles == {
+                "dev-a": "arn:aws:iam::111111111111:role/ClaudeDev",
+                "prod-x": "arn:aws:iam::222222222222:role/ClaudeReadOnly",
+            }
+            out = capsys.readouterr().out
+            assert "ClaudeDev" in out and "ClaudeReadOnly" in out
         finally:
             session.stop()
+
+    def test_missing_role_explains_role_versus_policy(self, monkeypatch, quiet_host, layout, workspace):
+        """`-r PowerUserAccess` names a role that does not exist: say so, and point to --policy."""
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
+        stubber.add_client_error("assume_role", "AccessDenied", "User: x is not authorized to perform: sts:AssumeRole")
+        stubber.activate()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(role_name="PowerUserAccess"), workspace, layout)
+        with pytest.raises(SessionError, match=r"(?s)cannot assume arn:aws:iam::111111111111:role/PowerUserAccess.*not a permission level.*--policy") as info:
+            session.start()
+        assert "AccessDenied" in str(info.value)
+        session.stop()
+        assert not session.session_dir.exists()
 
     def test_unresolvable_policy_fails_before_any_aws_call(self, monkeypatch, quiet_host, layout, workspace):
         sts = boto3.client("sts", region_name="us-east-1")
@@ -484,6 +509,308 @@ class TestLifecycle:
         assert any(f.startswith("hook:") for f in load_metadata(session.session_dir).git_findings)
 
 
+def perm_config(**kwargs):
+    """`ask_access` is the default; spelled out where a test is about it."""
+    return Config(ask_access=True, **kwargs)
+
+
+def drop_request(session, request_id, data):
+    (session.layout.requests_dir(session.session_id) / f"req-{request_id}.json").write_text(json.dumps(data))
+
+
+def read_response(session, request_id):
+    return json.loads((session.layout.responses_dir(session.session_id) / f"req-{request_id}.json").read_text())
+
+
+REQUEST = {
+    "reason": "Task: upload the report",
+    "statements": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::bucket/reports/*"}],
+    "expected_calls": ["aws s3 cp report.json s3://bucket/reports/"],
+}
+
+
+class TestClaudePerm:
+    """One switch: the managed CLAUDE.md and the `claude-perm` channel, both on by default."""
+
+    def test_default_session_has_the_instructions_and_the_channel(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert session.session_id in text
+            assert "| `default` | 123456789012 | ClaudeCodeSession | ReadOnlyAccess |" in text
+            assert "AccessDenied" in text and "do not work around it" in text
+            assert f"`{PERM_COMMAND} request request.json`" in text  # the instructions say how to ask
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert any(f"/sessions/{session.session_id}/context,target=/etc/claude-code,type=bind,readonly" in m for m in devcontainer["mounts"])
+            assert any(f"/sessions/{session.session_id}/bin/{PERM_COMMAND}," in m for m in devcontainer["mounts"])
+            assert session._channel is not None
+            assert f"{PERM_COMMAND}: enabled" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_switched_off_has_neither(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(ask_access=False), workspace, layout)
+        session.start()
+        try:
+            assert not layout.context_dir(session.session_id).exists()
+            assert not layout.requests_dir(session.session_id).exists()
+            assert session._channel is None
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert not any("/etc/claude-code" in m or PERM_COMMAND in m for m in devcontainer["mounts"])
+            assert f"{PERM_COMMAND}: disabled" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+
+class TestSharedLogin:
+    """The Claude login is copied between claude-auth/ and the workspace's claude-data, newest wins."""
+
+    def test_shared_login_reaches_a_new_workspace_before_the_container(self, monkeypatch, quiet_host, layout, workspace):
+        layout.ensure()
+        shared = layout.claude_auth / CREDENTIALS_FILE
+        shared.write_text('{"claudeAiOauth": {"accessToken": "shared"}}')
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            local = layout.claude_data_dir(session.ws_hash) / CREDENTIALS_FILE
+            assert local.read_text() == shared.read_text()
+            assert not local.is_symlink()
+            if os.name == "posix":
+                assert os.stat(local).st_mode & 0o777 == 0o600
+        finally:
+            session.stop()
+
+    def test_login_made_inside_the_container_is_shared_at_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        assert "Claude Code login: none yet" in capsys.readouterr().out
+        # Claude Code signs in (or refreshes): a new file in the workspace's ~/.claude.
+        local = layout.claude_data_dir(session.ws_hash) / CREDENTIALS_FILE
+        local.write_text('{"claudeAiOauth": {"refreshToken": "fresh"}}')
+        session.stop()
+        assert (layout.claude_auth / CREDENTIALS_FILE).read_text() == local.read_text()
+
+    def test_stop_after_a_crash_still_shares_the_login(self, quiet_host, layout, workspace):
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash)
+        local = layout.claude_data_dir(ws_hash) / CREDENTIALS_FILE
+        local.write_text('{"claudeAiOauth": {"refreshToken": "after-crash"}}')
+        assert stop_workspace(str(workspace), layout) is False  # nothing was running
+        assert (layout.claude_auth / CREDENTIALS_FILE).read_text() == local.read_text()
+
+
+class TestPermissionRequests:
+    """`claude-perm` on one side, Y/N/A on the other."""
+
+    def start(self, monkeypatch, layout, workspace, assume_role_responses=2, config=None):
+        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+        use_sts(monkeypatch, sts)
+        session = make_session(config or perm_config(), workspace, layout)
+        session.start()
+        return session, stubber
+
+    def test_channel_is_prepared_before_the_container_starts(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            sid = session.session_id
+            assert layout.requests_dir(sid).is_dir() and layout.responses_dir(sid).is_dir()
+            command = layout.bin_dir(sid) / PERM_COMMAND
+            assert command.read_text().startswith("#!/bin/bash")
+            if os.name == "posix":
+                assert os.stat(command).st_mode & 0o100
+            text = (layout.context_dir(sid) / CONTEXT_FILE).read_text()  # implied by permission requests
+            assert f"`{PERM_COMMAND} request request.json`" in text and "smallest scope" in text
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert any(f"/sessions/{sid}/bin/{PERM_COMMAND},target=/usr/local/bin/{PERM_COMMAND},type=bind,readonly" in m for m in devcontainer["mounts"])
+            assert f"{PERM_COMMAND}: enabled" in capsys.readouterr().out
+            assert session.handle_requests() == 0
+        finally:
+            session.stop()
+
+    def test_approve_for_this_session(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            assert session.handle_requests(prompt_input=lambda _: "y") == 1
+
+            out = capsys.readouterr().out
+            assert "PERMISSION REQUEST 100  (profile default, account 123456789012)" in out
+            assert '"s3:PutObject"' in out and "aws s3 cp report.json" in out
+            assert "approved (this session)" in out
+
+            assert read_response(session, "100")["status"] == "approved"
+            assert not (layout.requests_dir(session.session_id) / "req-100.json").exists()
+            # New credentials with the widened inline policy, recorded like any rotation.
+            creds = json.loads((session.aws_dir / "default.json").read_text())
+            assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["Grant100", ASSUME_ROLE_DENY_SID]
+            assert inline[0]["Action"] == ["s3:PutObject"]
+            meta = load_metadata(session.session_dir)
+            assert meta.access_key_ids == ["ASIAEXAMPLE000000", "ASIAEXAMPLE000001"]
+            assert meta.session_policies["default"]["grants"] == ["Grant100"]
+            assert "Grant100" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text() or "1 granted statement(s)" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            # Not persisted: `y` is for this session only.
+            assert not layout.workspace_policy_file(session.ws_hash, "default").exists()
+            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert log[0]["status"] == "approved" and log[0]["answer"] == "session" and log[0]["request"]["id"] == "100"
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_always_persists_for_the_workspace(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, _ = self.start(monkeypatch, layout, workspace)
+        drop_request(session, "200", REQUEST)  # single profile: `profile` may be omitted
+        session.handle_requests(prompt_input=lambda _: "A")
+        session.stop()
+        assert read_response(session, "200")["status"] == "approved"
+        assert "every future session on this workspace" in read_response(session, "200")["message"]
+
+        persisted = json.loads(layout.workspace_policy_file(session.ws_hash, "default").read_text())
+        assert [s["Sid"] for s in persisted["Statement"]] == ["Grant200"]
+        if os.name == "posix":
+            assert os.stat(layout.workspace_policy_file(session.ws_hash, "default")).st_mode & 0o777 == 0o600
+
+        # The next session on this workspace starts with the grant in its inline policy, and says so.
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        again = make_session(Config(), workspace, layout)
+        again.start()
+        try:
+            inline = json.loads(again._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["Grant200", ASSUME_ROLE_DENY_SID]
+            assert "1 granted statement(s)" in capsys.readouterr().out
+            assert load_metadata(again.session_dir).session_policies["default"]["grants"] == ["Grant200"]
+        finally:
+            again.stop()
+
+        # Another workspace is not affected.
+        other = workspace.parent / "other"
+        other.mkdir()
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        elsewhere = make_session(Config(), other, layout)
+        elsewhere.start()
+        try:
+            assert [s["Sid"] for s in json.loads(elsewhere._states[0].params.inline_policy)["Statement"]] == [ASSUME_ROLE_DENY_SID]
+        finally:
+            elsewhere.stop()
+
+    def test_deny(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            drop_request(session, "300", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "n")
+            response = read_response(session, "300")
+            assert response["status"] == "denied" and "Do not repeat" in response["message"]
+            assert ASSUME_ROLE_DENY_SID in session._states[0].params.inline_policy and "Grant300" not in session._states[0].params.inline_policy
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+            stubber.assert_no_pending_responses()  # no second AssumeRole
+        finally:
+            session.stop()
+
+    def test_no_terminal_is_a_deny(self, monkeypatch, quiet_host, layout, workspace):
+        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            drop_request(session, "301", REQUEST)
+
+            def eof(_prompt):
+                raise EOFError
+
+            session.handle_requests(prompt_input=eof)
+            assert "no terminal" in read_response(session, "301")["message"]
+        finally:
+            session.stop()
+
+    def test_malformed_requests_are_rejected_without_asking(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            (layout.requests_dir(session.session_id) / "req-400.json").write_text("{oops")
+            drop_request(session, "401", {**REQUEST, "profile": "prod"})
+            drop_request(session, "402", {**REQUEST, "statements": [{"Effect": "Deny", "Action": "*", "Resource": "*"}]})
+
+            def never(_prompt):
+                raise AssertionError("the user must not be asked")
+
+            assert session.handle_requests(prompt_input=never) == 3
+            assert "not valid JSON" in read_response(session, "400")["message"]
+            assert "'profile' must be one of the session profiles: default" in read_response(session, "401")["message"]
+            assert "Effect must be Allow" in read_response(session, "402")["message"]
+            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert [e["status"] for e in log] == ["rejected"] * 3
+            assert log[2]["raw"].startswith("{")
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_too_large_a_policy_is_rejected_before_asking(self, monkeypatch, quiet_host, layout, workspace):
+        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            big = {**REQUEST, "statements": [
+                {"Effect": "Allow", "Action": [f"svc:Action{i:04d}" for i in range(200)], "Resource": "*"}]}
+            drop_request(session, "500", big)
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert "AssumeRole allows 2048" in read_response(session, "500")["message"]
+        finally:
+            session.stop()
+
+    def test_assume_role_failure_keeps_the_previous_policy(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts()
+        stubber.add_client_error("assume_role", "MalformedPolicyDocument", "Syntax errors in policy.")
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "600", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "a")
+            response = read_response(session, "600")
+            assert response["status"] == "rejected" and "MalformedPolicyDocument" in response["message"]
+            assert "Grant600" not in session._states[0].params.inline_policy
+            assert session._states[0].policy.grants == []
+            assert not layout.workspace_policy_file(session.ws_hash, "default").exists()
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+        finally:
+            session.stop()
+
+    def test_multi_profile_request_targets_one_profile(self, monkeypatch, quiet_host, layout, workspace):
+        stubs = {"dev-a": stubbed_sts(account="1" * 12, assume_role_responses=2), "prod-x": stubbed_sts(account="2" * 12)}
+        use_aws(monkeypatch, lambda p: {"sts": stubs[p][0]})
+        session = make_session(perm_config(profiles=["dev-a", "prod-x"]), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "700", {**REQUEST, "profile": "dev-a"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert read_response(session, "700")["status"] == "approved"
+            assert "Grant700" in session._states[0].params.inline_policy
+            assert "Grant700" not in session._states[1].params.inline_policy
+            assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000001"
+            assert json.loads((session.aws_dir / "prod-x.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+            for _, stubber in stubs.values():
+                stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_bad_workspace_grants_file_fails_before_any_aws_call(self, monkeypatch, quiet_host, layout, workspace):
+        ws_hash = workspace_hash(str(workspace))
+        path = layout.workspace_policy_file(ws_hash, "default")
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json")
+        sts = boto3.client("sts", region_name="us-east-1")
+        Stubber(sts).activate()
+        use_sts(monkeypatch, sts)
+        with pytest.raises(SessionError, match="not valid JSON"):
+            make_session(Config(), workspace, layout).start()
+
+
 def test_format_policy_table():
     from claude_session.credentials import AssumeRoleParams
     from claude_session.policies import ResolvedPolicy
@@ -492,13 +819,15 @@ def test_format_policy_table():
     states = [
         ProfileState("dev-a", None, "1" * 12, "arn", "us-east-1",
                      ResolvedPolicy([RO, "arn:aws:iam::111111111111:policy/Mine"], "{}", "/x/extra.json"),
-                     AssumeRoleParams("r", "s")),
-        ProfileState("prod", None, "2" * 12, "arn", "us-east-1", ResolvedPolicy([RO], "{}"), AssumeRoleParams("r", "s")),
+                     AssumeRoleParams("arn:aws:iam::111111111111:role/ClaudeDev", "s")),
+        ProfileState("prod", None, "2" * 12, "arn", "us-east-1", ResolvedPolicy([RO], "{}"),
+                     AssumeRoleParams("arn:aws:iam::222222222222:role/ClaudeCodeSession", "s")),
     ]
     lines = format_policy_table(states)
-    assert lines[0].split() == ["Profile", "Account", "Managed", "policies", "Inline"]
+    assert lines[0].split() == ["Profile", "Account", "Role", "Session", "policies", "(managed)", "Inline"]
+    assert "ClaudeDev" in lines[2]
     assert "ReadOnlyAccess, arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
-    assert "(deny sts:AssumeRole* only)" in lines[3]
+    assert "ClaudeCodeSession" in lines[3] and "(deny sts:AssumeRole* only)" in lines[3]
 
 
 class TestStopWorkspace:

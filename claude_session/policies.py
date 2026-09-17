@@ -10,13 +10,15 @@ PolicyError, and the session does not start.
 
 import fnmatch
 import json
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
+from .credentials import atomic_write
 
 
 # AssumeRole rejects an inline session policy above this many characters
@@ -57,6 +59,12 @@ class ResolvedPolicy:
     inline_document: str  # compact JSON, always contains ASSUME_ROLE_DENY
     inline_file: Optional[str] = None
     warnings: list[str] = field(default_factory=list)
+    # The parsed inline file, kept so the document can be recomposed when a
+    # permission request is granted mid-session.
+    custom: Optional[dict[str, Any]] = None
+    # Allow statements granted through permission requests: the workspace's
+    # persistent grants first, then the ones approved in this session.
+    grants: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -64,7 +72,13 @@ class ResolvedPolicy:
             "managed": list(self.managed_arns),
             "inline": json.loads(self.inline_document),
             "inline_file": self.inline_file,
+            "grants": [s.get("Sid", "") for s in self.grants],
         }
+
+    def with_grants(self, grants: list[dict[str, Any]]) -> "ResolvedPolicy":
+        """The same policy with `grants` in place of the current ones (raises PolicyError if too large)."""
+        document, warnings = compose_inline(self.custom, grants)
+        return replace(self, inline_document=document, warnings=warnings, grants=list(grants))
 
 
 # --- profiles ---------------------------------------------------------------
@@ -95,16 +109,25 @@ def expand_profiles(patterns: list[str], available: list[str]) -> list[str]:
 # --- rule selection ---------------------------------------------------------
 
 
-def select_spec(profile: str, policies: PoliciesConfig, override: Optional[PolicySpec] = None) -> PolicySpec:
-    """First matching rule wins; `default` is the fallback; the CLI override beats both."""
-    if override is not None:
-        return override
+def select_spec(profile: str, policies: PoliciesConfig) -> PolicySpec:
+    """
+    First matching rule wins; `default` is the fallback (`-p PROFILE=POLICY` is
+    folded into the rules by `apply_cli_policies`); a `--policy-file` override
+    then replaces the inline file of whatever was picked.
+    """
+    spec = None
     for rule in policies.rules:
         if any(fnmatch.fnmatchcase(profile, pattern) for pattern in rule.match):
-            return rule.spec
-    if policies.default is None:
-        raise PolicyError(f"no policy rule matches profile {profile!r} and policies.default is null")
-    return policies.default
+            spec = rule.spec
+            break
+    if spec is None:
+        if policies.default is None:
+            raise PolicyError(f"no policy rule matches profile {profile!r} and policies.default is null")
+        spec = policies.default
+    for pattern, path in policies.inline_overrides.items():
+        if fnmatch.fnmatchcase(profile, pattern):
+            return replace(spec, inline_file=path)
+    return spec
 
 
 # --- managed policies -------------------------------------------------------
@@ -114,10 +137,14 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any])
     """
     Names to ARNs. A full ARN is kept. A name is looked up as an AWS managed
     policy first, then as a customer managed policy in `account_id`, with
-    iam:GetPolicy (read-only) on the host profile. `iam_client` may be None
-    when every ref is already an ARN.
+    iam:GetPolicy (read-only) on the host profile. When neither exists under
+    that exact name, the short form is tried: `readonly` or `PowerUser` are
+    matched case-insensitively against the account's policy names, with
+    "Access" appended when needed (`readonly` -> ReadOnlyAccess), through
+    iam:ListPolicies. `iam_client` may be None when every ref is already an ARN.
     """
     arns: list[str] = []
+    catalog: Optional[PolicyCatalog] = None
     for ref in refs:
         if ref.startswith("arn:"):
             arns.append(ref)
@@ -130,14 +157,81 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any])
                 arns.append(arn)
                 break
         else:
-            raise PolicyError(
-                f"managed policy {ref!r} is neither an AWS managed policy nor a customer managed policy "
-                f"in account {account_id}. Use the full ARN if it lives elsewhere."
-            )
+            catalog = catalog or PolicyCatalog(iam_client)
+            arns.append(catalog.match(ref, account_id))
     arns = list(dict.fromkeys(arns))
     if len(arns) > MAX_MANAGED_POLICIES:
         raise PolicyError(f"at most {MAX_MANAGED_POLICIES} managed policies per session, got {len(arns)}")
     return arns
+
+
+def normalize_policy_name(name: str) -> str:
+    """What short forms are compared on: lower case, letters and digits only."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+class PolicyCatalog:
+    """
+    The managed policies visible to one account, listed lazily (AWS managed,
+    then customer managed) so a short name can be matched against them.
+    """
+
+    def __init__(self, iam_client: Any):
+        self._iam = iam_client
+        self._listed: dict[str, list[dict[str, str]]] = {}  # scope -> [{name, path, arn}]
+
+    def match(self, ref: str, account_id: str) -> str:
+        """
+        The one ARN a short name stands for.
+
+        A candidate matches when its name, or its name without the trailing
+        "Access", equals `ref` ignoring case and punctuation. A `ref` with a
+        path (`job-function/viewonly`) is compared path included. AWS managed
+        policies are searched before customer managed ones, and an equal name
+        before one that needed "Access" appended.
+
+        Raises:
+            PolicyError: no match, or several matches at the same level.
+        """
+        wanted = normalize_policy_name(ref)
+        with_path = "/" in ref
+        for scope in ("AWS", "Local"):
+            exact, suffixed = [], []
+            for policy in self._list(scope, ref):
+                name = (policy["path"].strip("/") + "/" + policy["name"]) if with_path else policy["name"]
+                have = normalize_policy_name(name)
+                if have == wanted:
+                    exact.append(policy["arn"])
+                elif have == wanted + "access":
+                    suffixed.append(policy["arn"])
+            for found in (exact, suffixed):
+                if len(found) == 1:
+                    return found[0]
+                if found:
+                    raise PolicyError(f"managed policy {ref!r} is ambiguous: {', '.join(sorted(found))}. Use the exact name or the ARN.")
+        raise PolicyError(
+            f"managed policy {ref!r} is neither an AWS managed policy nor a customer managed policy "
+            f"in account {account_id}, also not as a short form (readonly -> ReadOnlyAccess). "
+            f"Use the full ARN if it lives elsewhere."
+        )
+
+    def _list(self, scope: str, ref: str) -> list[dict[str, str]]:
+        if scope not in self._listed:
+            try:
+                pages = self._iam.get_paginator("list_policies").paginate(Scope=scope)
+                self._listed[scope] = [
+                    {"name": p["PolicyName"], "path": p.get("Path", "/"), "arn": p["Arn"]}
+                    for page in pages for p in page.get("Policies", [])
+                ]
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code")
+                raise PolicyError(
+                    f"cannot resolve managed policy {ref!r}: iam:ListPolicies failed ({code}). "
+                    f"Give the exact name or the ARN instead."
+                ) from e
+            except BotoCoreError as e:
+                raise PolicyError(f"cannot resolve managed policy {ref!r}: {e}") from e
+        return self._listed[scope]
 
 
 def _policy_exists(arn: str, iam_client: Any, ref: str) -> bool:
@@ -192,15 +286,46 @@ def validate_inline_document(document: Any, where: str) -> None:
             raise PolicyError(f"{where}: Sid {ASSUME_ROLE_DENY_SID!r} is reserved for the tool's own deny")
 
 
-def compose_inline(custom: Optional[dict[str, Any]] = None) -> tuple[str, list[str]]:
+def load_grants(path: Path) -> list[dict[str, Any]]:
     """
-    The inline session policy: the custom statements (if any) plus the
-    role-assumption deny. Returns the compact JSON and any size warnings.
+    The Allow statements persisted for a workspace by answering `A` to a
+    permission request (`workspaces/<hash>/policies/<profile>.json`). A missing
+    file means no grants; a present one must be a valid policy document.
+    """
+    if not path.exists():
+        return []
+    return _statements(load_inline_file(path))
+
+
+def save_grant(path: Path, statements: list[dict[str, Any]]) -> None:
+    """Append statements to the workspace's persistent grants file (created if needed)."""
+    document = load_inline_file(path) if path.exists() else {"Version": "2012-10-17", "Statement": []}
+    document["Statement"] = _statements(document) + statements
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except (OSError, NotImplementedError):
+        pass
+    atomic_write(path, json.dumps(document, indent=2) + "\n", 0o600)
+
+
+def _statements(document: dict[str, Any]) -> list[dict[str, Any]]:
+    statements = document["Statement"]
+    return [statements] if isinstance(statements, dict) else list(statements)
+
+
+def compose_inline(
+    custom: Optional[dict[str, Any]] = None, grants: Optional[list[dict[str, Any]]] = None,
+) -> tuple[str, list[str]]:
+    """
+    The inline session policy: the custom statements (if any), the granted
+    statements (if any) and the role-assumption deny, in that order. Returns
+    the compact JSON and any size warnings.
     """
     statements: list[dict[str, Any]] = []
     if custom:
-        custom_statements = custom["Statement"]
-        statements.extend([custom_statements] if isinstance(custom_statements, dict) else custom_statements)
+        statements.extend(_statements(custom))
+    statements.extend(grants or [])
     statements.append(ASSUME_ROLE_DENY)
     document = json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))
 
@@ -218,29 +343,42 @@ def compose_inline(custom: Optional[dict[str, Any]] = None) -> tuple[str, list[s
 # --- everything together ----------------------------------------------------
 
 
-def resolve_policy(spec: PolicySpec, account_id: str, iam_client: Any) -> ResolvedPolicy:
+def resolve_policy(
+    spec: PolicySpec, account_id: str, iam_client: Any, grants: Optional[list[dict[str, Any]]] = None,
+) -> ResolvedPolicy:
     """
     Raises:
         PolicyError: a name cannot be resolved, the inline file is bad, or the
             result is too large.
     """
     custom = load_inline_file(spec.inline_file) if spec.inline_file else None
-    inline_document, warnings = compose_inline(custom)
+    grants = list(grants or [])
+    inline_document, warnings = compose_inline(custom, grants)
     managed_arns = resolve_managed(spec.managed, account_id, iam_client)
-    if not managed_arns and (custom is None or not _has_allow(custom)):
+    if not managed_arns and not (custom and _has_allow(custom)) and not any(s.get("Effect") == "Allow" for s in grants):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
     return ResolvedPolicy(
         managed_arns=managed_arns,
         inline_document=inline_document,
         inline_file=str(spec.inline_file) if spec.inline_file else None,
         warnings=warnings,
+        custom=custom,
+        grants=grants,
     )
 
 
 def _has_allow(document: dict[str, Any]) -> bool:
-    statements = document["Statement"]
-    statements = [statements] if isinstance(statements, dict) else statements
-    return any(s.get("Effect") == "Allow" for s in statements)
+    return any(s.get("Effect") == "Allow" for s in _statements(document))
+
+
+def describe_inline(policy: ResolvedPolicy) -> str:
+    """The inline column of the policy table: the file and the granted statements."""
+    parts = []
+    if policy.inline_file:
+        parts.append(policy.inline_file)
+    if policy.grants:
+        parts.append(f"{len(policy.grants)} granted statement(s)")
+    return " + ".join(parts) or "(deny sts:AssumeRole* only)"
 
 
 def describe_managed(arn: str) -> str:

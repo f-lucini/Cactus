@@ -42,7 +42,6 @@ def meta(**overrides) -> SessionMetadata:
         access_key_ids=["ASIA1", "ASIA2"],
         access_keys={"default": ["ASIA1", "ASIA2"]},
         workspace_path="/home/me/project",
-        task_description="List the buckets",
     )
     base.update(overrides)
     return SessionMetadata(**base)
@@ -261,6 +260,30 @@ class TestFindings:
         }
         assert findings["permission_requests"] == [] and findings["chat_truncated"] is True and findings["cloudtrail_warnings"] == ["w"]
 
+    def test_permission_requests_from_the_log_are_bounded_and_rendered(self):
+        chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
+        entries = [
+            {"time": "2024-05-01T10:00:00+00:00", "id": "1", "status": "approved", "answer": "always", "message": "ok",
+             "warnings": ["statement 1: Resource * without a condition"],
+             "request": {"id": "1", "profile": "default", "reason": "Task |x| " + "r" * 3000,
+                         "statements": [{"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["*"]}],
+                         "expected_calls": ["aws s3 cp a b"]}},
+            {"time": "t2", "id": "2", "status": "rejected", "answer": None, "message": "not valid JSON", "raw": "{"},
+            "not an object",
+        ]
+        findings = deterministic_findings(self._events(), chat, [], entries[:2])
+        first, second = findings["permission_requests"]
+        assert first["statements"][0]["Action"] == ["s3:PutObject"] and first["answer"] == "always"
+        assert first["reason"].startswith("Task |x| ") and "more chars" in first["reason"]
+        assert first["warnings"] == ["statement 1: Resource * without a condition"]
+        assert second == {"time": "t2", "id": "2", "status": "rejected", "answer": "", "profile": "", "reason": "",
+                          "statements": [], "expected_calls": [], "warnings": [], "message": "not valid JSON"}
+
+        text = render_report(build_evidence(meta(), chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
+        assert "Permission requests: **2** (1 approved)" in text
+        assert "| 2024-05-01T10:00:00+00:00 | 1 | default | approved (always) | s3:PutObject | Task \\|x\\| " in text
+        assert "| t2 | 2 |  | rejected |  |  |" in text
+
     def test_observed_policy_has_successful_actions_only(self):
         policy = observed_policy(self._events())
         assert policy["Version"] == "2012-10-17"
@@ -346,9 +369,10 @@ class TestRunReport:
         layout, m = prepared
         seen = {}
 
-        def fake_run_analysis(prompt_text, prompt_file, image, token_file, runner=None):
+        def fake_run_analysis(prompt_text, prompt_file, image, token_file, login_file=None, runner=None):
             seen["prompt"] = prompt_text
             seen["image"] = image
+            seen["login_file"] = login_file
             return {"user_requests": ["list buckets"], "actions_performed": [], "discrepancies": [],
                     "high_impact_actions": [], "prompt_injection": [], "summary": "All good."}
 
@@ -356,6 +380,7 @@ class TestRunReport:
         monkeypatch.setattr(report_module, "run_analysis", fake_run_analysis)
         assert run_report(m.session_id, Config(), layout) == 0
         assert seen["image"] == "claude-session-analyzer"
+        assert seen["login_file"] == layout.claude_auth / ".credentials.json"  # the sessions' login is the fallback
         assert "<evidence-" in seen["prompt"] and '"schema": "claude-session-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
 
