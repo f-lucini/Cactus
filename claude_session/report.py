@@ -367,6 +367,7 @@ def _brief_request(entry: dict[str, Any]) -> dict[str, Any]:
     """One permission-requests.jsonl entry, bounded (the request part is agent-written)."""
     request = entry.get("request") if isinstance(entry.get("request"), dict) else {}
     statements = request.get("statements") if isinstance(request.get("statements"), list) else []
+    edited = entry.get("edited_statements") if isinstance(entry.get("edited_statements"), list) else []
     return {
         "time": str(entry.get("time", "")),
         "id": str(entry.get("id", "")),
@@ -375,6 +376,9 @@ def _brief_request(entry: dict[str, Any]) -> dict[str, Any]:
         "profile": str(request.get("profile", "")),
         "reason": _clip(str(request.get("reason", "")), MAX_TEXT_CHARS),
         "statements": statements[:MAX_STATEMENTS_IN_REPORT],
+        # The user rewrote the statements before answering: what was granted is `edited_statements`.
+        "edited": bool(entry.get("edited")),
+        "edited_statements": edited[:MAX_STATEMENTS_IN_REPORT],
         "expected_calls": [_clip(str(c), MAX_TOOL_RESULT_CHARS) for c in request.get("expected_calls", [])][:20]
         if isinstance(request.get("expected_calls"), list) else [],
         "warnings": [str(w) for w in entry.get("warnings", [])][:20] if isinstance(entry.get("warnings"), list) else [],
@@ -475,6 +479,10 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         for r in f["permission_requests"]:
             actions = "; ".join(", ".join(s.get("Action", [])) for s in r["statements"] if isinstance(s, dict))
             outcome = r["status"] + (f" ({r['answer']})" if r["answer"] else "")
+            if r["edited"]:
+                granted = "; ".join(", ".join(s.get("Action", [])) for s in r["edited_statements"] if isinstance(s, dict))
+                outcome += ", edited by the user"
+                actions += f" → {granted}"
             out.append("| " + " | ".join(escape_md(c) for c in (r["time"], r["id"], r["profile"], outcome, actions, r["reason"])) + " |")
     events = evidence["cloudtrail"]["events"]
     if events:

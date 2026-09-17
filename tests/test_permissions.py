@@ -1,4 +1,4 @@
-"""Permission request channel: file hardening, validation, warnings, prompt."""
+"""Permission request channel: file hardening, validation, warnings, prompt, editing."""
 
 import json
 import os
@@ -9,14 +9,19 @@ from claude_session.permissions import (
     MAX_PENDING,
     MAX_REQUEST_BYTES,
     PROMPT,
+    EditorError,
     RequestChannel,
     RequestError,
     ask,
     check_request,
     clean_text,
+    edit_statements,
+    editor_command,
     format_request,
     parse_request,
     read_log,
+    run_editor,
+    statements_diff,
 )
 
 from .conftest import requires_posix
@@ -99,6 +104,11 @@ class TestChannel:
         (channel.requests_dir / "req-7.json").write_text("{}")  # the container tries again with the same id
         assert channel.pending() == []
         assert not (channel.requests_dir / "req-7.json").exists()
+
+    def test_respond_with_extra_fields(self, channel):
+        channel.respond("8", "approved", "ok", extra={"edited": True, "statements": [{"Sid": "Grant8"}]})
+        answer = json.loads((channel.responses_dir / "req-8.json").read_text())
+        assert answer == {"id": "8", "status": "approved", "message": "ok", "edited": True, "statements": [{"Sid": "Grant8"}]}
 
     def test_log_and_read_log(self, channel):
         request = parse_request("9", request_data(), ["default"])
@@ -212,7 +222,7 @@ class TestTerminal:
     @pytest.mark.parametrize(
         "typed,expected",
         [("y", "session"), ("Y", "session"), ("yes", "session"), ("a", "always"), ("Always", "always"),
-         ("n", "deny"), ("", "deny"), ("maybe", "deny")],
+         ("e", "edit"), ("Edit", "edit"), ("n", "deny"), ("", "deny"), ("maybe", "deny")],
     )
     def test_ask(self, typed, expected):
         seen = []
@@ -223,9 +233,138 @@ class TestTerminal:
 
         assert ask(fake_input) == expected
         assert seen == [PROMPT]
+        assert "[e] edit" in PROMPT
 
     def test_ask_without_terminal(self):
         def eof(_prompt):
             raise EOFError
 
         assert ask(eof) == "no-terminal"
+
+
+def editor_writing(text):
+    """A fake $EDITOR: replaces the file's content, records what it was given."""
+    seen = []
+
+    def edit(path):
+        seen.append(path.read_text())
+        path.write_text(text)
+
+    edit.seen = seen
+    return edit
+
+
+class TestEditStatements:
+    """`e`: the user rewrites the statements; the result is validated like a request."""
+
+    def test_edited_statements_replace_the_request_and_get_stable_sids(self):
+        request = parse_request("42", request_data(), ["default"])
+        narrower = json.dumps([{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::bucket/prefix/report.json"}])
+        editor = editor_writing(narrower)
+
+        outcome = edit_statements(request, editor)
+
+        assert outcome.changed and outcome.error is None
+        # The editor saw the statements pretty-printed, as format_request shows them.
+        assert json.loads(editor.seen[0]) == request.statements
+        assert outcome.request.statements == [{"Sid": "Grant42", "Effect": "Allow", "Action": ["s3:PutObject"],
+                                               "Resource": ["arn:aws:s3:::bucket/prefix/report.json"]}]
+        # The rest of the request is the agent's and is untouched.
+        assert outcome.request.id == "42" and outcome.request.reason == request.reason
+        assert outcome.request.expected_calls == request.expected_calls
+        assert request.statements[0]["Resource"] == ["arn:aws:s3:::bucket/prefix/*"]  # the original is not mutated
+
+    def test_temporary_file_is_private_and_removed(self):
+        request = parse_request("1", request_data(), ["default"])
+        paths = []
+
+        def edit(path):
+            paths.append(path)
+            if os.name == "posix":
+                assert os.stat(path).st_mode & 0o777 == 0o600
+            assert path.name == "req-1-statements.json"
+
+        edit_statements(request, edit)
+        assert not paths[0].exists() and not paths[0].parent.exists()
+
+    def test_unchanged_or_empty_means_no_change(self):
+        request = parse_request("1", request_data(), ["default"])
+        assert not edit_statements(request, lambda path: None).changed
+        assert not edit_statements(request, editor_writing("")).changed
+        assert not edit_statements(request, editor_writing("  \n")).changed
+        # Reformatting or dropping the Sid is not a change either: the Sid is regenerated.
+        same = json.dumps([{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::bucket/prefix/*"]}])
+        outcome = edit_statements(request, editor_writing(same))
+        assert not outcome.changed and outcome.error is None
+
+    @pytest.mark.parametrize(
+        "text,match",
+        [
+            ("{not json", "not valid JSON"),
+            ("[]", "non-empty list"),
+            (json.dumps([{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]), "Effect must be Allow"),
+            (json.dumps([{"Effect": "Allow", "NotAction": "s3:*", "Resource": "*"}]), "NotAction not allowed"),
+            (json.dumps([{"Effect": "Allow", "Action": "not an action", "Resource": "*"}]), "not an IAM action"),
+            (json.dumps([statement()] * 11), "at most 10 statements"),
+            ("x" * (MAX_REQUEST_BYTES + 1), "larger than"),
+        ],
+    )
+    def test_invalid_edits_are_refused_and_change_nothing(self, text, match):
+        request = parse_request("1", request_data(), ["default"])
+        outcome = edit_statements(request, editor_writing(text))
+        assert not outcome.changed
+        assert match in outcome.error
+
+    def test_editor_failure_is_reported(self):
+        request = parse_request("1", request_data(), ["default"])
+
+        def broken(_path):
+            raise EditorError("vi exited with status 1")
+
+        outcome = edit_statements(request, broken)
+        assert not outcome.changed and outcome.error == "vi exited with status 1"
+
+    def test_diff_shows_the_change_or_nothing(self):
+        request = parse_request("7", request_data(), ["default"])
+        edited = edit_statements(request, editor_writing(json.dumps([statement("s3:GetObject")]))).request
+        diff = statements_diff(request.statements, edited.statements)
+        assert diff.startswith("--- requested\n+++ edited-by-user\n")
+        assert '-      "s3:PutObject"' in diff and '+      "s3:GetObject"' in diff
+        assert statements_diff(request.statements, request.statements) == ""
+
+
+class TestEditorCommand:
+    def test_visual_then_editor_then_fallback(self, monkeypatch):
+        monkeypatch.setenv("VISUAL", "code --wait")
+        monkeypatch.setenv("EDITOR", "vim")
+        assert editor_command() == ["code", "--wait"]
+        monkeypatch.setenv("VISUAL", "  ")
+        assert editor_command() == ["vim"]
+        monkeypatch.delenv("EDITOR")
+        monkeypatch.setattr("claude_session.permissions.shutil.which", lambda name: "/usr/bin/vi" if name == "vi" else None)
+        assert editor_command() == ["vi"]
+        monkeypatch.setattr("claude_session.permissions.shutil.which", lambda name: None)
+        with pytest.raises(EditorError, match="no editor found"):
+            editor_command()
+
+    def test_run_editor_needs_a_terminal_and_a_clean_exit(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("EDITOR", "myeditor")
+        monkeypatch.setattr("claude_session.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: False)})())
+        with pytest.raises(EditorError, match="no terminal"):
+            run_editor(tmp_path / "x.json")
+
+        monkeypatch.setattr("claude_session.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: True)})())
+        calls = []
+
+        def fake_run(argv):
+            calls.append(argv)
+            return type("R", (), {"returncode": 1})()
+
+        monkeypatch.setattr("claude_session.permissions.subprocess.run", fake_run)
+        with pytest.raises(EditorError, match="myeditor exited with status 1"):
+            run_editor(tmp_path / "x.json")
+        assert calls == [["myeditor", str(tmp_path / "x.json")]]
+
+        monkeypatch.setattr("claude_session.permissions.subprocess.run", lambda argv: (_ for _ in ()).throw(FileNotFoundError(2, "No such file")))
+        with pytest.raises(EditorError, match="cannot run myeditor"):
+            run_editor(tmp_path / "x.json")

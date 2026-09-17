@@ -56,8 +56,8 @@ def render_context(session_id: str, states: list[Any]) -> str:
         "## Requesting an additional permission",
         "",
         "If the user's task strictly requires an action the session policy denies, ask the user for it with "
-        f"`{PERM_COMMAND}`. The user sees the full request on the host terminal and decides; nothing changes "
-        "until they approve.",
+        f"`{PERM_COMMAND}`. The user sees the full request on the host terminal and decides; they can also edit "
+        "the statements before granting them. Nothing changes until they approve.",
         "",
         "1. Write the request as JSON (to a file, or pipe it on stdin):",
         "",
@@ -74,8 +74,12 @@ def render_context(session_id: str, states: list[Any]) -> str:
         "(each call waits up to 60 seconds). Tell the user in the chat that a request is waiting for them on "
         "the host terminal.",
         "4. `approved`: the AWS CLI uses the new permission immediately. SDK-based tools and MCP servers cache "
-        "credentials and pick it up when they refresh them or after a restart. `denied` or `rejected` is "
-        "final for this session: do not repeat the request, split it into smaller ones, or try another way.",
+        "credentials and pick it up when they refresh them or after a restart. When the answer has "
+        "`\"edited\": true`, the user changed the statements before granting them: the answer's `statements` "
+        "are what the policy now contains (its `diff` shows what changed against your request); work with "
+        "those, and if they are not enough for the task say so to the user instead of asking again. "
+        "`denied` or `rejected` is final for this session: do not repeat the request, split it into smaller "
+        "ones, or try another way.",
         "",
         "Rules for requests:",
         "",

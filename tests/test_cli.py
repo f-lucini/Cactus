@@ -16,8 +16,27 @@ class TestArgv:
         assert normalize_argv(["~/p"]) == ["start", "~/p"]
         assert normalize_argv(["~/p", "--no-ide"]) == ["start", "~/p", "--no-ide"]
 
+    def test_shorthand_with_options_before_the_workspace(self):
+        argv = ["-a", "false", "-p", "default=poweruser", "-p", "acme-test-org=readonly", "~/p"]
+        assert normalize_argv(argv) == ["start", *argv]
+        argv = ["--config", "cfg.yaml", "-y", "~/p", "--no-ide"]
+        assert normalize_argv(argv) == ["start", *argv]
+        args = build_parser().parse_args(normalize_argv(["-a", "false", "-p", "x=poweruser", "-y", "ws", "--no-ide"]))
+        assert (args.command, args.workspace, args.ask_access, args.permission, args.yes, args.no_ide) == (
+            "start", "ws", False, ["x=poweruser"], True, True,
+        )
+
+    def test_value_options_do_not_hide_an_explicit_command(self):
+        assert normalize_argv(["-p", "dev", "stop", "~/p"]) == ["-p", "dev", "stop", "~/p"]
+        assert normalize_argv(["-c", "cfg", "report"]) == ["-c", "cfg", "report"]
+
+    def test_only_start_options_imply_start(self):
+        assert normalize_argv(["-a", "false"]) == ["start", "-a", "false"]
+        with pytest.raises(SystemExit):  # "workspace required", not "invalid command"
+            build_parser().parse_args(normalize_argv(["-a", "false"]))
+
     def test_explicit_commands_untouched(self):
-        for argv in (["start", "x"], ["setup"], ["stop", "x"], ["--help"], []):
+        for argv in (["start", "x"], ["setup"], ["stop", "x"], ["--help"], ["-h"], [], ["start", "-a", "false", "x"]):
             assert normalize_argv(argv) == argv
 
     def test_start_options(self):

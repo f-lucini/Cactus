@@ -54,8 +54,10 @@ from .permissions import (
     RequestError,
     ask,
     check_request,
+    edit_statements,
     format_request,
     parse_request,
+    statements_diff,
 )
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
@@ -569,23 +571,25 @@ class Session:
             self.layout.requests_dir(sid), self.layout.responses_dir(sid), self.layout.permission_log(sid),
         )
 
-    def handle_requests(self, prompt_input=input) -> int:
+    def handle_requests(self, prompt_input=input, open_editor=None) -> int:
         """
         One pass over the requests directory: validate each request, show it,
         ask, apply the answer. Returns the number of requests handled.
 
         Approval widens the profile's inline session policy, re-assumes the
         role at once and rewrites its credential file; `A` also persists the
-        statements for future sessions on this workspace. The container is
-        answered whatever happens, so `claude-perm wait` never hangs.
+        statements for future sessions on this workspace; `E` opens the
+        statements in the user's editor first (`open_editor`, default
+        `$EDITOR`) and asks again. The container is answered whatever
+        happens, so `claude-perm wait` never hangs.
         """
         handled = 0
         for incoming in self._channel.pending():
             handled += 1
-            self._handle_request(incoming, prompt_input)
+            self._handle_request(incoming, prompt_input, open_editor)
         return handled
 
-    def _handle_request(self, incoming: Incoming, prompt_input) -> None:
+    def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None) -> None:
         channel = self._channel
         try:
             if incoming.error:
@@ -599,14 +603,40 @@ class Session:
             channel.respond(incoming.id, STATUS_REJECTED, f"rejected by the host tool: {e}")
             return
 
-        warnings = check_request(request)
-        print(format_request(request, state.account_id, warnings, len(candidate.inline_document), INLINE_POLICY_MAX_CHARS))
-        answer = ask(prompt_input)
+        # What the agent asked stays on record as such; `request` may become
+        # the user's edited version, and the log and the answer carry the diff.
+        original = request
+        warnings = original_warnings = check_request(request)
+        while True:
+            print(format_request(request, state.account_id, warnings, len(candidate.inline_document), INLINE_POLICY_MAX_CHARS))
+            answer = ask(prompt_input)
+            if answer != "edit":
+                break
+            outcome = edit_statements(request, open_editor)
+            if outcome.error:
+                print(f"Edit not applied ({outcome.error}); the statements are unchanged.")
+                continue
+            if not outcome.changed:
+                print("No change.")
+                continue
+            try:
+                candidate = state.policy.with_grants(state.policy.grants + outcome.request.statements)
+            except PolicyError as e:
+                print(f"Edit not applied ({e}); the statements are unchanged.")
+                continue
+            request = outcome.request
+            warnings = check_request(request)
+            print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
+
+        diff = statements_diff(original.statements, request.statements)
+        edited = bool(diff)
+        # Log entries keep the agent's request and warnings; an edit is recorded next to them.
+        edit_record = {"edited": True, "edited_statements": request.statements, "edited_warnings": warnings, "diff": diff} if edited else {}
 
         if answer in ("deny", "no-terminal"):
             message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
             print(f"Request {request.id}: {message}.")
-            channel.log(request.id, STATUS_DENIED, message, request, warnings, answer)
+            channel.log(request.id, STATUS_DENIED, message, original, original_warnings, answer, extra=edit_record)
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
@@ -622,7 +652,7 @@ class Session:
             state.params.inline_policy = previous.inline_document
             message = f"AssumeRole with the new policy failed ({e}); the session keeps its previous policy"
             print(f"Request {request.id}: {message}.")
-            channel.log(request.id, STATUS_REJECTED, message, request, warnings, answer)
+            channel.log(request.id, STATUS_REJECTED, message, original, original_warnings, answer, extra=edit_record)
             channel.respond(request.id, STATUS_REJECTED, message)
             return
 
@@ -641,14 +671,24 @@ class Session:
             print(f"  Warning [{state.name}]: {warning}")
 
         scope = "this session" if answer == "session" else "this session and every future session on this workspace"
-        message = (
-            f"approved for {scope} (profile {state.name}). The AWS CLI uses the new permission immediately; "
-            f"SDK-based tools and MCP servers pick it up when they refresh their cached credentials or after a restart."
+        propagation = (
+            "The AWS CLI uses the new permission immediately; SDK-based tools and MCP servers pick it up when "
+            "they refresh their cached credentials or after a restart."
         )
-        print(f"Request {request.id}: approved ({scope}); new credentials written for {state.name}.")
-        channel.log(request.id, STATUS_APPROVED, message, request, warnings, answer,
-                    extra={"inline_policy_chars": len(candidate.inline_document)})
-        channel.respond(request.id, STATUS_APPROVED, message)
+        if edited:
+            # The agent must plan with what was granted, not with what it asked for.
+            message = (
+                f"approved WITH CHANGES for {scope} (profile {state.name}): the user edited the statements before "
+                "granting them. The permission granted is the 'statements' field of this answer, not the request "
+                f"you sent; use only that. Diff, requested -> granted:\n{diff}\n{propagation}"
+            )
+        else:
+            message = f"approved for {scope} (profile {state.name}). {propagation}"
+        print(f"Request {request.id}: approved ({scope}{', edited by you' if edited else ''}); new credentials written for {state.name}.")
+        channel.log(request.id, STATUS_APPROVED, message, original, original_warnings, answer,
+                    extra={**edit_record, "inline_policy_chars": len(candidate.inline_document)})
+        channel.respond(request.id, STATUS_APPROVED, message,
+                        extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {})})
 
     def _report_git_findings(self) -> None:
         """

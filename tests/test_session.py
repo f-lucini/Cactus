@@ -21,6 +21,7 @@ from claude_session.config import (
 from claude_session.credentials import AWS_MOUNT
 from claude_session.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
 from claude_session.login import CREDENTIALS_FILE
+from claude_session.permissions import EditorError
 from claude_session.policies import ASSUME_ROLE_DENY_SID
 from claude_session.session import (
     Session,
@@ -522,6 +523,17 @@ def read_response(session, request_id):
     return json.loads((session.layout.responses_dir(session.session_id) / f"req-{request_id}.json").read_text())
 
 
+def answers(*typed):
+    """A prompt_input that returns these answers in turn (and fails if asked once more)."""
+    queue = iter(typed)
+    return lambda _prompt: next(queue)
+
+
+def editor_writing(text):
+    """A fake $EDITOR: replaces the statements file with `text`."""
+    return lambda path: path.write_text(text)
+
+
 REQUEST = {
     "reason": "Task: upload the report",
     "statements": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::bucket/reports/*"}],
@@ -715,6 +727,108 @@ class TestPermissionRequests:
             assert ASSUME_ROLE_DENY_SID in session._states[0].params.inline_policy and "Grant300" not in session._states[0].params.inline_policy
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
             stubber.assert_no_pending_responses()  # no second AssumeRole
+        finally:
+            session.stop()
+
+    def test_edit_then_approve_grants_the_edited_statements(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            drop_request(session, "800", {**REQUEST, "profile": "default"})
+            narrower = [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::bucket/reports/report.json"}]
+            editor = editor_writing(json.dumps(narrower))
+            assert session.handle_requests(prompt_input=answers("e", "y"), open_editor=editor) == 1
+
+            out = capsys.readouterr().out
+            assert out.count("PERMISSION REQUEST 800") == 2  # shown again, edited, before the decision
+            assert "Your changes:" in out and '-      "arn:aws:s3:::bucket/reports/*"' in out
+            assert "approved (this session, edited by you)" in out
+
+            # The policy holds what the user wrote, not what the agent asked.
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["Grant800", ASSUME_ROLE_DENY_SID]
+            assert inline[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000001"
+
+            # The agent is told, with the granted statements and the diff.
+            response = read_response(session, "800")
+            assert response["status"] == "approved" and response["edited"] is True
+            assert response["statements"] == inline[:1]
+            assert "WITH CHANGES" in response["message"] and "requested -> granted" in response["message"]
+            assert response["diff"].startswith("--- requested\n+++ edited-by-user\n")
+            assert '+      "arn:aws:s3:::bucket/reports/report.json"' in response["diff"]
+            assert response["diff"] in response["message"]
+
+            # The log keeps both: the agent's request and what the user granted.
+            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert entry["status"] == "approved" and entry["answer"] == "session" and entry["edited"] is True
+            assert entry["request"]["statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
+            assert entry["edited_statements"] == inline[:1] and entry["diff"] == response["diff"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_edit_then_always_persists_the_edited_statements(self, monkeypatch, quiet_host, layout, workspace):
+        session, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            drop_request(session, "801", REQUEST)
+            editor = editor_writing(json.dumps([{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::bucket/reports/*"}]))
+            session.handle_requests(prompt_input=answers("e", "a"), open_editor=editor)
+            persisted = json.loads(layout.workspace_policy_file(session.ws_hash, "default").read_text())
+            assert persisted["Statement"] == [{"Sid": "Grant801", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::bucket/reports/*"]}]
+            assert "every future session" in read_response(session, "801")["message"]
+        finally:
+            session.stop()
+
+    def test_rejected_edits_change_nothing_and_ask_again(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            drop_request(session, "802", REQUEST)
+            too_big = json.dumps([{"Effect": "Allow", "Action": [f"svc:Action{i:04d}" for i in range(200)], "Resource": "*"}])
+            edits = iter([editor_writing("{oops"), editor_writing(too_big), editor_writing(""), editor_writing(json.dumps(REQUEST["statements"]))])
+            session.handle_requests(prompt_input=answers("e", "e", "e", "e", "y"), open_editor=lambda path: next(edits)(path))
+
+            out = capsys.readouterr().out
+            assert "Edit not applied (not valid JSON" in out
+            assert "Edit not applied (inline session policy is" in out
+            assert out.count("No change.") == 2
+            assert out.count("PERMISSION REQUEST 802") == 5
+            response = read_response(session, "802")
+            assert response["status"] == "approved" and response["edited"] is False and "statements" not in response
+            assert "WITH CHANGES" not in response["message"]
+            assert json.loads(session._states[0].params.inline_policy)["Statement"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
+            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert "edited" not in entry
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_edit_then_deny_is_logged_with_the_edit(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            drop_request(session, "803", REQUEST)
+            editor = editor_writing(json.dumps([{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]))
+            session.handle_requests(prompt_input=answers("e", "n"), open_editor=editor)
+            response = read_response(session, "803")
+            assert response["status"] == "denied" and "edited" not in response
+            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert entry["status"] == "denied" and entry["edited"] is True
+            assert entry["edited_statements"][0]["Action"] == ["s3:GetObject"]
+            assert entry["warnings"] == [] and entry["edited_warnings"] == ["statement 1: Resource * without a condition"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_editor_failure_keeps_the_statements(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            drop_request(session, "804", REQUEST)
+
+            def no_editor(_path):
+                raise EditorError("no editor found: set $EDITOR (or install nano or vi)")
+
+            session.handle_requests(prompt_input=answers("e", "n"), open_editor=no_editor)
+            assert "Edit not applied (no editor found" in capsys.readouterr().out
+            assert read_response(session, "804")["status"] == "denied"
         finally:
             session.stop()
 

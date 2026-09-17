@@ -16,7 +16,9 @@ WAIT_SECONDS=60
 usage() {
   cat >&2 <<'EOF'
 usage: claude-perm request [FILE]   send a permission request (JSON from FILE, or stdin) and print its id
-       claude-perm wait ID          wait up to 60 s for the user's answer; repeat while the status is "pending"
+       claude-perm wait ID          wait up to 60 s for the user's answer; repeat while the status is "pending".
+                                    An approved answer with "edited": true carries the statements the user
+                                    actually granted (they edited the request) and a diff.
 
 Request document:
   {"profile": "default",

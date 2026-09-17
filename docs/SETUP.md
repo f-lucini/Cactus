@@ -237,14 +237,32 @@ Statements to add to the inline session policy (within the role's ceiling):
   }
 ]
 Inline session policy after approval: 412/2048 characters.
-Grant it? [y] yes, this session  [a] always on this workspace  [N] no:
+Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the statements first  [N] no:
 ```
 
 - `y`: the role is assumed again with the widened inline policy and the credential file is rewritten. The AWS CLI sees it on its next command; SDK-based tools and MCP servers when they refresh their cached credentials or after a restart.
 - `a`: the same, plus the statements are saved to `~/.claude-session/workspaces/<hash>/policies/default.json` and merged into every later session on this workspace (the start table shows `1 granted statement(s)` in the Inline column). Edit or delete that file to revoke.
+- `e`: the statements open in your editor (`$VISUAL`, else `$EDITOR`, else `nano` or `vi`; the terminal running `claude-session` must be a real terminal). Narrow the resource, drop an action, add a `Condition`, save and close. The result is validated like a request, the diff is printed and the request is shown again with its new warnings and the same question:
+
+  ```
+  Your changes:
+  --- requested
+  +++ edited-by-user
+  @@ -4,5 +4,5 @@
+       "Effect": "Allow",
+       "Action": [
+         "s3:PutObject"
+       ],
+       "Resource": [
+  -      "arn:aws:s3:::example-bucket/reports/*"
+  +      "arn:aws:s3:::example-bucket/reports/report.json"
+       ]
+  ```
+
+  Then `y` or `a` grants what you wrote, `e` edits again, `n` denies. An empty file, an unchanged one, invalid JSON, a statement that is not a plain Allow, or a result that would not fit the 2048-character inline policy leaves the statements as they were and asks again. Claude's answer then says `approved WITH CHANGES`, carries `"edited": true`, the granted `statements` and the `diff`, and the managed `CLAUDE.md` tells it to work with those.
 - `n` (or Enter): denied; Claude is told not to repeat the request.
 
-Warnings (`!` lines) flag wildcards, `Resource: *`, IAM/STS/KMS/audit actions, destructive or code-execution actions and missing expected calls. They are information; the decision is yours. A malformed request, or one that would push the inline policy past AWS's 2048-character limit, is rejected without asking. Everything is logged to `~/.claude-session/sessions/<id>/permission-requests.jsonl` and shows up in the activity report.
+Warnings (`!` lines) flag wildcards, `Resource: *`, IAM/STS/KMS/audit actions, destructive or code-execution actions and missing expected calls. They are information; the decision is yours. A malformed request, or one that would push the inline policy past AWS's 2048-character limit, is rejected without asking. Everything is logged to `~/.claude-session/sessions/<id>/permission-requests.jsonl` (an edited request keeps what Claude asked, plus `edited_statements` and the diff) and shows up in the activity report.
 
 Try it by hand inside the container:
 

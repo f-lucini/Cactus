@@ -20,6 +20,9 @@ from .devcontainer import WorkspaceSafetyError
 from .session import Session, SessionError, list_sessions, stop_workspace
 
 COMMANDS = ("start", "setup", "stop", "report")
+# `start` options that consume the next token; the shorthand detection must not take that token for the workspace
+START_VALUE_OPTIONS = ("--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a")
+HELP_OPTIONS = ("--help", "-h")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -32,17 +35,36 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def normalize_argv(argv: list[str]) -> list[str]:
-    """`claude-session ~/project` is shorthand for `claude-session start ~/project`."""
-    if argv and not argv[0].startswith("-") and argv[0] not in COMMANDS:
-        return ["start", *argv]
-    return argv
+    """
+    `claude-session [options] ~/project [options]` is shorthand for `claude-session start ...`:
+    `start` is implied when the first positional is not a command (or when there are only
+    start options, for a proper "workspace required" error). A token after a value option
+    (`-p x`, `-c cfg`) is that option's value, never the workspace.
+    """
+    positional = first_positional(argv)
+    if positional is None:
+        has_options = any(token not in HELP_OPTIONS for token in argv)
+        return ["start", *argv] if has_options else argv
+    return argv if positional in COMMANDS else ["start", *argv]
+
+
+def first_positional(argv: list[str]) -> Optional[str]:
+    tokens = iter(argv)
+    for token in tokens:
+        if token == "--":
+            return next(tokens, None)
+        if token in START_VALUE_OPTIONS:
+            next(tokens, None)  # the option's value
+        elif not token.startswith("-"):
+            return token
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="claude-session",
         description="Run Claude Code in a devcontainer with temporary, restricted AWS credentials.",
-        epilog="claude-session <workspace> is shorthand for claude-session start <workspace>.",
+        epilog="claude-session [options] <workspace> is shorthand for claude-session start [options] <workspace>.",
         allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -78,7 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--ask-access", "-a", type=parse_bool, metavar="true|false", default=None,
         help="tell Claude the session's policies and rules (a managed CLAUDE.md) and let it ask you for extra AWS "
-             "access with `claude-perm`; you answer y/a/n on this terminal. Default true; false mounts neither",
+             "access with `claude-perm`; you answer y/a/e/n on this terminal (e edits the statements in $EDITOR "
+             "first). Default true; false mounts neither",
     )
     start.add_argument(
         "--claude-cli", action="store_true", default=None,

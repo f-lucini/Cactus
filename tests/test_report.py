@@ -269,20 +269,32 @@ class TestFindings:
                          "statements": [{"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["*"]}],
                          "expected_calls": ["aws s3 cp a b"]}},
             {"time": "t2", "id": "2", "status": "rejected", "answer": None, "message": "not valid JSON", "raw": "{"},
+            {"time": "t3", "id": "3", "status": "approved", "answer": "session", "message": "ok", "warnings": [],
+             "request": {"id": "3", "profile": "default", "reason": "r",
+                         "statements": [{"Sid": "Grant3", "Effect": "Allow", "Action": ["s3:*"], "Resource": ["*"]}],
+                         "expected_calls": []},
+             "edited": True, "diff": "--- requested\n+++ edited-by-user\n",
+             "edited_statements": [{"Sid": "Grant3", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::b/*"]}]},
             "not an object",
         ]
-        findings = deterministic_findings(self._events(), chat, [], entries[:2])
-        first, second = findings["permission_requests"]
+        findings = deterministic_findings(self._events(), chat, [], entries[:3])
+        first, second, third = findings["permission_requests"]
         assert first["statements"][0]["Action"] == ["s3:PutObject"] and first["answer"] == "always"
         assert first["reason"].startswith("Task |x| ") and "more chars" in first["reason"]
         assert first["warnings"] == ["statement 1: Resource * without a condition"]
+        assert first["edited"] is False and first["edited_statements"] == []
         assert second == {"time": "t2", "id": "2", "status": "rejected", "answer": "", "profile": "", "reason": "",
-                          "statements": [], "expected_calls": [], "warnings": [], "message": "not valid JSON"}
+                          "statements": [], "expected_calls": [], "warnings": [], "message": "not valid JSON",
+                          "edited": False, "edited_statements": []}
+        # An edited request keeps the agent's statements and adds the user's.
+        assert third["edited"] is True and third["statements"][0]["Action"] == ["s3:*"]
+        assert third["edited_statements"][0]["Action"] == ["s3:GetObject"]
 
         text = render_report(build_evidence(meta(), chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
-        assert "Permission requests: **2** (1 approved)" in text
+        assert "Permission requests: **3** (2 approved)" in text
         assert "| 2024-05-01T10:00:00+00:00 | 1 | default | approved (always) | s3:PutObject | Task \\|x\\| " in text
         assert "| t2 | 2 |  | rejected |  |  |" in text
+        assert "| t3 | 3 | default | approved (session), edited by the user | s3:\\* → s3:GetObject | r |" in text
 
     def test_observed_policy_has_successful_actions_only(self):
         policy = observed_policy(self._events())

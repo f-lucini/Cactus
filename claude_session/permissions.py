@@ -2,23 +2,32 @@
 Permission requests from the container (Optional O5, design section 4.8).
 
     container: claude-perm request  ──▶ sessions/<id>/requests/req-<n>.json   (container: read-write)
-    host:      validate, warn, ask Y/N/A, AssumeRole again
+    host:      validate, warn, ask Y/A/E/N (E: edit the statements in $EDITOR), AssumeRole again
     host:      sessions/<id>/responses/req-<n>.json ──▶ claude-perm wait     (container: read-only)
 
 Everything read from `requests/` was written by the agent under review and is
 treated as hostile: regular files only, name and size caps, JSON parsed and
 re-validated field by field, text stripped of control characters before it
-reaches the terminal. The decision is always the user's.
+reaches the terminal. The decision is always the user's, and so can be the
+policy: `e` opens the statements in the user's editor, the edited text goes
+through the same validation as the request, and the diff is shown to the user
+and returned to the agent with the answer.
 """
 
+import difflib
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
-from dataclasses import dataclass, field
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .credentials import atomic_write
 
@@ -52,6 +61,10 @@ STATUS_REJECTED = "rejected"  # malformed, oversize, unknown profile, too large 
 
 class RequestError(Exception):
     """The request is malformed. It is rejected without asking the user."""
+
+
+class EditorError(Exception):
+    """The user's editor could not be run; the statements are unchanged."""
 
 
 @dataclass
@@ -141,12 +154,14 @@ class RequestChannel:
         except (ValueError, UnicodeDecodeError) as e:
             return Incoming(request_id, path, error=f"not valid JSON: {e}")
 
-    def respond(self, request_id: str, status: str, message: str) -> None:
-        """Answer the container and forget the request file."""
+    def respond(self, request_id: str, status: str, message: str, extra: Optional[dict[str, Any]] = None) -> None:
+        """Answer the container and forget the request file. `extra` adds fields (the granted statements, a diff)."""
         self._seen.add(request_id)
+        answer = {"id": request_id, "status": status, "message": message}
+        answer.update(extra or {})
         atomic_write(
             self.responses_dir / f"req-{request_id}.json",
-            json.dumps({"id": request_id, "status": status, "message": message}, indent=2),
+            json.dumps(answer, indent=2),
             0o600,  # the container user is mapped to the host user, like the credential files
         )
         _unlink(self.requests_dir / f"req-{request_id}.json")
@@ -226,14 +241,7 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
     if len(reason) > MAX_REASON_CHARS:
         raise RequestError(f"'reason' is longer than {MAX_REASON_CHARS} characters")
 
-    statements = data.get("statements")
-    if isinstance(statements, dict):
-        statements = [statements]
-    if not isinstance(statements, list) or not statements:
-        raise RequestError("'statements' must be a non-empty list of Allow statements")
-    if len(statements) > MAX_STATEMENTS:
-        raise RequestError(f"at most {MAX_STATEMENTS} statements per request")
-    clean = [_parse_statement(s, i, request_id) for i, s in enumerate(statements)]
+    clean = parse_statements(data.get("statements"), request_id)
 
     calls = data.get("expected_calls", [])
     if isinstance(calls, str):
@@ -250,6 +258,21 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         statements=clean,
         expected_calls=[clean_text(c) for c in calls],
     )
+
+
+def parse_statements(statements: Any, request_id: str) -> list[dict[str, Any]]:
+    """
+    The `statements` of a request, or the text the user edited them into:
+    the same rules either way, so what ends up in the policy is always an
+    Allow with Action and Resource, up to MAX_STATEMENTS, with stable Sids.
+    """
+    if isinstance(statements, dict):
+        statements = [statements]
+    if not isinstance(statements, list) or not statements:
+        raise RequestError("'statements' must be a non-empty list of Allow statements")
+    if len(statements) > MAX_STATEMENTS:
+        raise RequestError(f"at most {MAX_STATEMENTS} statements per request")
+    return [_parse_statement(s, i, request_id) for i, s in enumerate(statements)]
 
 
 def _parse_statement(statement: Any, index: int, request_id: str) -> dict[str, Any]:
@@ -357,13 +380,122 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
     return "\n".join(out)
 
 
-PROMPT = "Grant it? [y] yes, this session  [a] always on this workspace  [N] no: "
+PROMPT = "Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the statements first  [N] no: "
 
 
 def ask(prompt_input=input) -> str:
-    """'session', 'always', 'deny' or 'no-terminal'. Anything unclear is a deny."""
+    """'session', 'always', 'edit', 'deny' or 'no-terminal'. Anything unclear is a deny."""
     try:
         answer = prompt_input(PROMPT).strip().lower()
     except EOFError:
         return "no-terminal"
-    return {"y": "session", "yes": "session", "a": "always", "always": "always"}.get(answer, "deny")
+    return {"y": "session", "yes": "session", "a": "always", "always": "always", "e": "edit", "edit": "edit"}.get(answer, "deny")
+
+
+# --- editing ----------------------------------------------------------------
+#
+# `e` opens the statements in the user's editor. The file is the user's own
+# text and is validated exactly like the agent's request (Allow statements
+# only, same caps, Sids regenerated), so an edit can only produce what a
+# request could. Nothing else in the request is editable: the reason and the
+# expected calls are the agent's words and stay on record as such.
+
+FALLBACK_EDITORS = ("nano", "vi")
+
+
+@dataclass
+class EditOutcome:
+    """What came back from the editor: a new request, nothing, or a problem."""
+
+    request: Optional[PermissionRequest] = None
+    error: Optional[str] = None  # the edit was not accepted; the statements are unchanged
+
+    @property
+    def changed(self) -> bool:
+        return self.request is not None
+
+
+def editor_command() -> list[str]:
+    """$VISUAL, else $EDITOR, else the first of FALLBACK_EDITORS on PATH."""
+    for variable in ("VISUAL", "EDITOR"):
+        value = os.environ.get(variable, "").strip()
+        if value:
+            argv = shlex.split(value)
+            if argv:
+                return argv
+    for name in FALLBACK_EDITORS:
+        if shutil.which(name):
+            return [name]
+    raise EditorError("no editor found: set $EDITOR (or install nano or vi)")
+
+
+def run_editor(path: Path) -> None:
+    """Open `path` in the user's editor on this terminal and wait until it is closed."""
+    argv = editor_command()
+    if not sys.stdin.isatty():
+        raise EditorError("no terminal to open an editor on")
+    try:
+        result = subprocess.run([*argv, str(path)])
+    except OSError as e:
+        raise EditorError(f"cannot run {argv[0]}: {e.strerror or e}") from e
+    if result.returncode != 0:
+        raise EditorError(f"{argv[0]} exited with status {result.returncode}")
+
+
+def pretty_statements(statements: list[dict[str, Any]]) -> str:
+    return json.dumps(statements, indent=2, ensure_ascii=True)
+
+
+def edit_statements(request: PermissionRequest, open_editor: Optional[Callable[[Path], None]] = None) -> EditOutcome:
+    """
+    Let the user rewrite the statements of `request` in their editor.
+
+    The statements are written pretty-printed to a private temporary file
+    (mode 0600, deleted afterwards), the editor runs on it, and the result is
+    parsed and validated like a request. An empty file, or one whose
+    statements come back equal, means no change.
+
+    Args:
+        open_editor: runs the editor on a path and returns when it is closed
+            (tests inject one); default `run_editor`.
+    """
+    open_editor = open_editor or run_editor
+    with tempfile.TemporaryDirectory(prefix="claude-perm-") as directory:
+        path = Path(directory) / f"req-{request.id}-statements.json"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(pretty_statements(request.statements) + "\n")
+        try:
+            open_editor(path)
+        except EditorError as e:
+            return EditOutcome(error=str(e))
+        try:
+            if os.lstat(path).st_size > MAX_REQUEST_BYTES:
+                return EditOutcome(error=f"the edited file is larger than {MAX_REQUEST_BYTES} bytes")
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            return EditOutcome(error=f"cannot read the edited file: {e}")
+    if not text.strip():
+        return EditOutcome()
+    try:
+        data = json.loads(text)
+        _check_depth(data, 0)
+        statements = parse_statements(data, request.id)
+    except ValueError as e:  # json.JSONDecodeError is a ValueError
+        return EditOutcome(error=f"not valid JSON: {e}")
+    except RequestError as e:
+        return EditOutcome(error=str(e))
+    if statements == request.statements:
+        return EditOutcome()
+    return EditOutcome(request=replace(request, statements=statements))
+
+
+def statements_diff(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> str:
+    """Unified diff of two statement lists as the user saw them; empty when they are equal."""
+    if before == after:
+        return ""
+    lines = difflib.unified_diff(
+        pretty_statements(before).splitlines(), pretty_statements(after).splitlines(),
+        fromfile="requested", tofile="edited-by-user", lineterm="", n=2,
+    )
+    return "\n".join(lines)

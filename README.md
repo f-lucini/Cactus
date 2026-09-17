@@ -53,7 +53,7 @@ See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL, an
 | `--policy-file [PROFILE=]PATH` | Inline JSON policy file, added to the session policy of the matching profiles (of every profile without `PROFILE=`) |
 | `--role/-r [PROFILE=]ROLE` | Name of the IAM role to assume in each account (default `ClaudeCodeSession`); with `PROFILE=` only for the matching profiles; repeatable. Overrides `role_name` / `roles` |
 | `--region REGION` | Region for the STS calls |
-| `--ask-access/-a true\|false` | Tell Claude the session's policies and rules through a managed `CLAUDE.md`, and let it ask you for extra AWS permissions with `claude-perm` (you answer `y`/`a`/`n` on this terminal). **On by default**; `false` mounts neither (see [Permission requests](#permission-requests-claude-perm)) |
+| `--ask-access/-a true\|false` | Tell Claude the session's policies and rules through a managed `CLAUDE.md`, and let it ask you for extra AWS permissions with `claude-perm` (you answer `y`/`a`/`e`/`n` on this terminal; `e` edits the statements in your `$EDITOR` first). **On by default**; `false` mounts neither (see [Permission requests](#permission-requests-claude-perm)) |
 | `--claude-cli` | Also build the Claude Code CLI into the image (slower first build; the extension does not need it) |
 | `--config/-c PATH` | Config file (default `~/.claude-session/claude-session.yaml`) |
 | `--yes/-y` | Skip the confirmations (policy table, creation of a missing workspace directory) |
@@ -92,7 +92,8 @@ claude-session start ~/proj
   │                          sessions/<id>/bin/claude-perm ──▶ /usr/local/bin/claude-perm  (read-only)
   │                          sessions/<id>/requests/  ◀── /run/claude-session/requests   (container writes)
   │                          sessions/<id>/responses/ ──▶ /run/claude-session/responses  (read-only)
-  │                          you answer y / a / n on this terminal; `a` also writes workspaces/<hash>/policies/<profile>.json
+  │                          you answer y / a / e / n on this terminal; `e` edits the statements in $EDITOR first,
+  │                          `a` also writes workspaces/<hash>/policies/<profile>.json
   └─ one loop renews every profile 20 min before expiry; Ctrl+C / stop deletes the files, removes the container
      and closes that session's VS Code window (WSL)
 
@@ -225,9 +226,10 @@ It is context, not enforcement: everything it describes is enforced by AWS on th
 ```
 container                                              host (terminal running claude-session)
 claude-perm request req.json  ─▶ req-<id>.json ─▶     validate, warn, print the complete request
-  prints <id>                                           Grant it? [y] this session  [a] always on this workspace  [N] no
+  prints <id>                                           Grant it? [y] this session  [a] always on this workspace  [e] edit first  [N] no
+                                                        e: $EDITOR on the statements, diff shown, asked again
 claude-perm wait <id>         ◀─ req-<id>.json ◀─     answer written read-only; y/a: AssumeRole again, credential file rewritten
-  approved | denied | rejected | pending (repeat)
+  approved | denied | rejected | pending (repeat)       edited: the granted statements + diff travel with the answer
 ```
 
 A request is a JSON object: `profile` (optional when the session has one profile), `reason`, `statements` (up to 10 **Allow** statements with `Action`, `Resource` and an optional `Condition` — `NotAction`, `NotResource`, `Deny` and any other key are rejected) and `expected_calls`. The host checks it field by field (names, size, nesting, symlinks are never followed, control characters are stripped before anything is printed), computes the inline policy that would result (it must fit AssumeRole's 2048 characters, or the request is rejected before you are asked) and prints the whole thing: reason, expected calls, the statements verbatim, the resulting size, and warnings for wildcards without conditions, `Resource: *`, IAM/STS/KMS/audit actions, destructive or code-execution actions, or a missing `expected_calls`. Warnings inform; only you decide.
@@ -236,7 +238,10 @@ A request is a JSON object: `profile` (optional when the session has one profile
 |---|---|
 | `y` | The statements (with Sid `Grant<id>`) are added to that profile's inline session policy, `AssumeRole` runs again at once and the credential file is rewritten. Gone at the end of the session |
 | `a` | Same, and the statements are appended to `~/.claude-session/workspaces/<hash>/policies/<profile>.json`, which every later session **on this workspace** merges into that profile's inline policy (it shows in the start table as `N granted statement(s)`). Edit or delete the file to revoke |
+| `e` | Opens the statements, pretty-printed, in your editor (`$VISUAL`, else `$EDITOR`, else `nano` or `vi`). Save and close: the text is validated exactly like a request (Allow statements with `Action`, `Resource`, optional `Condition`; same caps; Sids regenerated), the diff against what Claude asked is printed, the request is shown again with fresh warnings and the question is asked again, so you can `y`, `a`, `e` once more or `n`. An invalid edit, an empty file, an editor that fails or a result too large for the inline policy changes nothing. Only the statements are editable: the reason and the expected calls stay Claude's words |
 | `n`, anything else, or no terminal | Denied. The answer tells Claude not to repeat the request |
+
+When you grant an edited request, Claude is told explicitly: the answer carries `"edited": true`, the `statements` actually granted and the `diff` (requested → edited-by-user), and its message says the permission is what the answer lists, not what was asked. The managed `CLAUDE.md` tells Claude to work with those and to say so to you if they are not enough, rather than asking again. The log entry keeps Claude's request as sent plus `edited_statements`, `edited_warnings` and the diff, so the report shows both sides.
 
 Propagation: the AWS CLI runs `credential_process` on every command, so it sees the new permission immediately. SDK-based tools and MCP servers cache credentials until they refresh them (boto3: about 15 minutes before the declared expiration, so up to ~45 minutes) or are restarted; the answer Claude receives says so. The previous credentials stay valid until they expire, which is fine: they are narrower. The role's own policy remains the ceiling: an approved statement cannot grant what the role does not have, and the tool's deny on `sts:AssumeRole*` is always appended after the grants.
 
