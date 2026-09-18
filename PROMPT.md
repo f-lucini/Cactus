@@ -340,7 +340,6 @@ The hardening rules are:
 - **L2.** Automatic revocation of an active AWS session, for example a deny on the session tag or `aws:TokenIssueTime`.
 - **L3.** Egress domain control for the work container (allowlist such as `*.amazonaws.com`, Anthropic endpoints, package registries), optionally reused for the analysis sandbox.
 - **L4.** Container hardening that limits the ability to reach the host.
-- **L5.** Multiple concurrent sessions on the **same** workspace (for example for different organizations). Credential paths are already per session; what is missing is a per-session container and network name instead of the workspace-based ones, and a `devcontainer.json` that is not shared by the two.
 - **L6.** A live detection architecture that follows the session and sends notifications (messaging integration) for discrepancies and security issues.
 - **L7.** Tamper-resistant chat logging, where the agent cannot modify it, replacing reliance on the local transcript.
 - **L8. (last)** Amazon Bedrock as an alternative analyzer. The call must be a single tool-less `Converse` invocation.

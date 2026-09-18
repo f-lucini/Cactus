@@ -1,0 +1,181 @@
+{
+  "name": "claude-session",
+  "displayName": "Claude Session",
+  "description": "Manage claude-session sessions, permissions, and reports from VS Code",
+  "version": "0.1.0",
+  "publisher": "claude-session",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeSession.refresh",
+        "title": "Refresh Sessions",
+        "icon": "$(refresh)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.startSession",
+        "title": "Start New Session",
+        "icon": "$(play)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.stopSession",
+        "title": "Stop Session",
+        "icon": "$(debug-stop)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.viewSession",
+        "title": "View Session Details",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.viewReport",
+        "title": "View Report",
+        "icon": "$(file)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.generateReport",
+        "title": "Generate Report",
+        "icon": "$(file-add)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.approvePermission",
+        "title": "Approve Permission",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.denyPermission",
+        "title": "Deny Permission",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.openWebUI",
+        "title": "Open Web UI",
+        "icon": "$(browser)",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.startServer",
+        "title": "Start API Server",
+        "category": "Claude Session"
+      },
+      {
+        "command": "claudeSession.stopServer",
+        "title": "Stop API Server",
+        "category": "Claude Session"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeSession",
+          "title": "Claude Session",
+          "icon": "$(cloud)"
+        }
+      ]
+    },
+    "views": {
+      "claudeSession": [
+        {
+          "id": "claudeSession.sessions",
+          "name": "Sessions"
+        },
+        {
+          "id": "claudeSession.permissions",
+          "name": "Permission Requests"
+        },
+        {
+          "id": "claudeSession.reports",
+          "name": "Reports"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "claudeSession.refresh",
+          "when": "view == claudeSession.sessions",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeSession.startSession",
+          "when": "view == claudeSession.sessions",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeSession.openWebUI",
+          "when": "view == claudeSession.sessions",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "claudeSession.stopSession",
+          "when": "view == claudeSession.sessions && viewItem == runningSession",
+          "group": "inline"
+        },
+        {
+          "command": "claudeSession.viewReport",
+          "when": "view == claudeSession.reports && viewItem == hasReport",
+          "group": "inline"
+        },
+        {
+          "command": "claudeSession.generateReport",
+          "when": "view == claudeSession.reports && viewItem == noReport",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Claude Session",
+      "properties": {
+        "claudeSession.apiUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8420",
+          "description": "URL of the claude-session API server"
+        },
+        "claudeSession.autoStartServer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically start the API server when the extension activates"
+        },
+        "claudeSession.showPermissionNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show native notifications for permission requests"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package",
+    "lint": "eslint src --ext ts"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "eslint": "^8.54.0",
+    "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "ws": "^8.14.0"
+  }
+}

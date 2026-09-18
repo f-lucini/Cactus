@@ -35,9 +35,17 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
 ]
+ui = [
+    "fastapi>=0.109.0",
+    "uvicorn[standard]>=0.27.0",
+    "websockets>=12.0",
+    "pydantic>=2.0",
+]
 
 [project.scripts]
 claude-session = "claude_session.cli:main"
+claude-session-api = "api.main:run"
+claude-session-ui = "api.launcher:main"
 
 [project.urls]
 Homepage = "https://github.com/yourusername/claude-session"
@@ -47,7 +55,7 @@ Issues = "https://github.com/yourusername/claude-session/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["claude_session*"]
+include = ["claude_session*", "api*"]
 
 [tool.setuptools.package-data]
 claude_session = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*"]
