@@ -334,6 +334,15 @@ class TestEditStatements:
 
 
 class TestEditorCommand:
+    def test_configured_editor_wins_over_env(self, monkeypatch):
+        """The config `editor` (e.g. vim) is preferred over $VISUAL/$EDITOR."""
+        monkeypatch.setenv("VISUAL", "code --wait")
+        monkeypatch.setenv("EDITOR", "nano")
+        assert editor_command("vim -O") == ["vim", "-O"]
+        # An empty/None configured editor falls back to the environment.
+        assert editor_command(None) == ["code", "--wait"]
+        assert editor_command("   ") == ["code", "--wait"]
+
     def test_visual_then_editor_then_fallback(self, monkeypatch):
         monkeypatch.setenv("VISUAL", "code --wait")
         monkeypatch.setenv("EDITOR", "vim")

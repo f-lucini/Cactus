@@ -128,7 +128,7 @@ class TestCommands:
         events = []
 
         class FakeSession:
-            def __init__(self, config, workspace, launch_ide=True, assume_yes=False):
+            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None):
                 events.append(("init", config.profiles, workspace, launch_ide, assume_yes))
                 events.append(("policies", config.policies))
 
@@ -247,9 +247,17 @@ class TestCommands:
         assert configs[-1].ask_access  # the flag wins
         main(["start", str(tmp_path), "-a", "False"])
         assert not configs[-1].ask_access
+
+        # claude_cli is config-only now (no CLI flag): it is baked into the tools image.
         assert not configs[-1].claude_cli
-        main(["start", str(tmp_path), "-c", str(cfg), "--claude-cli"])
+        cli_cfg = tmp_path / "cli.yaml"
+        cli_cfg.write_text("claude_cli: true\n")
+        main(["start", str(tmp_path), "-c", str(cli_cfg)])
         assert configs[-1].claude_cli
+
+    def test_claude_cli_flag_is_removed(self):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["start", "ws", "--claude-cli"])
 
     def test_ask_access_needs_true_or_false(self):
         for argv in (["start", "ws", "--ask-access"], ["start", "ws", "--ask-access", "maybe"]):

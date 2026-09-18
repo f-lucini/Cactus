@@ -70,9 +70,9 @@ class TestFile:
 
     def test_unknown_keys_warn_on_stderr(self, tmp_path, capsys):
         f = tmp_path / "c.yaml"
-        f.write_text("source_profile: p\nnope: 1\nescalation_guard: high\n")
+        f.write_text("source_profile: p\nnope: 1\nbogus: high\n")
         Config.load(config_path=f)
-        assert "ignoring unknown config keys: escalation_guard, nope" in capsys.readouterr().err
+        assert "ignoring unknown config keys: bogus, nope" in capsys.readouterr().err
 
     def test_not_a_mapping(self, tmp_path):
         f = tmp_path / "c.yaml"
@@ -267,10 +267,24 @@ class TestAnalysis:
         assert config.analysis.image == "my/analyzer:1"
         assert config.analysis.token_file == tmp_path / "tok"
 
-    @pytest.mark.parametrize("section", [{"image": "Bad Image"}, {"token_file": ""}, {"auto": True}, "x"])
+    @pytest.mark.parametrize(
+        "section",
+        [{"image": "Bad Image"}, {"token_file": ""}, {"auto": "yes"}, {"delay_minutes": -1},
+         {"level": "urgent"}, {"bogus": 1}, "x"],
+    )
     def test_rejects_bad_analysis(self, section):
         with pytest.raises(ValueError, match="analysis"):
             Config._from_dict({"analysis": section})
+
+    def test_analysis_o1_o3_values(self, tmp_path):
+        config = Config._from_dict({"analysis": {"auto": False, "delay_minutes": 12, "level": "low"}})
+        assert config.analysis.auto is False
+        assert config.analysis.delay_minutes == 12
+        assert config.analysis.level == "low"
+
+    def test_analysis_defaults(self):
+        analysis = Config().analysis
+        assert analysis.auto is True and analysis.delay_minutes == 5 and analysis.level == "critical"
 
 
 class TestClaudePermAndCli:
@@ -307,6 +321,72 @@ class TestClaudePermAndCli:
         assert "`sandbox_context` was replaced by `ask_access`" in err
         assert "`permission_requests` was replaced by `ask_access`" in err
         assert "unknown config keys" not in err
+
+
+class TestEscalationGuard:
+    def test_default(self):
+        guard = Config().escalation_guard
+        assert guard.level == "low" and guard.inline is False
+
+    def test_bare_string_is_the_level(self):
+        assert Config._from_dict({"escalation_guard": "high"}).escalation_guard.level == "high"
+
+    def test_mapping_form(self):
+        guard = Config._from_dict({"escalation_guard": {"level": "medium", "inline": True}}).escalation_guard
+        assert guard.level == "medium" and guard.inline is True
+
+    def test_high_cannot_be_inline(self):
+        """high exceeds the 2048-char inline limit, so it is role-level only."""
+        with pytest.raises(ValueError, match="high cannot be applied inline"):
+            Config._from_dict({"escalation_guard": {"level": "high", "inline": True}})
+        # role-level high (inline off) is fine
+        assert Config._from_dict({"escalation_guard": "high"}).escalation_guard.level == "high"
+
+    def test_null_is_the_default(self):
+        assert Config._from_dict({"escalation_guard": None}).escalation_guard.level == "low"
+
+    @pytest.mark.parametrize(
+        "value,match",
+        [
+            ("urgent", "escalation_guard.level must be"),
+            ({"level": "urgent"}, "escalation_guard.level must be"),
+            ({"inline": "yes"}, "escalation_guard.inline must be"),
+            ({"bogus": 1}, "unknown keys"),
+            (5, "escalation_guard must be"),
+        ],
+    )
+    def test_rejects_bad_values(self, value, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict({"escalation_guard": value})
+
+
+class TestEditor:
+    def test_default_is_none(self):
+        assert Config().editor is None
+
+    def test_value_is_trimmed(self):
+        assert Config._from_dict({"editor": "  vim  "}).editor == "vim"
+        assert Config._from_dict({"editor": None}).editor is None
+
+    @pytest.mark.parametrize("value", ["", "   ", 5, []])
+    def test_rejects_bad_editor(self, value):
+        with pytest.raises(ValueError, match="editor must be"):
+            Config._from_dict({"editor": value})
+
+
+class TestExtensions:
+    def test_default_and_values(self):
+        assert Config().extensions == []
+        config = Config._from_dict({"extensions": ["hashicorp.terraform", "ms-python.python", "hashicorp.terraform"]})
+        assert config.extensions == ["hashicorp.terraform", "ms-python.python"]  # de-duplicated, order kept
+
+    def test_single_string(self):
+        assert Config._from_dict({"extensions": "hashicorp.terraform"}).extensions == ["hashicorp.terraform"]
+
+    @pytest.mark.parametrize("value", [["nodot"], ["a.b.c"], ["Bad Ext"], [123], "no dot"])
+    def test_rejects_bad_extensions(self, value):
+        with pytest.raises(ValueError, match="extension"):
+            Config._from_dict({"extensions": value})
 
 
 class TestValidation:

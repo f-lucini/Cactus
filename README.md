@@ -53,8 +53,7 @@ See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL, an
 | `--policy-file [PROFILE=]PATH` | Inline JSON policy file, added to the session policy of the matching profiles (of every profile without `PROFILE=`) |
 | `--role/-r [PROFILE=]ROLE` | Name of the IAM role to assume in each account (default `ClaudeCodeSession`); with `PROFILE=` only for the matching profiles; repeatable. Overrides `role_name` / `roles` |
 | `--region REGION` | Region for the STS calls |
-| `--ask-access/-a true\|false` | Tell Claude the session's policies and rules through a managed `CLAUDE.md`, and let it ask you for extra AWS permissions with `claude-perm` (you answer `y`/`a`/`e`/`n` on this terminal; `e` edits the statements in your `$EDITOR` first). **On by default**; `false` mounts neither (see [Permission requests](#permission-requests-claude-perm)) |
-| `--claude-cli` | Also build the Claude Code CLI into the image (slower first build; the extension does not need it) |
+| `--ask-access/-a true\|false` | Tell Claude the session's policies and rules through a managed `CLAUDE.md`, and let it ask you for extra AWS permissions with `claude-perm` (you answer `y`/`a`/`e`/`n` on this terminal; `e` edits the statements in your editor first — set `editor:` in the config, e.g. `vim`). **On by default**; `false` mounts neither (see [Permission requests](#permission-requests-claude-perm)) |
 | `--config/-c PATH` | Config file (default `~/.claude-session/claude-session.yaml`) |
 | `--yes/-y` | Skip the confirmations (policy table, creation of a missing workspace directory) |
 | `--no-ide` | Do not open VS Code (use the `devcontainer` CLI or open the folder yourself) |
@@ -67,7 +66,7 @@ claude-session ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --poli
 
 Role vs policy: the **role** is *who* the session is in each account (fixed, deployed once); the **session policy** is *what it may do* (chosen per session, per profile). Effective permissions = role's own policy ∩ session policy, minus the role's denies.
 
-`report` options: `--no-analysis` (collect the evidence and the deterministic findings only, no Docker, no Claude), `--build` (rebuild the analyzer image), `--config/-c`.
+`report` options: `--no-analysis` (collect the evidence and the deterministic findings only, no Docker, no Claude), `--build` (rebuild the analyzer image), `--level critical|medium|low` (override the config; `low` also pulls read events), `--config/-c`. By default the report runs **automatically** `analysis.delay_minutes` after a session ends (`analysis.auto: true`); set `auto: false` to only run it by hand.
 
 ## How it works
 
@@ -97,25 +96,26 @@ claude-session start ~/proj
   └─ one loop renews every profile 20 min before expiry; Ctrl+C / stop deletes the files, removes the container
      and closes that session's VS Code window (WSL)
 
-The container image is the devcontainers Ubuntu base plus features built into it at image build time (as root, into
-`/usr/local`, with the installers' GPG signatures verified), so the tools sit at their default locations and nothing is
-downloaded when the container starts:
+The container uses a **prebuilt tools image** (`claude-session-devcontainer`), built once by the tool on the first start
+from [claude_session/devcontainer-image/Dockerfile](claude_session/devcontainer-image/Dockerfile) and reused by every
+later session. The tools are installed at build time (as root, into `/usr/local`, from verified sources), so nothing is
+downloaded and nothing is compiled when the container *starts* — the start is a plain run. `devcontainer.json` references
+the image by name and declares **no features**, which is what makes starts fast.
 
-| Tool | Feature | When |
+| Tool | Source | When |
 |---|---|---|
-| AWS CLI v2 | `ghcr.io/devcontainers/features/aws-cli` | always |
-| Terraform (no tflint/terragrunt) | `ghcr.io/devcontainers/features/terraform` | always |
-| Claude Code CLI (`claude` in the terminal) + Node.js | `ghcr.io/anthropics/devcontainer-features/claude-code`, `ghcr.io/devcontainers/features/node` | `claude_cli: true` / `--claude-cli` only |
+| AWS CLI v2 | official installer, GPG-signature verified | always |
+| Terraform | HashiCorp APT repo, GPG-verified | always |
+| Claude Code CLI (`claude` in the terminal) + Node.js | npm, in a separate image tag `claude-session-devcontainer-cli` | `claude_cli: true` only |
 
-The Claude Code **VS Code extension** is always installed and needs no CLI. The CLI is opt-in because it makes the first
-build several minutes longer (Node.js via nvm, the feature's `apt-get` of firewall packages it does not use here, `npm install`);
-with it on, `DISABLE_AUTOUPDATER=1` keeps the CLI from downloading a newer copy of itself at run time (rebuild the container to update).
+The Claude Code **VS Code extension** is always installed and needs no CLI. `claude_cli` is baked into the image once (a
+separate tag), so it costs a single image build, not time on every start — there is no per-start CLI flag any more. With it
+on, `DISABLE_AUTOUPDATER=1` keeps the CLI from downloading a newer copy of itself at run time (rebuild the image to update).
 There is no `postStartCommand`: nothing runs when the container starts.
 
-The Dev Containers CLI writes `.devcontainer/devcontainer-lock.json` next to the generated file: it pins each feature to
-the exact version and digest that was built, so later builds get the same one. It lists `github-cli` too, because the
-Terraform feature declares it as a dependency (`gh` ends up in the image; the tool never uses it). The lock file is safe
-to commit or to ignore; the tool leaves it alone.
+The image is built only when it is missing; to rebuild it (to update a tool or change `claude_cli`), remove it and start
+again: `docker rmi claude-session-devcontainer claude-session-devcontainer-cli`. To add your own extensions or persistent
+CLI tools, see [docs/EXTENDING.md](docs/EXTENDING.md).
 
 claude-session report <id>                     (host only, later)
   ├─ chat from workspaces/<hash>/claude-data (transcript, session window)
@@ -161,11 +161,17 @@ policies:                    # session policy per profile; first matching rule w
     - match: ["dev-*", "sandbox"]
       managed: [ReadOnlyAccess, AWSLambda_FullAccess]
       inline: ~/.claude-session/policies/dev-extra.json
+escalation_guard: low        # low | medium | high  (or {level:, inline:}); privilege-escalation denies
+editor: null                 # preferred editor for the `e` permission edit (e.g. vim); null = $VISUAL/$EDITOR
+extensions: []               # extra VS Code extension ids (see docs/EXTENDING.md)
 analysis:                    # claude-session report
+  auto: true                 # run the report automatically after the session ends
+  delay_minutes: 5           # wait N min first (CloudTrail lags ~15 min; raise if you see 0 events)
+  level: critical            # critical | medium | low (low also analyses read events: slower, costlier)
   image: claude-session-analyzer
   token_file: ~/.claude-session/analyzer-token   # optional; the shared Claude login is used when it is absent
 ask_access: true            # managed CLAUDE.md with the session's policies + `claude-perm` to ask for more
-claude_cli: false            # build the Claude Code CLI into the image (slower first build)
+claude_cli: false            # bake the Claude Code CLI into the tools image (one-time image build)
 # debug_renewal_seconds: 3590   # renew when fewer than N seconds remain (testing rotation)
 ```
 
@@ -204,7 +210,21 @@ prod-a        222222222222  ClaudeReadOnly     job-function/ViewOnlyAccess      
 ### Session policies
 
 - `managed`: policy **names, short forms or ARNs**, 10 at most. A name is looked up with `iam:GetPolicy` on the host profile, first as an AWS managed policy (`arn:aws:iam::aws:policy/<name>`, paths such as `job-function/ViewOnlyAccess` included), then as a customer managed policy in that profile's account. When neither exists under that exact name it is treated as a **short form**: compared ignoring case and punctuation against the names listed by `iam:ListPolicies` (AWS managed first, then the account's own), with `Access` appended when needed — so `readonly`, `ReadOnly` and `read-only` all mean `ReadOnlyAccess`, `poweruser` is `PowerUserAccess`, `viewonly` is `job-function/ViewOnlyAccess`, and `team` finds a customer managed `TeamAccess`. No dictionary is involved; a short form that fits several policies is an error naming them. An ARN needs no lookup; the built-in default is stored as an ARN, so a plain session makes no IAM call.
-- `inline`: a JSON file with a standard policy document. It is parsed and sanity-checked locally; the tool's deny on `sts:AssumeRole*` / `sts:GetFederationToken` is appended (see [docs/SECURITY.md](docs/SECURITY.md#inline-deny-on-role-assumption)); the result must fit AssumeRole's 2048-character inline limit and a warning is printed above 80%. After `AssumeRole`, the `PackedPolicySize` AWS reports (managed + inline, compressed) is checked too and a warning is printed above 80%.
+- `inline`: a JSON file with a standard policy document. It is parsed and sanity-checked locally; the tool's escalation-guard deny (at least `sts:AssumeRole*` / `sts:GetFederationToken`) is appended (see [docs/SECURITY.md](docs/SECURITY.md#inline-deny-on-role-assumption)); the result must fit AssumeRole's 2048-character inline limit and a warning is printed above 80%. After `AssumeRole`, the size AWS reports is checked too and a warning is printed above 80%.
+
+> **Session policy size (AWS STS, 2026).** The inline `Policy` plaintext (your inline JSON plus the managed policy ARNs) still cannot exceed **2048 characters**. Separately, STS now assembles the whole session token — managed policies + inline policy + session tags, compressed — under a single **4096-byte** limit, reported as `SessionTokenUtilization` (the older `PackedPolicySize` is deprecated and mirrors it). A `PackedPolicyTooLarge` error is about that combined budget, not just the 2048-char inline text; prefer a managed ARN over a large inline block. The tool's 80% warning tracks that reported size.
+
+### Escalation guard
+
+`escalation_guard` sets how much of the known privilege-escalation and undetection surface the session cannot touch. An **explicit Deny always beats an Allow**, so these denies are hard: they cannot be granted back through `claude-perm`. A deny **on the role** (the CloudFormation template) is permanent for that deployed role; a deny **in the session inline policy** (opt-in) applies only to sessions started with it. The levels are graded by whether an action is *ever* legitimately needed, so the default keeps dual-use actions available:
+
+| Level | Denies (in addition to the level below) |
+|---|---|
+| `low` (default) | assuming other roles, minting standalone credentials/identities (IAM users, keys, login profiles, MFA), and audit/detection tampering (CloudTrail, Config, GuardDuty, Security Hub). **Not** `iam:PassRole` or IAM policy edits — deploys use those and a role deny couldn't be undone; ReadOnlyAccess doesn't grant them anyway |
+| `medium` | `iam:PassRole` and rewriting identity/permission policies (create role, attach/put policy, policy versions, trust policy, permission boundaries, group membership). Blocks IaC that creates or passes roles |
+| `high` | running code as an *existing* role without `iam:PassRole` (Lambda code/config, SSM/ECS exec, CodeBuild, Glue, CloudFormation updates, EC2 user data) and detection-evasion knobs (GuardDuty suppression/IP sets, EventBridge rule removal). This one clearly gets in a builder's way |
+
+The level always applies to the **role** (deploy the CloudFormation template with `EscalationGuardLevel=<level>`; the role's inline-policy limit is 10240 chars, so `high` fits there). `escalation_guard: {level: ..., inline: true}` *also* adds the denies to every session's inline policy — for a role deployed without the template — subject to the 2048-char limit, so `inline` supports `low`/`medium` only (`high` is role-level). By default (`inline: false`) the session inline policy carries only the always-on `sts:AssumeRole*` deny, exactly as before, so nothing new is blocked. Because a role deny can't be undone per session, pick `low` if the agent needs to deploy (pass/create roles) and `medium`/`high` when you want the escalation surface closed for broader sessions. Sources for the deny lists are in [claude_session/escalation.py](claude_session/escalation.py).
 - Resolution: `-p PROFILE=POLICY` entries first, then the file's rules in order (first `match` that fits the profile name wins), then `policies.default`. A `--policy-file` is then laid over the result for the profiles it names (or all of them), replacing the file's `inline` for them. Setting `default: null` makes an unmatched profile an error. A rule or default with no `Allow` anywhere (managed or inline) is also an error: nothing would be permitted.
 
 Managed and inline session policies are evaluated together like the policies of one principal: an action is allowed if any of them allows it and none denies it, and only within the role's own policy. The role's own policy is the ceiling: a session policy cannot grant what the role does not have.
@@ -302,8 +322,9 @@ stubbed CloudTrail and a fake `docker`.
 - **VS Code** is opened with `code --folder-uri vscode-remote://dev-container+...`, which attaches straight to the container; the `--no-ide` flag skips it. On WSL the window is closed again at stop, found by its title (workspace name + the devcontainer name, which carries the workspace hash) among all VS Code windows.
 - **Sandbox files** live in `claude_session/sandbox/` (package data) rather than a top-level `analyzer/`, so an installed tool finds them without the repository checkout.
 - **Policy names** are resolved with `iam:GetPolicy` (AWS managed first, then the profile's account); an ARN skips the lookup and the default `ReadOnlyAccess` is stored as an ARN so the plain case makes no IAM call.
-- **Observed-actions policy** covers write events only, since only those are collected; read events are a future report level.
-- **Tools come from devcontainer features**, not from a download at container start: `aws`, `terraform` and (opt-in) `claude` are installed into `/usr/local` when the image is built, and the session's `aws/` directory is mounted as `~/.aws` itself rather than under `/run` with `AWS_CONFIG_FILE`. The Claude CLI is off by default because of build time; the extension does not need it.
+- **Observed-actions policy** covers write events by default; report level `low` (`analysis.level: low`) also collects and analyses read events, at more cost.
+- **Tools come from a prebuilt image**, not from devcontainer features run at every build and not from a download at container start: `aws`, `terraform` and (opt-in) `claude` are installed into `/usr/local` when the tool builds `claude-session-devcontainer` once, and `devcontainer.json` references it by name with no features, so starts are fast. The session's `aws/` directory is mounted as `~/.aws` itself rather than under `/run` with `AWS_CONFIG_FILE`. The Claude CLI is off by default and, when on, baked into a separate image tag (there is no per-start `--claude-cli` flag any more); the extension does not need it.
+- **Escalation guard has three levels** (`low`/`medium`/`high`) shared by the CloudFormation role template (`EscalationGuardLevel`) and the optional inline application, replacing the single always-on deny; the deny lists live in `escalation.py`. **The report runs automatically** after a session ends by default (`analysis.auto`, 5 min), with a `critical`/`medium`/`low` detail level (`analysis.level`). The `e` permission edit uses a configurable `editor`. Extra VS Code extensions and persistent tools are added through `extensions` and the tools-image Dockerfile ([docs/EXTENDING.md](docs/EXTENDING.md)).
 - **Permission requests** are the `aws-policy` type only, answered with `y` / `a` / `n` (no `D`, no timeout: the prompt waits, and no terminal means `n`). `a` persists per **workspace and profile** (`workspaces/<hash>/policies/<profile>.json`) rather than per profile alone. No declared-expiration trick for SDK caches: the answer tells Claude that SDKs and MCP servers pick the change up at their next refresh or restart. No AI review of requests. The instructions file (O4) and the request channel (O5) are one switch, `ask_access`, on by default: the file is what tells Claude how to ask.
 - **Shared login** is a host-side copy, not a symlink: Claude Code replaces `.credentials.json` with a new file on every token refresh, which turned the symlink into a private copy per workspace and, refresh tokens being single-use, broke the login everywhere else. The host now keeps `claude-auth/.credentials.json` and the workspace copy equal (newest wins) while the session runs.
 - **Analysis login**: the report falls back to the shared Claude login when `analyzer-token` does not exist, so `claude setup-token` (which needs the CLI on the host) is optional.

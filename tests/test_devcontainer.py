@@ -69,25 +69,28 @@ class TestGenerate:
         assert not any("claude-auth" in m for m in config["mounts"])
         assert "postStartCommand" not in config and "postCreateCommand" not in config
 
-    def test_aws_cli_comes_from_a_feature_not_a_download(self, tmp_path):
-        """The AWS CLI is installed at build time into the default location; no Claude CLI by default."""
+    def test_tools_come_from_a_prebuilt_image_not_per_start_features(self, tmp_path):
+        """The tools image (aws + terraform) is built once and referenced by name; nothing at start."""
         config = generate_devcontainer_json(tmp_path, "h")
-        assert config["features"] == {
-            "ghcr.io/devcontainers/features/aws-cli:1": {},
-            "ghcr.io/devcontainers/features/terraform:1": {"tflint": "none", "terragrunt": "none"},
-        }
-        assert "remoteEnv" not in config  # nothing to add to PATH
+        assert config["image"] == "claude-session-devcontainer"
+        assert "features" not in config  # no per-start feature install/download
+        assert "remoteEnv" not in config
         assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]
 
-    def test_claude_cli_is_opt_in(self, tmp_path):
+    def test_claude_cli_uses_the_cli_variant_image(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h", claude_cli=True)
-        assert set(config["features"]) == {
-            "ghcr.io/devcontainers/features/aws-cli:1",
-            "ghcr.io/devcontainers/features/terraform:1",
-            "ghcr.io/devcontainers/features/node:1",
-            "ghcr.io/anthropics/devcontainer-features/claude-code:1",
-        }
+        assert config["image"] == "claude-session-devcontainer-cli"
+        assert "features" not in config
         assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # no self-replacement at run time
+
+    def test_extensions_are_added_after_claude_code(self, tmp_path):
+        base = generate_devcontainer_json(tmp_path, "h")["customizations"]["vscode"]["extensions"]
+        assert base == ["anthropic.claude-code"]
+        with_extra = generate_devcontainer_json(
+            tmp_path, "h", extensions=["hashicorp.terraform", "anthropic.claude-code", "ms-python.python"],
+        )["customizations"]["vscode"]["extensions"]
+        # claude-code stays first and is not duplicated; the rest follow in order.
+        assert with_extra == ["anthropic.claude-code", "hashicorp.terraform", "ms-python.python"]
 
     def test_aws_files_at_the_default_location(self, tmp_path):
         """~/.aws is the session directory, read-only: no AWS_CONFIG_FILE needed, no credentials file possible."""
@@ -223,3 +226,35 @@ class TestDocker:
 
     def test_network_name(self):
         assert network_name("abc") == "claude-session-abc"
+
+    def test_devcontainer_image_name(self):
+        assert devcontainer.devcontainer_image(False) == "claude-session-devcontainer"
+        assert devcontainer.devcontainer_image(True) == "claude-session-devcontainer-cli"
+
+    def test_ensure_image_builds_only_when_absent(self, monkeypatch):
+        calls = []
+        present = {"claude-session-devcontainer": False}
+
+        def fake_docker(*args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "image":  # inspect
+                return subprocess.CompletedProcess(args, 0 if present[args[-1]] else 1, "", "")
+            if args[0] == "build":
+                present["claude-session-devcontainer"] = True
+                return subprocess.CompletedProcess(args, 0, "built", "")
+            return subprocess.CompletedProcess(args, 1, "", "")
+
+        monkeypatch.setattr(devcontainer, "_docker", fake_docker)
+        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer", claude_cli=False)
+        assert built and "built" in msg
+        assert any(a[0] == "build" and "INCLUDE_CLAUDE_CLI=false" in a for a in calls)
+        # Second call: present now, so no rebuild.
+        calls.clear()
+        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer")
+        assert not built and "ready" in msg
+        assert not any(a[0] == "build" for a in calls)
+
+    def test_ensure_image_reports_a_docker_failure(self, monkeypatch):
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom"))
+        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer")
+        assert not built and "could not build" in msg

@@ -198,6 +198,38 @@ class TestCloudTrail:
         assert all(e["read_only"] is False for e in events)
         assert window["start"] < START.isoformat() and window["end"] > END.isoformat()
 
+    def test_include_read_keeps_read_events_for_level_low(self):
+        """Report level low pulls read events too; deterministic counts still separate reads from writes."""
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for key in ("ASIA1", "ASIA2"):
+                events = [raw_event(event_id=f"{region}-{key}-w", key=key, region=region),
+                          raw_event(name="ListBuckets", read_only=True, event_id=f"{region}-{key}-r", key=key, region=region)]
+                stubber.add_response("lookup_events", {"Events": events})
+            stubber.activate()
+            return client
+
+        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, include_read=True)
+        assert any(e["read_only"] is True for e in events)
+        findings = deterministic_findings(events, {"truncated": False, "messages": []}, [])
+        assert findings["read_events"] == sum(1 for e in events if e["read_only"] is True) > 0
+        assert findings["write_events"] == sum(1 for e in events if e["read_only"] is False) > 0
+
+    def test_default_level_drops_read_events(self):
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for key in ("ASIA1", "ASIA2"):
+                stubber.add_response("lookup_events", {"Events": [
+                    raw_event(event_id=f"{region}-{key}-w", key=key, region=region),
+                    raw_event(name="ListBuckets", read_only=True, event_id=f"{region}-{key}-r", key=key, region=region)]})
+            stubber.activate()
+            return client
+
+        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+        assert all(e["read_only"] is False for e in events)
+
     def test_pagination_respects_rate_limit(self):
         client = boto3.client("cloudtrail", region_name="us-east-1")
         stubber = Stubber(client)

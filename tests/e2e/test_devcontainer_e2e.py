@@ -18,8 +18,8 @@ Opt in with:
 
     CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e -s
 
-The first run downloads the Dev Containers CLI (npx) and builds the image with
-its features; allow a few minutes.
+The first run downloads the Dev Containers CLI (npx) and builds the prebuilt
+tools image (aws + terraform); allow a few minutes.
 """
 
 import json
@@ -115,7 +115,12 @@ def session(environment, tmp_path_factory):
     config_file = workspace.parent / "claude-session.yaml"
     # Renew almost immediately and then every tick, so rotation is observable.
     # `ask_access` is on by default, so `claude-perm` can be exercised from inside.
-    config_file.write_text(f"source_profile: {PROFILE}\nrole_name: {ROLE_NAME}\ndebug_renewal_seconds: 3590\n")
+    # analysis.auto is turned off here: this test does not exercise the report
+    # (CloudTrail delivery delay, analyzer token), so the session must not spawn one.
+    config_file.write_text(
+        f"source_profile: {PROFILE}\nrole_name: {ROLE_NAME}\ndebug_renewal_seconds: 3590\n"
+        "analysis:\n  auto: false\n"
+    )
 
     layout = Layout()
     ws_hash = workspace_hash(str(workspace))
@@ -213,7 +218,7 @@ class TestCredentialsInsideContainer:
             assert container.sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
 
     def test_tools_are_installed_at_the_default_locations(self, session):
-        """AWS CLI from the feature; the Claude CLI only with `claude_cli: true`, which this session does not set."""
+        """AWS CLI + Terraform from the prebuilt tools image; the Claude CLI only with `claude_cli: true`, unset here."""
         container = session["container"]
         assert container.sh("command -v aws").stdout.strip() == "/usr/local/bin/aws"
         assert container.sh("aws --version").stdout.startswith("aws-cli/2.")

@@ -51,6 +51,13 @@ def quiet_host(monkeypatch, fake_docker):
     monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
     # Renewal is driven by hand in these tests; the thread must not race them.
     monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
+    # The automatic analysis (analysis.auto) would otherwise spawn a real detached
+    # report process; record the command instead of running it.
+    fake_docker.auto_report_cmds = []
+    monkeypatch.setattr(
+        session_module.subprocess, "Popen",
+        lambda cmd, **kwargs: fake_docker.auto_report_cmds.append(cmd) or SimpleNamespace(pid=4321),
+    )
     return fake_docker
 
 
@@ -233,8 +240,49 @@ class TestLifecycle:
         assert quiet_host.containers == {}
         assert network_name(ws_hash) not in quiet_host.networks
         assert load_metadata(session.session_dir).end_time is not None
-        assert "claude-session report" in capsys.readouterr().out
+        # analysis.auto is on by default: stop schedules a detached report instead of printing the manual hint.
+        assert "Automatic analysis scheduled" in capsys.readouterr().out
+        assert quiet_host.auto_report_cmds and session.session_id in quiet_host.auto_report_cmds[0]
         stubber.assert_no_pending_responses()
+
+    def test_escalation_guard_inline_adds_the_level_denies(self, monkeypatch, quiet_host, layout, workspace):
+        """escalation_guard.inline + level medium: the inline policy carries the level's deny set (O2)."""
+        from claude_session.config import EscalationConfig
+
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        config = Config(escalation_guard=EscalationConfig(level="medium", inline=True))
+        session = make_session(config, workspace, layout)
+        session.start()
+        try:
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            got = [s["Sid"] for s in inline]
+            assert got == [
+                "ClaudeSessionDenyAssumeRole",
+                "ClaudeSessionDenyIdentityMinting",
+                "ClaudeSessionDenyAuditTampering",
+                "ClaudeSessionDenyPassRole",
+                "ClaudeSessionDenyPolicyRewrite",
+            ]
+            meta = load_metadata(session.session_dir)
+            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "ClaudeSessionDenyPolicyRewrite"
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
+    def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):
+        """With the guard not applied inline (default), nothing new is denied inline: deploys are not blocked."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["ClaudeSessionDenyAssumeRole"]
+            assert "iam:PassRole" not in session._states[0].params.inline_policy
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000002")
+            session.stop()
 
     def test_multi_profile_with_rules(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
         """Two profiles, two accounts, two policies, one container config."""

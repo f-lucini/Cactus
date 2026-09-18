@@ -73,8 +73,9 @@ Parameters:
 | `RoleName` | `ClaudeCodeSession` | Must match `role_name` in the tool config (or an entry in `roles` / `-r` for that account) |
 | `PermissionSetName` | `AdministratorAccess` | Only that permission set's SSO role may assume the role |
 | `RolePolicyArn` | `PowerUserAccess` | The role's own managed policy — the *ceiling*. Sessions are further restricted to `ReadOnlyAccess` by the tool |
+| `EscalationGuardLevel` | `low` | How much of the escalation/undetection surface the role denies: `low`/`medium`/`high` (match your tool `escalation_guard`; see [SECURITY.md](SECURITY.md#escalation-guard)) |
 
-The template also attaches explicit denies (role assumption, credential persistence, `iam:PassRole`, audit tampering) that no session policy can lift; see [SECURITY.md](SECURITY.md).
+At `low` the template attaches explicit denies (role assumption, credential persistence, `iam:PassRole`, audit/detection tampering) that **no session policy can lift** — an explicit Deny always beats an Allow, so `claude-perm` cannot grant them back. `medium` and `high` add more (see [SECURITY.md](SECURITY.md#escalation-guard)). If the agent must deploy (pass a role to Lambda/ECS/CloudFormation), drop `DenyPassRole` from the template or deploy at a level that does not include it — you cannot re-enable it per session.
 
 For several accounts, deploy the same stack in each one (`--profile <that account's profile>`). The role in each account is the ceiling for sessions in that account, whatever the tool config maps to it.
 
@@ -88,7 +89,7 @@ role_name: ClaudeCodeSession
 region: null
 ```
 
-Everything has a default; the file is only needed to change one of them. CLI flags (`-p`, `--role`, `--region`, `--policy-file`) override it. The full annotated file is [examples/claude-session.yaml](../examples/claude-session.yaml).
+Everything has a default; the file is only needed to change one of them. CLI flags (`-p`, `--role`, `--region`, `--policy-file`) override it. The full annotated file is [examples/claude-session.yaml](../examples/claude-session.yaml). Most options are config-only to keep the CLI small — including `escalation_guard` (privilege-escalation denies), `editor` (the `e` permission edit, e.g. `vim`), `extensions` (extra VS Code extensions), `claude_cli`, and the `analysis` block (`auto`, `delay_minutes`, `level`).
 
 ## 6. First session
 
@@ -102,8 +103,8 @@ What happens:
 1. `~/.claude-session/` is created (mode 0700). If `~/my-project` does not exist, the tool asks whether to create it (`--yes` answers yes).
 2. The tool prints the profile → account → role → policy table and asks for confirmation (`--yes` skips it).
 3. The role is assumed in each account with that profile's session policy (`ReadOnlyAccess` by default); credentials go to `~/.claude-session/sessions/<id>/aws/`.
-4. `~/my-project/.devcontainer/devcontainer.json` is written (and rewritten on every start). The Dev Containers CLI adds `devcontainer-lock.json` next to it, pinning the feature versions it built (including `github-cli`, a dependency of the Terraform feature); commit it or ignore it, as you prefer.
-5. VS Code opens attached to the container. The first start builds the image (Ubuntu base plus the AWS CLI and Terraform features); allow a few minutes. Later starts reuse it. `claude_cli: true` (or `--claude-cli`) also builds the Claude Code CLI in, which adds several minutes to that first build; the extension works without it.
+4. On the first start the tool builds the **tools image** `claude-session-devcontainer` (AWS CLI + Terraform, from verified sources); allow a few minutes. Later sessions reuse it, so their starts are fast. `~/my-project/.devcontainer/devcontainer.json` is written (and rewritten on every start) and references that image by name with no features.
+5. VS Code opens attached to the container. `claude_cli: true` bakes the Claude Code CLI into a separate image tag (`claude-session-devcontainer-cli`), a one-time build; the extension works without it. To rebuild the image (update a tool, or change `claude_cli`): `docker rmi claude-session-devcontainer claude-session-devcontainer-cli` and start again. See [EXTENDING.md](EXTENDING.md) to add extensions or persistent tools.
 
 ### Permissions: `-p PROFILE[=POLICY]`
 
@@ -265,7 +266,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 - `y`: the role is assumed again with the widened inline policy and the credential file is rewritten. The AWS CLI sees it on its next command; SDK-based tools and MCP servers when they refresh their cached credentials or after a restart.
 - `a`: the same, plus the statements are saved to `~/.claude-session/workspaces/<hash>/policies/default.json` and merged into every later session on this workspace (the start table shows `1 granted statement(s)` in the Inline column). Edit or delete that file to revoke.
-- `e`: the statements open in your editor (`$VISUAL`, else `$EDITOR`, else `nano` or `vi`; the terminal running `claude-session` must be a real terminal). Narrow the resource, drop an action, add a `Condition`, save and close. The result is validated like a request, the diff is printed and the request is shown again with its new warnings and the same question:
+- `e`: the statements open in your editor (the config `editor`, e.g. `vim`, else `$VISUAL`, else `$EDITOR`, else `nano` or `vi`; the terminal running `claude-session` must be a real terminal). Narrow the resource, drop an action, add a `Condition`, save and close. The result is validated like a request, the diff is printed and the request is shown again with its new warnings and the same question:
 
   ```
   Your changes:
@@ -298,13 +299,26 @@ claude-perm wait <id>           # repeat while "pending"; answer on the host ter
 
 ## 10. Activity report
 
-After a session, once CloudTrail has caught up (about 15 minutes):
+By default the report runs **automatically** a few minutes after a session ends
+(`analysis.auto: true`, `analysis.delay_minutes: 5`): a detached background job
+produces `~/.claude-session/sessions/<id>/report.md` and logs to `auto-report.log`
+in the same directory. Because CloudTrail delivery can take up to ~15 minutes, a
+5-minute default may catch few events — raise `delay_minutes`, or re-run the report
+by hand later. Set `analysis.auto: false` to only run it manually.
+
+Manually, once CloudTrail has caught up (about 15 minutes):
 
 ```bash
 claude-session report                     # lists recent sessions
 claude-session report <session-id> --no-analysis   # evidence + deterministic findings only
 claude-session report <session-id>                 # plus the sandboxed Claude analysis
+claude-session report <session-id> --level low     # also download and analyse read events (slower, costlier)
 ```
+
+The **report level** (`analysis.level`, or `--level`) sets how much is reported:
+`critical` (default: only the most severe issues), `medium` (also medium/high
+security findings and non-severe discrepancies) or `low` (also collects and
+analyses **read** events — slower and more expensive, and it warns you).
 
 The evidence-only form needs nothing but the host profiles (`cloudtrail:LookupEvents`, read-only). For the analysis:
 
@@ -345,7 +359,7 @@ The chat comes from the workspace's Claude transcript on the host (`workspaces/<
 
 **No credentials inside the container** — is `claude-session` still running? `ls ~/.claude-session/sessions/<id>/aws/` on the host must show `default.json` and `config`. Inside: `cat ~/.aws/config` and `cat ~/.aws/default.json`. If the container predates the current session, rebuild it (**Dev Containers: Rebuild Container**).
 
-**Image build fails (`aws-cli`, `terraform`, `node` or `claude-code` feature)** — the build needs internet access to `ghcr.io` (the features), `awscli.amazonaws.com`, `releases.hashicorp.com` and, with `claude_cli`, `nodejs.org` and the npm registry (proxy, TLS interception). Check the Dev Containers build log in VS Code. Behind a proxy, add your corporate CA to the build (a custom image `FROM mcr.microsoft.com/devcontainers/base:ubuntu` with the CA installed, then set `IMAGE` in `claude_session/devcontainer.py`).
+**Tools image build fails** — the tool builds `claude-session-devcontainer` from [claude_session/devcontainer-image/Dockerfile](../claude_session/devcontainer-image/Dockerfile), which needs internet access to `awscli.amazonaws.com`, a GPG keyserver (`keyserver.ubuntu.com`/`keys.openpgp.org`) for the AWS CLI signature, `apt.releases.hashicorp.com` for Terraform and, with `claude_cli`, `deb.nodesource.com` and the npm registry. Build it by hand to see the error: `docker build -t claude-session-devcontainer claude_session/devcontainer-image/`. Behind a proxy, add your corporate CA to that Dockerfile (`FROM mcr.microsoft.com/devcontainers/base:ubuntu`), or set an `HTTPS_PROXY` build arg.
 
 **`claude-perm: /run/claude-session/requests is not writable`** — the session was started with `ask_access: false`; stop it and start again without it (or with `--ask-access true`). The container must be rebuilt when the mounts change: `claude-session stop` removes it, the next start recreates it.
 

@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +35,8 @@ from .devcontainer import (
     CONTAINER_BIN_DIR,
     CONTEXT_FILE,
     PERM_COMMAND,
+    devcontainer_image,
+    ensure_devcontainer_image,
     ensure_network,
     find_container_by_workspace,
     network_name,
@@ -42,6 +45,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
+from .escalation import inline_deny_statements
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, sync_login
@@ -57,6 +61,7 @@ from .permissions import (
     edit_statements,
     format_request,
     parse_request,
+    run_editor,
     statements_diff,
 )
 from .policies import (
@@ -240,8 +245,11 @@ class Session:
         launch_ide: bool = True,
         layout: Optional[Layout] = None,
         assume_yes: bool = False,
+        config_path: Optional[Path] = None,
     ):
         self.config = config
+        # Passed to the detached auto-analysis so it reads the same config file.
+        self.config_path = config_path
         self.workspace_path = os.path.abspath(workspace_path)
         self.launch_ide = launch_ide
         self.assume_yes = assume_yes
@@ -252,6 +260,12 @@ class Session:
         self.aws_dir = self.layout.aws_dir(self.session_id)
         self.network: Optional[str] = network_name(self.ws_hash)
 
+        # The tool's deny statements for this session's inline policies: the
+        # role-assumption deny alone, or the fuller escalation-guard set when it
+        # is applied inline (Optional O2).
+        self._deny_statements = inline_deny_statements(
+            config.escalation_guard.level, config.escalation_guard.inline
+        )
         self._states: list[ProfileState] = []
         self._rotator: Optional[CredentialRotator] = None
         self._channel: Optional[RequestChannel] = None
@@ -341,6 +355,14 @@ class Session:
                     f"not a permission level: to change what the session may do, use --policy or `policies:`."
                 ) from e
 
+        # The tools image: aws + terraform (+ Claude CLI with claude_cli) baked in
+        # once, so nothing is downloaded when the container starts. Built on first
+        # use; later starts reuse it. A Docker failure here is not fatal: the
+        # message is printed and `devcontainer up` surfaces it clearly.
+        image = devcontainer_image(self.config.claude_cli)
+        built, message = ensure_devcontainer_image(image, self.config.claude_cli)
+        print(message)
+
         # Container plumbing.
         if ensure_network(self.network):
             print(f"Network: {self.network}")
@@ -363,6 +385,7 @@ class Session:
             Path(self.workspace_path), self.ws_hash, self.session_id, self.network,
             ask_access=self.config.ask_access,
             claude_cli=self.config.claude_cli,
+            extensions=self.config.extensions,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -429,7 +452,10 @@ class Session:
         if self.metadata.access_key_ids:
             save_metadata(self.metadata, self.session_dir)
             print(f"Session {self.session_id} ended. Metadata: {self.session_dir / 'meta.json'}")
-            print(f"Activity report (after CloudTrail catches up, ~15 min): claude-session report {self.session_id}")
+            if self.config.analysis.auto:
+                self._schedule_auto_report()
+            else:
+                print(f"Activity report (after CloudTrail catches up, ~15 min): claude-session report {self.session_id}")
         else:  # a start that never got credentials leaves no record
             try:
                 self.session_dir.rmdir()
@@ -461,7 +487,7 @@ class Session:
         # iam:GetPolicy is needed only to turn policy *names* into ARNs.
         iam = boto_session.client("iam") if any(not r.startswith("arn:") for r in spec.managed) else None
         try:
-            policy = resolve_policy(spec, account_id, iam, grants)
+            policy = resolve_policy(spec, account_id, iam, grants, self._deny_statements)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
@@ -591,6 +617,10 @@ class Session:
 
     def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None) -> None:
         channel = self._channel
+        # `e` opens the configured editor (config `editor`, e.g. vim), else the
+        # $VISUAL/$EDITOR/nano/vi fallback; tests inject their own open_editor.
+        if open_editor is None:
+            open_editor = lambda path: run_editor(path, self.config.editor)
         try:
             if incoming.error:
                 raise RequestError(incoming.error)
@@ -689,6 +719,40 @@ class Session:
                     extra={**edit_record, "inline_policy_chars": len(candidate.inline_document)})
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {})})
+
+    def _schedule_auto_report(self) -> None:
+        """
+        Optional O1: run `claude-session report` on its own after the session ends.
+
+        A detached background process sleeps `analysis.delay_minutes` (to let
+        CloudTrail catch up) and then produces the report, so the foreground
+        command returns at once. Its output goes to auto-report.log in the session
+        directory. If it cannot be launched, the manual command is printed instead.
+        """
+        delay = self.config.analysis.delay_minutes
+        log_path = self.session_dir / "auto-report.log"
+        cmd = [sys.executable, "-m", "claude_session", "report", self.session_id, "--after", str(delay * 60)]
+        if self.config_path is not None:
+            cmd += ["--config", str(self.config_path)]
+        try:
+            log = open(log_path, "w", encoding="utf-8")
+        except OSError:
+            log = subprocess.DEVNULL
+        try:
+            subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True,  # survive this process exiting
+            )
+        except OSError as e:
+            print(f"Could not start the automatic analysis ({e}); run it yourself: "
+                  f"claude-session report {self.session_id}")
+            return
+        finally:
+            if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
+                log.close()
+        when = "shortly" if delay == 0 else f"in ~{delay} min"
+        print(f"Automatic analysis scheduled {when} (analysis.auto). Result: {self.session_dir / 'report.md'}, "
+              f"log: {log_path}. Turn it off with analysis.auto: false.")
 
     def _report_git_findings(self) -> None:
         """

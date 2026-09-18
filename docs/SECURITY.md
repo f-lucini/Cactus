@@ -34,20 +34,35 @@ Set in the generated `devcontainer.json` ([claude_session/devcontainer.py](../cl
 | `--network=claude-session-<hash>` | Own network, no route to other sessions' containers |
 | `init: true` | Proper PID 1 |
 | `~/.aws` is the session directory, read-only | No `~/.aws/credentials` can exist; `AWS_EC2_METADATA_DISABLED=true` removes the IMDS fallback too |
-| `aws`, `terraform` and (opt-in) `claude` installed at image build time (devcontainer features, root, `/usr/local`) | Nothing is downloaded and nothing runs when the container starts (no `postStartCommand`); the AWS CLI and Terraform features verify the installers' GPG signatures. With `claude_cli`, `DISABLE_AUTOUPDATER=1` keeps the Claude CLI from replacing itself at run time. The Terraform feature pulls in `github-cli` as a dependency; `gh` is in the image but unused and unauthenticated |
+| `aws`, `terraform` and (opt-in) `claude` baked into a prebuilt image (root, `/usr/local`, from verified sources) | The image `claude-session-devcontainer` is built once from [claude_session/devcontainer-image/Dockerfile](../claude_session/devcontainer-image/Dockerfile) and referenced by name with no features, so nothing is downloaded, compiled or run when the container starts (no `postStartCommand`). The AWS CLI zip is GPG-signature-verified against the AWS CLI team's key; Terraform comes from HashiCorp's GPG-verified APT repo. With `claude_cli`, the CLI is in a separate image tag and `DISABLE_AUTOUPDATER=1` keeps it from replacing itself at run time |
 | `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
 
 ## AWS permissions: three layers
 
 1. **Session policies**, set by the tool on every `AssumeRole` and decided on the host: up to 10 managed policies plus one inline document per profile (see [Session policies](../README.md#session-policies) in the README). Default `ReadOnlyAccess`.
 2. **Role policy**, the ceiling: `RolePolicyArn` in the CloudFormation template (default `PowerUserAccess`, so custom session policies can widen without redeploying the role). The role in each account stays the ceiling whatever the mapping in the config says: a session policy can only narrow it. `--role` / `role_name` / `roles` choose *which* role is assumed; they never change what a role allows.
-3. **Role denies** that no session policy can lift, attached by [iam/claude-code-agent-role.yaml](../iam/claude-code-agent-role.yaml): `sts:AssumeRole*`, creating users/keys/roles, attaching policies, `iam:PassRole`, tampering with CloudTrail/Config/GuardDuty. Drop `DenyPassRole` from the template if the agent must deploy Lambdas or ECS tasks.
+3. **Role denies** that no session policy can lift, attached by [iam/claude-code-agent-role.yaml](../iam/claude-code-agent-role.yaml) at the deployed `EscalationGuardLevel` — see [Escalation guard](#escalation-guard).
 
 Effective permissions are the intersection of 1 and 2 minus 3 (and minus the inline deny below).
 
-### Inline deny on role assumption
+> **Session policy size (AWS STS, 2026).** The inline `Policy` plaintext (inline JSON + the managed policy ARNs) still cannot exceed **2048 characters**; the tool checks the inline document against that and warns at 80%. STS now also assembles the whole session token — managed + inline + tags, compressed — under a single **4096-byte** limit, reported as `SessionTokenUtilization` (`PackedPolicySize` is deprecated and mirrors it); `PackedPolicyTooLarge` is about that combined budget. This is why the richest escalation-guard set (`high`) is enforced on the role, not inline.
 
-Every profile's inline session policy always ends with a statement (`Sid: ClaudeSessionDenyAssumeRole`) that denies `sts:AssumeRole`, `sts:AssumeRoleWithSAML`, `sts:AssumeRoleWithWebIdentity` and `sts:GetFederationToken`. The role template already denies them, but a role deployed by other means may not, and `PowerUserAccess` (the default ceiling) does **not** exclude STS: without this deny the agent could hop to any role that trusts the account and leave the session policy behind. The statement is merged after your own inline statements; the Sid is reserved.
+### Escalation guard
+
+`escalation_guard` (config) sets how much of the known privilege-escalation and undetection surface is denied. **An explicit Deny always beats an Allow**, and a deny on the *role* can never be lifted by any session policy or `claude-perm` grant — it is permanent for that deployed role. The levels are therefore graded by whether an action is *ever* legitimately needed, so the default does not permanently block dual-use operations:
+
+| Level | Adds (over the level below) | Never blocks |
+|---|---|---|
+| `low` (default) | `sts:AssumeRole*`/`GetFederationToken`; minting standalone credentials/identities (IAM users, access keys, login profiles, service creds, SSH/signing certs, MFA); audit/detection tampering (CloudTrail, Config, GuardDuty, Security Hub) | `iam:PassRole`, IAM policy edits (deploys need them; a role deny couldn't be undone) |
+| `medium` | `iam:PassRole`; rewriting identity/permission policy (create role, attach/put policy, policy versions, trust policy, permission boundaries, group membership) | code you run as your *own* session role |
+| `high` | running code as an *existing* role without `iam:PassRole` (Lambda code/config, SSM/ECS exec, CodeBuild, Glue dev endpoints, CloudFormation updates, EC2 user data); detection-evasion knobs (GuardDuty suppression/IP sets, EventBridge rule removal) | — |
+
+The deny lists (with sources: hackingthe.cloud, Rhino Security Labs, Datadog pathfinding.cloud) live in [claude_session/escalation.py](../claude_session/escalation.py) and back both places, so they never drift:
+
+- **On the role** (permanent): the CloudFormation template attaches the level you deploy with `EscalationGuardLevel` (`low` by default). No session can lift these; the role's inline-policy limit is 10240 chars, so `high` fits. Because they can't be undone per session, deploy `low` when the agent must pass or create roles, and `medium`/`high` to close the escalation surface on broader roles.
+- **In the session inline policy** (opt-in): with `escalation_guard.inline: true` the level's denies are also added to every session's inline policy — useful for a role deployed without the template. Subject to AssumeRole's 2048-char limit, so `inline` supports `low`/`medium` only; `high` is rejected at config load (role-level only).
+
+By default (`inline: false`) the inline policy carries only the always-on `sts:AssumeRole*` deny (`Sid: ClaudeSessionDenyAssumeRole`), exactly as before: `PowerUserAccess` (the default ceiling) does not exclude STS, so without it the agent could hop to any role that trusts the account and leave the session policy behind. Every tool deny uses a reserved `ClaudeSessionDeny*` Sid, which a user inline policy or grant may not reuse; the statements are merged after your own.
 
 ### Permission requests
 
@@ -119,7 +134,9 @@ Authentication, one of two: with `analyzer-token`, the token goes in through the
 | Credentials outlive the session | 1h STS credentials, rotated, files deleted on stop |
 | Agent widens its own permissions | Session policy ∩ role policy, plus explicit denies on the role |
 | Agent hops to another role | `sts:AssumeRole*` denied in every inline session policy and on the role |
-| Agent mints lasting credentials | `DenyCredentialPersistence` on the role |
+| Agent mints lasting credentials | `DenyIdentityMinting` on the role (escalation guard, every level) |
+| Agent escalates via `iam:PassRole` or IAM policy edits | Denied at escalation guard `medium`/`high` (role and, optionally, inline); left available at the default `low` because deploys use them and a role deny is not recoverable — narrow the session policy or deploy `medium`+ to close it |
+| Agent runs code as an existing role or blinds detection | Denied at escalation guard `high` (role) |
 | Agent reaches the host's SSO tokens | `~/.aws` never mounted |
 | A profile ends up with no restriction | Fail-closed resolution: no policy, no credentials; the table (profile, account, role, policies) is confirmed before `AssumeRole` |
 | Agent talks you into widening its policy | Only through `claude-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |

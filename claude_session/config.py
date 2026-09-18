@@ -19,6 +19,21 @@ DEFAULT_ANALYZER_IMAGE = "claude-session-analyzer"
 DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 DEFAULT_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 
+# Automatic analysis after a session ends (Optional O1): on by default. The
+# default delay is short so the report is ready soon; CloudTrail can still be
+# lagging (delivery takes up to ~15 min), so raise it if the report shows no
+# events.
+DEFAULT_ANALYSIS_AUTO = True
+DEFAULT_ANALYSIS_DELAY_MINUTES = 5
+DEFAULT_ANALYSIS_LEVEL = "critical"
+ANALYSIS_LEVELS = ("critical", "medium", "low")
+
+# Privilege-escalation guard (Optional O2): how much of the known escalation and
+# undetection surface the tool denies. `low` is the safe default; higher levels
+# trade some operability for a smaller escalation surface (see escalation.py).
+DEFAULT_ESCALATION_LEVEL = "low"
+ESCALATION_LEVELS = ("low", "medium", "high")
+
 # The profile name becomes a filename and an AWS config section; the role name
 # becomes part of an ARN. Both are rejected unless they are plain identifiers, so
 # neither can escape its directory nor inject extra config lines.
@@ -31,12 +46,15 @@ REGION_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
 # Managed policy: a name (optionally with a path, e.g. job-function/ViewOnlyAccess) or a full ARN.
 POLICY_REF_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::(aws|\d{12}):policy/)?[A-Za-z0-9+=,.@_/-]{1,128}$")
 IMAGE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$")
+# A VS Code extension id: publisher.name (both segments 1-64 of the allowed set).
+EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
+MAX_EXTENSIONS = 30
 
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
-    "ask_access", "claude_cli",
+    "ask_access", "claude_cli", "escalation_guard", "editor", "extensions",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -76,10 +94,31 @@ class PoliciesConfig:
 
 @dataclass
 class AnalysisConfig:
-    """`analysis:` section (Improve I2: the sandboxed report)."""
+    """`analysis:` section (Improve I2: the sandboxed report; Optional O1/O3)."""
 
     image: str = DEFAULT_ANALYZER_IMAGE
     token_file: Path = field(default_factory=lambda: DEFAULT_TOKEN_FILE)
+    # O1: run `claude-session report` on its own after the session ends.
+    auto: bool = DEFAULT_ANALYSIS_AUTO
+    delay_minutes: int = DEFAULT_ANALYSIS_DELAY_MINUTES
+    # O3: critical (default) | medium | low. `low` also pulls read events.
+    level: str = DEFAULT_ANALYSIS_LEVEL
+
+
+@dataclass
+class EscalationConfig:
+    """
+    `escalation_guard:` section (Optional O2).
+
+    `level` picks how much of the known privilege-escalation and undetection
+    surface is denied (see escalation.py). It always applies to the CloudFormation
+    role template (deploy it with the matching EscalationGuardLevel); with
+    `inline` it is also added to every session's inline policy, subject to
+    AssumeRole's 2048-character limit.
+    """
+
+    level: str = DEFAULT_ESCALATION_LEVEL
+    inline: bool = False
 
 
 @dataclass
@@ -98,12 +137,19 @@ class Config:
     debug_renewal_seconds: Optional[int] = None
     policies: PoliciesConfig = field(default_factory=PoliciesConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
+    escalation_guard: EscalationConfig = field(default_factory=EscalationConfig)
     # `claude-perm` inside the container: a generated CLAUDE.md with the session's
     # policies and rules (managed instructions) plus the command Claude uses to
     # ask you for an extra AWS permission. One switch, on by default.
     ask_access: bool = True
-    # Build the Claude Code CLI into the image (the VS Code extension needs no CLI).
+    # Build the Claude Code CLI into the tools image (the VS Code extension needs
+    # no CLI). Baked into the prebuilt image, so it costs one build, not one per start.
     claude_cli: bool = False
+    # Preferred editor for the `e` (edit) answer to a permission request. None
+    # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
+    editor: Optional[str] = None
+    # Extra VS Code extension ids installed in the container besides claude-code.
+    extensions: list[str] = field(default_factory=list)
 
     @property
     def source_profile(self) -> str:
@@ -212,6 +258,9 @@ class Config:
         if "analysis" in data:
             config.analysis = _parse_analysis(data["analysis"])
 
+        if "escalation_guard" in data:
+            config.escalation_guard = _parse_escalation(data["escalation_guard"])
+
         if "ask_access" in data:
             if not isinstance(data["ask_access"], bool):
                 raise ValueError("ask_access must be true or false")
@@ -221,6 +270,15 @@ class Config:
             if not isinstance(data["claude_cli"], bool):
                 raise ValueError("claude_cli must be true or false")
             config.claude_cli = data["claude_cli"]
+
+        if "editor" in data:
+            value = data["editor"]
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError("editor must be null or a command string (e.g. vim)")
+            config.editor = value.strip() if isinstance(value, str) else None
+
+        if "extensions" in data:
+            config.extensions = _parse_extensions(data["extensions"])
 
         return config
 
@@ -409,7 +467,7 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         return AnalysisConfig()
     if not isinstance(value, dict):
         raise ValueError("analysis must be a mapping")
-    unknown = sorted(set(value) - {"image", "token_file"})
+    unknown = sorted(set(value) - {"image", "token_file", "auto", "delay_minutes", "level"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
@@ -424,7 +482,67 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         if not isinstance(token_file, str) or not token_file.strip():
             raise ValueError("analysis.token_file must be a path")
         analysis.token_file = Path(token_file).expanduser()
+    if "auto" in value:
+        if not isinstance(value["auto"], bool):
+            raise ValueError("analysis.auto must be true or false")
+        analysis.auto = value["auto"]
+    if "delay_minutes" in value:
+        delay = value["delay_minutes"]
+        if isinstance(delay, bool) or not isinstance(delay, int) or delay < 0:
+            raise ValueError("analysis.delay_minutes must be a non-negative integer")
+        analysis.delay_minutes = delay
+    if value.get("level") is not None:
+        level = value["level"]
+        if level not in ANALYSIS_LEVELS:
+            raise ValueError(f"analysis.level must be one of {', '.join(ANALYSIS_LEVELS)}")
+        analysis.level = level
     return analysis
+
+
+def _parse_escalation(value: Any) -> EscalationConfig:
+    """`escalation_guard:` - a bare level string, or a mapping {level, inline}."""
+    if value is None:
+        return EscalationConfig()
+    if isinstance(value, str):
+        value = {"level": value}
+    if not isinstance(value, dict):
+        raise ValueError("escalation_guard must be a level (low|medium|high) or a mapping with 'level' and 'inline'")
+    unknown = sorted(set(value) - {"level", "inline"})
+    if unknown:
+        raise ValueError(f"escalation_guard: unknown keys {', '.join(unknown)}")
+    escalation = EscalationConfig()
+    if value.get("level") is not None:
+        level = value["level"]
+        if level not in ESCALATION_LEVELS:
+            raise ValueError(f"escalation_guard.level must be one of {', '.join(ESCALATION_LEVELS)}")
+        escalation.level = level
+    if "inline" in value:
+        if not isinstance(value["inline"], bool):
+            raise ValueError("escalation_guard.inline must be true or false")
+        escalation.inline = value["inline"]
+    if escalation.inline and escalation.level == "high":
+        # The high deny set alone exceeds AssumeRole's 2048-character inline limit,
+        # so it can only be enforced on the role. low/medium fit inline.
+        raise ValueError(
+            "escalation_guard high cannot be applied inline (it exceeds AWS's 2048-character session-policy "
+            "limit): deploy the role with EscalationGuardLevel: high instead, or use inline with low or medium"
+        )
+    return escalation
+
+
+def _parse_extensions(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(e, str) for e in value):
+        raise ValueError("extensions must be a list of VS Code extension ids (publisher.name)")
+    for ext in value:
+        if not EXTENSION_PATTERN.match(ext):
+            raise ValueError(f"extensions: {ext!r} is not a valid extension id (publisher.name)")
+    if len(value) > MAX_EXTENSIONS:
+        raise ValueError(f"extensions: at most {MAX_EXTENSIONS} extensions")
+    return list(dict.fromkeys(value))
 
 
 class Layout:

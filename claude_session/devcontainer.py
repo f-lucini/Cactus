@@ -29,24 +29,23 @@ PERM_COMMAND = "claude-perm"
 PERM_COMMAND_MOUNT = f"/usr/local/bin/{PERM_COMMAND}"
 CONTAINER_BIN_DIR = Path(__file__).resolve().parent / "container-bin"
 
-IMAGE = "mcr.microsoft.com/devcontainers/base:ubuntu"
-# Installed at image build time (as root, into /usr/local), so the tools sit
-# on the default PATH and nothing is downloaded when the container starts.
-FEATURES = {
-    "ghcr.io/devcontainers/features/aws-cli:1": {},
-    # Terraform alone (no tflint/terragrunt): one signed binary in /usr/local/bin.
-    "ghcr.io/devcontainers/features/terraform:1": {"tflint": "none", "terragrunt": "none"},
-}
-# Optional (`claude_cli: true`): the Claude Code CLI for the terminal. The VS
-# Code extension works without it. It needs Node from the node feature (the
-# feature's own fallback, apt nodejs, ships without npm on current Ubuntu) and
-# makes the first build several minutes longer.
-CLAUDE_CLI_FEATURES = {
-    "ghcr.io/devcontainers/features/node:1": {},
-    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
-}
+# The tools image is built once by the tool from this Dockerfile (aws + terraform,
+# and the Claude CLI with claude_cli), then reused: `devcontainer.json` references
+# it by name with no features, so nothing is downloaded or compiled when the
+# container starts. Two names keep the with- and without-CLI variants from
+# rebuilding over each other.
+DEVCONTAINER_IMAGE_DIR = Path(__file__).resolve().parent / "devcontainer-image"
+DEVCONTAINER_IMAGE = "claude-session-devcontainer"
+DEVCONTAINER_IMAGE_CLI = "claude-session-devcontainer-cli"
+CLAUDE_CODE_EXTENSION = "anthropic.claude-code"
 
 DOCKER_TIMEOUT = 30
+IMAGE_BUILD_TIMEOUT = 20 * 60
+
+
+def devcontainer_image(claude_cli: bool = False) -> str:
+    """The tools image name for this session (with or without the Claude CLI baked in)."""
+    return DEVCONTAINER_IMAGE_CLI if claude_cli else DEVCONTAINER_IMAGE
 
 
 class WorkspaceSafetyError(Exception):
@@ -65,6 +64,7 @@ def generate_devcontainer_json(
     network: Optional[str] = None,
     ask_access: bool = False,
     claude_cli: bool = False,
+    extensions: Optional[list[str]] = None,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -74,7 +74,8 @@ def generate_devcontainer_json(
             default bridge (only when the network could not be created).
         ask_access: mount the session's CLAUDE.md as managed instructions and
             the `claude-perm` command with its request channel.
-        claude_cli: also build the Claude Code CLI into the image.
+        claude_cli: use the tools image that has the Claude Code CLI baked in.
+        extensions: extra VS Code extension ids to install besides claude-code.
     """
     base = f"${{localEnv:HOME}}/{BASE_DIR_NAME}"
     session = f"{base}/sessions/{session_id}"
@@ -129,24 +130,25 @@ def generate_devcontainer_json(
         "CLAUDE_CONFIG_DIR": CLAUDE_HOME,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
     }
-    features = dict(FEATURES)
     if claude_cli:
-        features.update(CLAUDE_CLI_FEATURES)
-        # The CLI was installed at build time; it must not download a newer
-        # copy of itself at run time (rebuild the container to update).
+        # The CLI was baked into the image; it must not download a newer copy of
+        # itself at run time (rebuild the tools image to update).
         container_env["DISABLE_AUTOUPDATER"] = "1"
 
-    # No postStartCommand: every tool is in the image and the login needs no
-    # wiring inside the container, so nothing runs at start.
+    # The claude-code extension is always installed; the config's `extensions`
+    # are added after it, de-duplicated.
+    extension_ids = list(dict.fromkeys([CLAUDE_CODE_EXTENSION, *(extensions or [])]))
+
+    # No postStartCommand: every tool is already in the image and the login needs
+    # no wiring inside the container, so nothing runs at start.
     return {
         # The name ends up in the VS Code window title ("[Dev Container: ...]"),
         # which is how the tool finds this session's window to close it at stop.
         "name": f"Claude Code Session {ws_hash}",
-        "image": IMAGE,
-        "features": features,
+        "image": devcontainer_image(claude_cli),
         "init": True,
         "updateRemoteUserUID": True,
-        "customizations": {"vscode": {"extensions": ["anthropic.claude-code"]}},
+        "customizations": {"vscode": {"extensions": extension_ids}},
         "runArgs": run_args,
         "mounts": mounts,
         "workspaceMount": f"source=${{localWorkspaceFolder}},target={in_container},type=bind,consistency=cached",
@@ -162,6 +164,7 @@ def write_devcontainer_json(
     network: Optional[str] = None,
     ask_access: bool = False,
     claude_cli: bool = False,
+    extensions: Optional[list[str]] = None,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -181,13 +184,42 @@ def write_devcontainer_json(
             raise WorkspaceSafetyError(f"{path} is a symlink. Refusing to write through it - remove it and re-run.")
 
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
-    config = generate_devcontainer_json(workspace_path, ws_hash, session_id, network, ask_access, claude_cli)
+    config = generate_devcontainer_json(
+        workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions
+    )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     return [f".git/{p}" for p in ("hooks", "config") if any(f"/.git/{p}," in m for m in config["mounts"])]
 
 
 # --- Docker -----------------------------------------------------------------
+
+
+def ensure_devcontainer_image(image: str, claude_cli: bool = False) -> tuple[bool, str]:
+    """
+    Build the tools image if it is not present, so the container start is a plain
+    run with nothing to download. Reused across sessions.
+
+    Returns:
+        (built, message). `built` is True when a build ran, False when the image
+        was already there or Docker was unreachable; the message is for the user.
+    """
+    if _docker("image", "inspect", image).returncode == 0:
+        return False, f"Tools image {image}: ready."
+    print(f"Building the tools image {image} from {DEVCONTAINER_IMAGE_DIR} (first time only; a few minutes)...")
+    result = _docker(
+        "build", "--pull",
+        "--build-arg", f"INCLUDE_CLAUDE_CLI={'true' if claude_cli else 'false'}",
+        "-t", image, str(DEVCONTAINER_IMAGE_DIR),
+        timeout=IMAGE_BUILD_TIMEOUT,
+    )
+    if result.returncode != 0:
+        return False, (
+            f"Warning: could not build the tools image {image} (docker: "
+            f"{(result.stderr or result.stdout or 'unreachable').strip()[-400:]}). "
+            f"`devcontainer up` will report the details."
+        )
+    return True, f"Tools image {image}: built."
 
 
 def network_name(ws_hash: str) -> str:
@@ -228,9 +260,9 @@ def remove_container(container_id: str) -> bool:
     return _docker("rm", "-f", container_id).returncode == 0
 
 
-def _docker(*args: str) -> subprocess.CompletedProcess:
+def _docker(*args: str, timeout: int = DOCKER_TIMEOUT) -> subprocess.CompletedProcess:
     """Run a docker command; a missing or hung docker CLI looks like a failure."""
     try:
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=DOCKER_TIMEOUT)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError) as e:
         return subprocess.CompletedProcess(["docker", *args], returncode=1, stdout="", stderr=str(e))

@@ -41,11 +41,15 @@ def fake_docker(monkeypatch):
         def container_for(self, workspace_path: str, container_id: str = "abc123def456") -> None:
             self.containers[workspace_path] = container_id
 
-        def __call__(self, *args: str) -> subprocess.CompletedProcess:
+        def __call__(self, *args: str, **kwargs) -> subprocess.CompletedProcess:
             self.calls.append(list(args))
             if not self.available:
                 return subprocess.CompletedProcess(args, 1, "", "docker: not found")
             cmd = args[0]
+            if cmd == "image":  # image inspect: report the tools image as present, so no build runs
+                return self._result(0)
+            if cmd == "build":
+                return self._result(0)
             if cmd == "network":
                 sub, name = args[1], args[-1]
                 if sub == "inspect":

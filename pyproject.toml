@@ -50,7 +50,7 @@ where = ["."]
 include = ["claude_session*"]
 
 [tool.setuptools.package-data]
-claude_session = ["py.typed", "sandbox/*", "container-bin/*"]
+claude_session = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

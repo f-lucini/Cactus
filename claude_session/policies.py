@@ -19,32 +19,28 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import atomic_write
+from .escalation import ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, reserved_sid
 
 
-# AssumeRole rejects an inline session policy above this many characters
-# (before packing). Managed ARNs count toward the packed size as well.
+# The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
+# still can't exceed 2048 characters, even though STS now assembles the whole
+# session token under a single 4096-byte limit (managed policies, inline policy
+# and session tags together, reported as SessionTokenUtilization / the deprecated
+# PackedPolicySize). See docs/SECURITY.md.
 INLINE_POLICY_MAX_CHARS = 2048
 INLINE_POLICY_WARN_CHARS = int(INLINE_POLICY_MAX_CHARS * 0.8)
-# AssumeRole reports PackedPolicySize as a percentage of the allowed maximum.
+# AssumeRole reports PackedPolicySize (now == SessionTokenUtilization) as a
+# percentage of the allowed session-token size.
 PACKED_SIZE_WARN_PERCENT = 80
 
 AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
 
-# I4: the role template already denies these, but a role deployed by other
-# means may not. PowerUserAccess does not exclude STS, so without this deny the
-# agent could hop to any role that trusts the account.
-ASSUME_ROLE_DENY_SID = "ClaudeSessionDenyAssumeRole"
-ASSUME_ROLE_DENY = {
-    "Sid": ASSUME_ROLE_DENY_SID,
-    "Effect": "Deny",
-    "Action": [
-        "sts:AssumeRole",
-        "sts:AssumeRoleWithSAML",
-        "sts:AssumeRoleWithWebIdentity",
-        "sts:GetFederationToken",
-    ],
-    "Resource": "*",
-}
+# I4 / O2: the always-on role-assumption deny (plus, when the escalation guard is
+# applied inline, the richer level sets). ASSUME_ROLE_DENY and its Sid come from
+# escalation.py and are re-exported here for the modules and tests that import
+# them from this module. PowerUserAccess does not exclude STS, so without at least
+# this deny the agent could hop to any role that trusts the account.
+DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
 
 
 class PolicyError(Exception):
@@ -56,7 +52,7 @@ class ResolvedPolicy:
     """What is passed to AssumeRole for one profile."""
 
     managed_arns: list[str]
-    inline_document: str  # compact JSON, always contains ASSUME_ROLE_DENY
+    inline_document: str  # compact JSON, always ends with the tool's deny statements
     inline_file: Optional[str] = None
     warnings: list[str] = field(default_factory=list)
     # The parsed inline file, kept so the document can be recomposed when a
@@ -65,6 +61,10 @@ class ResolvedPolicy:
     # Allow statements granted through permission requests: the workspace's
     # persistent grants first, then the ones approved in this session.
     grants: list[dict[str, Any]] = field(default_factory=list)
+    # The tool's own deny statements appended after everything else: the
+    # role-assumption deny alone, or the fuller escalation-guard set when it is
+    # applied inline (Optional O2). Kept so with_grants recomposes identically.
+    deny_statements: list[dict[str, Any]] = field(default_factory=lambda: list(DEFAULT_DENY_STATEMENTS))
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -77,7 +77,7 @@ class ResolvedPolicy:
 
     def with_grants(self, grants: list[dict[str, Any]]) -> "ResolvedPolicy":
         """The same policy with `grants` in place of the current ones (raises PolicyError if too large)."""
-        document, warnings = compose_inline(self.custom, grants)
+        document, warnings = compose_inline(self.custom, grants, self.deny_statements)
         return replace(self, inline_document=document, warnings=warnings, grants=list(grants))
 
 
@@ -282,8 +282,8 @@ def validate_inline_document(document: Any, where: str) -> None:
             raise PolicyError(f"{where}: Statement[{i}] needs Action or NotAction")
         if not ({"Resource", "NotResource"} & set(statement)):
             raise PolicyError(f"{where}: Statement[{i}] needs Resource or NotResource")
-        if statement.get("Sid") == ASSUME_ROLE_DENY_SID:
-            raise PolicyError(f"{where}: Sid {ASSUME_ROLE_DENY_SID!r} is reserved for the tool's own deny")
+        if reserved_sid(statement.get("Sid")):
+            raise PolicyError(f"{where}: Sid {statement.get('Sid')!r} is reserved for the tool's own deny statements")
 
 
 def load_grants(path: Path) -> list[dict[str, Any]]:
@@ -315,25 +315,33 @@ def _statements(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def compose_inline(
-    custom: Optional[dict[str, Any]] = None, grants: Optional[list[dict[str, Any]]] = None,
+    custom: Optional[dict[str, Any]] = None,
+    grants: Optional[list[dict[str, Any]]] = None,
+    deny_statements: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, list[str]]:
     """
     The inline session policy: the custom statements (if any), the granted
-    statements (if any) and the role-assumption deny, in that order. Returns
+    statements (if any) and the tool's deny statements, in that order. Returns
     the compact JSON and any size warnings.
+
+    `deny_statements` defaults to the role-assumption deny alone; the escalation
+    guard passes a fuller set when it is applied inline (Optional O2).
     """
+    deny = deny_statements if deny_statements is not None else DEFAULT_DENY_STATEMENTS
     statements: list[dict[str, Any]] = []
     if custom:
         statements.extend(_statements(custom))
     statements.extend(grants or [])
-    statements.append(ASSUME_ROLE_DENY)
+    statements.extend(deny)
     document = json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))
 
     warnings = []
     if len(document) > INLINE_POLICY_MAX_CHARS:
+        deny_chars = len(json.dumps({"Version": "2012-10-17", "Statement": deny}, separators=(",", ":")))
         raise PolicyError(
             f"inline session policy is {len(document)} characters; AssumeRole allows {INLINE_POLICY_MAX_CHARS} "
-            f"(including the tool's {len(json.dumps(ASSUME_ROLE_DENY, separators=(',', ':')))}-character deny)"
+            f"(the tool's own deny statements are ~{deny_chars} of them; a lower escalation_guard level, "
+            f"escalation_guard.inline: false, or fewer managed policies leaves more room)"
         )
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
@@ -345,15 +353,17 @@ def compose_inline(
 
 def resolve_policy(
     spec: PolicySpec, account_id: str, iam_client: Any, grants: Optional[list[dict[str, Any]]] = None,
+    deny_statements: Optional[list[dict[str, Any]]] = None,
 ) -> ResolvedPolicy:
     """
     Raises:
         PolicyError: a name cannot be resolved, the inline file is bad, or the
             result is too large.
     """
+    deny = list(deny_statements) if deny_statements is not None else list(DEFAULT_DENY_STATEMENTS)
     custom = load_inline_file(spec.inline_file) if spec.inline_file else None
     grants = list(grants or [])
-    inline_document, warnings = compose_inline(custom, grants)
+    inline_document, warnings = compose_inline(custom, grants, deny)
     managed_arns = resolve_managed(spec.managed, account_id, iam_client)
     if not managed_arns and not (custom and _has_allow(custom)) and not any(s.get("Effect") == "Allow" for s in grants):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
@@ -364,6 +374,7 @@ def resolve_policy(
         warnings=warnings,
         custom=custom,
         grants=grants,
+        deny_statements=deny,
     )
 
 

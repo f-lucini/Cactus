@@ -415,23 +415,25 @@ class EditOutcome:
         return self.request is not None
 
 
-def editor_command() -> list[str]:
-    """$VISUAL, else $EDITOR, else the first of FALLBACK_EDITORS on PATH."""
-    for variable in ("VISUAL", "EDITOR"):
-        value = os.environ.get(variable, "").strip()
-        if value:
+def editor_command(preferred: Optional[str] = None) -> list[str]:
+    """
+    The configured `editor`, else $VISUAL, else $EDITOR, else the first of
+    FALLBACK_EDITORS on PATH. `preferred` is the tool's `editor` config value.
+    """
+    for value in (preferred, os.environ.get("VISUAL", ""), os.environ.get("EDITOR", "")):
+        if value and value.strip():
             argv = shlex.split(value)
             if argv:
                 return argv
     for name in FALLBACK_EDITORS:
         if shutil.which(name):
             return [name]
-    raise EditorError("no editor found: set $EDITOR (or install nano or vi)")
+    raise EditorError("no editor found: set `editor` in the config, $EDITOR, or install nano or vi")
 
 
-def run_editor(path: Path) -> None:
+def run_editor(path: Path, preferred: Optional[str] = None) -> None:
     """Open `path` in the user's editor on this terminal and wait until it is closed."""
-    argv = editor_command()
+    argv = editor_command(preferred)
     if not sys.stdin.isatty():
         raise EditorError("no terminal to open an editor on")
     try:

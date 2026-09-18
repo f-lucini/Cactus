@@ -40,7 +40,9 @@ def render_context(session_id: str, states: list[Any]) -> str:
         "",
         f"- `{first}` is the `[default]` profile; the others are selected with `--profile <name>` or `AWS_PROFILE`.",
         "- Effective permissions = the role's own policy in that account, intersected with the session policies "
-        "above, minus explicit denies (role assumption, credential persistence, audit tampering).",
+        "above, minus explicit denies (role assumption, standalone credential/identity minting, audit tampering, "
+        "and - at higher escalation-guard levels - iam:PassRole and IAM policy edits). An explicit deny cannot be "
+        "granted back.",
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",
         "",
@@ -91,6 +93,26 @@ def render_context(session_id: str, states: list[Any]) -> str:
         "- `reason` must refer to the user's task, and `expected_calls` must list the commands or API calls "
         "you intend to run with the permission.",
         "- The statements must be `Allow` statements with `Action` and `Resource` (optional `Condition`), "
-        "up to 10 per request, and the whole inline session policy must stay within AWS's 2048-character limit.",
+        "up to 10 per request.",
+        "",
+        "## Session policy size limits",
+        "",
+        "- The inline session policy (your granted statements plus the tool's denies) is passed to AWS STS as the "
+        "`Policy` parameter, whose plaintext still cannot exceed **2048 characters** - so keep requested statements "
+        "tight (specific actions and resource ARNs, few statements).",
+        "- Separately, STS now assembles the whole session token (managed policies + inline policy + session tags) "
+        "under a single **4096-byte** limit, reported as `SessionTokenUtilization` (the older `PackedPolicySize` "
+        "field mirrors it). A `PackedPolicyTooLarge` error means that combined budget, not just the 2048-character "
+        "inline text, was exceeded. Prefer a managed policy ARN over a large inline block when you can.",
+        "",
+        "## Producing least-privilege policies efficiently",
+        "",
+        "- Ask for the exact actions the task needs; do not request broad wildcards to save effort. A tight request "
+        "is more likely to be approved and costs fewer tokens to review.",
+        "- If a policy is hard to derive from the code by hand, `iam-policy-autopilot` (AWS open source, Apache-2.0) "
+        "can generate a baseline identity policy from the source: `uvx iam-policy-autopilot generate-policies <path>` "
+        "runs offline (no AWS credentials, no changes to the account). Treat its output as a **starting point**: "
+        "review it, remove anything the task does not need, pin resource ARNs, and only then put it in a "
+        f"`{PERM_COMMAND}` request. It is not installed by default; install it in this container if you want it.",
     ]
     return "\n".join(lines) + "\n"

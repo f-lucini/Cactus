@@ -100,12 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--ask-access", "-a", type=parse_bool, metavar="true|false", default=None,
         help="tell Claude the session's policies and rules (a managed CLAUDE.md) and let it ask you for extra AWS "
-             "access with `claude-perm`; you answer y/a/e/n on this terminal (e edits the statements in $EDITOR "
+             "access with `claude-perm`; you answer y/a/e/n on this terminal (e edits the statements in your editor "
              "first). Default true; false mounts neither",
-    )
-    start.add_argument(
-        "--claude-cli", action="store_true", default=None,
-        help="also build the Claude Code CLI into the container image (slower first build; the extension needs no CLI)",
     )
     start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
     start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
@@ -123,6 +119,9 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
     report.add_argument("--no-analysis", action="store_true", help="collect the evidence only, do not run the sandboxed analysis")
     report.add_argument("--build", action="store_true", help="rebuild the analyzer image even if it exists")
+    report.add_argument("--level", choices=("critical", "medium", "low"), help="report level (default from config: critical); low also analyses read events")
+    # Used by the automatic analysis (analysis.auto): wait N seconds first, so CloudTrail can catch up.
+    report.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
     report.set_defaults(func=cmd_report)
 
     return parser
@@ -137,12 +136,13 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             "profiles": profiles or None, "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access,
-            "claude_cli": args.claude_cli,
         },
     )
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
-    session = Session(config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes)
+    session = Session(
+        config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
+    )
     try:
         session.start()
         session.wait()
@@ -180,7 +180,13 @@ def cmd_report(args: argparse.Namespace) -> int:
             print(f"  {meta.session_id}  {meta.start_time[:16]}  {status}  {', '.join(meta.profiles)}  {meta.workspace_path or ''}")
         return 0
 
+    if args.after and args.after > 0:
+        import time
+        time.sleep(args.after)
+
     config = Config.load(config_path=args.config)
+    if args.level:
+        config.analysis.level = args.level
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 
