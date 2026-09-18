@@ -43,6 +43,29 @@ aws cloudformation deploy \
   --parameter-overrides PermissionSetName=<PermissionSet>
 ```
 
+### Deploy as StackSet (AWS Organizations)
+
+To deploy the role across all accounts in an organization:
+
+```bash
+# 1. Create the StackSet
+aws cloudformation create-stack-set \
+  --stack-set-name claude-code-agent \
+  --template-body file://iam/claude-code-agent-role.yaml \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --permission-model SERVICE_MANAGED \
+  --auto-deployment Enabled=true,RetainStacksOnAccountRemoval=false \
+  --parameters ParameterKey=PermissionSetName,ParameterValue=<PermissionSet>
+
+# 2. Deploy to organizational units
+aws cloudformation create-stack-instances \
+  --stack-set-name claude-code-agent \
+  --deployment-targets OrganizationalUnitIds=ou-xxxx-xxxxxxxx \
+  --regions eu-west-1
+```
+
+Replace `ou-xxxx-xxxxxxxx` with your target OU ID(s). Use `--deployment-targets OrganizationalUnitIds=r-xxxx` for the entire organization root. `--auto-deployment Enabled=true` automatically deploys to new accounts added to the OU.
+
 Parameters:
 
 | Parameter | Default | Meaning |
