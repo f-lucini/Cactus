@@ -47,15 +47,18 @@ RUN set -eux; \
 # --- Claude Code CLI (optional) ---------------------------------------------
 # Off by default: the VS Code extension needs no CLI. When on, Node.js and the
 # Claude Code CLI are installed here (one-time build cost, not a per-start one).
+# NPM_CONFIG_IGNORE_SCRIPTS is deliberately NOT set at build time: the claude-code
+# package's postinstall fetches its native binary and must run. The runtime
+# container still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a
+# user's `npm install` inside the container cannot run lifecycle scripts.
 ARG INCLUDE_CLAUDE_CLI=false
-ENV NPM_CONFIG_IGNORE_SCRIPTS=true
 RUN set -eux; \
     if [ "${INCLUDE_CLAUDE_CLI}" = "true" ]; then \
       curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; \
       apt-get install -y --no-install-recommends nodejs; \
       npm install -g @anthropic-ai/claude-code; \
       npm cache clean --force; \
-      su vscode -c "claude --version" || claude --version; \
+      claude --version; \
     fi
 
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
