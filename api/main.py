@@ -57,18 +57,24 @@ app = FastAPI(
 )
 
 
-# CORS - allow localhost origins for development
+# CORS - only allow same-origin and specific localhost dev ports
+# The API only binds to 127.0.0.1, so external access is blocked at network level
+# CORS here guards against malicious websites making requests to localhost
+ALLOWED_ORIGINS = [
+    "http://localhost:8420",
+    "http://127.0.0.1:8420",
+    "http://localhost:3000",  # Vite dev server
+    "http://localhost:5173",  # Vite default
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:5173",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",  # Vite dev server
-        "http://localhost:5173",  # Vite default
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:5173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,  # No cookies/auth headers needed
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -114,8 +120,19 @@ if STATIC_DIR.exists():
     @app.get("/{path:path}")
     async def serve_spa(path: str):
         """Serve SPA routes (falls back to index.html)."""
+        # Security: reject path traversal attempts
+        if ".." in path or path.startswith("/"):
+            return JSONResponse({"error": "Invalid path"}, status_code=400)
+        
+        # Normalize and validate path stays within STATIC_DIR
+        try:
+            file_path = (STATIC_DIR / path).resolve()
+            if not str(file_path).startswith(str(STATIC_DIR.resolve())):
+                return JSONResponse({"error": "Invalid path"}, status_code=400)
+        except (ValueError, OSError):
+            return JSONResponse({"error": "Invalid path"}, status_code=400)
+        
         # Check if it's a static file
-        file_path = STATIC_DIR / path
         if file_path.exists() and file_path.is_file():
             return FileResponse(file_path)
         

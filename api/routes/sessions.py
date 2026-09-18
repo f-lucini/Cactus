@@ -1,6 +1,6 @@
 """Session management API routes."""
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Path, status
 
 from claude_session.config import Config
 from claude_session.session import SessionError
@@ -12,11 +12,20 @@ from ..models import (
     SessionDetail,
     SessionSummary,
     StartSessionRequest,
+    validate_session_id,
 )
 from ..session_manager import get_session_manager
 
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+def _validate_session_id(session_id: str) -> str:
+    """Validate session_id path parameter."""
+    try:
+        return validate_session_id(session_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get(
@@ -80,6 +89,7 @@ async def start_session(request: StartSessionRequest) -> dict:
     },
 )
 async def get_session(session_id: str) -> SessionDetail:
+    session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     detail = manager.get_session(session_id)
     
@@ -101,6 +111,7 @@ async def get_session(session_id: str) -> SessionDetail:
     },
 )
 async def stop_session(session_id: str) -> None:
+    session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     
     if not manager.stop_session(session_id):
@@ -119,6 +130,7 @@ async def stop_session(session_id: str) -> None:
     },
 )
 async def list_permissions(session_id: str) -> list[PermissionRequestInfo]:
+    session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     detail = manager.get_session(session_id)
     
@@ -148,6 +160,8 @@ async def respond_to_permission(
     request_id: str,
     response: PermissionResponseRequest,
 ) -> None:
+    session_id = _validate_session_id(session_id)
+    request_id = _validate_session_id(request_id)  # Same format validation
     manager = get_session_manager()
     
     try:

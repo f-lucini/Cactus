@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from claude_session.config import Config, Layout
 from claude_session.session import SessionError, load_metadata, list_sessions
 
-from ..models import ErrorResponse, ReportContent, ReportSummary
+from ..models import ErrorResponse, ReportContent, ReportSummary, validate_session_id
 
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -16,6 +16,14 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 
 def _get_layout() -> Layout:
     return Layout()
+
+
+def _validate_session_id(session_id: str) -> str:
+    """Validate session_id path parameter."""
+    try:
+        return validate_session_id(session_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get(
@@ -65,6 +73,7 @@ async def list_reports() -> list[ReportSummary]:
     },
 )
 async def get_report(session_id: str, include_evidence: bool = False) -> ReportContent:
+    session_id = _validate_session_id(session_id)
     layout = _get_layout()
     session_dir = layout.session_dir(session_id)
     report_path = session_dir / "report.md"
@@ -123,6 +132,15 @@ async def generate_report(
     level: str = "critical",
     no_analysis: bool = False,
 ) -> dict:
+    session_id = _validate_session_id(session_id)
+    
+    # Validate level parameter
+    if level not in ("critical", "medium", "low"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="level must be one of: critical, medium, low",
+        )
+    
     layout = _get_layout()
     meta = load_metadata(layout.session_dir(session_id))
     

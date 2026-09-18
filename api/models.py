@@ -1,10 +1,39 @@
 """Pydantic models for API requests and responses."""
 
+import re
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+# Session ID format: alphanumeric with hyphens, max 64 chars
+SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def validate_session_id(session_id: str) -> str:
+    """Validate session_id format to prevent path traversal."""
+    if not SESSION_ID_PATTERN.match(session_id):
+        raise ValueError("Invalid session_id format")
+    return session_id
+
+
+def validate_workspace_path(workspace: str) -> str:
+    """Validate workspace path is absolute and exists."""
+    path = Path(workspace)
+    if not path.is_absolute():
+        raise ValueError("Workspace must be an absolute path")
+    # Resolve to catch .. traversal
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError):
+        raise ValueError("Invalid workspace path")
+    # Must be an existing directory
+    if not resolved.is_dir():
+        raise ValueError("Workspace must be an existing directory")
+    return str(resolved)
 
 
 class SessionStatus(str, Enum):
@@ -34,6 +63,11 @@ class StartSessionRequest(BaseModel):
     ask_access: Optional[bool] = Field(None, description="Enable permission requests")
     launch_ide: bool = Field(True, description="Open VS Code in container")
     
+    @field_validator("workspace")
+    @classmethod
+    def validate_workspace(cls, v: str) -> str:
+        return validate_workspace_path(v)
+    
     
 class PermissionResponseRequest(BaseModel):
     """Request to respond to a permission request."""
@@ -41,6 +75,27 @@ class PermissionResponseRequest(BaseModel):
     edited_statements: Optional[list[dict[str, Any]]] = Field(
         None, description="Modified statements (for approve/always with edits)"
     )
+    
+    @field_validator("edited_statements")
+    @classmethod
+    def validate_statements(cls, v: Optional[list[dict[str, Any]]]) -> Optional[list[dict[str, Any]]]:
+        if v is None:
+            return v
+        # Limit number of statements
+        if len(v) > 50:
+            raise ValueError("Too many statements (max 50)")
+        # Validate each statement has required IAM fields
+        for stmt in v:
+            if not isinstance(stmt, dict):
+                raise ValueError("Each statement must be an object")
+            # Must have Effect, Action, Resource at minimum
+            if "Effect" not in stmt or stmt["Effect"] not in ("Allow", "Deny"):
+                raise ValueError("Statement must have Effect of Allow or Deny")
+            if "Action" not in stmt and "NotAction" not in stmt:
+                raise ValueError("Statement must have Action or NotAction")
+            if "Resource" not in stmt and "NotResource" not in stmt:
+                raise ValueError("Statement must have Resource or NotResource")
+        return v
 
 
 class ConfigUpdateRequest(BaseModel):
