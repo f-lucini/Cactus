@@ -179,6 +179,16 @@ class TestRowsToEvents:
         assert event["account"] == "123456789012"
         assert event["is_session_event"] is True
 
+    def test_an_event_is_attributed_to_the_session_profile_that_reached_its_account(self):
+        """
+        One query covers every account, so the row's own account decides the
+        profile - not the logging account the query ran on.
+        """
+        rows = [{"recipientaccountid": "111111111111"}, {"recipientaccountid": "222222222222"}, {}]
+        events = rows_to_events(rows, "org-logging", clip, 800, 400,
+                                profile_by_account={"111111111111": "dev"})
+        assert [e["profile"] for e in events] == ["dev", "account 222222222222", "org-logging"]
+
     def test_an_unknown_readonly_stays_unknown(self):
         [event] = rows_to_events([{"readonly": ""}], "logging", clip, 800, 400)
         assert event["read_only"] is None
@@ -186,3 +196,76 @@ class TestRowsToEvents:
     def test_long_request_parameters_are_clipped(self):
         [event] = rows_to_events([{"requestparameters": "x" * 5000}], "logging", clip, 100, 50)
         assert len(event["request_parameters"]) <= 103
+
+
+class TestCollectAthena:
+    """`report.collect_athena`: the wiring between the session record and the query."""
+
+    def meta(self):
+        from cactus.session import SessionMetadata
+
+        return SessionMetadata(
+            session_id="cactus-0123456789abcdef",
+            start_time=START.isoformat(), end_time=END.isoformat(),
+            profiles=["dev"], accounts=["123456789012"],
+            regions={"dev": "eu-west-1"},
+            access_key_ids=["ASIASESSION00000"], access_keys={"dev": ["ASIASESSION00000"]},
+        )
+
+    def logging_account(self):
+        from cactus.config import LoggingAccountConfig
+
+        return LoggingAccountConfig(profile="org-logging", region="eu-west-1", athena=config())
+
+    def test_events_and_assume_role_records_come_back_from_the_two_queries(self):
+        from cactus.report import collect_athena
+
+        event_row = {
+            "eventid": "e1", "eventtime": "2026-09-22T01:00:00Z", "eventsource": "s3.amazonaws.com",
+            "eventname": "CreateBucket", "awsregion": "eu-west-1", "readonly": "false",
+            "recipientaccountid": "123456789012", "source_identity": "jane.doe",
+            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-0123456789abcdef",
+        }
+        assume_row = {
+            "eventtime": "2026-09-22T00:59:00Z",
+            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe",
+            "principal_id": "AROA1:jane.doe",
+            "requestparameters": '{"roleSessionName": "claude-0123456789abcdef"}',
+            "responseelements": '{"credentials": {"accessKeyId": "ASIASESSION00000"}}',
+            "source_identity": "jane.doe",
+        }
+        columns = sorted({*event_row, *assume_row})
+        client = FakeAthena(["SUCCEEDED"] * 2, rows=[event_row, assume_row], columns=columns)
+
+        events, warnings, window, records = collect_athena(
+            self.meta(), self.logging_account(), client_factory=lambda cfg, svc: client)
+
+        # The event is attributed to the session profile, not to the logging one.
+        assert [(e["name"], e["profile"]) for e in events if e["name"]] == [("CreateBucket", "dev")]
+        assert any("Athena:" in w for w in warnings)
+        assert "start" in window and "end" in window
+        assert [r.caller_arn for r in records if r.caller_arn] == [
+            "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe"]
+
+    def test_a_failed_query_is_a_warning_the_caller_can_fall_back_on(self):
+        from cactus.report import collect_athena
+
+        class Failing:
+            def start_query_execution(self, **kwargs):
+                raise RuntimeError("table not found")
+
+        events, warnings, _window, records = collect_athena(
+            self.meta(), self.logging_account(), client_factory=lambda cfg, svc: Failing())
+        assert events == [] and records == []
+        assert warnings and "Athena query failed" in warnings[0]
+
+    def test_a_client_that_cannot_be_built_is_a_warning_too(self):
+        from cactus.report import collect_athena
+
+        def broken(cfg, svc):
+            raise RuntimeError("ProfileNotFound")
+
+        events, warnings, _window, _records = collect_athena(
+            self.meta(), self.logging_account(), client_factory=broken)
+        assert events == []
+        assert warnings and "client could not be built" in warnings[0]

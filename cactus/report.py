@@ -405,8 +405,14 @@ def collect_athena(
     Returns:
         (events, warnings, window, assume_role_records)
     """
-    from .athena import AthenaError, build_assume_role_query, build_query, client_for, parse_detail as _unused  # noqa: F401
-    from .athena import rows_to_events, run_query
+    from .athena import (
+        AthenaError,
+        build_assume_role_query,
+        build_query,
+        client_for,
+        rows_to_events,
+        run_query,
+    )
 
     start, end = session_window(meta, now)
     lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
@@ -426,8 +432,12 @@ def collect_athena(
     try:
         result = run_query(client, build_query(athena, accounts, keys, lookup_start, lookup_end,
                                                session_name=session_name, include_read=include_read), athena)
+        # One query covers every account, so each event is attributed back to
+        # the session profile that reached it, as on the LookupEvents path.
+        profile_by_account = dict(zip(meta.accounts, meta.profiles))
         events = rows_to_events(result.rows, logging_account.profile or "logging",
-                                _clip, MAX_REQUEST_PARAMS_CHARS, MAX_TOOL_RESULT_CHARS)
+                                _clip, MAX_REQUEST_PARAMS_CHARS, MAX_TOOL_RESULT_CHARS,
+                                profile_by_account=profile_by_account)
         warnings.append(f"Athena: {len(result.rows)} row(s), {result.scanned_bytes / 1e6:.1f} MB scanned "
                         f"(query {result.query_execution_id})")
     except AthenaError as e:

@@ -22,7 +22,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional  # noqa: F401  (Optional is used in signatures)
 
 from .config import AthenaConfig
 from .identity import session_name_from_arn
@@ -283,25 +283,30 @@ def _is_header(row: dict[str, Any], columns: list[str]) -> bool:
 
 
 def rows_to_events(rows: list[dict[str, str]], profile: str, clip: Callable[[str, int], str],
-                   max_params: int, max_message: int) -> list[dict[str, Any]]:
+                   max_params: int, max_message: int,
+                   profile_by_account: Optional[dict[str, str]] = None) -> list[dict[str, Any]]:
     """
     Athena rows in the same shape `report.normalise_event` produces, so the
     evidence, the deterministic findings and the report itself do not care
     which backend the events came from.
 
-    `profile` is the logging account's profile: with Athena there is one query
-    for every account, and the row's own `recipientaccountid` says where each
-    event actually happened.
+    One Athena query covers every account, so each row's `recipientaccountid`
+    says where the event actually happened. `profile_by_account` maps that back
+    to the session profile that reached it, which is what the report's `profile`
+    column means on the LookupEvents path too; an account with no mapping is
+    labelled by its id rather than by the logging account's profile, which is
+    where the query ran, not where the event did.
     """
     events = []
     for row in rows:
         read_only = (row.get("readonly") or "").strip().lower()
         session_name = session_name_from_arn(row.get("useridentity_arn"))
         resources = [r.strip() for r in (row.get("resource_arns") or "").split(",") if r.strip()]
+        account = row.get("recipientaccountid", "")
         events.append({
             "event_id": row.get("eventid", ""),
             "time": row.get("eventtime", ""),
-            "profile": profile,
+            "profile": (profile_by_account or {}).get(account) or (f"account {account}" if account else profile),
             "region": row.get("awsregion", ""),
             "source": row.get("eventsource", ""),
             "name": row.get("eventname", ""),
@@ -315,7 +320,7 @@ def rows_to_events(rows: list[dict[str, str]], profile: str, clip: Callable[[str
             "session_name": session_name,
             "source_identity": row.get("source_identity", "") or "",
             "is_session_event": True,  # the query already selected this session's rows
-            "account": row.get("recipientaccountid", ""),
+            "account": account,
         })
     return events
 
