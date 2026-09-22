@@ -1,8 +1,8 @@
-# UI Architecture for claude-session
+# UI Architecture for Cactus
 
 ## Overview
 
-This document describes the UI architecture that enables using claude-session without opening a terminal. The architecture provides two independent clients (VS Code Extension and Web UI) that communicate with a shared FastAPI backend.
+This document describes the UI architecture that enables using Cactus without opening a terminal. The architecture provides two independent clients (VS Code Extension and Web UI) that communicate with a shared FastAPI backend.
 
 ## Goals
 
@@ -71,8 +71,8 @@ This document describes the UI architecture that enables using claude-session wi
 ## Directory Structure
 
 ```
-claude-session/
-├── claude_session/           # Existing core (unchanged)
+cactus/
+├── cactus/           # Existing core (unchanged)
 │   ├── cli.py
 │   ├── session.py
 │   ├── permissions.py
@@ -80,51 +80,51 @@ claude-session/
 │   ├── config.py
 │   ├── report.py
 │   └── ...
-├── api/                      # NEW: FastAPI backend
+├── api/                      # FastAPI backend
 │   ├── __init__.py
-│   ├── main.py              # FastAPI app, mounts static files
+│   ├── main.py              # FastAPI app, serves the built Web UI
 │   ├── routes/
 │   │   ├── __init__.py
-│   │   ├── sessions.py      # Session CRUD
+│   │   ├── sessions.py      # Session start/stop/details, permission answers
 │   │   ├── reports.py       # Report generation/viewing
-│   │   └── config.py        # Config read/write
+│   │   ├── config.py        # Config read/write, host profiles, pasted policy files
+│   │   ├── fs.py            # Directory listing, path stat, recent workspaces (pickers)
+│   │   └── docs.py          # The repository's Markdown docs for the Documentation page
+│   ├── security.py          # Host / Origin guards for the browser
 │   ├── websocket.py         # WebSocket handler
 │   ├── session_manager.py   # Background session orchestration
 │   ├── models.py            # Pydantic models
-│   └── launcher.py          # Zero-terminal launcher
-├── ui/                       # NEW: Frontend code
-│   ├── shared/              # Shared React components
+│   ├── assets/              # Cactus icon for the desktop shortcuts
+│   └── launcher.py          # Zero-terminal launcher (cactus-ui)
+├── ui/                       # Frontend code
+│   ├── web/                 # Web UI (React + Vite, no router dependency)
 │   │   ├── package.json
+│   │   ├── public/favicon.svg     # The extension's cactus silhouette, coloured
 │   │   ├── src/
+│   │   │   ├── App.tsx            # Sidebar (brand, nav, status, theme) + hash routes
+│   │   │   ├── api.ts, hooks.ts, types.ts, ui.tsx
 │   │   │   ├── components/
-│   │   │   │   ├── SessionList.tsx
-│   │   │   │   ├── SessionCard.tsx
-│   │   │   │   ├── PermissionRequest.tsx
-│   │   │   │   ├── ReportViewer.tsx
-│   │   │   │   └── ConfigEditor.tsx
-│   │   │   ├── hooks/
-│   │   │   │   ├── useWebSocket.ts
-│   │   │   │   └── useNotifications.ts
-│   │   │   └── types/
-│   │   │       └── index.ts
-│   │   └── tsconfig.json
-│   ├── web/                 # Standalone web app
-│   │   ├── package.json
-│   │   ├── src/
-│   │   │   ├── App.tsx
-│   │   │   ├── main.tsx
+│   │   │   │   ├── NewSessionForm.tsx     # Every `cactus start` option; equivalent command
+│   │   │   │   ├── ProfilePicker.tsx      # Search bar + list, select all, globs, policies
+│   │   │   │   ├── EscalationSlider.tsx   # off/low/medium/high slider with per-level cost
+│   │   │   │   ├── ListEditor.tsx         # Extensions / tools chips
+│   │   │   │   ├── PolicyJsonModal.tsx    # Paste an inline policy (saved by the API)
+│   │   │   │   ├── PathPicker.tsx         # Directory / file picker over /api/fs
+│   │   │   │   ├── PermissionRequestCard.tsx
+│   │   │   │   └── Markdown.tsx           # Renderer for reports and docs
 │   │   │   └── pages/
+│   │   │       ├── SessionsPage.tsx, ReportsPage.tsx, SettingsPage.tsx, DocsPage.tsx
 │   │   ├── index.html
 │   │   └── vite.config.ts
-│   └── vscode-extension/    # VS Code extension
+│   └── vscode-extension/    # VS Code extension (tree views, wizard, notifications)
 │       ├── package.json
+│       ├── media/           # Activity-bar icon (mask) and extension icon
 │       ├── src/
-│       │   ├── extension.ts
-│       │   ├── SessionTreeProvider.ts
-│       │   ├── WebViewProvider.ts
-│       │   └── NotificationHandler.ts
+│       │   ├── extension.ts, api.ts, websocket.ts, types.ts, paths.ts
+│       │   ├── startSession.ts, permissions.ts
+│       │   └── sessionTreeProvider.ts, permissionTreeProvider.ts, reportTreeProvider.ts
 │       └── tsconfig.json
-└── pyproject.toml           # Updated with new deps & entry points
+└── pyproject.toml           # `ui` extra and the cactus-ui entry point
 ```
 
 ## API Endpoints
@@ -137,10 +137,9 @@ All endpoints require the backend to be running locally. No authentication (loca
 
 ```
 GET    /api/sessions              # List all sessions (active + recent)
-POST   /api/sessions              # Start a new session
-GET    /api/sessions/{id}         # Get session details
+POST   /api/sessions              # Start a new session (the `cactus start` options, same syntax)
+GET    /api/sessions/{id}         # Get session details, credential expiry, pending requests
 DELETE /api/sessions/{id}         # Stop a session
-GET    /api/sessions/{id}/status  # Get session status and credential expiry
 ```
 
 #### Permission Requests
@@ -162,15 +161,28 @@ POST   /api/reports/{session_id}  # Generate report for a session
 #### Config
 
 ```
-GET    /api/config                # Get current config
-PUT    /api/config                # Update config (writes YAML file)
+GET    /api/config                # Effective config, the file's mapping, defaults and allowed values
+PUT    /api/config                # Update config (writes YAML file, validated like on load)
+GET    /api/config/file           # The YAML as text (raw editor)
+PUT    /api/config/file           # Write the YAML as text
 GET    /api/config/profiles       # List available AWS profiles
+POST   /api/config/policy-files   # Save a pasted inline policy under ~/.cactus/policies
+```
+
+#### Filesystem and documentation
+
+```
+GET    /api/fs/list?path=&files=  # Directory listing for the pickers
+GET    /api/fs/stat?path=         # Whether a path exists (create-workspace confirmation)
+GET    /api/workspaces            # Recent workspaces
+GET    /api/documentation         # The documentation pages
+GET    /api/documentation/{name}  # One page as Markdown (links rewritten to #/docs/...)
 ```
 
 #### Health & Static
 
 ```
-GET    /api/health                # Health check
+GET    /api/health                # Health check (version, active sessions, server platform)
 GET    /                          # Web UI (index.html)
 GET    /assets/*                  # Static assets
 ```
@@ -183,18 +195,18 @@ WS /api/ws
 
 Events (server → client):
 ```json
-{"type": "session_started", "session_id": "claude-xxx", "workspace": "/path"}
-{"type": "session_stopped", "session_id": "claude-xxx"}
-{"type": "permission_request", "session_id": "claude-xxx", "request": {...}}
-{"type": "permission_responded", "session_id": "claude-xxx", "request_id": "1", "by": "other_client"}
-{"type": "credentials_renewed", "session_id": "claude-xxx", "expires_at": "..."}
-{"type": "session_error", "session_id": "claude-xxx", "error": "..."}
+{"type": "session_started", "session_id": "cactus-xxx", "workspace": "/path"}
+{"type": "session_stopped", "session_id": "cactus-xxx"}
+{"type": "permission_request", "session_id": "cactus-xxx", "request": {...}}
+{"type": "permission_responded", "session_id": "cactus-xxx", "request_id": "1", "by": "other_client"}
+{"type": "credentials_renewed", "session_id": "cactus-xxx", "expires_at": "..."}
+{"type": "session_error", "session_id": "cactus-xxx", "error": "..."}
 ```
 
 Commands (client → server):
 ```json
-{"type": "subscribe", "session_id": "claude-xxx"}  # Subscribe to specific session
-{"type": "unsubscribe", "session_id": "claude-xxx"}
+{"type": "subscribe", "session_id": "cactus-xxx"}  # Subscribe to specific session
+{"type": "unsubscribe", "session_id": "cactus-xxx"}
 ```
 
 ## Security Considerations
@@ -277,7 +289,7 @@ vscode.window.showInformationMessage(
 Uses the browser Notification API:
 ```typescript
 if (Notification.permission === 'granted') {
-    new Notification('claude-session: Permission Request', {
+    new Notification('cactus: Permission Request', {
         body: request.reason,
         requireInteraction: true,
         actions: [
@@ -293,7 +305,7 @@ if (Notification.permission === 'granted') {
 ### Command
 
 ```bash
-claude-session-ui [--port PORT] [--no-browser]
+cactus-ui [--port PORT] [--no-browser]
 ```
 
 This command:
@@ -351,7 +363,7 @@ def launch_macos():
 ### Desktop Shortcut Generation
 
 ```bash
-claude-session-ui --create-shortcut
+cactus-ui --create-shortcut
 ```
 
 Creates:
@@ -428,7 +440,7 @@ VS Code Extension:
 
 ```toml
 [project.scripts]
-claude-session = "claude_session.cli:main"  # Existing CLI (unchanged)
-claude-session-api = "api.main:run"          # Start API server
-claude-session-ui = "api.launcher:main"      # Zero-terminal launcher
+cactus = "cactus.cli:main"  # Existing CLI (unchanged)
+cactus-api = "api.main:run"          # Start API server
+cactus-ui = "api.launcher:main"      # Zero-terminal launcher
 ```

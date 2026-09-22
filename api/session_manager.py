@@ -3,6 +3,12 @@ Session manager for the API backend.
 
 Wraps core Session class to run sessions as background tasks,
 poll for permission requests, and broadcast events via WebSocket.
+
+Permission requests go through the core `Session._handle_request`, the same
+code path as the terminal: the UI's answer is fed in place of the keyboard
+and an edit in place of the editor. Validation, the audit log
+(permission-requests.jsonl), the rollback when AssumeRole fails and the
+message returned to the agent are therefore the ones the CLI has.
 """
 
 import asyncio
@@ -14,17 +20,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from claude_session.config import Config, Layout
-from claude_session.credentials import DEFAULT_RENEWAL_THRESHOLD
-from claude_session.permissions import (
+from cactus.config import Config, Layout
+from cactus.permissions import (
     Incoming,
-    RequestChannel,
     RequestError,
     check_request,
     parse_request,
     parse_statements,
+    pretty_statements,
 )
-from claude_session.session import (
+from cactus.policies import PolicyError
+from cactus.session import (
     Session,
     SessionError,
     SessionMetadata,
@@ -45,17 +51,71 @@ from .models import (
 )
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _unexpected_prompt(_prompt: str) -> str:
+    """For requests the core rejects before asking: it must never ask."""
+    raise RuntimeError("the core asked for an answer to a request it should have rejected")
+
+
+def _get_sso_token_expiry() -> Optional[float]:
+    """
+    Read the SSO token cache to find when the token expires.
+    
+    Returns the expiration timestamp (seconds since epoch), or None if no valid token found.
+    The AWS CLI stores SSO tokens in ~/.aws/sso/cache/ as JSON files.
+    """
+    cache_dir = Path.home() / ".aws" / "sso" / "cache"
+    if not cache_dir.is_dir():
+        return None
+    
+    latest_expiry: Optional[float] = None
+    now = time.time()
+    
+    for cache_file in cache_dir.glob("*.json"):
+        try:
+            data = json.loads(cache_file.read_text())
+            expires_at = data.get("expiresAt")
+            if not expires_at:
+                continue
+            # Parse ISO format: 2024-01-15T10:30:00Z or 2024-01-15T10:30:00+00:00
+            if expires_at.endswith("Z"):
+                expires_at = expires_at[:-1] + "+00:00"
+            exp_dt = datetime.fromisoformat(expires_at)
+            exp_ts = exp_dt.timestamp()
+            # Only consider non-expired tokens
+            if exp_ts > now:
+                if latest_expiry is None or exp_ts > latest_expiry:
+                    latest_expiry = exp_ts
+        except (json.JSONDecodeError, ValueError, OSError):
+            continue
+    
+    return latest_expiry
+
+
 @dataclass
 class ManagedSession:
     """A session being managed by the API backend."""
-    
+
     session_id: str
     workspace: str
     status: SessionStatus
     session: Optional[Session] = None
     thread: Optional[threading.Thread] = None
     error: Optional[str] = None
+    end_time: Optional[str] = None
     pending_requests: dict[str, PermissionRequestInfo] = field(default_factory=dict)
+    # The request file as it was read and shown: what the user answers to.
+    incoming: dict[str, Incoming] = field(default_factory=dict)
+    # Requests being answered right now: the file is still there while the
+    # role is re-assumed, and the poll must not pick it up as new.
+    answering: set[str] = field(default_factory=set)
+    # profile -> expiration already warned about, so the warning goes out once
+    expiry_warned: dict[str, float] = field(default_factory=dict)
+    # SSO expiration already warned about (timestamp), so warning goes out once per expiration
+    sso_expiry_warned: Optional[float] = None
     _stop_event: threading.Event = field(default_factory=threading.Event)
 
 
@@ -64,25 +124,32 @@ class SessionManager:
     Manages multiple sessions, polls for permission requests,
     and broadcasts events to connected WebSocket clients.
     """
-    
+
     POLL_INTERVAL = 1.0  # seconds between permission request polls
-    
+    EXPIRY_WARNING_SECONDS = 15 * 60  # 15 minutes: warn before session credential expiration
+    SSO_EXPIRY_WARNING_SECONDS = 30 * 60  # 30 minutes: warn before SSO login expiration
+
     def __init__(self, layout: Optional[Layout] = None):
         self._layout = layout or Layout()
         self._sessions: dict[str, ManagedSession] = {}
         self._event_callbacks: list[Callable[[WSEvent], None]] = []
         self._lock = threading.Lock()
         self._poll_task: Optional[asyncio.Task] = None
-        
+
+    @property
+    def layout(self) -> Layout:
+        """The ~/.cactus layout every route reads sessions from."""
+        return self._layout
+
     def add_event_callback(self, callback: Callable[[WSEvent], None]) -> None:
         """Register a callback for session events."""
         self._event_callbacks.append(callback)
-        
+
     def remove_event_callback(self, callback: Callable[[WSEvent], None]) -> None:
         """Unregister an event callback."""
         if callback in self._event_callbacks:
             self._event_callbacks.remove(callback)
-    
+
     def _broadcast(self, event: WSEvent) -> None:
         """Send event to all registered callbacks."""
         for callback in self._event_callbacks:
@@ -90,12 +157,12 @@ class SessionManager:
                 callback(event)
             except Exception:
                 pass  # Don't let one bad callback break others
-    
+
     async def start_polling(self) -> None:
         """Start the background polling task."""
         if self._poll_task is None or self._poll_task.done():
             self._poll_task = asyncio.create_task(self._poll_loop())
-    
+
     async def stop_polling(self) -> None:
         """Stop the background polling task."""
         if self._poll_task and not self._poll_task.done():
@@ -104,18 +171,20 @@ class SessionManager:
                 await self._poll_task
             except asyncio.CancelledError:
                 pass
-    
+
     async def _poll_loop(self) -> None:
         """Poll for permission requests and credential status."""
         while True:
             try:
                 await asyncio.sleep(self.POLL_INTERVAL)
-                self._poll_sessions()
+                # Disk reads and, for a malformed request, a response file:
+                # keep them off the event loop.
+                await asyncio.to_thread(self._poll_sessions)
             except asyncio.CancelledError:
                 break
             except Exception:
                 pass  # Keep polling even on errors
-    
+
     def _poll_sessions(self) -> None:
         """Check each running session for new permission requests."""
         with self._lock:
@@ -124,28 +193,28 @@ class SessionManager:
                     continue
                 if managed.session is None:
                     continue
-                    
+
                 # Poll permission requests
                 self._poll_permission_requests(managed)
-                
+
                 # Check credential expiry
                 self._check_credentials(managed)
-    
+
     def _poll_permission_requests(self, managed: ManagedSession) -> None:
         """Poll for new permission requests in a session."""
         session = managed.session
         if session._channel is None:
             return
-            
+
         try:
             incoming = session._channel.pending()
         except Exception:
             return
-            
+
         for item in incoming:
-            if item.id in managed.pending_requests:
+            if item.id in managed.pending_requests or item.id in managed.answering:
                 continue  # Already known
-                
+
             try:
                 if item.error:
                     raise RequestError(item.error)
@@ -153,56 +222,89 @@ class SessionManager:
                     item.id, item.data,
                     [s.name for s in session._states]
                 )
-                warnings = check_request(request)
-                
-                info = PermissionRequestInfo(
-                    id=request.id,
-                    profile=request.profile,
-                    reason=request.reason,
-                    statements=request.statements,
-                    expected_calls=request.expected_calls,
-                    warnings=warnings,
-                    received_at=datetime.now(timezone.utc).isoformat(),
-                )
-                managed.pending_requests[item.id] = info
-                
-                # Broadcast the new request
-                self._broadcast(WSEvent(
-                    type=WSEventType.PERMISSION_REQUEST,
-                    session_id=managed.session_id,
-                    data=info.model_dump(),
-                ))
-            except RequestError:
-                # Invalid request - will be handled by the session's own logic
-                pass
-    
+                state = next(s for s in session._states if s.name == request.profile)
+                # Rejected by the core as well when the policy would grow too large.
+                state.policy.with_grants(state.policy.grants + request.statements)
+            except (RequestError, PolicyError):
+                # Malformed: nobody in API mode calls Session.handle_requests,
+                # so answer it here or `cactus-perm wait` hangs in the container.
+                # The core rejects, logs and responds without ever prompting.
+                try:
+                    session._handle_request(item, _unexpected_prompt)
+                except Exception:
+                    pass
+                continue
+
+            warnings = check_request(request)
+
+            info = PermissionRequestInfo(
+                id=request.id,
+                profile=request.profile,
+                reason=request.reason,
+                statements=request.statements,
+                expected_calls=request.expected_calls,
+                warnings=warnings,
+                received_at=_now(),
+            )
+            managed.pending_requests[item.id] = info
+            managed.incoming[item.id] = item
+
+            # Broadcast the new request
+            self._broadcast(WSEvent(
+                type=WSEventType.PERMISSION_REQUEST,
+                session_id=managed.session_id,
+                data=info.model_dump(),
+            ))
+
     def _check_credentials(self, managed: ManagedSession) -> None:
-        """Check if credentials are expiring soon."""
+        """Warn once per credential that is about to expire, and check SSO expiration."""
         session = managed.session
         if not session._states:
             return
-            
+
         now = time.time()
-        warn_threshold = 5 * 60  # Warn 5 minutes before expiry
-        
+
+        # Check session credentials expiration
         for state in session._states:
             if state.credentials is None:
                 continue
-            remaining = state.credentials.expiration.timestamp() - now
-            if 0 < remaining < warn_threshold:
-                self._broadcast(WSEvent(
-                    type=WSEventType.CREDENTIALS_EXPIRING,
-                    session_id=managed.session_id,
-                    data={
-                        "profile": state.name,
-                        "expires_in_seconds": int(remaining),
-                    },
-                ))
-    
+            expires_ts = state.credentials.expiration.timestamp()
+            remaining = expires_ts - now
+            if not 0 < remaining < self.EXPIRY_WARNING_SECONDS:
+                continue
+            if managed.expiry_warned.get(state.name) == expires_ts:
+                continue  # already warned about this expiration
+            managed.expiry_warned[state.name] = expires_ts
+            self._broadcast(WSEvent(
+                type=WSEventType.CREDENTIALS_EXPIRING,
+                session_id=managed.session_id,
+                data={
+                    "profile": state.name,
+                    "expires_in_seconds": int(remaining),
+                },
+            ))
+
+        # Check SSO token expiration (host SSO login)
+        sso_expiry = _get_sso_token_expiry()
+        if sso_expiry is not None:
+            sso_remaining = sso_expiry - now
+            if 0 < sso_remaining < self.SSO_EXPIRY_WARNING_SECONDS:
+                # Only warn once per SSO expiration time
+                if managed.sso_expiry_warned != sso_expiry:
+                    managed.sso_expiry_warned = sso_expiry
+                    self._broadcast(WSEvent(
+                        type=WSEventType.SSO_EXPIRING,
+                        session_id=managed.session_id,
+                        data={
+                            "expires_in_seconds": int(sso_remaining),
+                            "message": f"AWS SSO login expires in {int(sso_remaining // 60)} minutes. Run 'aws sso login' on the host to renew.",
+                        },
+                    ))
+
     def list_sessions(self) -> list[SessionSummary]:
         """List all sessions (active and historical)."""
         result: list[SessionSummary] = []
-        
+
         # Active sessions from memory
         with self._lock:
             for managed in self._sessions.values():
@@ -213,12 +315,13 @@ class SessionManager:
                     profiles=self._get_profiles(managed),
                     accounts=self._get_accounts(managed),
                     start_time=self._get_start_time(managed),
-                    end_time=None,
+                    end_time=managed.end_time,
                     has_pending_permissions=len(managed.pending_requests) > 0,
+                    error=managed.error,
                 ))
-        
+
         active_ids = {s.session_id for s in result}
-        
+
         # Historical sessions from disk
         for meta in core_list_sessions(self._layout):
             if meta.session_id in active_ids:
@@ -233,30 +336,30 @@ class SessionManager:
                 end_time=meta.end_time,
                 has_pending_permissions=False,
             ))
-        
+
         # Sort by start time, newest first
         result.sort(key=lambda s: s.start_time or "", reverse=True)
         return result
-    
+
     def get_session(self, session_id: str) -> Optional[SessionDetail]:
         """Get detailed information about a session."""
         with self._lock:
             managed = self._sessions.get(session_id)
             if managed:
                 return self._build_session_detail(managed)
-        
+
         # Try loading from disk
         meta = load_metadata(self._layout.session_dir(session_id))
         if meta:
             return self._build_session_detail_from_meta(meta)
-        
+
         return None
-    
+
     def _build_session_detail(self, managed: ManagedSession) -> SessionDetail:
         """Build SessionDetail from a managed session."""
         profiles: list[ProfileInfo] = []
         credentials: dict[str, CredentialInfo] = {}
-        
+
         if managed.session:
             for state in managed.session._states:
                 profiles.append(ProfileInfo(
@@ -265,25 +368,25 @@ class SessionManager:
                     region=state.region,
                     role_arn=state.params.role_arn,
                 ))
-                
+
                 if state.credentials:
                     now = time.time()
                     expires_ts = state.credentials.expiration.timestamp()
                     remaining = int(expires_ts - now)
-                    
+
                     if remaining <= 0:
                         status = CredentialStatus.EXPIRED
                     elif remaining < 10 * 60:
                         status = CredentialStatus.EXPIRING_SOON
                     else:
                         status = CredentialStatus.ACTIVE
-                    
+
                     credentials[state.name] = CredentialInfo(
                         status=status,
                         expires_at=state.credentials.expiration,
                         expires_in_seconds=max(0, remaining),
                     )
-        
+
         return SessionDetail(
             session_id=managed.session_id,
             workspace=managed.workspace,
@@ -291,11 +394,13 @@ class SessionManager:
             profiles=profiles,
             credentials=credentials,
             start_time=self._get_start_time(managed),
-            end_time=None,
+            end_time=managed.end_time,
             pending_permissions=list(managed.pending_requests.values()),
-            git_findings=[],
+            git_findings=list(managed.session.metadata.git_findings) if managed.session else [],
+            error=managed.error,
+            start_options=managed.session.metadata.start_options if managed.session else None,
         )
-    
+
     def _build_session_detail_from_meta(self, meta: SessionMetadata) -> SessionDetail:
         """Build SessionDetail from stored metadata."""
         profiles = [
@@ -307,7 +412,7 @@ class SessionManager:
             )
             for i, p in enumerate(meta.profiles)
         ]
-        
+
         return SessionDetail(
             session_id=meta.session_id,
             workspace=meta.workspace_path,
@@ -318,60 +423,68 @@ class SessionManager:
             end_time=meta.end_time,
             pending_permissions=[],
             git_findings=meta.git_findings,
+            start_options=meta.start_options,
         )
-    
+
     def _get_profiles(self, managed: ManagedSession) -> list[str]:
         if managed.session:
             return [s.name for s in managed.session._states]
         return []
-    
+
     def _get_accounts(self, managed: ManagedSession) -> list[str]:
         if managed.session:
             return [s.account_id for s in managed.session._states]
         return []
-    
+
     def _get_start_time(self, managed: ManagedSession) -> Optional[str]:
         if managed.session:
             return managed.session.metadata.start_time
         return None
-    
+
     def start_session(
         self,
         workspace: str,
         config: Optional[Config] = None,
         launch_ide: bool = True,
+        config_path: Optional[Path] = None,
+        options: Optional[dict[str, Any]] = None,
     ) -> str:
         """
         Start a new session in a background thread.
-        
+
         Returns the session_id immediately; the session starts asynchronously.
+        `options` is the `cactus start` record kept in meta.json for "start again".
         """
         config = config or Config.load()
-        
-        # Create session object
-        session = Session(
-            config=config,
-            workspace_path=workspace,
-            launch_ide=launch_ide,
-            layout=self._layout,
-            assume_yes=True,  # No terminal prompts in API mode
-        )
-        
-        managed = ManagedSession(
-            session_id=session.session_id,
-            workspace=workspace,
-            status=SessionStatus.STARTING,
-            session=session,
-        )
-        
+
         with self._lock:
             # Check for existing session on this workspace
             for existing in self._sessions.values():
-                if existing.workspace == workspace and existing.status == SessionStatus.RUNNING:
+                if existing.workspace == workspace and existing.status in (
+                    SessionStatus.STARTING, SessionStatus.RUNNING,
+                ):
                     raise SessionError(f"Session already running on {workspace}")
-            
+
+            # Create session object (under the lock: two concurrent starts on
+            # the same workspace must not both pass the check above)
+            session = Session(
+                config=config,
+                workspace_path=workspace,
+                launch_ide=launch_ide,
+                layout=self._layout,
+                assume_yes=True,  # No terminal prompts in API mode
+                config_path=config_path,  # the automatic report reads the same file
+                options=options,
+            )
+
+            managed = ManagedSession(
+                session_id=session.session_id,
+                workspace=workspace,
+                status=SessionStatus.STARTING,
+                session=session,
+            )
             self._sessions[session.session_id] = managed
-        
+
         # Start session in background thread
         thread = threading.Thread(
             target=self._run_session,
@@ -380,31 +493,32 @@ class SessionManager:
         )
         managed.thread = thread
         thread.start()
-        
+
         return session.session_id
-    
+
     def _run_session(self, managed: ManagedSession) -> None:
         """Run a session in a background thread."""
+        session = managed.session
         try:
-            managed.session.start()
+            session.start()
             managed.status = SessionStatus.RUNNING
-            
+
             self._broadcast(WSEvent(
                 type=WSEventType.SESSION_STARTED,
                 session_id=managed.session_id,
                 data={"workspace": managed.workspace},
             ))
-            
-            # Wait for stop signal
+
+            # Same loop as Session.wait(), minus the terminal: requests are
+            # answered through the API, the Claude login is kept in sync here.
             while not managed._stop_event.is_set():
-                # Handle permission requests inline (no terminal prompts)
-                # The actual responses come via the API
+                session._sync_login()
                 managed._stop_event.wait(timeout=1.0)
-                
+
         except Exception as e:
             managed.status = SessionStatus.ERROR
             managed.error = str(e)
-            
+
             self._broadcast(WSEvent(
                 type=WSEventType.SESSION_ERROR,
                 session_id=managed.session_id,
@@ -412,36 +526,62 @@ class SessionManager:
             ))
         finally:
             try:
-                managed.session.stop()
-            except Exception:
-                pass
-            
-            managed.status = SessionStatus.STOPPED
-            
+                session.stop()
+            except Exception as e:
+                if managed.error is None:
+                    managed.error = f"stop failed: {e}"
+                    managed.status = SessionStatus.ERROR
+
+            managed.end_time = session.metadata.end_time or _now()
+            if managed.status != SessionStatus.ERROR:
+                managed.status = SessionStatus.STOPPED
+            with self._lock:
+                managed.pending_requests.clear()
+                managed.incoming.clear()
+
             self._broadcast(WSEvent(
                 type=WSEventType.SESSION_STOPPED,
                 session_id=managed.session_id,
-                data={},
+                data={"error": managed.error} if managed.error else {},
             ))
-    
-    def stop_session(self, session_id: str) -> bool:
-        """Stop a running session."""
+
+    def stop_session(self, session_id: str, timeout: float = 30) -> bool:
+        """Stop a running (or still starting) session."""
         with self._lock:
             managed = self._sessions.get(session_id)
             if not managed:
                 return False
-            if managed.status != SessionStatus.RUNNING:
+            if managed.status not in (SessionStatus.STARTING, SessionStatus.RUNNING):
                 return False
-            
-            managed.status = SessionStatus.STOPPING
+
+            if managed.status == SessionStatus.RUNNING:
+                managed.status = SessionStatus.STOPPING
+            # A starting session notices the flag as soon as start() returns.
             managed._stop_event.set()
-        
+
         # Wait for thread to finish (with timeout)
         if managed.thread:
-            managed.thread.join(timeout=30)
-        
+            managed.thread.join(timeout=timeout)
+
         return True
-    
+
+    def stop_all(self, timeout: float = 30) -> None:
+        """Tear down every live session (server shutdown)."""
+        with self._lock:
+            live = [
+                m for m in self._sessions.values()
+                if m.status in (SessionStatus.STARTING, SessionStatus.RUNNING)
+            ]
+            for managed in live:
+                if managed.status == SessionStatus.RUNNING:
+                    managed.status = SessionStatus.STOPPING
+                managed._stop_event.set()
+
+        deadline = time.time() + timeout
+        for managed in live:
+            if managed.thread:
+                managed.thread.join(timeout=max(0.0, deadline - time.time()))
+
     def respond_to_permission(
         self,
         session_id: str,
@@ -451,100 +591,79 @@ class SessionManager:
     ) -> bool:
         """
         Respond to a permission request.
-        
-        This writes the response file that the container reads.
+
+        The answer is applied by the core `Session._handle_request`: the
+        action stands in for the keyboard, `edited_statements` for the
+        editor. Returns False when the session or request is unknown (or was
+        answered by another client first).
+
+        Raises:
+            SessionError: the edited statements are invalid, or applying the
+                answer failed.
         """
+        # Map action to the letters the terminal prompt takes
+        answer_key = {"approve": "y", "always": "a", "deny": "n"}
+        if action not in answer_key:
+            action = "deny"
+
         with self._lock:
             managed = self._sessions.get(session_id)
             if not managed or managed.status != SessionStatus.RUNNING:
                 return False
             if request_id not in managed.pending_requests:
                 return False
-            
+
             session = managed.session
             if not session or not session._channel:
                 return False
-            
-            request_info = managed.pending_requests[request_id]
-            
-            # Map action to internal format
-            action_map = {
-                "approve": "session",
-                "deny": "deny",
-                "always": "always",
-            }
-            internal_action = action_map.get(action, "deny")
-            
-            # If edited, validate the new statements
-            statements = request_info.statements
-            if edited_statements is not None:
+
+            info = managed.pending_requests[request_id]
+            item = managed.incoming.get(request_id)
+            if item is None:
+                return False
+
+            state = next((s for s in session._states if s.name == info.profile), None)
+            if state is None:
+                return False
+
+            # Validate an edit up front, exactly as the core would, so the
+            # editor step below cannot fail and fall back to the unedited request.
+            statements: Optional[list[dict[str, Any]]] = None
+            if edited_statements is not None and action != "deny":
                 try:
                     statements = parse_statements(edited_statements, request_id)
-                except RequestError as e:
+                    state.policy.with_grants(state.policy.grants + statements)
+                except (RequestError, PolicyError) as e:
                     raise SessionError(f"Invalid edited statements: {e}")
-            
-            # Find the matching state and handle the response
-            state = None
-            for s in session._states:
-                if s.name == request_info.profile:
-                    state = s
-                    break
-            
-            if not state:
-                return False
-            
-            # Write response file (this is what the container reads)
-            if internal_action == "deny":
-                session._channel.respond(
-                    request_id, "denied", "denied via UI"
-                )
-            else:
-                # For approve/always, we need to update the policy and re-assume
-                from claude_session.policies import PolicyError
-                
-                try:
-                    candidate = state.policy.with_grants(state.policy.grants + statements)
-                    state.policy = candidate
-                    state.params.inline_policy = candidate.inline_document
-                    
-                    with session._lock:
-                        session._assume(state)
-                        session._write_credentials()
-                    
-                    if internal_action == "always":
-                        from claude_session.policies import save_grant
-                        path = session.layout.workspace_policy_file(
-                            session.ws_hash, state.name
-                        )
-                        save_grant(path, statements)
-                    
-                    session.metadata.session_policies[state.name] = state.policy.to_dict()
-                    from claude_session.session import save_metadata
-                    save_metadata(session.metadata, session.session_dir)
-                    session._write_context()
-                    
-                    session._channel.respond(
-                        request_id, "approved",
-                        "approved via UI",
-                        {"granted_statements": statements},
-                    )
-                    
-                    self._broadcast(WSEvent(
-                        type=WSEventType.CREDENTIALS_RENEWED,
-                        session_id=session_id,
-                        data={"profile": state.name},
-                    ))
-                    
-                except (PolicyError, Exception) as e:
-                    session._channel.respond(
-                        request_id, "rejected",
-                        f"failed to apply: {e}",
-                    )
-                    raise SessionError(f"Failed to apply permission: {e}")
-            
-            # Remove from pending
+                if statements == info.statements:
+                    statements = None  # nothing changed
+
+            # Only one client answers: the request leaves the pending set now,
+            # before the STS call, which runs without the manager lock.
             del managed.pending_requests[request_id]
-            
+            del managed.incoming[request_id]
+            managed.answering.add(request_id)
+
+        answers = (["e"] if statements is not None else []) + [answer_key[action]]
+
+        def prompt_input(_prompt: str) -> str:
+            if answers:
+                return answers.pop(0)
+            # The core asks again only when the edit was not applied: deny
+            # rather than grant the statements the user did not approve.
+            return "n"
+
+        def open_editor(path: Path) -> None:
+            path.write_text(pretty_statements(statements) + "\n", encoding="utf-8")
+
+        credentials_before = state.credentials
+        try:
+            session._handle_request(item, prompt_input, open_editor)
+        except Exception as e:
+            raise SessionError(f"Failed to apply permission: {e}")
+        finally:
+            with self._lock:
+                managed.answering.discard(request_id)
             # Broadcast that it was handled
             self._broadcast(WSEvent(
                 type=WSEventType.PERMISSION_RESPONDED,
@@ -555,9 +674,17 @@ class SessionManager:
                     "by": "ui",  # Could track which client
                 },
             ))
-            
-            return True
-    
+
+        # A grant re-assumes the role and rewrites the credential file.
+        if state.credentials is not credentials_before:
+            self._broadcast(WSEvent(
+                type=WSEventType.CREDENTIALS_RENEWED,
+                session_id=session_id,
+                data={"profile": state.name},
+            ))
+
+        return True
+
     def get_active_count(self) -> int:
         """Get the number of active sessions."""
         with self._lock:

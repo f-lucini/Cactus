@@ -3,8 +3,55 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>claude-session</title>
+    <title>Cactus</title>
+    <!-- The query busts the browser's favicon cache when the icon changes -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=4" />
     <style>
+      /* Dark palette (default); the light one is applied by data-theme. */
+      :root {
+        color-scheme: dark;
+        --c-primary: #5fd15a;
+        --c-primary-bg: rgba(95, 209, 90, 0.14);
+        --c-on-primary: #08150a;
+        --c-text: #eaf3ec;
+        --c-muted: #93a69b;
+        --c-faint: #647167;
+        --c-border: #22302a;
+        --c-bg: #0b0f0d;
+        --c-surface: #111815;
+        --c-surface-raised: #161f1a;
+        --c-danger: #f16565;
+        --c-danger-bg: rgba(241, 101, 101, 0.14);
+        --c-on-danger: #1a0505;
+        --c-success: #5fd15a;
+        --c-warning: #e8b843;
+        --c-warning-bg: rgba(232, 184, 67, 0.14);
+        --c-on-warning: #241a03;
+        --c-overlay: rgba(0, 0, 0, 0.6);
+        --c-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --c-primary: #3f9a34;
+        --c-primary-bg: rgba(63, 154, 52, 0.12);
+        --c-on-primary: #ffffff;
+        --c-text: #1a2620;
+        --c-muted: #5c6b62;
+        --c-faint: #8a978f;
+        --c-border: #dbe4de;
+        --c-bg: #f5f8f6;
+        --c-surface: #ffffff;
+        --c-surface-raised: #eef3ef;
+        --c-danger: #cf3d3d;
+        --c-danger-bg: rgba(207, 61, 61, 0.1);
+        --c-on-danger: #ffffff;
+        --c-success: #3f9a34;
+        --c-warning: #b7821a;
+        --c-warning-bg: rgba(232, 184, 67, 0.18);
+        --c-on-warning: #241a03;
+        --c-overlay: rgba(20, 30, 24, 0.45);
+        --c-shadow: 0 1px 2px rgba(20, 30, 24, 0.08);
+      }
       * {
         margin: 0;
         padding: 0;
@@ -12,11 +59,32 @@
       }
       body {
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-        background-color: #f9fafb;
-        color: #111827;
+        background-color: var(--c-bg);
+        color: var(--c-text);
         line-height: 1.5;
       }
+      a:hover {
+        opacity: 0.85;
+      }
+      button:not(:disabled):hover {
+        filter: brightness(1.08);
+      }
+      input:focus, select:focus, textarea:focus {
+        outline: 2px solid var(--c-primary-bg);
+        border-color: var(--c-primary) !important;
+      }
     </style>
+    <script>
+      // Apply the theme before React mounts so the first paint is right.
+      (function () {
+        var mode;
+        try { mode = localStorage.getItem('cactus.theme'); } catch (e) {}
+        var hint = new URLSearchParams(location.search).get('theme');
+        // Dark by default; a saved choice or the VS Code extension's hint wins.
+        var t = mode === 'light' || mode === 'dark' ? mode : hint === 'light' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = t;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

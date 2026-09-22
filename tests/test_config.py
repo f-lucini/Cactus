@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from claude_session.config import (
+from cactus.config import (
     DEFAULT_ANALYZER_IMAGE,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
     Config,
+    EscalationConfig,
     Layout,
     PoliciesConfig,
     PolicyRule,
@@ -41,7 +42,7 @@ class TestDefaults:
         assert config.analysis.token_file.name == "analyzer-token"
 
     def test_missing_default_file_is_fine(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("claude_session.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         assert Config.load().source_profile == DEFAULT_SOURCE_PROFILE
 
     def test_missing_explicit_file_is_an_error(self, tmp_path):
@@ -97,10 +98,35 @@ class TestProfiles:
         assert Config._from_dict({"profiles": "one"}).profiles == ["one"]
         assert Config._from_dict({"profiles": ["a", "b", "a"]}).profiles == ["a", "b"]
 
-    @pytest.mark.parametrize("value", [[], "", ["../x"], ["a b"], [1], "a\nb"])
+    @pytest.mark.parametrize("value", ["", ["../x"], ["a b"], [1], "a\nb"])
     def test_rejects_bad_profiles(self, value):
         with pytest.raises(ValueError, match="profiles"):
             Config._from_dict({"profiles": value})
+
+    @pytest.mark.parametrize("value", [[], None, "none", "null", "NONE", ["-"], ["off"]])
+    def test_no_profiles_means_no_aws(self, value):
+        """`-p none` / `profiles: []` is a session with no AWS credentials, not an error."""
+        config = Config._from_dict({"profiles": value})
+        assert config.profiles == []
+        assert config.no_aws is True
+        assert config.source_profile is None
+
+    def test_profiles_default_is_not_no_aws(self):
+        assert Config().no_aws is False
+
+
+class TestExampleConfig:
+    def test_the_shipped_example_loads(self):
+        """examples/cactus.yaml is what users copy; it must parse and validate as-is."""
+        example = Path(__file__).resolve().parent.parent / "examples" / "cactus.yaml"
+        config = Config.load(config_path=example)
+        assert config.profiles == ["default"]
+        assert config.escalation_guard.session_level == "off"
+        assert config.forward_host_sockets is False
+
+    def test_a_bare_yaml_off_is_the_off_level(self):
+        """YAML 1.1 reads `escalation_guard: off` as false."""
+        assert Config._from_dict({"escalation_guard": False}).escalation_guard.session_level == "off"
 
 
 class TestRoles:
@@ -324,31 +350,41 @@ class TestClaudePermAndCli:
 
 
 class TestEscalationGuard:
-    def test_default(self):
+    def test_default_is_off(self):
+        """Off: only the always-on sts:AssumeRole* deny goes into the session policy."""
         guard = Config().escalation_guard
-        assert guard.level == "low" and guard.inline is False
+        assert guard.inline is False and guard.session_level == "off"
 
-    def test_bare_string_is_the_level(self):
-        assert Config._from_dict({"escalation_guard": "high"}).escalation_guard.level == "high"
+    def test_bare_string_is_the_session_level(self):
+        guard = Config._from_dict({"escalation_guard": "medium"}).escalation_guard
+        assert guard.level == "medium" and guard.inline is True and guard.session_level == "medium"
+        guard = Config._from_dict({"escalation_guard": "off"}).escalation_guard
+        assert guard.inline is False and guard.session_level == "off"
 
-    def test_mapping_form(self):
+    def test_mapping_form_is_still_read(self):
         guard = Config._from_dict({"escalation_guard": {"level": "medium", "inline": True}}).escalation_guard
         assert guard.level == "medium" and guard.inline is True
+        # inline false is off, whatever the level says
+        assert Config._from_dict({"escalation_guard": {"level": "medium", "inline": False}}).escalation_guard.session_level == "off"
 
-    def test_high_cannot_be_inline(self):
-        """high exceeds the 2048-char inline limit, so it is role-level only."""
-        with pytest.raises(ValueError, match="high cannot be applied inline"):
-            Config._from_dict({"escalation_guard": {"level": "high", "inline": True}})
-        # role-level high (inline off) is fine
-        assert Config._from_dict({"escalation_guard": "high"}).escalation_guard.level == "high"
+    def test_every_level_can_be_a_session_level(self):
+        for level in ("off", "low", "medium", "high"):
+            assert EscalationConfig.for_session(level).session_level == level
+        assert Config._from_dict({"escalation_guard": "high"}).escalation_guard.session_level == "high"
+
+    def test_cli_override_sets_the_session_level(self, tmp_path):
+        path = tmp_path / "c.yaml"
+        path.write_text("escalation_guard: medium\n")
+        assert Config.load(path, {"escalation_guard": "off"}).escalation_guard.session_level == "off"
+        assert Config.load(path, {"escalation_guard": None}).escalation_guard.session_level == "medium"
 
     def test_null_is_the_default(self):
-        assert Config._from_dict({"escalation_guard": None}).escalation_guard.level == "low"
+        assert Config._from_dict({"escalation_guard": None}).escalation_guard.session_level == "off"
 
     @pytest.mark.parametrize(
         "value,match",
         [
-            ("urgent", "escalation_guard.level must be"),
+            ("urgent", "escalation_guard.level must be one of off, low, medium, high"),
             ({"level": "urgent"}, "escalation_guard.level must be"),
             ({"inline": "yes"}, "escalation_guard.inline must be"),
             ({"bogus": 1}, "unknown keys"),
@@ -358,6 +394,27 @@ class TestEscalationGuard:
     def test_rejects_bad_values(self, value, match):
         with pytest.raises(ValueError, match=match):
             Config._from_dict({"escalation_guard": value})
+
+
+class TestTools:
+    def test_default_is_empty(self):
+        assert Config().tools == []
+
+    def test_sorted_and_deduplicated(self):
+        assert Config._from_dict({"tools": ["ripgrep", "jq", "ripgrep"]}).tools == ["jq", "ripgrep"]
+        assert Config._from_dict({"tools": "jq"}).tools == ["jq"]
+
+    def test_cli_tools_and_extensions_are_added_to_the_files(self, tmp_path):
+        path = tmp_path / "c.yaml"
+        path.write_text("tools: [jq]\nextensions: [ms-python.python]\n")
+        config = Config.load(path, {"tools": ["ripgrep"], "extensions": ["hashicorp.terraform"]})
+        assert config.tools == ["jq", "ripgrep"]
+        assert config.extensions == ["ms-python.python", "hashicorp.terraform"]
+
+    @pytest.mark.parametrize("value", ["Jq", "jq;rm -rf /", "a", "../x", ["jq", 5]])
+    def test_rejects_non_package_names(self, value):
+        with pytest.raises(ValueError, match="tools"):
+            Config._from_dict({"tools": value})
 
 
 class TestEditor:
@@ -454,7 +511,7 @@ class TestLayout:
 
     def test_default_is_under_home(self, tmp_path, monkeypatch):
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-        assert Layout().base == tmp_path / ".claude-session"
+        assert Layout().base == tmp_path / ".cactus"
 
     def test_ensure_creates_base_workspace_and_session_dirs(self, tmp_path):
         layout = Layout(tmp_path / "base").ensure("h", "claude-1")

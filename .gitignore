@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 
 # Distribution / packaging
+*.vsix
 .Python
 build/
 develop-eggs/
@@ -67,6 +68,9 @@ venv.bak/
 .DS_Store
 Thumbs.db
 
+# Node
+node_modules/
+
 # Project specific
-.claude-session/
+.cactus/
 *.local.yaml

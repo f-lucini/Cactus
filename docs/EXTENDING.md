@@ -5,13 +5,19 @@ The container is built from a **prebuilt tools image** and a generated
 
 - **VS Code extensions** — editor features (syntax highlighting, linters that run
   in the editor). These live in `devcontainer.json` and install per container.
-- **CLI tools** — binaries you run in the terminal (e.g. `tflint`, `jq`, an MCP
-  server, `iam-policy-autopilot`). For these to be **persistent and fast** they
-  belong in the tools image, which is built once and reused by every session.
+- **CLI tools** — binaries you run in the terminal (e.g. `jq`, `ripgrep`,
+  `tflint`, an MCP server, `iam-policy-autopilot`). For these to be **persistent
+  and fast** they belong in the tools image, which is built once and reused by
+  every session: `tools` in the config for Ubuntu packages, the Dockerfile for
+  anything else.
 
 Everything here keeps the security model: nothing is downloaded when the
 container *starts*, the container runs as the non-root `vscode` user, and the
 image is built on the host, not fetched at run time.
+
+Both lists can be edited in the Web UI (*Settings → Container*, with the
+built-in entries shown locked) and extended for a single session under
+*Advanced* in the session form (`--extension`, `--tool`).
 
 ## VS Code extensions
 
@@ -19,7 +25,7 @@ Add extension ids (`publisher.name`) to `extensions` in the config. `claude-code
 is always installed; yours are added after it.
 
 ```yaml
-# ~/.claude-session/claude-session.yaml
+# ~/.cactus/cactus.yaml
 extensions:
   - hashicorp.terraform      # Terraform language support + syntax check
   - ms-python.python
@@ -27,7 +33,27 @@ extensions:
 
 Find an extension's id on its Marketplace page (the "Unique Identifier" field) or
 with `code --list-extensions`. The change takes effect on the next
-`claude-session start` (the container is recreated, so extensions reinstall).
+`cactus start` (the container is recreated, so extensions reinstall). For one
+session only: `cactus ~/proj -e ms-python.python` (added to the config's list).
+
+## Tools from Ubuntu packages (`tools`)
+
+The quickest persistent tool is an Ubuntu package: list its name under `tools`
+and it is installed into the image from the distro repositories (APT verifies
+the signatures, so no hand-written download step is needed).
+
+```yaml
+# ~/.cactus/cactus.yaml
+tools: [jq, ripgrep, python3-pip]
+```
+
+or, for one session, `cactus ~/proj -t jq -t ripgrep`. Each distinct set of
+packages gets its own image (`cactus-devcontainer-<hash>`, or
+`cactus-devcontainer-cli-<hash>` with `claude_cli`), built once on the first
+start that uses it — a few minutes — and reused afterwards. Names must be
+valid package names (lowercase letters, digits, `+`, `.`, `-`); the AWS CLI and
+Terraform are always there, whatever the list says. Old images can be removed
+with `docker images 'cactus-devcontainer*'` / `docker rmi`.
 
 ### Per workspace
 
@@ -35,16 +61,17 @@ The config is global by default. For a project that needs its own set, keep a
 config file next to the project and start with `--config`:
 
 ```bash
-claude-session ~/work/infra --config ~/work/infra/claude-session.yaml
+cactus ~/work/infra --config ~/work/infra/cactus.yaml
 ```
 
 That file can differ only where you want (for example a longer `extensions`
 list); everything else falls back to the built-in defaults.
 
-## Persistent CLI tools (the tools image)
+## Other tools (the Dockerfile)
 
-The tools image is built once from
-[claude_session/devcontainer-image/Dockerfile](../claude_session/devcontainer-image/Dockerfile)
+For a tool that is not an Ubuntu package (a GitHub release binary, a pip or npm
+package), edit the image itself. The tools image is built once from
+[cactus/devcontainer-image/Dockerfile](../cactus/devcontainer-image/Dockerfile)
 and reused. It already carries the AWS CLI v2 and Terraform (both installed with
 their signatures/repos verified), and — with `claude_cli: true` — the Claude Code
 CLI. To add your own tool **persistently**, add it to that Dockerfile and rebuild
@@ -61,8 +88,8 @@ RUN set -eux; \
 Then force a rebuild (the tool builds the image only when it is missing):
 
 ```bash
-docker rmi claude-session-devcontainer claude-session-devcontainer-cli 2>/dev/null || true
-claude-session ~/my-project        # rebuilds the image once, then starts
+docker rmi cactus-devcontainer cactus-devcontainer-cli 2>/dev/null || true
+cactus ~/my-project        # rebuilds the image once, then starts
 ```
 
 Guidelines for the Dockerfile:
@@ -91,19 +118,57 @@ installs at run time are not possible — that is what the image is for.
 
 ## Generating IAM policies (IAM Policy Autopilot)
 
-When a task needs an AWS permission the session denies and you want a tight,
-least-privilege policy to request, `iam-policy-autopilot` (AWS open source,
-Apache-2.0) can derive a baseline from your code:
+`iam-policy-autopilot` (AWS open source, Apache-2.0) is **already in the tools
+image** and on `PATH` in every session — you do not need to install it. When a
+task needs an AWS permission the session denies, it derives a least-privilege
+baseline to put in a `cactus-perm` request.
+
+It needs no AWS credentials and changes nothing in your account, but it is not
+offline: it fetches AWS service reference data over HTTPS from
+`servicereference.us-east-1.amazonaws.com` and caches it under the temp
+directory for 6 hours. Its usage telemetry is switched off in the image and in
+`devcontainer.json` (`DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true`).
+
+`generate-policies` takes **files**, not a directory — `generate-policies .`
+fails with `Path is not a file`. It reads either Python source that uses
+boto3/botocore, or a Terraform plan **in JSON form**; `.tf` files on their own
+are not accepted (`Unable to detect language for file: main.tf`).
 
 ```bash
-uvx iam-policy-autopilot generate-policies ./src        # offline, no AWS credentials, no account changes
+# Python (boto3/botocore) source files
+iam-policy-autopilot generate-policies lambda/handler.py --pretty
+iam-policy-autopilot generate-policies src/*.py --service-hints s3 dynamodb --pretty
+
+# Terraform: turn the plan into JSON first. `plan` changes nothing in AWS.
+terraform plan -out=plan.tfplan
+terraform show -json plan.tfplan > plan.json
+iam-policy-autopilot generate-policies plan.json --pretty
+
+# Real resource names in the ARNs instead of wildcards, from the .tf sources
+iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
 ```
 
-`generate-policies` runs offline and changes nothing in AWS. Treat its output as
-a **starting point**: review it, drop anything the task does not need, pin
-resource ARNs, and only then put it in a `claude-perm` request. (Its
-`fix-access-denied` subcommand does call AWS and can upload policies — do not use
-that inside a session; the session's credentials are deliberately narrow.)
+Treat the output as a **starting point**: it is deliberately generous (a plan for
+a single EC2 instance yields around 45 `ec2:*` actions plus `iam:PassRole`). Drop
+what the task does not need, replace the `arn:*:...:*` placeholders with real
+ARNs — the `Warnings` array points at exactly the statements it could not scope —
+and only then put them in a `cactus-perm` request.
 
-Install it in the image if you use it often (add a `pipx`/`uv` install line as
-above), or run it on the host and paste the reviewed statements.
+Two things not to run inside a session: `--upload-policies` and the
+`fix-access-denied` subcommand. Both call AWS and can create IAM policies, which
+is not what a session's narrow credentials are for.
+
+### If the command is not found
+
+The tool lives in the tools image, so a container built from an older image does
+not have it. `cactus` stamps each image with the digest of the Dockerfile it was
+built from and rebuilds when that changes, so upgrading cactus and starting a
+session is enough. To force it:
+
+```bash
+docker rmi cactus-devcontainer          # or cactus-devcontainer-cli
+cactus start ~/project                  # rebuilds the image once
+```
+
+Then rebuild the dev container in VS Code (*Dev Containers: Rebuild Container*)
+so the session picks up the new image.

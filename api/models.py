@@ -1,7 +1,7 @@
 """Pydantic models for API requests and responses."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -21,8 +21,8 @@ def validate_session_id(session_id: str) -> str:
 
 
 def validate_workspace_path(workspace: str) -> str:
-    """Validate workspace path is absolute and exists."""
-    path = Path(workspace)
+    """Validate workspace path is absolute (existence is checked by the route: `create_workspace`)."""
+    path = Path(workspace.strip()).expanduser()
     if not path.is_absolute():
         raise ValueError("Workspace must be an absolute path")
     # Resolve to catch .. traversal
@@ -30,10 +30,19 @@ def validate_workspace_path(workspace: str) -> str:
         resolved = path.resolve()
     except (OSError, ValueError):
         raise ValueError("Invalid workspace path")
-    # Must be an existing directory
-    if not resolved.is_dir():
-        raise ValueError("Workspace must be an existing directory")
+    if resolved.exists() and not resolved.is_dir():
+        raise ValueError("Workspace must be a directory")
     return str(resolved)
+
+
+def _string_list(value: Any, what: str, max_items: int = 50) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"{what} must be a list of strings")
+    if len(value) > max_items:
+        raise ValueError(f"{what}: at most {max_items} entries")
+    return [v.strip() for v in value if v.strip()]
 
 
 class SessionStatus(str, Enum):
@@ -56,19 +65,73 @@ class CredentialStatus(str, Enum):
 # --- Request Models ---
 
 class StartSessionRequest(BaseModel):
-    """Request to start a new session."""
-    workspace: str = Field(..., description="Absolute path to workspace directory")
-    profiles: Optional[list[str]] = Field(None, description="AWS profiles to use (defaults to config)")
-    policies: Optional[dict[str, list[str]]] = Field(None, description="Profile -> managed policy ARNs")
-    ask_access: Optional[bool] = Field(None, description="Enable permission requests")
-    launch_ide: bool = Field(True, description="Open VS Code in container")
-    
+    """
+    Request to start a new session: the options of `cactus start`,
+    spelled the same way so the CLI's own parsing and validation apply.
+    """
+    workspace: str = Field(..., description="Absolute path to the workspace directory")
+    permissions: list[str] = Field(
+        default_factory=list,
+        description="-p PROFILE[=POLICY]: host profiles (name or glob) to include, each with an optional managed "
+                    "policy (readonly, poweruser, a name or an ARN); repeat a profile for several policies",
+    )
+    policy_files: list[str] = Field(
+        default_factory=list,
+        description="--policy-file [PROFILE=]PATH: inline JSON policy file for the matching profiles (all without PROFILE=)",
+    )
+    roles: list[str] = Field(
+        default_factory=list,
+        description="--role [PROFILE=]ROLE: IAM role name to assume, for every profile or the matching ones",
+    )
+    region: Optional[str] = Field(None, description="--region")
+    ask_access: Optional[bool] = Field(None, description="--ask-access: managed CLAUDE.md and cactus-perm (default from config)")
+    escalation_guard: Optional[str] = Field(
+        None, description="--escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
+    )
+    extensions: list[str] = Field(default_factory=list, description="--extension ID: extra VS Code extensions, added to the config's")
+    tools: list[str] = Field(default_factory=list, description="--tool PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
+    no_aws: bool = Field(
+        False, description="--no-aws (or -p none): no AWS credentials in this session; no role is assumed and ~/.aws "
+                           "is not mounted. Cannot be combined with permissions",
+    )
+    launch_ide: bool = Field(True, description="Open VS Code in the container (--no-ide when false)")
+    create_workspace: bool = Field(False, description="Create the workspace directory if missing (--yes)")
+    config_path: Optional[str] = Field(None, description="--config: config file instead of the default")
+    # Older clients: profile names only, the same as `permissions` without a policy
+    profiles: Optional[list[str]] = Field(None, description="Deprecated: use permissions")
+
     @field_validator("workspace")
     @classmethod
     def validate_workspace(cls, v: str) -> str:
         return validate_workspace_path(v)
-    
-    
+
+    @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", mode="before")
+    @classmethod
+    def validate_lists(cls, v: Any, info) -> Any:
+        return _string_list(v, info.field_name) if v is not None else v
+
+    @field_validator("region", "escalation_guard")
+    @classmethod
+    def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip()
+        return v or None
+
+    @field_validator("config_path")
+    @classmethod
+    def validate_config_path(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip()
+        if not v:
+            return None
+        path = Path(v).expanduser()
+        if not path.is_absolute():
+            raise ValueError("config_path must be an absolute path")
+        return str(path)
+
+    @property
+    def all_permissions(self) -> list[str]:
+        return list(self.permissions) + list(self.profiles or [])
+
+
 class PermissionResponseRequest(BaseModel):
     """Request to respond to a permission request."""
     action: str = Field(..., pattern="^(approve|deny|always)$", description="Response action")
@@ -99,15 +162,56 @@ class PermissionResponseRequest(BaseModel):
 
 
 class ConfigUpdateRequest(BaseModel):
-    """Request to update configuration."""
-    profiles: Optional[list[str]] = None
-    role_name: Optional[str] = None
-    roles: Optional[dict[str, str]] = None
-    region: Optional[str] = None
-    ask_access: Optional[bool] = None
-    policies: Optional[dict[str, Any]] = None
-    analysis: Optional[dict[str, Any]] = None
-    escalation_guard: Optional[dict[str, Any]] = None
+    """
+    The config file as a mapping (the YAML's top level), written whole.
+
+    Validated like the file is (unknown keys refused, values checked by the
+    core) before anything is written. Keys left out are removed from the
+    file: their defaults apply.
+    """
+    data: dict[str, Any] = Field(..., description="Top-level mapping of cactus.yaml")
+
+
+class ConfigFileRequest(BaseModel):
+    """The config file as text, for the raw editor."""
+    content: str = Field(..., max_length=256 * 1024)
+
+
+class ConfigFileResponse(BaseModel):
+    path: str
+    exists: bool
+    content: str
+
+
+class PolicyFileRequest(BaseModel):
+    """
+    An inline policy typed or pasted in the UI, saved under ~/.cactus/policies
+    so it can be passed as `--policy-file PATH` like any other file.
+    """
+    name: Optional[str] = Field(None, max_length=64, description="File name without extension; a hash of the content when omitted")
+    content: str = Field(..., max_length=64 * 1024, description="The policy document as JSON text")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip()
+        if not v:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", v):
+            raise ValueError("name must be letters, digits, '.', '_' or '-'")
+        return v
+
+
+class PolicyFileResponse(BaseModel):
+    path: str
+    statements: int
+
+
+class PathStat(BaseModel):
+    """What the host has at a path (for the UI to ask before creating a workspace)."""
+    path: str
+    exists: bool
+    is_dir: bool
 
 
 # --- Response Models ---
@@ -138,6 +242,7 @@ class SessionSummary(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     has_pending_permissions: bool = False
+    error: Optional[str] = None  # why the session failed to start or stop
 
 
 class PermissionRequestInfo(BaseModel):
@@ -162,6 +267,15 @@ class SessionDetail(BaseModel):
     end_time: Optional[str] = None
     pending_permissions: list[PermissionRequestInfo] = []
     git_findings: list[str] = []
+    error: Optional[str] = None
+    # The `cactus start` options recorded at start (None for sessions older
+    # than the record); what "start again" posts to /sessions/{id}/restart.
+    start_options: Optional[dict[str, Any]] = None
+
+
+class RestartSessionRequest(BaseModel):
+    """Start a finished session again with the options it was started with."""
+    create_workspace: bool = Field(False, description="Create the workspace directory if it is gone (--yes)")
 
 
 class ReportSummary(BaseModel):
@@ -184,16 +298,37 @@ class ReportContent(BaseModel):
 
 
 class ConfigResponse(BaseModel):
-    """Current configuration."""
+    """The effective configuration (file plus defaults), and the file itself."""
     profiles: list[str]
     role_name: str
     roles: dict[str, str]
     region: Optional[str]
     ask_access: bool
+    claude_cli: bool
+    forward_host_sockets: bool = False
+    editor: Optional[str]
+    extensions: list[str]
+    tools: list[str] = []
+    debug_renewal_seconds: Optional[int]
     policies: dict[str, Any]
     analysis: dict[str, Any]
     escalation_guard: dict[str, Any]
-    config_path: Optional[str] = None
+    config_path: str
+    config_exists: bool
+    file_data: dict[str, Any] = {}  # the file's own mapping (what the user set), {} when absent
+    defaults: dict[str, Any] = {}  # built-in defaults and allowed values, for editors
+
+
+class DirEntry(BaseModel):
+    name: str
+    path: str
+    type: str  # "dir" | "file"
+
+
+class DirListing(BaseModel):
+    path: str
+    parent: Optional[str]
+    entries: list[DirEntry]
 
 
 class HealthResponse(BaseModel):
@@ -201,6 +336,7 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
     sessions_active: int = 0
+    platform: str = Field("linux", description="sys.platform of the server: clients on another OS translate paths to it")
 
 
 class ErrorResponse(BaseModel):
@@ -220,6 +356,7 @@ class WSEventType(str, Enum):
     PERMISSION_RESPONDED = "permission_responded"
     CREDENTIALS_RENEWED = "credentials_renewed"
     CREDENTIALS_EXPIRING = "credentials_expiring"
+    SSO_EXPIRING = "sso_expiring"
 
 
 class WSEvent(BaseModel):
@@ -227,4 +364,4 @@ class WSEvent(BaseModel):
     type: WSEventType
     session_id: str
     data: dict[str, Any] = {}
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

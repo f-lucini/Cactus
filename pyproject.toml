@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "claude-session"
+name = "cactus"
 version = "0.1.0"
-description = "Run Claude Code in a devcontainer with temporary AWS credentials"
+description = "Cactus (Coding Agents Cloud Temporary User Session): run Claude Code in a devcontainer with temporary AWS credentials"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -34,6 +34,7 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
+    "httpx>=0.27",  # fastapi.testclient
 ]
 ui = [
     "fastapi>=0.109.0",
@@ -43,22 +44,23 @@ ui = [
 ]
 
 [project.scripts]
-claude-session = "claude_session.cli:main"
-claude-session-api = "api.main:run"
-claude-session-ui = "api.launcher:main"
+cactus = "cactus.cli:main"
+cactus-api = "api.main:run"
+cactus-ui = "api.launcher:main"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/claude-session"
-Documentation = "https://github.com/yourusername/claude-session#readme"
-Repository = "https://github.com/yourusername/claude-session"
-Issues = "https://github.com/yourusername/claude-session/issues"
+Homepage = "https://github.com/yourusername/cactus"
+Documentation = "https://github.com/yourusername/cactus#readme"
+Repository = "https://github.com/yourusername/cactus"
+Issues = "https://github.com/yourusername/cactus/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["claude_session*", "api*"]
+include = ["cactus*", "api*"]
 
 [tool.setuptools.package-data]
-claude_session = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*"]
+cactus = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*"]
+api = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -66,11 +68,11 @@ python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "--tb=short"
 markers = [
-    "e2e: end-to-end tests against real Docker and AWS (opt in with CLAUDE_SESSION_E2E=1)",
+    "e2e: end-to-end tests against real Docker and AWS (opt in with CACTUS_E2E=1)",
 ]
 
 [tool.coverage.run]
-source = ["claude_session"]
+source = ["cactus"]
 branch = true
 
 [tool.coverage.report]

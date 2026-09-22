@@ -5,10 +5,12 @@ import subprocess
 
 import pytest
 
-from claude_session import devcontainer
-from claude_session.devcontainer import (
+from cactus import devcontainer
+from cactus.devcontainer import (
     CLAUDE_HOME,
     CONTEXT_MOUNT,
+    FORWARDED_SOCKETS,
+    SOCKET_BLOCK_FILE,
     PERM_COMMAND_MOUNT,
     REQUESTS_MOUNT,
     RESPONSES_MOUNT,
@@ -20,16 +22,16 @@ from claude_session.devcontainer import (
     remove_network,
     workspace_hash,
 )
-from claude_session.credentials import AWS_MOUNT
+from cactus.credentials import AWS_MOUNT
 
 from .conftest import requires_posix
 
 
-def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="claude-s1", **flags):
+def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="cactus-s1", **flags):
     return devcontainer.generate_devcontainer_json(workspace, ws_hash, session_id, network, **flags)
 
 
-def write_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="claude-s1"):
+def write_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="cactus-s1"):
     return devcontainer.write_devcontainer_json(workspace, ws_hash, session_id, network)
 
 
@@ -72,25 +74,25 @@ class TestGenerate:
     def test_tools_come_from_a_prebuilt_image_not_per_start_features(self, tmp_path):
         """The tools image (aws + terraform) is built once and referenced by name; nothing at start."""
         config = generate_devcontainer_json(tmp_path, "h")
-        assert config["image"] == "claude-session-devcontainer"
+        assert config["image"] == "cactus-devcontainer"
         assert "features" not in config  # no per-start feature install/download
         assert "remoteEnv" not in config
         assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]
 
     def test_claude_cli_uses_the_cli_variant_image(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h", claude_cli=True)
-        assert config["image"] == "claude-session-devcontainer-cli"
+        assert config["image"] == "cactus-devcontainer-cli"
         assert "features" not in config
         assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # no self-replacement at run time
 
-    def test_extensions_are_added_after_claude_code(self, tmp_path):
+    def test_extensions_are_added_after_the_builtin_ones(self, tmp_path):
         base = generate_devcontainer_json(tmp_path, "h")["customizations"]["vscode"]["extensions"]
-        assert base == ["anthropic.claude-code"]
+        assert base == ["anthropic.claude-code", "ms-vscode.live-server"]  # Claude Code and Live Preview, always
         with_extra = generate_devcontainer_json(
-            tmp_path, "h", extensions=["hashicorp.terraform", "anthropic.claude-code", "ms-python.python"],
+            tmp_path, "h", extensions=["hashicorp.terraform", "anthropic.claude-code", "ms-python.python", "ms-vscode.live-server"],
         )["customizations"]["vscode"]["extensions"]
-        # claude-code stays first and is not duplicated; the rest follow in order.
-        assert with_extra == ["anthropic.claude-code", "hashicorp.terraform", "ms-python.python"]
+        # The built-in ones stay first and are not duplicated; the rest follow in order.
+        assert with_extra == ["anthropic.claude-code", "ms-vscode.live-server", "hashicorp.terraform", "ms-python.python"]
 
     def test_aws_files_at_the_default_location(self, tmp_path):
         """~/.aws is the session directory, read-only: no AWS_CONFIG_FILE needed, no credentials file possible."""
@@ -106,11 +108,11 @@ class TestGenerate:
         assert not any(CONTEXT_MOUNT in m or REQUESTS_MOUNT in m or PERM_COMMAND_MOUNT in m for m in plain)
 
         config = generate_devcontainer_json(tmp_path, "h", ask_access=True)
-        assert mount_for(config, CONTEXT_MOUNT) == f"source=${{localEnv:HOME}}/.claude-session/sessions/claude-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
+        assert mount_for(config, CONTEXT_MOUNT) == f"source=${{localEnv:HOME}}/.cactus/sessions/cactus-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
         assert mount_for(config, PERM_COMMAND_MOUNT).endswith("readonly")
         assert mount_for(config, RESPONSES_MOUNT).endswith("readonly")
         requests = mount_for(config, REQUESTS_MOUNT)
-        assert "readonly" not in requests and "/sessions/claude-s1/requests," in requests
+        assert "readonly" not in requests and "/sessions/cactus-s1/requests," in requests
 
     def test_devcontainer_dir_is_read_only(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h")
@@ -127,7 +129,7 @@ class TestGenerate:
             assert mount.endswith("readonly")
 
     def test_network_pinned_when_available(self, tmp_path):
-        assert "--network=claude-session-h" in generate_devcontainer_json(tmp_path, "h", "claude-session-h")["runArgs"]
+        assert "--network=cactus-h" in generate_devcontainer_json(tmp_path, "h", "cactus-h")["runArgs"]
         assert not any(a.startswith("--network=") for a in generate_devcontainer_json(tmp_path, "h", None)["runArgs"])
 
     def test_hardening_run_args(self, tmp_path):
@@ -149,7 +151,52 @@ class TestGenerate:
         sources = [m.split(",")[0].removeprefix("source=") for m in mounts]
         for forbidden in ("/.aws", "docker.sock", "/.ssh", "/.gitconfig", "claude-auth"):
             assert not any(forbidden in s for s in sources), forbidden
-        assert all(s.startswith(("${localEnv:HOME}/.claude-session/", "${localWorkspaceFolder}")) for s in sources)
+        assert all(s.startswith(("${localEnv:HOME}/.cactus/", "${localWorkspaceFolder}")) for s in sources)
+
+
+class TestForwardedSockets:
+    """
+    VS Code forwards the host gpg-agent and X11 sockets into every container on
+    its own; an empty read-only file over each path stops the relay binding it.
+    """
+
+    def test_blocked_by_default(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, session_id="cactus-s1")
+        for socket_path in FORWARDED_SOCKETS:
+            mount = mount_for(config, socket_path)
+            assert f"/sessions/cactus-s1/{SOCKET_BLOCK_FILE}" in mount
+            assert mount.endswith("readonly")
+
+    def test_both_known_sockets_are_covered(self, tmp_path):
+        assert set(FORWARDED_SOCKETS) == {"/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent"}
+
+    def test_forward_host_sockets_leaves_them_alone(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, forward_host_sockets=True)
+        assert not any(SOCKET_BLOCK_FILE in m for m in config["mounts"])
+
+    def test_autopilot_telemetry_is_off(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path)
+        assert config["containerEnv"]["DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY"] == "true"
+
+    def test_ensure_socket_block_creates_a_file_not_a_directory(self, tmp_path):
+        """Docker turns a missing bind source into a directory, which shadows nothing."""
+        devcontainer.ensure_socket_block(tmp_path)
+        path = tmp_path / SOCKET_BLOCK_FILE
+        assert path.is_file() and path.stat().st_size == 0
+        devcontainer.ensure_socket_block(tmp_path)  # idempotent
+
+
+class TestNoAwsCredentials:
+    def test_aws_is_not_mounted(self, tmp_path):
+        """`-p none`: there is no credential file, so ~/.aws must not be mounted."""
+        config = generate_devcontainer_json(tmp_path, aws_credentials=False)
+        assert not any(f"target={AWS_MOUNT}" in m for m in config["mounts"])
+
+    def test_everything_else_is_unchanged(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, aws_credentials=False)
+        assert mount_for(config, CLAUDE_HOME)
+        assert "--security-opt=no-new-privileges:true" in config["runArgs"]
+        assert config["containerEnv"]["AWS_EC2_METADATA_DISABLED"] == "true"
 
 
 class TestWrite:
@@ -225,36 +272,79 @@ class TestDocker:
         assert not ensure_network("n")
 
     def test_network_name(self):
-        assert network_name("abc") == "claude-session-abc"
+        assert network_name("abc") == "cactus-abc"
 
     def test_devcontainer_image_name(self):
-        assert devcontainer.devcontainer_image(False) == "claude-session-devcontainer"
-        assert devcontainer.devcontainer_image(True) == "claude-session-devcontainer-cli"
+        assert devcontainer.devcontainer_image(False) == "cactus-devcontainer"
+        assert devcontainer.devcontainer_image(True) == "cactus-devcontainer-cli"
 
-    def test_ensure_image_builds_only_when_absent(self, monkeypatch):
+    def test_tools_get_their_own_image_and_build_arg(self, monkeypatch, tmp_path):
+        """A `tools` set names its own image (order-independent) and reaches the build as one arg."""
+        with_tools = devcontainer.devcontainer_image(False, ["ripgrep", "jq"])
+        assert with_tools.startswith("cactus-devcontainer-") and with_tools != "cactus-devcontainer"
+        assert with_tools == devcontainer.devcontainer_image(False, ["jq", "ripgrep"])
+        assert devcontainer.devcontainer_image(True, ["jq"]).startswith("cactus-devcontainer-cli-")
+        assert devcontainer.devcontainer_image(False, []) == "cactus-devcontainer"
+
         calls = []
-        present = {"claude-session-devcontainer": False}
 
         def fake_docker(*args, **kwargs):
             calls.append(list(args))
-            if args[0] == "image":  # inspect
-                return subprocess.CompletedProcess(args, 0 if present[args[-1]] else 1, "", "")
+            return subprocess.CompletedProcess(args, 1 if args[0] == "image" else 0, "", "")
+
+        monkeypatch.setattr(devcontainer, "_docker", fake_docker)
+        devcontainer.ensure_devcontainer_image(with_tools, tools=["ripgrep", "jq"])
+        build = next(a for a in calls if a[0] == "build")
+        assert "EXTRA_APT_PACKAGES=jq ripgrep" in build and with_tools in build
+
+        config = devcontainer.generate_devcontainer_json(tmp_path, "abc", "cactus-1", tools=["jq"])
+        assert config["image"] == devcontainer.devcontainer_image(False, ["jq"])
+
+    def test_ensure_image_builds_only_when_absent(self, monkeypatch):
+        calls = []
+        # The image label holds the digest of the Dockerfile it was built from;
+        # `docker image inspect --format` prints it (empty string when absent).
+        label = {"cactus-devcontainer": None}
+
+        def fake_docker(*args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "image":  # inspect --format '{{index .Config.Labels "..."}}'
+                stored = label[args[-1]]
+                if stored is None:
+                    return subprocess.CompletedProcess(args, 1, "", "No such image")
+                return subprocess.CompletedProcess(args, 0, stored + "\n", "")
             if args[0] == "build":
-                present["claude-session-devcontainer"] = True
+                label["cactus-devcontainer"] = dict(zip(args, args[1:]))["--label"].split("=", 1)[1]
                 return subprocess.CompletedProcess(args, 0, "built", "")
             return subprocess.CompletedProcess(args, 1, "", "")
 
         monkeypatch.setattr(devcontainer, "_docker", fake_docker)
-        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer", claude_cli=False)
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer", claude_cli=False)
         assert built and "built" in msg
         assert any(a[0] == "build" and "INCLUDE_CLAUDE_CLI=false" in a for a in calls)
-        # Second call: present now, so no rebuild.
+        assert label["cactus-devcontainer"] == devcontainer.dockerfile_digest()
+        # Second call: present and built from this Dockerfile, so no rebuild.
         calls.clear()
-        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer")
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
         assert not built and "ready" in msg
         assert not any(a[0] == "build" for a in calls)
 
+    def test_ensure_image_rebuilds_when_the_dockerfile_changed(self, monkeypatch):
+        """An image from an older Dockerfile is missing its newer layers; rebuild it."""
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "image":
+                return subprocess.CompletedProcess(args, 0, "an-older-digest\n", "")
+            return subprocess.CompletedProcess(args, 0, "built", "")
+
+        monkeypatch.setattr(devcontainer, "_docker", fake_docker)
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
+        assert built and "built" in msg
+        assert any(a[0] == "build" for a in calls)
+
     def test_ensure_image_reports_a_docker_failure(self, monkeypatch):
         monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom"))
-        built, msg = devcontainer.ensure_devcontainer_image("claude-session-devcontainer")
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
         assert not built and "could not build" in msg

@@ -1,5 +1,5 @@
 """
-Zero-terminal launcher for claude-session UI.
+Zero-terminal launcher for Cactus UI.
 
 Starts the FastAPI backend in the background (no visible terminal)
 and opens the browser to the Web UI.
@@ -8,6 +8,8 @@ and opens the browser to the Web UI.
 import argparse
 import os
 import platform
+import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -19,7 +21,17 @@ from typing import Optional
 
 
 DEFAULT_PORT = 8420
-PID_FILE = Path.home() / ".claude-session" / "api.pid"
+PID_FILE = Path.home() / ".cactus" / "api.pid"
+
+# Cactus icon for desktop shortcuts (.ico for Windows .lnk, .png for .desktop)
+ASSETS_DIR = Path(__file__).parent / "assets"
+ICON_ICO = ASSETS_DIR / "cactus.ico"
+ICON_PNG = ASSETS_DIR / "cactus.png"
+SHORTCUT_NAME = "Cactus UI"
+
+# What the background server is started as; `--stop` only signals a pid whose
+# command line still looks like this, so a reused pid is never killed.
+SERVER_MODULE = "api.main:app"
 
 
 # =============================================================================
@@ -32,26 +44,89 @@ def is_port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _is_our_server(pid: int) -> bool:
+    """
+    True if `pid` is alive and (where it can be checked) is our uvicorn.
+
+    Pids are reused: a stale pid file must not make `--stop` kill an
+    unrelated process. Linux exposes the command line in /proc; on other
+    Unixes `ps` is asked; if neither answers, being alive is all we know.
+    """
+    if platform.system() == "Windows":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION
+        if not handle:
+            return False
+        kernel32.CloseHandle(handle)
+        return True
+
+    try:
+        os.kill(pid, 0)  # Doesn't kill, just checks
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False  # not ours
+
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        try:
+            result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                                    capture_output=True, text=True, timeout=5)
+            cmdline = result.stdout
+        except (OSError, subprocess.SubprocessError):
+            return True
+    return SERVER_MODULE in cmdline
+
+
 def get_running_pid() -> Optional[int]:
-    """Get the PID of a running server, or None."""
+    """Get the PID of a running server, or None (a stale pid file is removed)."""
     if not PID_FILE.exists():
         return None
     try:
         pid = int(PID_FILE.read_text().strip())
-        # Check if process is alive
-        if platform.system() == "Windows":
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            handle = kernel32.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION
-            if handle:
-                kernel32.CloseHandle(handle)
-                return pid
-        else:
-            os.kill(pid, 0)  # Doesn't kill, just checks
+        if _is_our_server(pid):
             return pid
-    except (OSError, ValueError, ProcessLookupError):
-        PID_FILE.unlink(missing_ok=True)
-        return None
+    except (OSError, ValueError):
+        pass
+    PID_FILE.unlink(missing_ok=True)
+    return None
+
+
+def open_browser(url: str) -> bool:
+    """
+    Open `url` in the user's browser.
+
+    Under WSL there is usually no Linux browser: the Windows one is reached
+    through wslview (wslu) or, failing that, cmd.exe. `webbrowser` is the
+    fallback everywhere.
+
+    The WSL helpers are waited for (they return as soon as the browser is
+    told to open): when the launcher is run from the Desktop shortcut, its
+    wsl.exe session ends the moment Python exits and takes a still-starting
+    interop child down with it, so a fire-and-forget Popen opens nothing.
+    """
+    if _is_wsl():
+        if shutil.which("wslview"):
+            try:
+                subprocess.run(["wslview", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+        # `start` treats the first quoted argument as the window title; the
+        # URL is safe to pass as-is (loopback host and a port, nothing user-supplied).
+        # cwd: cmd.exe cannot start in a WSL (UNC) directory.
+        try:
+            subprocess.run(["cmd.exe", "/c", "start", "", url], cwd="/mnt/c/" if os.path.isdir("/mnt/c/") else None,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        return webbrowser.open(url)
+    except Exception:
+        return False
 
 
 def wait_for_server(port: int, timeout: float = 10.0) -> bool:
@@ -76,44 +151,46 @@ def start_server_background(port: int) -> int:
     """
     system = platform.system()
     python = sys.executable
-    
-    # Ensure PID file directory exists
-    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    
+    command = [python, "-m", "uvicorn", SERVER_MODULE,
+               "--host", "127.0.0.1", "--port", str(port)]
+
+    # Ensure PID file directory exists (private, like the rest of ~/.cactus)
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+
     if system == "Windows":
         # Windows: use CREATE_NO_WINDOW flag
         CREATE_NO_WINDOW = 0x08000000
         DETACHED_PROCESS = 0x00000008
-        
+
         process = subprocess.Popen(
-            [python, "-m", "uvicorn", "api.main:app", 
-             "--host", "127.0.0.1", "--port", str(port)],
+            command,
             creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
-            start_new_session=True,
         )
         pid = process.pid
-        
+
     else:
-        # Unix (Linux, macOS, WSL): use setsid
+        # Unix (Linux, macOS, WSL): start_new_session=True calls setsid() in
+        # the child, which detaches it from this terminal. (A preexec_fn
+        # calling setpgrp() on top of that fails: a session leader cannot
+        # change its process group.)
         log_file = PID_FILE.parent / "api.log"
-        
-        process = subprocess.Popen(
-            [python, "-m", "uvicorn", "api.main:app",
-             "--host", "127.0.0.1", "--port", str(port)],
-            stdout=open(log_file, "w"),
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            preexec_fn=os.setpgrp,
-        )
+
+        with open(log_file, "w") as log:
+            process = subprocess.Popen(
+                command,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         pid = process.pid
-    
+
     # Save PID
     PID_FILE.write_text(str(pid))
-    
+
     return pid
 
 
@@ -204,34 +281,68 @@ def _get_windows_desktop_from_wsl() -> Optional[Path]:
     return None
 
 
+def _wsl_to_windows_path(path: Path) -> str:
+    """`/mnt/c/Users/x` -> `C:\\Users\\x` (wslpath), for fields Windows reads."""
+    result = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=5)
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError(f"wslpath could not translate {path}")
+    return result.stdout.strip()
+
+
 def _create_shortcut_wsl(port: int) -> str:
-    """Create a .bat shortcut on Windows Desktop from WSL."""
+    """
+    Create the Windows Desktop shortcut from WSL.
+
+    The `.bat` does the work (wsl.exe -> this venv's launcher) and lives next
+    to a copy of the icon under %LOCALAPPDATA%\\cactus; the Desktop gets a
+    `.lnk` to it with the Cactus icon. If the `.lnk` cannot be made (no
+    PowerShell interop), the `.bat` goes on the Desktop as before.
+    """
     desktop = _get_windows_desktop_from_wsl()
     if desktop is None:
         raise RuntimeError("Could not find Windows Desktop from WSL")
-    
-    bat_path = desktop / "claude-session-ui.bat"
-    python = sys.executable
-    
-    # Use wsl.exe with the current distro
+
+    python = shlex.quote(sys.executable)  # the part after the distro is parsed by the Linux shell
+
+    # Use wsl.exe with the current distro. The name is NOT quoted: from a batch
+    # file, `wsl.exe -d "Ubuntu-24.04"` fails with WSL_E_DISTRO_NOT_FOUND (the
+    # quotes reach wsl.exe), while the bare name works; distro names cannot
+    # contain spaces anyway.
     distro = os.environ.get("WSL_DISTRO_NAME", "")
-    if distro:
-        wsl_cmd = f'wsl.exe -d {distro}'
-    else:
-        wsl_cmd = 'wsl.exe'
-    
-    bat_content = f'''@echo off
-{wsl_cmd} {python} -m api.launcher --port {port}
-'''
-    bat_path.write_text(bat_content)
-    return str(bat_path)
+    wsl_cmd = f"wsl.exe -d {distro}" if distro else "wsl.exe"
+
+    # CRLF: cmd.exe reads batch files line by line and misparses LF-only ones.
+    bat_content = f"@echo off\r\n{wsl_cmd} {python} -m api.launcher --port {port}\r\n"
+
+    try:
+        app_dir = desktop.parent / "AppData" / "Local" / "cactus"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        bat_path = app_dir / "cactus-ui.bat"
+        bat_path.write_text(bat_content, newline="")
+        ico_path = app_dir / "cactus.ico"
+        shutil.copyfile(ICON_ICO, ico_path)
+        lnk_path = desktop / f"{SHORTCUT_NAME}.lnk"
+        _write_lnk(
+            lnk_path=_wsl_to_windows_path(lnk_path),
+            target=_wsl_to_windows_path(bat_path),
+            arguments="",
+            workdir=_wsl_to_windows_path(app_dir),
+            icon=_wsl_to_windows_path(ico_path),
+            powershell="powershell.exe",
+        )
+        (desktop / "cactus-ui.bat").unlink(missing_ok=True)  # older layout
+        return str(lnk_path)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        bat_path = desktop / "cactus-ui.bat"
+        bat_path.write_text(bat_content, newline="")
+        return str(bat_path)
 
 
 def _shortcut_exists_wsl() -> bool:
     """Check if WSL shortcut exists on Windows Desktop."""
     desktop = _get_windows_desktop_from_wsl()
     if desktop:
-        return (desktop / "claude-session-ui.bat").exists()
+        return (desktop / f"{SHORTCUT_NAME}.lnk").exists() or (desktop / "cactus-ui.bat").exists()
     return False
 
 
@@ -239,39 +350,63 @@ def _shortcut_exists_wsl() -> bool:
 # Native Windows shortcut utilities
 # =============================================================================
 
+def _ps_quote(value: str) -> str:
+    """Single-quoted PowerShell string literal."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _write_lnk(*, lnk_path: str, target: str, arguments: str, workdir: str, icon: str,
+               powershell: str = "powershell") -> None:
+    """
+    Write a Windows `.lnk` through PowerShell's WScript.Shell COM object.
+
+    All paths are Windows paths. Works natively and from WSL (interop), so no
+    pywin32 is needed. The window is started minimized (7): the launcher's
+    console only lives until the server is up.
+    """
+    script = (
+        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(lnk_path)}); "
+        f"$s.TargetPath = {_ps_quote(target)}; "
+        f"$s.Arguments = {_ps_quote(arguments)}; "
+        f"$s.WorkingDirectory = {_ps_quote(workdir)}; "
+        f"$s.IconLocation = {_ps_quote(icon + ',0')}; "
+        f"$s.Description = 'Cactus Web UI'; "
+        f"$s.WindowStyle = 7; "
+        f"$s.Save()"
+    )
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"PowerShell could not create the shortcut: {result.stderr.strip() or result.stdout.strip()}")
+
+
 def _create_shortcut_windows(port: int) -> str:
-    """Create a shortcut on native Windows."""
+    """Create a `.lnk` (with icon) on the native Windows Desktop; `.bat` fallback."""
+    desktop = Path.home() / "Desktop"
+    exe = Path(sys.executable)
+    pythonw = exe.with_name("pythonw.exe")
     try:
-        import winshell
-        from win32com.client import Dispatch
-    except ImportError:
-        # Fallback: create a .bat file
-        desktop = Path.home() / "Desktop"
-        bat_path = desktop / "claude-session-ui.bat"
-        bat_content = f'''@echo off
-start "" pythonw -m api.launcher --port {port}
-'''
-        bat_path.write_text(bat_content)
+        lnk_path = desktop / f"{SHORTCUT_NAME}.lnk"
+        _write_lnk(
+            lnk_path=str(lnk_path),
+            target=str(pythonw if pythonw.exists() else exe),
+            arguments=f"-m api.launcher --port {port}",
+            workdir=str(Path.home()),
+            icon=str(ICON_ICO),
+        )
+        return str(lnk_path)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        bat_path = desktop / "cactus-ui.bat"
+        bat_path.write_text(f'@echo off\r\nstart "" pythonw -m api.launcher --port {port}\r\n', newline="")
         return str(bat_path)
-    
-    desktop = Path(winshell.desktop())
-    shortcut_path = desktop / "claude-session UI.lnk"
-    
-    shell = Dispatch("WScript.Shell")
-    shortcut = shell.CreateShortCut(str(shortcut_path))
-    shortcut.Targetpath = "pythonw.exe"
-    shortcut.Arguments = f"-m api.launcher --port {port}"
-    shortcut.WorkingDirectory = str(Path.home())
-    shortcut.Description = "claude-session Web UI"
-    shortcut.save()
-    
-    return str(shortcut_path)
 
 
 def _shortcut_exists_windows() -> bool:
     """Check if shortcut exists on native Windows."""
-    return (Path.home() / "Desktop" / "claude-session-ui.bat").exists() or \
-           (Path.home() / "Desktop" / "claude-session UI.lnk").exists()
+    return (Path.home() / "Desktop" / "cactus-ui.bat").exists() or \
+           (Path.home() / "Desktop" / f"{SHORTCUT_NAME}.lnk").exists()
 
 
 # =============================================================================
@@ -284,13 +419,14 @@ def _create_shortcut_linux(port: int) -> str:
     applications_dir = Path.home() / ".local" / "share" / "applications"
     applications_dir.mkdir(parents=True, exist_ok=True)
     
-    desktop_path = applications_dir / "claude-session-ui.desktop"
+    desktop_path = applications_dir / "cactus-ui.desktop"
     desktop_content = f"""[Desktop Entry]
 Version=1.0
 Type=Application
-Name=claude-session UI
-Comment=Web UI for claude-session
-Exec={python} -m api.launcher --port {port}
+Name=Cactus UI
+Comment=Web UI for Cactus
+Exec={shlex.quote(python)} -m api.launcher --port {port}
+Icon={ICON_PNG}
 Terminal=false
 Categories=Development;
 StartupNotify=true
@@ -303,7 +439,7 @@ StartupNotify=true
 
 def _shortcut_exists_linux() -> bool:
     """Check if .desktop file exists on Linux."""
-    return (Path.home() / ".local" / "share" / "applications" / "claude-session-ui.desktop").exists()
+    return (Path.home() / ".local" / "share" / "applications" / "cactus-ui.desktop").exists()
 
 
 # =============================================================================
@@ -316,9 +452,9 @@ def _create_shortcut_macos(port: int) -> str:
     applications_dir = Path.home() / "Applications"
     applications_dir.mkdir(parents=True, exist_ok=True)
     
-    script_path = applications_dir / "claude-session-ui"
+    script_path = applications_dir / "cactus-ui"
     script_content = f"""#!/bin/bash
-{python} -m api.launcher --port {port}
+{shlex.quote(python)} -m api.launcher --port {port}
 """
     script_path.write_text(script_content)
     script_path.chmod(0o755)
@@ -328,7 +464,7 @@ def _create_shortcut_macos(port: int) -> str:
 
 def _shortcut_exists_macos() -> bool:
     """Check if launcher exists on macOS."""
-    return (Path.home() / "Applications" / "claude-session-ui").exists()
+    return (Path.home() / "Applications" / "cactus-ui").exists()
 
 
 # =============================================================================
@@ -399,8 +535,8 @@ def ensure_shortcut(port: int) -> Optional[str]:
 def main(argv: Optional[list[str]] = None) -> int:
     """Main entry point for the launcher."""
     parser = argparse.ArgumentParser(
-        prog="claude-session-ui",
-        description="Start the claude-session Web UI (no terminal required).",
+        prog="cactus-ui",
+        description="Start the Cactus Web UI (no terminal required).",
     )
     parser.add_argument(
         "--port", "-p",
@@ -477,18 +613,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         if shortcut_path:
             print(f"Created desktop shortcut: {shortcut_path}")
     
+    url = f"http://127.0.0.1:{args.port}"
+
     # Check if already running
     if is_port_in_use(args.port):
         existing_pid = get_running_pid()
         if existing_pid:
             print(f"Server already running (PID {existing_pid})")
-        else:
-            print(f"Port {args.port} already in use")
-        
-        if not args.no_browser:
-            webbrowser.open(f"http://127.0.0.1:{args.port}")
-        return 0
-    
+            if not args.no_browser:
+                open_browser(url)
+            return 0
+        # Something else owns the port: opening the browser on it would
+        # show whatever that is, not this UI.
+        print(f"Port {args.port} is in use by another program; pick one with --port", file=sys.stderr)
+        return 1
+
     # Start server
     if args.foreground:
         # Run in foreground for debugging
@@ -496,27 +635,27 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not args.no_browser:
             # Open browser after a short delay
             import threading
-            def open_browser():
+            def open_later():
                 time.sleep(2)
-                webbrowser.open(f"http://127.0.0.1:{args.port}")
-            threading.Thread(target=open_browser, daemon=True).start()
+                open_browser(url)
+            threading.Thread(target=open_later, daemon=True).start()
         run(port=args.port)
         return 0
-    
+
     # Start in background
-    print(f"Starting claude-session UI on http://127.0.0.1:{args.port}")
+    print(f"Starting Cactus UI on {url}")
     pid = start_server_background(args.port)
-    
+
     # Wait for server to be ready
     if not wait_for_server(args.port, timeout=15.0):
-        print("Warning: Server may not have started correctly", file=sys.stderr)
+        print(f"Warning: Server may not have started correctly; see {PID_FILE.parent / 'api.log'}", file=sys.stderr)
         return 1
-    
+
     print(f"Server started (PID {pid})")
-    
+
     if not args.no_browser:
-        webbrowser.open(f"http://127.0.0.1:{args.port}")
-    
+        open_browser(url)
+
     return 0
 
 

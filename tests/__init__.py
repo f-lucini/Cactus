@@ -1,1 +1,1 @@
-"""Tests for claude-session."""
+"""Tests for cactus."""

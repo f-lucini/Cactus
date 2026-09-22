@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_session.gitguard import (
+from cactus.gitguard import (
     describe_findings,
     find_git_dirs,
     snapshot_git_state,

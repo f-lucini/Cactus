@@ -1,29 +1,31 @@
 """
-FastAPI application for claude-session UI.
+FastAPI application for Cactus UI.
 
 This is the main entry point for the API server. It mounts all routes
 and serves the static Web UI files.
 """
 
-import os
+import asyncio
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from .models import HealthResponse
-from .routes import config, reports, sessions
+from .routes import config, docs, fs, reports, sessions
+from .security import ALLOWED_HOSTS, ALLOWED_ORIGIN_RE, OriginGuardMiddleware
 from .session_manager import get_session_manager
 from .websocket import get_ws_manager, setup_session_manager_events, websocket_endpoint
 
 
 # Version from package
 try:
-    from claude_session import __version__
+    from cactus import __version__
 except ImportError:
     __version__ = "0.0.0"
 
@@ -37,18 +39,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan: startup and shutdown hooks."""
     # Startup
     session_manager = get_session_manager()
+    # Session threads broadcast from outside the event loop; the WS manager
+    # needs to know which loop owns the connections.
+    get_ws_manager().bind_loop(asyncio.get_running_loop())
     setup_session_manager_events(session_manager)
     await session_manager.start_polling()
-    
+
     yield
-    
-    # Shutdown
+
+    # Shutdown: `cactus stop <workspace>` SIGTERMs this process (its
+    # pid is in active.json), so every running session must be torn down
+    # here or its credential files and container outlive the server.
     await session_manager.stop_polling()
+    await asyncio.to_thread(session_manager.stop_all)
 
 
 app = FastAPI(
-    title="claude-session API",
-    description="API for managing claude-session sessions, permissions, and reports.",
+    title="Cactus API",
+    description="Coding Agents Cloud Temporary User Sessions — API for managing Cactus sessions, permissions, and reports.",
     version=__version__,
     lifespan=lifespan,
     docs_url="/api/docs",
@@ -57,31 +65,26 @@ app = FastAPI(
 )
 
 
-# CORS - only allow same-origin and specific localhost dev ports
-# The API only binds to 127.0.0.1, so external access is blocked at network level
-# CORS here guards against malicious websites making requests to localhost
-ALLOWED_ORIGINS = [
-    "http://localhost:8420",
-    "http://127.0.0.1:8420",
-    "http://localhost:3000",  # Vite dev server
-    "http://localhost:5173",  # Vite default
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:5173",
-]
-
+# The API binds to 127.0.0.1 only; what is left to guard against is the
+# user's own browser being driven by a foreign page (see security.py).
+# Middleware order: the last one added is the outermost.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=ALLOWED_ORIGIN_RE.pattern,  # loopback on any port (custom --port, Vite dev server)
     allow_credentials=False,  # No cookies/auth headers needed
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
+app.add_middleware(OriginGuardMiddleware)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
 # API routes
 app.include_router(sessions.router, prefix="/api")
 app.include_router(reports.router, prefix="/api")
 app.include_router(config.router, prefix="/api")
+app.include_router(fs.router, prefix="/api")
+app.include_router(docs.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])
@@ -92,6 +95,7 @@ async def health_check() -> HealthResponse:
         status="ok",
         version=__version__,
         sessions_active=manager.get_active_count(),
+        platform=sys.platform,
     )
 
 
@@ -101,57 +105,60 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     await websocket_endpoint(websocket)
 
 
-# Serve static Web UI files
-if STATIC_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
-    
-    @app.get("/")
-    async def serve_index():
-        """Serve the main Web UI page."""
-        index_path = STATIC_DIR / "index.html"
-        if index_path.exists():
-            return FileResponse(index_path)
-        return JSONResponse(
-            {"error": "Web UI not built. Run: cd ui/web && npm run build"},
-            status_code=503,
-        )
-    
-    # Catch-all for SPA routing
-    @app.get("/{path:path}")
-    async def serve_spa(path: str):
-        """Serve SPA routes (falls back to index.html)."""
-        # Security: reject path traversal attempts
-        if ".." in path or path.startswith("/"):
-            return JSONResponse({"error": "Invalid path"}, status_code=400)
-        
-        # Normalize and validate path stays within STATIC_DIR
-        try:
-            file_path = (STATIC_DIR / path).resolve()
-            if not str(file_path).startswith(str(STATIC_DIR.resolve())):
-                return JSONResponse({"error": "Invalid path"}, status_code=400)
-        except (ValueError, OSError):
-            return JSONResponse({"error": "Invalid path"}, status_code=400)
-        
-        # Check if it's a static file
-        if file_path.exists() and file_path.is_file():
-            return FileResponse(file_path)
-        
-        # Fall back to index.html for SPA routing
-        index_path = STATIC_DIR / "index.html"
-        if index_path.exists():
-            return FileResponse(index_path)
-        
-        return JSONResponse({"error": "Not found"}, status_code=404)
-else:
-    @app.get("/")
-    async def no_ui():
-        """Placeholder when Web UI is not built."""
-        return JSONResponse({
-            "message": "claude-session API is running",
-            "web_ui": "not built",
-            "docs": "/api/docs",
-            "health": "/api/health",
-        })
+# Serve the built Web UI. The build directory is checked per request, not at
+# import: `npm run build` after the server started must not need a restart.
+
+NOT_BUILT = {
+    "message": "Cactus API is running",
+    "web_ui": "not built (cd ui/web && npm install && npm run build)",
+    "docs": "/api/docs",
+    "health": "/api/health",
+}
+
+
+def _static_file(path: str) -> Optional[Path]:
+    """The file under STATIC_DIR that `path` names, or None (missing or outside it)."""
+    if not path or ".." in path or path.startswith("/"):
+        return None
+    try:
+        root = STATIC_DIR.resolve()
+        file_path = (STATIC_DIR / path).resolve()
+    except (ValueError, OSError):
+        return None
+    if root not in file_path.parents:
+        return None
+    return file_path if file_path.is_file() else None
+
+
+def _index_response() -> FileResponse:
+    """
+    index.html, never cached: the built bundle has a content hash in its name,
+    but the page that references it does not, and browsers would otherwise
+    keep serving a stale page (heuristic caching on Last-Modified) after a
+    rebuild, showing the old UI.
+    """
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/", include_in_schema=False)
+async def serve_index():
+    """The Web UI, or a pointer to the API when it is not built."""
+    if (STATIC_DIR / "index.html").is_file():
+        return _index_response()
+    return JSONResponse(NOT_BUILT)
+
+
+@app.get("/{path:path}", include_in_schema=False)
+async def serve_spa(path: str):
+    """Static assets, else index.html for SPA routes."""
+    file_path = _static_file(path)
+    if file_path is not None:
+        return FileResponse(file_path)
+    if path.startswith("api/"):
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    if (STATIC_DIR / "index.html").is_file():
+        return _index_response()
+    return JSONResponse(NOT_BUILT, status_code=404)
 
 
 def run(host: str = "127.0.0.1", port: int = 8420, reload: bool = False) -> None:

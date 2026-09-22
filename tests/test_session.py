@@ -10,20 +10,21 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from claude_session import session as session_module
-from claude_session.config import (
+from cactus import session as session_module
+from cactus.config import (
     DEFAULT_SESSION_POLICY_ARN,
     Config,
+    Layout,
     PoliciesConfig,
     PolicyRule,
     PolicySpec,
 )
-from claude_session.credentials import AWS_MOUNT
-from claude_session.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
-from claude_session.login import CREDENTIALS_FILE
-from claude_session.permissions import EditorError
-from claude_session.policies import ASSUME_ROLE_DENY_SID
-from claude_session.session import (
+from cactus.credentials import AWS_MOUNT
+from cactus.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
+from cactus.login import CREDENTIALS_FILE
+from cactus.permissions import EditorError
+from cactus.policies import ASSUME_ROLE_DENY_SID
+from cactus.session import (
     Session,
     SessionError,
     SessionMetadata,
@@ -92,7 +93,7 @@ class TestHelpers:
     def test_session_id_format_and_uniqueness(self):
         ids = {generate_session_id() for _ in range(50)}
         assert len(ids) == 50
-        assert all(i.startswith("claude-") and len(i) == 23 for i in ids)
+        assert all(i.startswith("cactus-") and len(i) == 23 for i in ids)
 
     @pytest.mark.parametrize(
         "arn,expected",
@@ -108,7 +109,7 @@ class TestHelpers:
         assert username_from_arn(arn) == expected
 
     def test_build_role_arn(self):
-        assert build_role_arn("123456789012", "ClaudeCodeSession") == "arn:aws:iam::123456789012:role/ClaudeCodeSession"
+        assert build_role_arn("123456789012", "CactusAgentRole") == "arn:aws:iam::123456789012:role/CactusAgentRole"
 
 
 class TestMetadata:
@@ -209,7 +210,9 @@ class TestLifecycle:
         assert aws_dir == session.aws_dir
         creds = json.loads((aws_dir / "default.json").read_text())
         assert creds["AccessKeyId"] == "ASIAEXAMPLE000000"
-        assert "[default]" in (aws_dir / "config").read_text()
+        # `[default]` is opt-in (`default_profile`); the profile keeps its own name.
+        config_text = (aws_dir / "config").read_text()
+        assert "[profile default]" in config_text and "[default]\n" not in config_text
         assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid()}
         assert network_name(ws_hash) in quiet_host.networks
         devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
@@ -226,6 +229,7 @@ class TestLifecycle:
         assert meta.session_policies["default"]["inline_file"] is None
         assert meta.end_time is None
         params = session._states[0].params
+        # The RoleSessionName keeps the claude- prefix (the trust policy requires claude-*)
         assert params.session_name.startswith("claude-jane.doe-")
         assert params.policy_arns == [RO]
         assert ASSUME_ROLE_DENY_SID in params.inline_policy
@@ -247,7 +251,7 @@ class TestLifecycle:
 
     def test_escalation_guard_inline_adds_the_level_denies(self, monkeypatch, quiet_host, layout, workspace):
         """escalation_guard.inline + level medium: the inline policy carries the level's deny set (O2)."""
-        from claude_session.config import EscalationConfig
+        from cactus.config import EscalationConfig
 
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
@@ -256,16 +260,10 @@ class TestLifecycle:
         session.start()
         try:
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            got = [s["Sid"] for s in inline]
-            assert got == [
-                "ClaudeSessionDenyAssumeRole",
-                "ClaudeSessionDenyIdentityMinting",
-                "ClaudeSessionDenyAuditTampering",
-                "ClaudeSessionDenyPassRole",
-                "ClaudeSessionDenyPolicyRewrite",
-            ]
+            assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
+            assert "iam:PassRole" in inline[0]["Action"] and "sts:AssumeRole*" in inline[0]["Action"]
             meta = load_metadata(session.session_dir)
-            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "ClaudeSessionDenyPolicyRewrite"
+            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "CactusDenyMedium"
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -278,7 +276,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["ClaudeSessionDenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole"]
             assert "iam:PassRole" not in session._states[0].params.inline_policy
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000002")
@@ -306,7 +304,7 @@ class TestLifecycle:
         try:
             assert [s.name for s in session._states] == ["dev-a", "prod-x"]
             config_text = (session.aws_dir / "config").read_text()
-            assert f"[default]\ncredential_process = cat {AWS_MOUNT}/dev-a.json" in config_text
+            assert f"[profile dev-a]\ncredential_process = cat {AWS_MOUNT}/dev-a.json" in config_text
             assert f"[profile prod-x]\ncredential_process = cat {AWS_MOUNT}/prod-x.json" in config_text
             assert (session.aws_dir / "dev-a.json").exists() and (session.aws_dir / "prod-x.json").exists()
 
@@ -317,7 +315,7 @@ class TestLifecycle:
             assert meta.session_policies["dev-a"]["inline_file"] == str(inline)
             assert [s["Sid"] for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == ["Extra", ASSUME_ROLE_DENY_SID]
             assert meta.session_policies["prod-x"]["managed"] == [RO]  # default
-            assert session._states[1].params.role_arn == "arn:aws:iam::222222222222:role/ClaudeCodeSession"
+            assert session._states[1].params.role_arn == "arn:aws:iam::222222222222:role/CactusAgentRole"
             assert sorted(meta.access_keys) == ["dev-a", "prod-x"]
         finally:
             session.stop()
@@ -589,8 +587,61 @@ REQUEST = {
 }
 
 
+class TestWithoutAws:
+    """`-p none` / `profiles: []`: the container and the git review, no AWS."""
+
+    @pytest.fixture
+    def started(self, quiet_host, workspace, tmp_path, monkeypatch):
+        # Nothing here may touch AWS: a boto3 client would be a bug.
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        layout = Layout(tmp_path / ".cactus")
+        session = make_session(Config(profiles=[]), workspace, layout)
+        session.start()
+        return session, layout
+
+    def test_no_credentials_are_issued(self, started):
+        session, _layout = started
+        assert session._states == []
+        assert session._rotator is None
+        assert not (session.aws_dir / "config").exists()
+        assert session.metadata.access_key_ids == []
+
+    def test_aws_is_not_mounted_and_perm_is_not_wired(self, started, workspace):
+        session, layout = started
+        config = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+        assert not any(f"target={AWS_MOUNT}" in m for m in config["mounts"])
+        assert not any(PERM_COMMAND in m for m in config["mounts"])
+        assert not (layout.context_dir(session.session_id) / CONTEXT_FILE).exists()
+
+    def test_the_container_is_still_confined(self, started, workspace):
+        session, _layout = started
+        config = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+        assert "--cap-drop=ALL" in config["runArgs"]
+        assert "--security-opt=no-new-privileges:true" in config["runArgs"]
+        assert f"--network={network_name(session.ws_hash)}" in config["runArgs"]
+        assert any(".devcontainer,type=bind,readonly" in m for m in config["mounts"])
+
+    def test_the_session_is_active_and_recorded_at_stop(self, started):
+        session, layout = started
+        assert json.loads(layout.active_file(session.ws_hash).read_text())["session_id"] == session.session_id
+        session.stop()
+        assert not layout.active_file(session.ws_hash).exists()
+        meta = load_metadata(session.session_dir)
+        assert meta is not None and meta.profiles == [] and meta.end_time
+
+    def test_no_report_is_scheduled(self, started, quiet_host):
+        session, _layout = started
+        session.config.analysis.auto = True
+        session.stop()
+        assert quiet_host.auto_report_cmds == []
+
+
+def _no_aws_calls(*args, **kwargs):
+    raise AssertionError("a session started with no AWS access must not create a boto3 session")
+
+
 class TestClaudePerm:
-    """One switch: the managed CLAUDE.md and the `claude-perm` channel, both on by default."""
+    """One switch: the managed CLAUDE.md and the `cactus-perm` channel, both on by default."""
 
     def test_default_session_has_the_instructions_and_the_channel(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts, _ = stubbed_sts()
@@ -600,7 +651,7 @@ class TestClaudePerm:
         try:
             text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
             assert session.session_id in text
-            assert "| `default` | 123456789012 | ClaudeCodeSession | ReadOnlyAccess |" in text
+            assert "| `default` | 123456789012 | CactusAgentRole | ReadOnlyAccess |" in text
             assert "AccessDenied" in text and "do not work around it" in text
             assert f"`{PERM_COMMAND} request request.json`" in text  # the instructions say how to ask
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
@@ -669,7 +720,7 @@ class TestSharedLogin:
 
 
 class TestPermissionRequests:
-    """`claude-perm` on one side, Y/N/A on the other."""
+    """`cactus-perm` on one side, Y/N/A on the other."""
 
     def start(self, monkeypatch, layout, workspace, assume_role_responses=2, config=None):
         sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
@@ -974,22 +1025,22 @@ class TestPermissionRequests:
 
 
 def test_format_policy_table():
-    from claude_session.credentials import AssumeRoleParams
-    from claude_session.policies import ResolvedPolicy
-    from claude_session.session import ProfileState
+    from cactus.credentials import AssumeRoleParams
+    from cactus.policies import ResolvedPolicy
+    from cactus.session import ProfileState
 
     states = [
         ProfileState("dev-a", None, "1" * 12, "arn", "us-east-1",
                      ResolvedPolicy([RO, "arn:aws:iam::111111111111:policy/Mine"], "{}", "/x/extra.json"),
                      AssumeRoleParams("arn:aws:iam::111111111111:role/ClaudeDev", "s")),
         ProfileState("prod", None, "2" * 12, "arn", "us-east-1", ResolvedPolicy([RO], "{}"),
-                     AssumeRoleParams("arn:aws:iam::222222222222:role/ClaudeCodeSession", "s")),
+                     AssumeRoleParams("arn:aws:iam::222222222222:role/CactusAgentRole", "s")),
     ]
     lines = format_policy_table(states)
     assert lines[0].split() == ["Profile", "Account", "Role", "Session", "policies", "(managed)", "Inline"]
     assert "ClaudeDev" in lines[2]
     assert "ReadOnlyAccess, arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
-    assert "ClaudeCodeSession" in lines[3] and "(deny sts:AssumeRole* only)" in lines[3]
+    assert "CactusAgentRole" in lines[3] and "(deny sts:AssumeRole* only)" in lines[3]
 
 
 class TestStopWorkspace:

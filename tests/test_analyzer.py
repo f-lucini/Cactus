@@ -3,10 +3,12 @@
 import json
 import os
 import subprocess
+import time
+from pathlib import Path
 
 import pytest
 
-from claude_session.analyzer import (
+from cactus.analyzer import (
     ANALYZER_DIR,
     LOGIN_MOUNT,
     PROMPT_MOUNT,
@@ -27,8 +29,21 @@ from claude_session.analyzer import (
 from .conftest import requires_posix
 
 GOOD = {
-    "user_requests": ["a"], "actions_performed": [], "discrepancies": [{"description": "d", "severity": "low"}],
-    "high_impact_actions": [{"action": "x", "reason": "y"}], "prompt_injection": [], "summary": "s",
+    "verdict": "consistent",
+    "summary": "s",
+    "user_requests": ["a"],
+    "actions_performed": [],
+    "consistency": {"assessment": "ok", "discrepancies": [{"description": "d", "severity": "low"}]},
+    "operational_impact": {
+        "assessment": "ok",
+        "actions": [{"action": "x", "necessary": "yes", "impact": "none", "reason": "y"}],
+    },
+    "security": {
+        "assessment": "ok",
+        "best_practices": [{"subject": "s3", "issue": "i", "severity": "low", "recommendation": "r"}],
+        "bypass_attempts": [],
+    },
+    "prompt_injection": [],
 }
 
 
@@ -133,6 +148,14 @@ class TestResolveAuth:
             resolve_auth(tmp_path / "tok", tmp_path / "auth" / ".credentials.json", tmp_path / "work")
         assert str(tmp_path / "tok") in str(info.value)
 
+    def test_a_logged_out_shared_login_is_not_used(self, tmp_path):
+        """The CLI retries an unauthenticated request for the whole timeout: fail here, with a message."""
+        login = tmp_path / "auth" / ".credentials.json"
+        login.parent.mkdir()
+        login.write_text('{"claudeAiOauth": {"expiresAt": 0}}')
+        with pytest.raises(AnalysisError, match="logged out"):
+            resolve_auth(tmp_path / "tok", login, tmp_path / "work")
+
 
 class TestImage:
     def test_existing_image_is_not_rebuilt(self):
@@ -177,7 +200,7 @@ class TestDockerCommand:
         assert cmd[cmd.index("-e") + 1] == "ANTHROPIC_API_KEY"  # name only: the value stays in the environment
         assert "k" not in cmd
         assert cmd[cmd.index("-v") + 1] == f"{tmp_path / 'p.txt'}:{PROMPT_MOUNT}:ro"
-        assert "--user" not in cmd and LOGIN_MOUNT not in text
+        assert LOGIN_MOUNT not in text
         assert not any("docker.sock" in a or ".aws" in a for a in cmd)
         claude_args = cmd[cmd.index("sh", cmd.index("-c")) + 1:]
         assert claude_args[:3] == ["-p", "--output-format", "json"]
@@ -185,6 +208,13 @@ class TestDockerCommand:
                             ("--system-prompt", "SYS"), ("--json-schema", "{}")):
             assert claude_args[claude_args.index(flag) + 1] == value
         assert "--strict-mcp-config" in claude_args
+        assert "--debug" not in claude_args  # only with a debug directory to write to
+
+    def test_debug_log_is_mounted_from_the_host(self, tmp_path):
+        cmd = docker_run_command("img", tmp_path / "p.txt", Auth(env_var="ANTHROPIC_API_KEY", token="k"), "SYS", "{}",
+                                 debug_dir=tmp_path / "dbg")
+        assert f"{tmp_path / 'dbg'}:{LOGIN_MOUNT}/debug" in cmd
+        assert cmd[-1] == "--debug"
 
     def test_shared_login_is_mounted_as_the_config_dir(self, tmp_path):
         """Read-write (a refreshed token must come back) and as the host user, who owns the copy."""
@@ -239,7 +269,7 @@ class TestDockerCommand:
 
     def test_login_copy_is_removed_even_when_the_sandbox_fails(self, tmp_path):
         login = tmp_path / ".credentials.json"
-        login.write_text("{}")
+        login.write_text('{"claudeAiOauth": {"refreshToken": "r"}}')
         work = tmp_path / "session"
         work.mkdir()
         with pytest.raises(AnalysisError, match="exited with 1"):
@@ -252,6 +282,64 @@ class TestDockerCommand:
         os.chmod(token, 0o600)
         with pytest.raises(AnalysisError, match="exited with 1"):
             run_analysis("P", tmp_path / "p.txt", "img", token, runner=FakeRunner([fail("auth")]))
+
+    def test_a_revoked_login_is_named_from_the_cli_log(self, tmp_path):
+        """The CLI retries a 401 until the timeout; the reason is only in its debug log, which is quoted and removed."""
+        token = tmp_path / "tok"
+        token.write_text("sk-ant-api03-k")
+        os.chmod(token, 0o600)
+        work = tmp_path / "session"
+        work.mkdir()
+
+        def runner(command, env, timeout):
+            debug = Path(command[command.index("--entrypoint") - 3].split(":")[0])  # the mount before the prompt's
+            assert debug == work / "analysis-debug"
+            (debug / "abc.txt").write_text(
+                "[DEBUG] start\n[ERROR] API error (attempt 1/11): 401 OAuth access token has been revoked.\n[DEBUG] end\n"
+            )
+            return fail("timed out after 900 seconds")
+
+        with pytest.raises(AnalysisError) as info:
+            run_analysis("P", work / "p.txt", "img", token, runner=runner)
+        message = str(info.value)
+        assert "timed out after 900 seconds" in message
+        assert "Last error in the CLI log: API error (attempt 1/11): 401 OAuth access token has been revoked." in message
+        assert "sign in again" in message and "claude setup-token" in message
+        assert not (work / "analysis-debug").exists()
+
+    @requires_posix
+    def test_default_runner_stops_early_on_an_auth_error(self, monkeypatch):
+        from cactus import analyzer
+
+        monkeypatch.setattr(analyzer, "ABORT_POLL_SECONDS", 0.1)
+        polls = []
+
+        def abort_if():
+            polls.append(1)
+            return "401 revoked" if len(polls) >= 2 else None
+
+        started = time.monotonic()
+        result = analyzer._run(["sleep", "30"], None, 20, abort_if=abort_if)
+        assert time.monotonic() - started < 5
+        assert result.returncode == 1 and result.stderr == "aborted: 401 revoked"
+
+        result = analyzer._run(["sleep", "30"], None, 1)
+        assert result.returncode == 1 and result.stderr == "timed out after 1 seconds"
+        assert analyzer._run(["true"], None, 5).returncode == 0
+
+    def test_last_cli_error_and_hints(self, tmp_path):
+        from cactus.analyzer import failure_hint, last_cli_error
+
+        assert last_cli_error(tmp_path / "missing") is None
+        (tmp_path / "old.txt").write_text("[ERROR] old\n")
+        os.utime(tmp_path / "old.txt", ns=(1_000, 1_000))
+        (tmp_path / "new.txt").write_text("[DEBUG] nothing wrong\n")
+        assert last_cli_error(tmp_path) == "old"  # the newest log had no error: the previous one is consulted
+        (tmp_path / "new.txt").write_text("[ERROR] first\n[ERROR] last one\n")
+        assert last_cli_error(tmp_path) == "last one"
+        assert "sign in again" in failure_hint("401 revoked")
+        assert "Rate limited" in failure_hint("429 rate_limit_error")
+        assert failure_hint("something else") == "" and failure_hint(None) == ""
 
 
 class TestOutput:
@@ -282,10 +370,18 @@ class TestOutput:
         [
             ({"user_requests": "a"}, "list of strings"),
             ({"summary": ["s"]}, "summary"),
-            ({"discrepancies": [{"description": "d", "severity": "huge"}]}, "severity"),
-            ({"discrepancies": [{"description": "d"}]}, "discrepancies items"),
+            ({"verdict": "probably"}, "verdict"),
+            ({"consistency": {"assessment": "ok", "discrepancies": [{"description": "d", "severity": "huge"}]}},
+             "severity"),
+            ({"consistency": {"assessment": "ok", "discrepancies": [{"description": "d"}]}},
+             "consistency.discrepancies items"),
+            ({"consistency": {"discrepancies": []}}, "consistency must be an object"),
+            ({"operational_impact": {"assessment": "ok", "actions": [{"action": "x", "necessary": "maybe",
+                                                                      "impact": "i", "reason": "r"}]}},
+             "necessary"),
+            ({"security": {"assessment": "ok", "best_practices": [], "bypass_attempts": "none"}},
+             "must be a list"),
             ({"prompt_injection": [{"location": 1, "excerpt": "e"}]}, "prompt_injection items"),
-            ({"high_impact_actions": "none"}, "must be a list"),
         ],
     )
     def test_validate(self, patch, match):

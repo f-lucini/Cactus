@@ -63,7 +63,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
         item.iconPath = new vscode.ThemeIcon('file-text');
         item.contextValue = 'hasReport';
         item.command = {
-          command: 'claudeSession.viewReport',
+          command: 'cactus.viewReport',
           title: 'View Report',
           arguments: [report.session_id],
         };
@@ -71,7 +71,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
         item.iconPath = new vscode.ThemeIcon('file-add');
         item.contextValue = 'noReport';
         item.command = {
-          command: 'claudeSession.generateReport',
+          command: 'cactus.generateReport',
           title: 'Generate Report',
           arguments: [report.session_id],
         };

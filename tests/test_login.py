@@ -1,10 +1,19 @@
-"""The shared Claude login: two copies, newest wins."""
+"""The shared Claude login: two copies, newest wins; the newest of every copy (host included) is adopted."""
 
 import os
 
-from claude_session.login import sync_login
+from cactus import login as login_module
+from cactus.login import CREDENTIALS_FILE, adopt_newest_login, host_login_paths, newest_login, refresh_shared_login, sync_login
 
 from .conftest import requires_posix
+
+LOGIN = '{"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 1}}'
+LOGGED_OUT = '{"claudeAiOauth": {"expiresAt": 0}, "organizationUuid": "o"}'
+
+
+def login_with_expiry(expires_at: int) -> str:
+    """Create a login JSON with a specific expiresAt timestamp (ms)."""
+    return f'{{"claudeAiOauth": {{"accessToken": "a", "refreshToken": "r", "expiresAt": {expires_at}}}}}'
 
 
 def write(path, text, mtime):
@@ -45,6 +54,40 @@ class TestSyncLogin:
         assert local.read_text() == "refreshed by another session"
         assert sync_login(shared, local) is None
 
+    def test_a_logged_out_file_never_replaces_a_login(self, tmp_path):
+        """A failed refresh (or /logout) empties the tokens; that must not spread to every workspace."""
+        shared, local = tmp_path / "shared", tmp_path / "local"
+        login = '{"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 1}}'
+        logged_out = '{"claudeAiOauth": {"expiresAt": 0}, "organizationUuid": "o"}'
+        write(shared, login, 1_000)
+        write(local, logged_out, 2_000)  # newer, from the container
+        assert sync_login(shared, local) == "to-local"  # the login is put back
+        assert local.read_text() == login and shared.read_text() == login
+        assert sync_login(shared, local) is None
+
+        # The other way round too: a logged-out shared copy loses to a workspace that is signed in.
+        write(shared, logged_out, 3_000)
+        assert sync_login(shared, local) == "to-shared"
+        assert shared.read_text() == login
+
+        # A real new login (tokens present) still wins as the newest.
+        newer = '{"claudeAiOauth": {"accessToken": "b", "refreshToken": "s", "expiresAt": 2}}'
+        write(local, newer, 4_000)
+        assert sync_login(shared, local) == "to-shared"
+        assert shared.read_text() == newer
+
+    def test_has_login_needs_tokens(self, tmp_path):
+        from cactus.login import has_login
+
+        path = tmp_path / "c.json"
+        assert not has_login(path)
+        write(path, '{"claudeAiOauth": {"expiresAt": 0}}', 1_000)
+        assert not has_login(path)
+        write(path, "not json", 1_000)
+        assert not has_login(path)
+        write(path, '{"claudeAiOauth": {"refreshToken": "r"}}', 1_000)
+        assert has_login(path)
+
     def test_same_content_only_aligns_timestamps(self, tmp_path):
         shared, local = tmp_path / "shared", tmp_path / "local"
         write(shared, "same", 1_000)
@@ -84,3 +127,145 @@ class TestSyncLogin:
         assert sync_login(shared, local) == "to-shared"
         assert not shared.is_symlink() and shared.read_text() == "local"
         assert outside.read_text() == "elsewhere"
+
+
+class TestAdoptNewestLogin:
+    def test_host_paths_follow_claude_config_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(login_module.Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        assert host_login_paths() == [tmp_path / ".claude" / CREDENTIALS_FILE]
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom"))
+        assert host_login_paths() == [tmp_path / "custom" / CREDENTIALS_FILE, tmp_path / ".claude" / CREDENTIALS_FILE]
+
+    def test_the_newest_login_with_tokens_is_copied_over_the_shared_one(self, tmp_path):
+        shared = tmp_path / "auth" / CREDENTIALS_FILE
+        older, newest, logged_out = tmp_path / "ws1", tmp_path / "host", tmp_path / "ws2"
+        write(shared, LOGIN.replace('"a"', '"shared"'), 1_000)
+        write(older, LOGIN.replace('"a"', '"older"'), 2_000)
+        write(newest, LOGIN.replace('"a"', '"newest"'), 3_000)
+        write(logged_out, LOGGED_OUT, 9_000)  # newest of all, but no tokens: never adopted
+        assert adopt_newest_login(shared, [older, newest, logged_out, tmp_path / "missing"]) == newest
+        assert '"newest"' in shared.read_text() and os.stat(shared).st_mtime_ns == 3_000
+        assert adopt_newest_login(shared, [older, newest, logged_out]) is None  # already the newest
+
+    def test_a_logged_out_shared_copy_is_replaced_by_an_older_login(self, tmp_path):
+        shared, host = tmp_path / "auth" / CREDENTIALS_FILE, tmp_path / "host"
+        write(shared, LOGGED_OUT, 5_000)
+        write(host, LOGIN, 1_000)
+        assert adopt_newest_login(shared, [host]) == host
+        assert shared.read_text() == LOGIN
+
+    def test_missing_shared_copy_takes_the_host_login(self, tmp_path):
+        shared, host = tmp_path / "auth" / CREDENTIALS_FILE, tmp_path / "host"
+        write(host, LOGIN, 1_000)
+        assert adopt_newest_login(shared, [host]) == host
+        assert shared.read_text() == LOGIN
+        assert adopt_newest_login(tmp_path / "none", [tmp_path / "nothing"]) is None
+
+    def test_refresh_looks_in_every_workspace_and_on_the_host(self, monkeypatch, tmp_path):
+        shared = tmp_path / "auth" / CREDENTIALS_FILE
+        workspaces = tmp_path / "workspaces"
+        host = tmp_path / "host-claude" / CREDENTIALS_FILE  # what conftest points host_login_paths at
+        write(shared, LOGIN.replace('"a"', '"shared"'), 1_000)
+        write(workspaces / "h1" / "claude-data" / CREDENTIALS_FILE, LOGIN.replace('"a"', '"ws"'), 2_000)
+        write(host, LOGIN.replace('"a"', '"host"'), 3_000)
+        assert refresh_shared_login(shared, workspaces) == host
+        assert '"host"' in shared.read_text()
+
+        # The host file is only read: a newer workspace login goes to the shared copy, never to ~/.claude.
+        write(workspaces / "h2" / "claude-data" / CREDENTIALS_FILE, LOGIN.replace('"a"', '"ws2"'), 4_000)
+        assert refresh_shared_login(shared, workspaces) == workspaces / "h2" / "claude-data" / CREDENTIALS_FILE
+        assert '"ws2"' in shared.read_text() and '"host"' in host.read_text()
+        assert refresh_shared_login(shared, tmp_path / "no-workspaces") is None
+
+
+class TestExpiresAtBasedSelection:
+    """Tests for the expiresAt-based token selection logic."""
+
+    def test_valid_token_beats_expired_token_regardless_of_mtime(self, tmp_path, monkeypatch):
+        """A valid (non-expired) token should be preferred over an expired one, even if older by mtime."""
+        import time as time_module
+        # Use a fixed "now" for predictable tests
+        now_ms = 1_000_000_000_000  # some point in time
+        monkeypatch.setattr(time_module, "time", lambda: now_ms / 1000)
+        
+        from cactus.login import newest_login
+        
+        expired = tmp_path / "expired.json"
+        valid = tmp_path / "valid.json"
+        
+        # Expired token is newer by mtime but has expired expiresAt
+        write(expired, login_with_expiry(now_ms - 1000), 5_000)  # expired, newer mtime
+        write(valid, login_with_expiry(now_ms + 3600_000), 1_000)  # valid, older mtime
+        
+        # Valid token should win
+        assert newest_login([expired, valid]) == valid
+
+    def test_among_valid_tokens_latest_expiry_wins(self, tmp_path, monkeypatch):
+        """Among valid tokens, the one with the latest expiresAt should win."""
+        import time as time_module
+        now_ms = 1_000_000_000_000
+        monkeypatch.setattr(time_module, "time", lambda: now_ms / 1000)
+        
+        from cactus.login import newest_login
+        
+        short_lived = tmp_path / "short.json"
+        long_lived = tmp_path / "long.json"
+        
+        # Both valid, but long_lived expires later
+        write(short_lived, login_with_expiry(now_ms + 1_000_000), 5_000)  # expires in ~17 min
+        write(long_lived, login_with_expiry(now_ms + 3_600_000), 1_000)  # expires in 1 hour
+        
+        # Longer expiry wins
+        assert newest_login([short_lived, long_lived]) == long_lived
+
+    def test_among_expired_tokens_newest_mtime_wins(self, tmp_path, monkeypatch):
+        """Among expired tokens, the newest by mtime should win (refresh might still work)."""
+        import time as time_module
+        now_ms = 1_000_000_000_000
+        monkeypatch.setattr(time_module, "time", lambda: now_ms / 1000)
+        
+        from cactus.login import newest_login
+        
+        older = tmp_path / "older.json"
+        newer = tmp_path / "newer.json"
+        
+        # Both expired
+        write(older, login_with_expiry(now_ms - 1000), 1_000)
+        write(newer, login_with_expiry(now_ms - 2000), 5_000)  # expired longer ago but newer mtime
+        
+        # Newer mtime wins among expired
+        assert newest_login([older, newer]) == newer
+
+    def test_sync_prefers_valid_over_expired(self, tmp_path, monkeypatch):
+        """sync_login should copy the valid token over the expired one."""
+        import time as time_module
+        now_ms = 1_000_000_000_000
+        monkeypatch.setattr(time_module, "time", lambda: now_ms / 1000)
+        
+        shared = tmp_path / "shared.json"
+        local = tmp_path / "local.json"
+        
+        # Shared has expired token (newer mtime), local has valid token (older mtime)
+        write(shared, login_with_expiry(now_ms - 1000), 5_000)  # expired
+        write(local, login_with_expiry(now_ms + 3600_000), 1_000)  # valid
+        
+        # Local (valid) should be copied to shared
+        assert sync_login(shared, local) == "to-shared"
+        assert str(now_ms + 3600_000) in shared.read_text()
+
+    def test_adopt_prefers_valid_token_from_host(self, tmp_path, monkeypatch):
+        """adopt_newest_login should pick the valid token from host over expired shared."""
+        import time as time_module
+        now_ms = 1_000_000_000_000
+        monkeypatch.setattr(time_module, "time", lambda: now_ms / 1000)
+        
+        shared = tmp_path / "shared.json"
+        host = tmp_path / "host.json"
+        
+        # Shared has expired token, host has valid token
+        write(shared, login_with_expiry(now_ms - 1000), 5_000)
+        write(host, login_with_expiry(now_ms + 3600_000), 1_000)
+        
+        assert adopt_newest_login(shared, [host]) == host
+        assert str(now_ms + 3600_000) in shared.read_text()

@@ -7,7 +7,7 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from claude_session.config import Layout
+from cactus.config import Layout
 
 POSIX = sys.platform != "win32"
 requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX permissions / symlinks")
@@ -15,8 +15,20 @@ requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX permissions / symli
 
 @pytest.fixture
 def layout(tmp_path) -> Layout:
-    """A throwaway ~/.claude-session."""
-    return Layout(tmp_path / ".claude-session")
+    """A throwaway ~/.cactus."""
+    return Layout(tmp_path / ".cactus")
+
+
+@pytest.fixture(autouse=True)
+def no_host_login(monkeypatch, tmp_path):
+    """
+    The host's own Claude login (`~/.claude/.credentials.json`) is a candidate
+    for the shared login: point the lookup at an empty directory under tmp so
+    the developer's real login never reaches a test layout.
+    """
+    from cactus import login
+
+    monkeypatch.setattr(login, "host_login_paths", lambda: [tmp_path / "host-claude" / login.CREDENTIALS_FILE])
 
 
 @pytest.fixture
@@ -29,7 +41,7 @@ def fake_docker(monkeypatch):
     """
     import subprocess
 
-    from claude_session import devcontainer
+    from cactus import devcontainer
 
     class FakeDocker:
         def __init__(self):
@@ -46,8 +58,10 @@ def fake_docker(monkeypatch):
             if not self.available:
                 return subprocess.CompletedProcess(args, 1, "", "docker: not found")
             cmd = args[0]
-            if cmd == "image":  # image inspect: report the tools image as present, so no build runs
-                return self._result(0)
+            if cmd == "image":
+                # image inspect --format '{{index .Config.Labels "..."}}': report the
+                # tools image as present and built from this Dockerfile, so no build runs.
+                return self._result(0, devcontainer.dockerfile_digest() + "\n")
             if cmd == "build":
                 return self._result(0)
             if cmd == "network":
@@ -107,6 +121,6 @@ def assume_role_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int 
         },
         "AssumedRoleUser": {
             "AssumedRoleId": "AROAEXAMPLE:claude-x",
-            "Arn": "arn:aws:sts::123456789012:assumed-role/ClaudeCodeSession/claude-x",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-x",
         },
     }

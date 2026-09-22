@@ -1,0 +1,156 @@
+# cactus configuration
+# Location: ~/.cactus/cactus.yaml (or pass --config)
+#
+# Precedence: CLI flag > this file > built-in default. Every key is optional.
+# The file stays on the host and is never mounted into the container.
+# Unknown keys are ignored with a warning; invalid values fail before any AWS call.
+
+# Host AWS profiles to turn into container profiles (must have a valid
+# `aws sso login`). Names or globs matched against ~/.aws/config; each one
+# becomes a container profile with the same name, backed by its own AssumeRole
+# in that account. None of them is [default] unless `default_profile` names one:
+# every command in the container selects its profile (--profile / AWS_PROFILE).
+# [] (or `none`) starts sessions with no AWS credentials at all: no role assumed,
+# ~/.aws not mounted, no cactus-perm, no activity report - just the sandbox.
+# CLI: -p PROFILE[=POLICY] (repeatable), -p none / --no-aws for no AWS.
+# Single-profile alias: source_profile: default
+profiles: [default]
+
+# Profile also written as [default] in the container's ~/.aws/config, so a
+# command with no --profile uses it. Must be one of `profiles`. null = none.
+default_profile: null
+
+# IAM role to assume in every account. Must match RoleName of the deployed stack.
+# This is the role's *name*; what the session may do is set by `policies` below
+# (or -p PROFILE=POLICY). CLI: --role / -r
+role_name: CactusAgentRole
+
+# Accounts whose stack was deployed with a different RoleName: profile name or
+# glob -> role name, first match wins; everything else uses role_name.
+# CLI: -r PROFILE=ROLE (repeatable; checked before these entries)
+roles: {}
+# roles:
+#   "prod-*": ClaudeReadOnly
+
+# AWS region for the STS calls. null = the region of each profile.
+# CLI: --region
+region: null
+
+# Session policy per profile: the first matching rule wins and `default` is the
+# fallback. On the CLI, -p PROFILE=POLICY adds a rule in front of these and
+# --policy-file [PROFILE=]PATH lays an inline file over the result. A profile
+# that gets no policy (no rule and `default: null`) stops the session. The role
+# in each account stays the ceiling whatever is here.
+#
+#   managed: policy names (AWS managed, or customer managed in that account,
+#            resolved with iam:GetPolicy), short forms (readonly, poweruser:
+#            case-insensitive, "Access" appended, matched with iam:ListPolicies)
+#            or full ARNs; 10 at most
+#   inline:  a JSON policy file. The tool always appends a deny on
+#            sts:AssumeRole* (see docs/SECURITY.md, "Escalation guard").
+policies:
+  default:
+    managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
+  rules: []
+  # rules:
+  #   - match: "prod-*"
+  #     managed: [job-function/ViewOnlyAccess]
+  #   - match: ["dev-*", "sandbox"]
+  #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
+  #     inline: ~/.cactus/policies/dev-extra.json
+
+# Privilege-escalation guard (see docs/SECURITY.md, "Escalation guard"): the
+# deny set added to every SESSION's inline policy. This is the default for a
+# session; `cactus start --escalation-guard off|low|medium|high` (or the UI's
+# slider under Advanced) picks another one for a single session.
+#   off (default): only the always-on deny on sts:AssumeRole*.
+#   low: also deny minting standalone credentials/identities (users, access
+#     keys, login profiles, service credentials, uploaded keys, MFA) and stopping
+#     or deleting the audit trail (CloudTrail, GuardDuty detector). NOT
+#     iam:PassRole or IAM policy edits: deploys use those.
+#   medium: also iam:PassRole, creating roles, IAM policy rewrites (attach/put/
+#     detach policy, policy versions, trust policy, permission boundaries, group
+#     membership) and reconfiguring CloudTrail. Blocks IaC that creates roles.
+#   high: also running code as an existing role (Lambda, Glue, SSM/ECS exec,
+#     CodeBuild, CloudFormation stacks, EC2 user data) and the detection knobs
+#     (CloudTrail selectors, Config, Security Hub, GuardDuty filters, EventBridge).
+# Each level is one compact statement with a fixed budget of the 2048-character
+# inline policy (low <= 256, medium <= 512, high <= 1024), so your inline file
+# and the cactus-perm grants always have room. An explicit Deny beats an Allow,
+# so none of these can be granted back during the session.
+# The ROLE has its own, fuller level, chosen when the CloudFormation template is
+# deployed (parameter EscalationGuardLevel: low|medium|high); it is permanent for
+# that role and this file never changes it.
+escalation_guard: "off"      # quoted: YAML would otherwise read a bare off as false (accepted, but explicit is clearer)
+
+# Preferred editor for the `e` (edit) answer to a cactus-perm request. null falls
+# back to $VISUAL / $EDITOR / nano / vi. Example: vim, "code --wait", "vim -O".
+editor: null
+
+# Extra VS Code extensions installed in the container besides claude-code.
+# CLI: --extension/-e ID adds one for a single session. See docs/EXTENDING.md.
+extensions: []
+# extensions: [hashicorp.terraform, ms-python.python]
+
+# Extra Ubuntu packages baked into the tools image next to the AWS CLI and
+# Terraform (installed from the distro repositories, APT-verified). Each distinct
+# set builds its own image once, then every session reuses it. CLI: --tool/-t
+# PACKAGE adds one for a single session. See docs/EXTENDING.md.
+tools: []
+# tools: [jq, ripgrep, python3-pip]
+
+# `cactus report`: the sandboxed analysis.
+analysis:
+  # Run the report on its own after a session ends (Optional O1). On by default.
+  auto: true
+  # Wait this many minutes first, so CloudTrail can catch up. CloudTrail delivery
+  # can take ~15 min; raise this if the report shows 0 events. 0 runs immediately.
+  delay_minutes: 5
+  # Report detail (Optional O3):
+  #   critical (default): only the most severe issues.
+  #   medium: also medium/high security findings and non-severe discrepancies.
+  #   low: also downloads and analyses READ events - slower and more costly.
+  level: critical
+  image: cactus-analyzer                 # built locally from cactus/sandbox/Dockerfile
+  # Optional. When the file exists: `claude setup-token` output or an API key,
+  # mode 0600. When it does not: the Claude login shared by the sessions
+  # (~/.cactus/claude-auth/.credentials.json) is used.
+  token_file: ~/.cactus/analyzer-token
+
+# cactus-perm, on by default. Two things, one switch:
+# - a CLAUDE.md describing this session (profiles, accounts, roles, session
+#   policies, the rules: denies are enforced by AWS, do not work around them or
+#   look for other credentials, how to ask for more) mounted read-only at
+#   /etc/claude-code/CLAUDE.md, where Claude Code loads managed instructions
+#   that no user or project setting can exclude;
+# - the `cactus-perm` command in the container, so Claude can ask you for an
+#   extra AWS permission (Allow statements for one session profile). The full
+#   request is printed on the terminal running the session and you answer:
+#   y = this session,  a = always on this workspace (saved to
+#   ~/.cactus/workspaces/<hash>/policies/<profile>.json and merged into
+#   every later session there),  n = no.  Approval re-runs AssumeRole with the
+#   widened inline policy; the role stays the ceiling.
+# false mounts neither. CLI: --ask-access / -a true|false
+ask_access: true
+
+# Build the Claude Code CLI (`claude` in the container terminal) into the tools
+# image, with Node.js. The VS Code extension does not need it. AWS CLI and
+# Terraform are always in the image. This is baked into the prebuilt image once
+# (a separate image tag), so it costs one build, not one per session start; there
+# is no CLI flag for it. Off by default.
+claude_cli: false
+
+# VS Code's Dev Containers extension forwards the host's gpg-agent and X11
+# sockets into every container it starts, on its own. Both are container -> host
+# bridges (the X11 one accepts unauthenticated clients: screen capture and
+# keystroke injection on the host display), so cactus blocks them by default by
+# mounting an empty read-only file where each socket would be created. true
+# leaves VS Code's behaviour untouched: GPG commit signing with the host keys
+# from inside the container, GUI programs on the host display. See
+# docs/SECURITY.md.
+forward_host_sockets: false
+
+# Debug: renew when fewer than N seconds remain before the credentials expire.
+# The default is 1200 (20 minutes). 3590 renews about 10 s after every AssumeRole,
+# which makes rotation observable in a test; do not leave it on.
+# debug_renewal_seconds: 3590

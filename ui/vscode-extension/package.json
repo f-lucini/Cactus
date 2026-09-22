@@ -1,9 +1,10 @@
 {
-  "name": "claude-session",
-  "displayName": "Claude Session",
-  "description": "Manage claude-session sessions, permissions, and reports from VS Code",
+  "name": "cactus",
+  "displayName": "Cactus",
+  "description": "Coding Agents Cloud Temporary User Sessions — manage Cactus sessions, permissions, and reports from VS Code",
   "version": "0.1.0",
-  "publisher": "claude-session",
+  "publisher": "cactus",
+  "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -17,142 +18,269 @@
   "contributes": {
     "commands": [
       {
-        "command": "claudeSession.refresh",
-        "title": "Refresh Sessions",
+        "command": "cactus.refresh",
+        "title": "Refresh",
         "icon": "$(refresh)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.startSession",
-        "title": "Start New Session",
+        "command": "cactus.startSession",
+        "title": "Start New Session…",
         "icon": "$(play)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.stopSession",
+        "command": "cactus.stopSession",
         "title": "Stop Session",
         "icon": "$(debug-stop)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.viewSession",
+        "command": "cactus.viewSession",
         "title": "View Session Details",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.viewReport",
+        "command": "cactus.restartSession",
+        "title": "Start Session Again",
+        "icon": "$(play)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.editAndRestartSession",
+        "title": "Edit & Start Session Again",
+        "icon": "$(settings-gear)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.viewReport",
         "title": "View Report",
         "icon": "$(file)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.generateReport",
-        "title": "Generate Report",
+        "command": "cactus.generateReport",
+        "title": "Generate Report…",
         "icon": "$(file-add)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.approvePermission",
-        "title": "Approve Permission",
-        "category": "Claude Session"
+        "command": "cactus.answerPermission",
+        "title": "Answer Permission Request…",
+        "icon": "$(shield)",
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.denyPermission",
+        "command": "cactus.approvePermission",
+        "title": "Approve Permission (this session)",
+        "icon": "$(check)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.alwaysPermission",
+        "title": "Approve Permission Always (this workspace)",
+        "icon": "$(pin)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.editPermission",
+        "title": "Edit Statements and Approve…",
+        "icon": "$(edit)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.denyPermission",
         "title": "Deny Permission",
-        "category": "Claude Session"
+        "icon": "$(close)",
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.openWebUI",
+        "command": "cactus.viewPermission",
+        "title": "Show Permission Request Details",
+        "icon": "$(info)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.openWebUI",
         "title": "Open Web UI",
         "icon": "$(browser)",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.startServer",
+        "command": "cactus.openSettings",
+        "title": "Open Settings (Web UI)",
+        "icon": "$(settings-gear)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.editConfigFile",
+        "title": "Edit Config File (cactus.yaml)",
+        "icon": "$(file-code)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.startServer",
         "title": "Start API Server",
-        "category": "Claude Session"
+        "category": "Cactus"
       },
       {
-        "command": "claudeSession.stopServer",
+        "command": "cactus.stopServer",
         "title": "Stop API Server",
-        "category": "Claude Session"
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.reconnectWebSocket",
+        "title": "Reconnect to Server",
+        "icon": "$(sync)",
+        "category": "Cactus"
       }
     ],
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "claudeSession",
-          "title": "Claude Session",
-          "icon": "$(cloud)"
+          "id": "cactus",
+          "title": "Cactus",
+          "icon": "media/activitybar-icon.svg"
         }
       ]
     },
     "views": {
-      "claudeSession": [
+      "cactus": [
         {
-          "id": "claudeSession.sessions",
+          "id": "cactus.sessions",
           "name": "Sessions"
         },
         {
-          "id": "claudeSession.permissions",
-          "name": "Permission Requests"
+          "id": "cactus.permissions",
+          "name": "Permissions"
         },
         {
-          "id": "claudeSession.reports",
+          "id": "cactus.reports",
           "name": "Reports"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "cactus.sessions",
+        "contents": "No sessions yet.\n[Start New Session](command:cactus.startSession)\n[Start API Server](command:cactus.startServer) if the server is not running."
+      }
+    ],
     "menus": {
       "view/title": [
         {
-          "command": "claudeSession.refresh",
-          "when": "view == claudeSession.sessions",
-          "group": "navigation"
+          "command": "cactus.startSession",
+          "when": "view == cactus.sessions",
+          "group": "navigation@1"
         },
         {
-          "command": "claudeSession.startSession",
-          "when": "view == claudeSession.sessions",
-          "group": "navigation"
+          "command": "cactus.refresh",
+          "when": "view == cactus.sessions",
+          "group": "navigation@2"
         },
         {
-          "command": "claudeSession.openWebUI",
-          "when": "view == claudeSession.sessions",
+          "command": "cactus.openWebUI",
+          "when": "view == cactus.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "cactus.openSettings",
+          "when": "view == cactus.sessions",
+          "group": "1_settings@1"
+        },
+        {
+          "command": "cactus.editConfigFile",
+          "when": "view == cactus.sessions",
+          "group": "1_settings@2"
+        },
+        {
+          "command": "cactus.startServer",
+          "when": "view == cactus.sessions",
+          "group": "2_server@1"
+        },
+        {
+          "command": "cactus.stopServer",
+          "when": "view == cactus.sessions",
+          "group": "2_server@2"
+        },
+        {
+          "command": "cactus.reconnectWebSocket",
+          "when": "view == cactus.sessions",
+          "group": "2_server@3"
+        },
+        {
+          "command": "cactus.refresh",
+          "when": "view == cactus.permissions || view == cactus.reports",
           "group": "navigation"
         }
       ],
       "view/item/context": [
         {
-          "command": "claudeSession.stopSession",
-          "when": "view == claudeSession.sessions && viewItem == runningSession",
+          "command": "cactus.stopSession",
+          "when": "view == cactus.sessions && (viewItem == runningSession || viewItem == startingSession)",
           "group": "inline"
         },
         {
-          "command": "claudeSession.viewReport",
-          "when": "view == claudeSession.reports && viewItem == hasReport",
-          "group": "inline"
+          "command": "cactus.restartSession",
+          "when": "view == cactus.sessions && viewItem == stoppedSession",
+          "group": "inline@1"
         },
         {
-          "command": "claudeSession.generateReport",
-          "when": "view == claudeSession.reports && viewItem == noReport",
-          "group": "inline"
+          "command": "cactus.editAndRestartSession",
+          "when": "view == cactus.sessions && viewItem == stoppedSession",
+          "group": "inline@2"
+        },
+        {
+          "command": "cactus.approvePermission",
+          "when": "view == cactus.permissions && viewItem == permissionRequest",
+          "group": "inline@1"
+        },
+        {
+          "command": "cactus.editPermission",
+          "when": "view == cactus.permissions && viewItem == permissionRequest",
+          "group": "inline@2"
+        },
+        {
+          "command": "cactus.denyPermission",
+          "when": "view == cactus.permissions && viewItem == permissionRequest",
+          "group": "inline@3"
+        },
+        {
+          "command": "cactus.viewPermission",
+          "when": "view == cactus.permissions && viewItem == permissionRequest",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "cactus.alwaysPermission",
+          "when": "view == cactus.permissions && viewItem == permissionRequest",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "cactus.viewReport",
+          "when": "view == cactus.reports && viewItem == hasReport",
+          "group": "inline@1"
+        },
+        {
+          "command": "cactus.generateReport",
+          "when": "view == cactus.reports",
+          "group": "inline@2"
         }
       ]
     },
     "configuration": {
-      "title": "Claude Session",
+      "title": "Cactus",
       "properties": {
-        "claudeSession.apiUrl": {
+        "cactus.apiUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8420",
-          "description": "URL of the claude-session API server"
+          "description": "URL of the cactus API server"
         },
-        "claudeSession.autoStartServer": {
+        "cactus.autoStartServer": {
           "type": "boolean",
           "default": false,
           "description": "Automatically start the API server when the extension activates"
         },
-        "claudeSession.showPermissionNotifications": {
+        "cactus.showPermissionNotifications": {
           "type": "boolean",
           "default": true,
           "description": "Show native notifications for permission requests"
@@ -164,18 +292,16 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package",
-    "lint": "eslint src --ext ts"
+    "package": "vsce package"
   },
   "devDependencies": {
-    "@types/node": "^20.10.0",
+    "@types/node": "^20.17.0",
     "@types/vscode": "^1.85.0",
-    "@typescript-eslint/eslint-plugin": "^6.13.0",
-    "@typescript-eslint/parser": "^6.13.0",
-    "eslint": "^8.54.0",
-    "typescript": "^5.3.0"
+    "@types/ws": "^8.5.13",
+    "@vscode/vsce": "^3.6.0",
+    "typescript": "^5.6.3"
   },
   "dependencies": {
-    "ws": "^8.14.0"
+    "ws": "^8.18.0"
   }
 }

@@ -1,7 +1,7 @@
 """
 End-to-end test against the real environment.
 
-It uses the real ~/.claude-session, the host profile `default` (which must have
+It uses the real ~/.cactus, the host profile `default` (which must have
 a valid `aws sso login`), Docker, and the Dev Containers CLI to bring the
 generated devcontainer.json up exactly as VS Code would. Every check then runs
 through `docker exec`.
@@ -11,12 +11,12 @@ AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
 `sts:AssumeRole` attempt from inside the container). No resource is created
 or modified. Permission requests are enabled, but every request is denied
 (the session has no terminal), so the policy never widens.
-`claude-session report` is not exercised here: it needs CloudTrail delivery
+`cactus report` is not exercised here: it needs CloudTrail delivery
 time and an analyzer token.
 
 Opt in with:
 
-    CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e -s
+    CACTUS_E2E=1 pytest tests/e2e -m e2e -s
 
 The first run downloads the Dev Containers CLI (npx) and builds the prebuilt
 tools image (aws + terraform); allow a few minutes.
@@ -32,16 +32,16 @@ from pathlib import Path
 
 import pytest
 
-from claude_session.config import Layout
-from claude_session.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name, workspace_hash
-from claude_session.credentials import AWS_MOUNT
-from claude_session.login import CREDENTIALS_FILE
-from claude_session.session import load_metadata, read_active
+from cactus.config import Layout
+from cactus.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name, workspace_hash
+from cactus.credentials import AWS_MOUNT
+from cactus.login import CREDENTIALS_FILE
+from cactus.session import load_metadata, read_active
 
 pytestmark = pytest.mark.e2e
 
 PROFILE = "default"
-ROLE_NAME = "ClaudeCodeSession"
+ROLE_NAME = "CactusAgentRole"
 CONTAINER_USER = "vscode"
 
 
@@ -72,8 +72,8 @@ def devcontainer_cli() -> list[str]:
 
 @pytest.fixture(scope="module")
 def environment():
-    if os.environ.get("CLAUDE_SESSION_E2E") != "1":
-        pytest.skip("set CLAUDE_SESSION_E2E=1 to run the end-to-end test")
+    if os.environ.get("CACTUS_E2E") != "1":
+        pytest.skip("set CACTUS_E2E=1 to run the end-to-end test")
     if sys.platform == "win32":
         pytest.skip("runs on Linux, WSL or macOS")
     if run(["docker", "info"], check=False).returncode != 0:
@@ -112,9 +112,9 @@ def session(environment, tmp_path_factory):
     run(["git", "init", "-q", str(workspace)], check=False)  # exercise the .git read-only mounts if git exists
     (workspace / "README.md").write_text("e2e\n")
 
-    config_file = workspace.parent / "claude-session.yaml"
+    config_file = workspace.parent / "cactus.yaml"
     # Renew almost immediately and then every tick, so rotation is observable.
-    # `ask_access` is on by default, so `claude-perm` can be exercised from inside.
+    # `ask_access` is on by default, so `cactus-perm` can be exercised from inside.
     # analysis.auto is turned off here: this test does not exercise the report
     # (CloudTrail delivery delay, analyzer token), so the session must not spawn one.
     config_file.write_text(
@@ -124,9 +124,9 @@ def session(environment, tmp_path_factory):
 
     layout = Layout()
     ws_hash = workspace_hash(str(workspace))
-    log = open(workspace.parent / "claude-session.log", "w+", encoding="utf-8")
+    log = open(workspace.parent / "cactus.log", "w+", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "claude_session", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file)],
+        [sys.executable, "-m", "cactus", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file)],
         stdin=subprocess.DEVNULL,  # no terminal: a permission request must be denied, never block
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -146,7 +146,7 @@ def session(environment, tmp_path_factory):
             lambda: read_active(layout.active_file(ws_hash)) or proc.poll() is not None,
             timeout=90, what="the session to come up",
         )
-        assert proc.poll() is None, f"claude-session exited early:\n{log_text()}"
+        assert proc.poll() is None, f"cactus exited early:\n{log_text()}"
         state["session_id"] = read_active(layout.active_file(ws_hash))["session_id"]
         state["aws_dir"] = layout.aws_dir(state["session_id"])
         assert (state["aws_dir"] / f"{PROFILE}.json").exists()
@@ -164,7 +164,7 @@ def session(environment, tmp_path_factory):
         yield state
     finally:
         if proc.poll() is None:
-            run([sys.executable, "-m", "claude_session", "stop", str(workspace)], timeout=90, check=False)
+            run([sys.executable, "-m", "cactus", "stop", str(workspace)], timeout=90, check=False)
             try:
                 proc.wait(timeout=30)
             except subprocess.TimeoutExpired:
@@ -190,7 +190,7 @@ class TestCredentialsInsideContainer:
         meta = load_metadata(session["layout"].session_dir(session["session_id"]))
         policy = meta.session_policies[PROFILE]
         assert policy["managed"] == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-        assert policy["inline"]["Statement"][-1]["Sid"] == "ClaudeSessionDenyAssumeRole"
+        assert policy["inline"]["Statement"][-1]["Sid"] == "CactusDenyAssumeRole"
         assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
 
     def test_role_assumption_is_denied_inside(self, session):
@@ -218,12 +218,13 @@ class TestCredentialsInsideContainer:
             assert container.sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
 
     def test_tools_are_installed_at_the_default_locations(self, session):
-        """AWS CLI + Terraform from the prebuilt tools image; the Claude CLI only with `claude_cli: true`, unset here."""
+        """AWS CLI + Terraform + git from the prebuilt tools image; the Claude CLI only with `claude_cli: true`, unset here."""
         container = session["container"]
         assert container.sh("command -v aws").stdout.strip() == "/usr/local/bin/aws"
         assert container.sh("aws --version").stdout.startswith("aws-cli/2.")
         assert container.sh("command -v terraform").stdout.strip() == "/usr/local/bin/terraform"
         assert container.sh("terraform version").stdout.startswith("Terraform v")
+        assert container.sh("git --version").stdout.startswith("git version")
         assert container.sh("command -v claude", check=False).returncode != 0
 
     def test_environment(self, session):
@@ -295,7 +296,7 @@ class TestConfinement:
         assert container.sh(f"test -L ~/.claude/{CREDENTIALS_FILE} || echo plain").stdout.strip() == "plain"
 
         # Claude Code rewrites the file on a token refresh (new inode): the host copies it back within a
-        # second. This is the real ~/.claude-session, so the content and the timestamp are put back
+        # second. This is the real ~/.cactus, so the content and the timestamp are put back
         # afterwards (a newer shared copy would otherwise be pushed into every other workspace).
         original, mtime = shared.read_text(), os.stat(shared).st_mtime_ns
         local = session["layout"].claude_data_dir(session["ws_hash"]) / CREDENTIALS_FILE
@@ -343,7 +344,7 @@ class TestSandboxContextAndPermissionRequests:
     def test_managed_instructions_are_mounted_read_only(self, session):
         container = session["container"]
         text = container.sh("cat /etc/claude-code/CLAUDE.md").stdout
-        assert session["session_id"] in text and "claude-perm request" in text
+        assert session["session_id"] in text and "cactus-perm request" in text
         assert container.sh("touch /etc/claude-code/x", check=False).returncode != 0
 
     def test_request_round_trip_is_denied_without_a_terminal(self, session):
@@ -354,9 +355,9 @@ class TestSandboxContextAndPermissionRequests:
             "statements": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}],
             "expected_calls": ["aws s3 ls"],
         })
-        request_id = container.sh(f"printf '%s' '{request}' | claude-perm request").stdout.strip()
+        request_id = container.sh(f"printf '%s' '{request}' | cactus-perm request").stdout.strip()
         assert request_id.isdigit()
-        answer = json.loads(container.sh(f"claude-perm wait {request_id}", timeout=90).stdout)
+        answer = json.loads(container.sh(f"cactus-perm wait {request_id}", timeout=90).stdout)
         assert answer["id"] == request_id
         assert answer["status"] == "denied", answer
         assert "no terminal" in answer["message"]
@@ -368,14 +369,14 @@ class TestSandboxContextAndPermissionRequests:
 
     def test_malformed_request_is_rejected(self, session):
         container = session["container"]
-        request_id = container.sh("echo '{\"reason\": 1}' | claude-perm request").stdout.strip()
-        answer = json.loads(container.sh(f"claude-perm wait {request_id}", timeout=90).stdout)
+        request_id = container.sh("echo '{\"reason\": 1}' | cactus-perm request").stdout.strip()
+        answer = json.loads(container.sh(f"cactus-perm wait {request_id}", timeout=90).stdout)
         assert answer["status"] == "rejected" and "'reason'" in answer["message"]
 
     def test_symlink_in_requests_is_ignored(self, session):
         container = session["container"]
         container.sh(f"ln -sf /etc/passwd {REQUESTS_MOUNT}/req-1.json")
-        answer = json.loads(container.sh("claude-perm wait 1", timeout=90).stdout)
+        answer = json.loads(container.sh("cactus-perm wait 1", timeout=90).stdout)
         assert answer["status"] == "rejected" and "not a regular file" in answer["message"]
 
 
@@ -384,7 +385,7 @@ class TestStop:
         """Runs last: after this the session is gone."""
         layout, ws_hash, workspace, proc = session["layout"], session["ws_hash"], session["workspace"], session["proc"]
 
-        run([sys.executable, "-m", "claude_session", "stop", str(workspace)], timeout=120)
+        run([sys.executable, "-m", "cactus", "stop", str(workspace)], timeout=120)
         proc.wait(timeout=60)
 
         assert proc.returncode == 0

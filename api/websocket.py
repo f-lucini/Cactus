@@ -7,16 +7,23 @@ from typing import Optional
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .models import WSEvent
+from .security import is_allowed_origin
 from .session_manager import SessionManager
 
 
 class WebSocketManager:
     """Manages WebSocket connections and broadcasts events."""
-    
+
     def __init__(self):
         self._connections: list[WebSocket] = []
         self._subscriptions: dict[WebSocket, set[str]] = {}  # ws -> session_ids
         self._lock = asyncio.Lock()
+        # The loop that owns the connections; set at startup (see main.lifespan).
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Remember the server's event loop so other threads can broadcast into it."""
+        self._loop = loop
     
     async def connect(self, websocket: WebSocket) -> None:
         """Accept a new WebSocket connection."""
@@ -66,17 +73,23 @@ class WebSocketManager:
     
     def sync_broadcast(self, event: WSEvent) -> None:
         """
-        Synchronous broadcast for use from non-async contexts.
-        
-        Creates a new event loop if needed.
+        Broadcast from any thread.
+
+        Session threads (start/stop/error events) are not on the event loop;
+        the coroutine is handed to the server's loop rather than run on a
+        throwaway one, which could not touch these connections.
         """
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
         try:
-            loop = asyncio.get_running_loop()
-            # Schedule the broadcast on the running loop
-            asyncio.create_task(self.broadcast(event))
+            running = asyncio.get_running_loop()
         except RuntimeError:
-            # No running loop - create one
-            asyncio.run(self.broadcast(event))
+            running = None
+        if running is loop:
+            loop.create_task(self.broadcast(event))
+        else:
+            asyncio.run_coroutine_threadsafe(self.broadcast(event), loop)
     
     @property
     def connection_count(self) -> int:
@@ -104,17 +117,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     - Server sends: {"type": "...", "session_id": "...", "data": {...}}
     - Client sends: {"type": "subscribe", "session_id": "..."} or {"type": "unsubscribe", ...}
     """
+    # WebSockets are not covered by CORS: a foreign page could otherwise read
+    # every permission request (session ids included). Belt and braces with
+    # OriginGuardMiddleware, in case the endpoint is mounted elsewhere.
+    if not is_allowed_origin(websocket.headers.get("origin")):
+        await websocket.close(code=1008)
+        return
+
     manager = get_ws_manager()
     await manager.connect(websocket)
-    
+
     try:
         while True:
             try:
                 data = await websocket.receive_text()
                 message = json.loads(data)
-                
+                if not isinstance(message, dict):
+                    raise json.JSONDecodeError("expected an object", data, 0)
+
                 msg_type = message.get("type")
                 session_id = message.get("session_id")
+                if session_id is not None and not isinstance(session_id, str):
+                    session_id = None
                 
                 if msg_type == "subscribe" and session_id:
                     await manager.subscribe(websocket, session_id)

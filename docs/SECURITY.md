@@ -14,7 +14,7 @@ control has to hold against *Claude itself* acting maliciously.
 - AWS credentials for the **session profiles** only (one, or several accounts of the same organization), each restricted by its resolved session policy (`ReadOnlyAccess` unless mapped otherwise), valid for at most one hour. A profile without a resolvable policy stops the session before any credential is issued (fail-closed). They are mounted read-only as the container's `~/.aws`.
 - The workspace directory.
 - Your Claude Code **login** (a copy of `claude-auth/.credentials.json` in its own `~/.claude`, kept in step by the host) — and nothing else from other sessions.
-- With `ask_access` (the default): a generated `CLAUDE.md` at `/etc/claude-code`, read-only, plus the `claude-perm` command (read-only), a directory it can write requests to, and a read-only directory where the answers appear. It can *ask*; only you can grant.
+- With `ask_access` (the default): a generated `CLAUDE.md` at `/etc/claude-code`, read-only, plus the `cactus-perm` command (read-only), a directory it can write requests to, and a read-only directory where the answers appear. It can *ask*; only you can grant.
 
 ## What it cannot access
 
@@ -25,44 +25,90 @@ control has to hold against *Claude itself* acting maliciously.
 
 ## Container hardening
 
-Set in the generated `devcontainer.json` ([claude_session/devcontainer.py](../claude_session/devcontainer.py)), rewritten on every start:
+Set in the generated `devcontainer.json` ([cactus/devcontainer.py](../cactus/devcontainer.py)), rewritten on every start:
 
 | Protection | Why |
 |---|---|
 | `--cap-drop=ALL` plus CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID, AUDIT_WRITE | Minimal capability set the base image needs |
 | `--security-opt=no-new-privileges` | No setuid escalation; `sudo` does not work inside the container |
-| `--network=claude-session-<hash>` | Own network, no route to other sessions' containers |
+| `--network=cactus-<hash>` | Own network, no route to other sessions' containers |
 | `init: true` | Proper PID 1 |
 | `~/.aws` is the session directory, read-only | No `~/.aws/credentials` can exist; `AWS_EC2_METADATA_DISABLED=true` removes the IMDS fallback too |
-| `aws`, `terraform` and (opt-in) `claude` baked into a prebuilt image (root, `/usr/local`, from verified sources) | The image `claude-session-devcontainer` is built once from [claude_session/devcontainer-image/Dockerfile](../claude_session/devcontainer-image/Dockerfile) and referenced by name with no features, so nothing is downloaded, compiled or run when the container starts (no `postStartCommand`). The AWS CLI zip is GPG-signature-verified against the AWS CLI team's key; Terraform comes from HashiCorp's GPG-verified APT repo. With `claude_cli`, the CLI is in a separate image tag and `DISABLE_AUTOUPDATER=1` keeps it from replacing itself at run time |
+| `aws`, `terraform` and (opt-in) `claude` baked into a prebuilt image (root, `/usr/local`, from verified sources) | The image `cactus-devcontainer` is built once from [cactus/devcontainer-image/Dockerfile](../cactus/devcontainer-image/Dockerfile) and referenced by name with no features, so nothing is downloaded, compiled or run when the container starts (no `postStartCommand`). The AWS CLI zip is GPG-signature-verified against the AWS CLI team's key; Terraform comes from HashiCorp's GPG-verified APT repo. With `claude_cli`, the CLI is in a separate image tag and `DISABLE_AUTOUPDATER=1` keeps it from replacing itself at run time |
 | `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
+| An empty read-only file over `/tmp/.X11-unix/X0` and `~/.gnupg/S.gpg-agent` | Blocks the host sockets VS Code forwards on its own — see [Sockets VS Code forwards from the host](#sockets-vs-code-forwards-from-the-host) |
+| `DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true` | The IAM policy generator in the image sends no usage telemetry from a session |
+
+## Sockets VS Code forwards from the host
+
+VS Code's Dev Containers extension forwards two of the host's Unix sockets into
+every container it starts. It does this on its own — nothing in
+`devcontainer.json` asks for it — and reports what it did in the container's
+environment:
+
+```
+REMOTE_CONTAINERS_SOCKETS=["/tmp/.X11-unix/X0","/home/vscode/.gnupg/S.gpg-agent"]
+```
+
+Both are real container → host bridges, and on a WSL/WSLg host both are live:
+
+- **`S.gpg-agent`** reaches the host's `gpg-agent` on its *restricted* socket.
+  Restricted mode blocks agent administration, but signing and decryption are
+  the point of forwarding it: a process in the container can ask the host agent
+  to use the host's private keys. What it cannot do is read the keys or, without
+  the host's public keyring, easily enumerate them.
+- **`X0`** reaches the host's X server. Under WSLg that server is alive and
+  **accepts unauthenticated clients** — a connection setup handshake from inside
+  the container is accepted outright. A client on that display can read the
+  clipboard, capture the screen, and inject synthetic keyboard and mouse events
+  (XTEST) into host windows. Keystroke injection into a host terminal is host
+  code execution, which also puts the host's own AWS CLI within reach — so this
+  one does bear on what cactus is for, not just on a wider threat model.
+
+VS Code has no setting to turn this off
+([#8031](https://github.com/microsoft/vscode-remote-release/issues/8031) is open,
+[#11098](https://github.com/microsoft/vscode-remote-release/issues/11098) was
+closed as not planned), so cactus takes the paths away instead: an empty
+read-only file is bind-mounted exactly where the forwarding relay wants to create
+each socket, and the `bind()` fails. The parent directories stay writable, so
+nothing else in the container changes.
+
+What you give up: GPG commit signing with the host's keys from inside the
+container, and running a GUI program from the container on the host's display.
+Neither is something a cactus session does. To get VS Code's behaviour back:
+
+```yaml
+# ~/.cactus/cactus.yaml
+forward_host_sockets: true
+```
 
 ## AWS permissions: three layers
 
 1. **Session policies**, set by the tool on every `AssumeRole` and decided on the host: up to 10 managed policies plus one inline document per profile (see [Session policies](../README.md#session-policies) in the README). Default `ReadOnlyAccess`.
 2. **Role policy**, the ceiling: `RolePolicyArn` in the CloudFormation template (default `PowerUserAccess`, so custom session policies can widen without redeploying the role). The role in each account stays the ceiling whatever the mapping in the config says: a session policy can only narrow it. `--role` / `role_name` / `roles` choose *which* role is assumed; they never change what a role allows.
-3. **Role denies** that no session policy can lift, attached by [iam/claude-code-agent-role.yaml](../iam/claude-code-agent-role.yaml) at the deployed `EscalationGuardLevel` — see [Escalation guard](#escalation-guard).
+3. **Role denies** that no session policy can lift, attached by [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml) at the deployed `EscalationGuardLevel` — see [Escalation guard](#escalation-guard).
 
 Effective permissions are the intersection of 1 and 2 minus 3 (and minus the inline deny below).
 
-> **Session policy size (AWS STS, 2026).** The inline `Policy` plaintext (inline JSON + the managed policy ARNs) still cannot exceed **2048 characters**; the tool checks the inline document against that and warns at 80%. STS now also assembles the whole session token — managed + inline + tags, compressed — under a single **4096-byte** limit, reported as `SessionTokenUtilization` (`PackedPolicySize` is deprecated and mirrors it); `PackedPolicyTooLarge` is about that combined budget. This is why the richest escalation-guard set (`high`) is enforced on the role, not inline.
+> **Session policy size (AWS STS, 2026).** The inline `Policy` plaintext (inline JSON + the managed policy ARNs) still cannot exceed **2048 characters**; the tool checks the inline document against that and warns at 80%. STS now also assembles the whole session token — managed + inline + tags, compressed — under a single **4096-byte** limit, reported as `SessionTokenUtilization` (`PackedPolicySize` is deprecated and mirrors it); `PackedPolicyTooLarge` is about that combined budget. This is why the inline escalation-guard sets are compact and budgeted (at most half of the limit for `high`), while the role carries the full lists.
 
 ### Escalation guard
 
-`escalation_guard` (config) sets how much of the known privilege-escalation and undetection surface is denied. **An explicit Deny always beats an Allow**, and a deny on the *role* can never be lifted by any session policy or `claude-perm` grant — it is permanent for that deployed role. The levels are therefore graded by whether an action is *ever* legitimately needed, so the default does not permanently block dual-use operations:
+The escalation guard is a graded set of denies over the known privilege-escalation and undetection surface. **An explicit Deny always beats an Allow**, and a deny on the *role* can never be lifted by any session policy or `cactus-perm` grant — it is permanent for that deployed role. The levels are therefore graded by whether an action is *ever* legitimately needed, so the lower ones do not block dual-use operations:
 
 | Level | Adds (over the level below) | Never blocks |
 |---|---|---|
-| `low` (default) | `sts:AssumeRole*`/`GetFederationToken`; minting standalone credentials/identities (IAM users, access keys, login profiles, service creds, SSH/signing certs, MFA); audit/detection tampering (CloudTrail, Config, GuardDuty, Security Hub) | `iam:PassRole`, IAM policy edits (deploys need them; a role deny couldn't be undone) |
-| `medium` | `iam:PassRole`; rewriting identity/permission policy (create role, attach/put policy, policy versions, trust policy, permission boundaries, group membership) | code you run as your *own* session role |
-| `high` | running code as an *existing* role without `iam:PassRole` (Lambda code/config, SSM/ECS exec, CodeBuild, Glue dev endpoints, CloudFormation updates, EC2 user data); detection-evasion knobs (GuardDuty suppression/IP sets, EventBridge rule removal) | — |
+| `off` (session default) | `sts:AssumeRole*` only | everything else |
+| `low` (role default) | minting standalone credentials/identities (IAM users, access keys, login profiles, service credentials, uploaded keys/certificates, MFA); stopping or deleting the audit trail (CloudTrail, GuardDuty detector) | `iam:PassRole`, IAM policy edits (deploys need them; a role deny couldn't be undone) |
+| `medium` | `iam:PassRole`; creating roles; rewriting identity/permission policy (attach/put/detach policy, policy versions, trust policy, permission boundaries, group membership); reconfiguring CloudTrail | code you run as your *own* session role |
+| `high` | running code as an *existing* role without `iam:PassRole` (Lambda code/config, Glue, SSM/ECS exec, CodeBuild, CloudFormation stacks, EC2 user data); detection-evasion knobs (CloudTrail selectors, Config, Security Hub, GuardDuty filters/IP sets, EventBridge rules) | — |
 
-The deny lists (with sources: hackingthe.cloud, Rhino Security Labs, Datadog pathfinding.cloud) live in [claude_session/escalation.py](../claude_session/escalation.py) and back both places, so they never drift:
+The lists (with sources: hackingthe.cloud, Rhino Security Labs, Datadog pathfinding.cloud) exist in two places:
 
-- **On the role** (permanent): the CloudFormation template attaches the level you deploy with `EscalationGuardLevel` (`low` by default). No session can lift these; the role's inline-policy limit is 10240 chars, so `high` fits. Because they can't be undone per session, deploy `low` when the agent must pass or create roles, and `medium`/`high` to close the escalation surface on broader roles.
-- **In the session inline policy** (opt-in): with `escalation_guard.inline: true` the level's denies are also added to every session's inline policy — useful for a role deployed without the template. Subject to AssumeRole's 2048-char limit, so `inline` supports `low`/`medium` only; `high` is rejected at config load (role-level only).
+- **On the role** (permanent): the CloudFormation template attaches the full lists of the level you deploy with `EscalationGuardLevel` (`low` by default; the role's inline-policy limit is 10240 chars). No session can lift these. Because they can't be undone per session, deploy `low` when the agent must pass or create roles, and `medium`/`high` to close the escalation surface on broader roles. The tool's config and UI never describe or change a deployed role.
+- **In the session inline policy** (per session): the config's `escalation_guard: off|low|medium|high` is the default, `cactus start --escalation-guard` (the slider under *Advanced* in the UI) overrides it for one session. Each level is **one compact statement** from [cactus/escalation.py](../cactus/escalation.py) — useful for a role deployed without the template, or to run one session tighter than the role. AssumeRole caps the inline policy at 2048 characters and that policy must also carry the user's statements and every `cactus-perm` grant, so each level has a fixed budget the tests enforce: **low ≤ 256, medium ≤ 512, high ≤ 1024** characters (compact JSON). The sets keep the most relevant actions of each level and collapse them with IAM wildcards where every match is meant to be denied (`iam:*AccessKey` = Create/Update/DeleteAccessKey, `iam:Put*` = every Put*Policy/PermissionsBoundary, `cloudformation:*Stack`); a wildcard that also catches a read (`iam:*LoginProfile` includes GetLoginProfile) is accepted when that read is of no use to a build session. `sts:GetFederationToken` is not denied anywhere inline because it cannot be called with role credentials at all.
 
-By default (`inline: false`) the inline policy carries only the always-on `sts:AssumeRole*` deny (`Sid: ClaudeSessionDenyAssumeRole`), exactly as before: `PowerUserAccess` (the default ceiling) does not exclude STS, so without it the agent could hop to any role that trusts the account and leave the session policy behind. Every tool deny uses a reserved `ClaudeSessionDeny*` Sid, which a user inline policy or grant may not reuse; the statements are merged after your own.
+By default (`off`) the inline policy carries only the always-on `sts:AssumeRole*` deny (`Sid: CactusDenyAssumeRole`, 92 characters): `PowerUserAccess` (the default ceiling) does not exclude STS, so without it the agent could hop to any role that trusts the account and leave the session policy behind. Every tool deny uses a reserved `CactusDeny*` Sid, which a user inline policy or grant may not reuse; the statement is merged after your own.
 
 ### Permission requests
 
@@ -80,11 +126,11 @@ What it does **not** do: it does not review requests with a model, it does not r
 
 ### Traceability
 
-`RoleSessionName` is `claude-<user>-<session-id>`, where `<user>` comes from the caller ARN of the host profile, so every call shows up in CloudTrail attributed to both. `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `claude-session report` uses the keys to pull the session's CloudTrail events.
+`RoleSessionName` is `claude-<user>-<session-id>` (the `claude-` prefix is kept across the rename so roles already deployed keep working), where `<user>` comes from the caller ARN of the host profile, so every call shows up in CloudTrail attributed to both. `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `cactus report` uses the keys to pull the session's CloudTrail events.
 
 ## Host-side handling
 
-- `~/.claude-session/` and everything under it is mode `0700`; credential files are written atomically (temp file + rename, mode `0600`) and deleted at stop.
+- `~/.cactus/` and everything under it is mode `0700`; credential files are written atomically (temp file + rename, mode `0600`) and deleted at stop.
 - Credentials are **per session** (`sessions/<id>/aws/`), Claude state is **per workspace**; one session per workspace runs at a time.
 - The Claude login is shared by **copying on the host**, never by mounting the shared file: the tool copies the newer of `claude-auth/.credentials.json` and the workspace's `claude-data/.credentials.json` over the older (regular files only, symlinks on either side are replaced and never followed, mode `0600`, timestamps preserved) before the container starts, once a second while the session runs, at stop, and in `stop`'s cleanup after a crash. A token refresh inside a container therefore reaches every other workspace within a second; two sessions refreshing in the same second is the same race two Claude Code processes on one machine already handle.
 - The tool never follows a symlink out of the workspace when it writes `.devcontainer/` (a `.devcontainer` symlink aborts the start) and never moves or deletes files in the workspace.
@@ -119,7 +165,7 @@ The list is also saved in `meta.json`. Nothing is moved or deleted: a legitimate
 
 ## Activity report sandbox
 
-`claude-session report` runs Claude CLI once, tool-less, in a disposable container: `docker run --rm --read-only`, tmpfs for `/tmp` and the home, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/memory/cpu limits, non-root user. The prompt file is mounted read-only; no host home, workspace, Docker socket or AWS files. Network is not restricted beyond that: the CLI needs the Anthropic API, and with tools disabled and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it makes no other connection.
+`cactus report` runs Claude CLI once, tool-less, in a disposable container: `docker run --rm --read-only`, tmpfs for `/tmp` and the home, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/memory/cpu limits, non-root user. The prompt file is mounted read-only; no host home, workspace, Docker socket or AWS files. Network is not restricted beyond that: the CLI needs the Anthropic API, and with tools disabled and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it makes no other connection.
 
 Authentication, one of two: with `analyzer-token`, the token goes in through the environment, never on a command line or in the evidence. Without it (the default), a **copy** of the shared Claude login is placed in `sessions/<id>/analysis-login/` (mode `0700`/`0600`), mounted read-write as the CLI's config directory — read-write because a refreshed token must be written somewhere, or the shared login would die — and the container runs as the host user, who owns the copy. After the run, a refreshed token is copied back to `claude-auth/.credentials.json` and the directory is deleted, whether the analysis succeeded or not. The sandbox therefore holds a full-account OAuth token for the duration of one run, exactly as it does with a `claude setup-token`; with tools disabled the model itself cannot read or write files, and the directory holds nothing but the token and what the CLI writes next to it.
 
@@ -139,8 +185,8 @@ Authentication, one of two: with `analyzer-token`, the token goes in through the
 | Agent runs code as an existing role or blinds detection | Denied at escalation guard `high` (role) |
 | Agent reaches the host's SSO tokens | `~/.aws` never mounted |
 | A profile ends up with no restriction | Fail-closed resolution: no policy, no credentials; the table (profile, account, role, policies) is confirmed before `AssumeRole` |
-| Agent talks you into widening its policy | Only through `claude-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |
-| Actions cannot be attributed | `RoleSessionName` carries user and session id; `claude-session report` lists every write event per AccessKeyId |
+| Agent talks you into widening its policy | Only through `cactus-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |
+| Actions cannot be attributed | `RoleSessionName` carries user and session id; `cactus report` lists every write event per AccessKeyId |
 | **Credentials exfiltrated before expiry** | **Not prevented.** 1h TTL and CloudTrail are the answer |
 
 ### 2. Code modification
@@ -172,7 +218,6 @@ Limits of the current implementation. The right-hand column is what *you* can do
 |---|---|
 | Container escape: a container is containment, not a security boundary | Use a VM for untrusted code |
 | VS Code RPC: attaching the editor gives the container indirect host access through the editor ([by design](https://github.com/microsoft/vscode-remote-release/issues/6608#issuecomment-1112960548)) | Terminal-only workflow with `--no-ide` and the `devcontainer` CLI |
-| Dev Containers forwards the host gpg-agent and X11 socket into every container | Disable GPG agent forwarding in your **local** VS Code settings (Dev › Containers); X11 has [no toggle](https://github.com/microsoft/vscode-remote-release/issues/11098) |
 | Outbound internet from the session container is open | Nothing in the tool restricts egress |
 | With `claude_cli`, the image build pulls the Claude Code CLI from npm unpinned (AWS CLI and Terraform are signature-checked) | Leave it off (default), or pin the version in a custom image; the VS Code extension is unpinned as well |
 | A persistent grant (`a`) outlives the session that asked for it | Review `workspaces/<hash>/policies/` now and then; the start table shows the count |

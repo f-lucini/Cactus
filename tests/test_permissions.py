@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from claude_session.permissions import (
+from cactus.permissions import (
     MAX_PENDING,
     MAX_REQUEST_BYTES,
     PROMPT,
@@ -350,30 +350,30 @@ class TestEditorCommand:
         monkeypatch.setenv("VISUAL", "  ")
         assert editor_command() == ["vim"]
         monkeypatch.delenv("EDITOR")
-        monkeypatch.setattr("claude_session.permissions.shutil.which", lambda name: "/usr/bin/vi" if name == "vi" else None)
+        monkeypatch.setattr("cactus.permissions.shutil.which", lambda name: "/usr/bin/vi" if name == "vi" else None)
         assert editor_command() == ["vi"]
-        monkeypatch.setattr("claude_session.permissions.shutil.which", lambda name: None)
+        monkeypatch.setattr("cactus.permissions.shutil.which", lambda name: None)
         with pytest.raises(EditorError, match="no editor found"):
             editor_command()
 
     def test_run_editor_needs_a_terminal_and_a_clean_exit(self, monkeypatch, tmp_path):
         monkeypatch.setenv("EDITOR", "myeditor")
-        monkeypatch.setattr("claude_session.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: False)})())
+        monkeypatch.setattr("cactus.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: False)})())
         with pytest.raises(EditorError, match="no terminal"):
             run_editor(tmp_path / "x.json")
 
-        monkeypatch.setattr("claude_session.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: True)})())
+        monkeypatch.setattr("cactus.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: True)})())
         calls = []
 
         def fake_run(argv):
             calls.append(argv)
             return type("R", (), {"returncode": 1})()
 
-        monkeypatch.setattr("claude_session.permissions.subprocess.run", fake_run)
+        monkeypatch.setattr("cactus.permissions.subprocess.run", fake_run)
         with pytest.raises(EditorError, match="myeditor exited with status 1"):
             run_editor(tmp_path / "x.json")
         assert calls == [["myeditor", str(tmp_path / "x.json")]]
 
-        monkeypatch.setattr("claude_session.permissions.subprocess.run", lambda argv: (_ for _ in ()).throw(FileNotFoundError(2, "No such file")))
+        monkeypatch.setattr("cactus.permissions.subprocess.run", lambda argv: (_ for _ in ()).throw(FileNotFoundError(2, "No such file")))
         with pytest.raises(EditorError, match="cannot run myeditor"):
             run_editor(tmp_path / "x.json")

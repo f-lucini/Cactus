@@ -7,13 +7,14 @@ export type CredentialStatus = 'active' | 'expiring_soon' | 'expired' | 'error';
 
 export interface SessionSummary {
   session_id: string;
-  workspace?: string;
+  workspace?: string | null;
   status: SessionStatus;
   profiles: string[];
   accounts: string[];
-  start_time?: string;
-  end_time?: string;
+  start_time?: string | null;
+  end_time?: string | null;
   has_pending_permissions: boolean;
+  error?: string | null;
 }
 
 export interface PermissionStatement {
@@ -34,26 +35,55 @@ export interface PermissionRequestInfo {
   received_at: string;
 }
 
+export type PermissionAction = 'approve' | 'deny' | 'always';
+
 export interface SessionDetail {
   session_id: string;
-  workspace?: string;
+  workspace?: string | null;
   status: SessionStatus;
-  profiles: Array<{ name: string; account_id?: string }>;
-  credentials: Record<string, { status: CredentialStatus; expires_in_seconds?: number }>;
-  start_time?: string;
-  end_time?: string;
+  profiles: Array<{ name: string; account_id?: string | null; region?: string | null; role_arn?: string | null }>;
+  credentials: Record<string, { status: CredentialStatus; expires_in_seconds?: number | null }>;
+  start_time?: string | null;
+  end_time?: string | null;
   pending_permissions: PermissionRequestInfo[];
   git_findings: string[];
+  error?: string | null;
+  start_options?: StartSessionOptions | null;
+}
+
+/** The options of `cactus start`, spelled as on the command line. */
+export interface StartSessionOptions {
+  workspace: string;
+  permissions?: string[];   // PROFILE[=POLICY]
+  no_aws?: boolean | null;  // --no-aws (-p none): no AWS credentials at all
+  policy_files?: string[];  // [PROFILE=]PATH
+  roles?: string[];         // [PROFILE=]ROLE
+  region?: string | null;
+  ask_access?: boolean | null;
+  launch_ide?: boolean;
+  create_workspace?: boolean;
+  config_path?: string | null;
 }
 
 export interface ReportSummary {
   session_id: string;
-  workspace?: string;
-  start_time?: string;
-  end_time?: string;
+  workspace?: string | null;
+  start_time?: string | null;
+  end_time?: string | null;
   profiles: string[];
   has_report: boolean;
-  report_generated_at?: string;
+  report_generated_at?: string | null;
+}
+
+export type ReportLevel = 'critical' | 'medium' | 'low';
+
+export interface ConfigInfo {
+  profiles: string[];
+  role_name: string;
+  region: string | null;
+  ask_access: boolean;
+  config_path: string;
+  config_exists: boolean;
 }
 
 export interface WSEvent {

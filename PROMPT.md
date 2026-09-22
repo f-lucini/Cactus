@@ -25,7 +25,7 @@ The following are assumed to be in place:
 
 - AWS CLI v2, Docker, VS Code with the Dev Containers extension.
 - The user runs `aws sso login` **manually** on the host, using their **Admin** IAM Identity Center permission set.
-- A dedicated IAM role for Claude exists in each target account (default name `ClaudeCodeSession`). Its trust policy trusts the user's Admin SSO role. A sample CloudFormation template for this role is part of Main (story M2).
+- A dedicated IAM role for Claude exists in each target account (default name `CactusAgentRole`). Its trust policy trusts the user's Admin SSO role. A sample CloudFormation template for this role is part of Main (story M2).
 
 The **first test environment** is Windows with WSL Ubuntu. Docker Engine runs inside WSL (not Docker Desktop), and VS Code is a Windows app connected to WSL.
 
@@ -44,36 +44,36 @@ The **first test environment** is Windows with WSL Ubuntu. Docker Engine runs in
 host (Linux / WSL / macOS)                              devcontainer
 ────────────────────────────────────────────────        ───────────────────────────────────────
 aws sso login  (Admin permission set, manual)
-claude-session start <workspace>
-  ├─ reads ~/.claude-session/claude-session.yaml
-  ├─ per selected profile: sts:AssumeRole ClaudeCodeSession
+cactus start <workspace>
+  ├─ reads ~/.cactus/cactus.yaml
+  ├─ per selected profile: sts:AssumeRole CactusAgentRole
   │     + session policy (default: ReadOnlyAccess)
-  ├─ atomic write ~/.claude-session/sessions/<id>/aws/<profile>.json ──▶ /run/claude-session/aws (read-only)
+  ├─ atomic write ~/.cactus/sessions/<id>/aws/<profile>.json ──▶ /run/cactus/aws (read-only)
   │                                                                     AWS_CONFIG_FILE -> session profiles only
   │                                                                     credential_process = cat <profile>.json
-  ├─ ~/.claude-session/workspaces/<hash>/claude-data ──────────────▶ ~/.claude (per workspace, kept between sessions)
-  ├─ ~/.claude-session/claude-auth/.credentials.json ──────────────▶ ~/.claude/.credentials.json (symlink, shared login)
-  └─ (Optional O5) watches ~/.claude-session/sessions/<id>/requests/ ◀── /run/claude-session-requests (read-write)
+  ├─ ~/.cactus/workspaces/<hash>/claude-data ──────────────▶ ~/.claude (per workspace, kept between sessions)
+  ├─ ~/.cactus/claude-auth/.credentials.json ──────────────▶ ~/.claude/.credentials.json (symlink, shared login)
+  └─ (Optional O5) watches ~/.cactus/sessions/<id>/requests/ ◀── /run/cactus-requests (read-write)
 ```
 
 Credentials are per session and Claude state is per workspace, so the same
 project can be opened in successive sessions with different policies while
 keeping its Claude history. One session per workspace runs at a time
-(`workspaces/<hash>/active.json` holds the pid; `claude-session stop <workspace>`
+(`workspaces/<hash>/active.json` holds the pid; `cactus stop <workspace>`
 sends SIGTERM to it, or cleans up after a dead one).
 
 ### 4.2 Configuration file
 
-- Default path: `~/.claude-session/claude-session.yaml`. It can be overridden with `--config`.
+- Default path: `~/.cactus/cactus.yaml`. It can be overridden with `--config`.
 - Precedence: **CLI flag > config file > built-in default**. Every setting must be usable without flags.
 - The file lives on the host only and is **never** mounted into the container.
 - Unknown keys produce a warning. Invalid values produce an error before any AWS call.
 - Each group adds only its own keys. The full schema, once every group is implemented:
 
 ```yaml
-# ~/.claude-session/claude-session.yaml
+# ~/.cactus/cactus.yaml
 source_profile: default            # Main: single host profile
-role_name: ClaudeCodeSession
+role_name: CactusAgentRole
 region: null                       # null = region of the host profile
 debug_renewal_seconds: null        # Main: renew when fewer than N seconds remain (testing only)
 
@@ -87,7 +87,7 @@ policies:                          # Improve I1/I3: first matching rule wins, fa
       managed: [job-function/ViewOnlyAccess]
     - match: "dev-*"
       managed: [ReadOnlyAccess, AWSLambda_FullAccess]
-      inline: ~/.claude-session/policies/dev-extra.json
+      inline: ~/.cactus/policies/dev-extra.json
 
 escalation_guard: low              # Optional O2: low | high
 
@@ -95,8 +95,8 @@ analysis:                          # Improve I2 / Optional O1, O3
   auto: false
   delay_minutes: 15
   level: critical                  # critical | medium | low
-  image: claude-session-analyzer   # built locally by the tool
-  token_file: ~/.claude-session/analyzer-token   # claude setup-token or API key, mode 0600
+  image: cactus-analyzer   # built locally by the tool
+  token_file: ~/.cactus/analyzer-token   # claude setup-token or API key, mode 0600
 
 sandbox_context: false             # Optional O4
 
@@ -115,26 +115,26 @@ permission_requests:               # Optional O5, O6
 {"Version": 1, "AccessKeyId": "...", "SecretAccessKey": "...", "SessionToken": "...", "Expiration": "..."}
 ```
 
-The files live in the per-session directory `~/.claude-session/sessions/<id>/aws/`, which is bind-mounted **read-only** at `/run/claude-session/aws`; `devcontainer.json` is regenerated on every start with that session's path. The container also gets a generated AWS config that contains **only the session profiles**, with `credential_process = cat /run/claude-session/aws/<profile>.json`. The first profile is written as `[default]`; further profiles (Improve I1) keep the host profile name. There is no HTTP server and no token. The `credential_process` idea comes from [iam-agent-proxy](https://github.com/engseclabs/iam-agent-proxy), but here the permission boundary is enforced by AWS through the session policy.
+The files live in the per-session directory `~/.cactus/sessions/<id>/aws/`, which is bind-mounted **read-only** at `/run/cactus/aws`; `devcontainer.json` is regenerated on every start with that session's path. The container also gets a generated AWS config that contains **only the session profiles**, with `credential_process = cat /run/cactus/aws/<profile>.json`. The first profile is written as `[default]`; further profiles (Improve I1) keep the host profile name. There is no HTTP server and no token. The `credential_process` idea comes from [iam-agent-proxy](https://github.com/engseclabs/iam-agent-proxy), but here the permission boundary is enforced by AWS through the session policy.
 
 **Rotation.** The tool calls `AssumeRole` with `DurationSeconds=3600`, which is the maximum for role chaining. It renews when about 20 minutes remain. The write is atomic (temp file + rename, mode `0600`). The sleep loop uses short steps so that it survives laptop sleep. If renewal fails (for example because the SSO session expired), the tool prints a clear message asking the user to run `aws sso login`, then retries.
 
-**Traceability.** Every `AssumeRole` call sets `RoleSessionName=claude-<user>-<session-id>`, where `<user>` is taken from the caller ARN of the host profile. `SourceIdentity` and session tags are **not** set: they need `sts:SetSourceIdentity` / `sts:TagSession` in both the permission set and the trust policy, which the first test environment did not grant, and the session name already carries the same information. Revisit if a permission set allows them.
+**Traceability.** Every `AssumeRole` call sets `RoleSessionName=claude-<user>-<session-id>` (the `claude-` prefix is kept across the rename so roles already deployed keep working), where `<user>` is taken from the caller ARN of the host profile. `SourceIdentity` and session tags are **not** set: they need `sts:SetSourceIdentity` / `sts:TagSession` in both the permission set and the trust policy, which the first test environment did not grant, and the session name already carries the same information. Revisit if a permission set allows them.
 
-Each session has a host-only directory `~/.claude-session/sessions/<id>/` containing `meta.json`: start/end time, profiles, accounts, resolved session policies, the task description, **every AccessKeyId issued**, and the git audit (see M1).
+Each session has a host-only directory `~/.cactus/sessions/<id>/` containing `meta.json`: start/end time, profiles, accounts, resolved session policies, the task description, **every AccessKeyId issued**, and the git audit (see M1).
 
-**Session end.** Ctrl-C, or `claude-session stop <workspace>`, must: delete the credential files, remove the container (found by the `devcontainer.local_folder` label) and its network, and record the end time.
+**Session end.** Ctrl-C, or `cactus stop <workspace>`, must: delete the credential files, remove the container (found by the `devcontainer.local_folder` label) and its network, and record the end time.
 
 ### 4.4 Container environment
 
 | Variable | Value | Why |
 |---|---|---|
-| `AWS_CONFIG_FILE` | `/run/claude-session/aws/config` | Only the session profiles are visible. |
+| `AWS_CONFIG_FILE` | `/run/cactus/aws/config` | Only the session profiles are visible. |
 | `AWS_SHARED_CREDENTIALS_FILE` | `/dev/null` | No static credentials. |
 | `AWS_PROFILE` | not set | The first session profile is written as `[default]`, so tools need no `AWS_PROFILE`. |
 | `AWS_SDK_LOAD_CONFIG` | `1` | Older SDKs (e.g. JS v2) otherwise ignore the config file. |
 | `AWS_EC2_METADATA_DISABLED` | `true` | SDKs skip the instance metadata service. On a laptop this avoids timeouts when credentials are missing. On an EC2 host it prevents silent fallback to the instance role, which has no session policy. This is defense in depth only: on EC2, also enforce IMDSv2 with hop limit 1 (document this). |
-| `CLAUDE_CONFIG_DIR` | `/home/vscode/.claude`, a per-workspace bind mount | Transcripts, IDE lock files, MCP config and hooks survive container rebuilds and stay invisible to other workspaces. The login token is the only shared file, reached through a symlink into `/run/claude-session/claude-auth`. |
+| `CLAUDE_CONFIG_DIR` | `/home/vscode/.claude`, a per-workspace bind mount | Transcripts, IDE lock files, MCP config and hooks survive container rebuilds and stay invisible to other workspaces. The login token is the only shared file, reached through a symlink into `/run/cactus/claude-auth`. |
 | `NPM_CONFIG_IGNORE_SCRIPTS` | `true` | `npm install` cannot run lifecycle scripts. |
 
 ### 4.5 Compatibility
@@ -188,7 +188,7 @@ A **shared-directory channel** was chosen over a host network endpoint.
 
 The hardening rules are:
 
-- **Two directories.** Requests go into `~/.claude-session/sessions/<id>/requests/`, mounted read-write at `/run/claude-session-requests`. Responses are written by the host into `~/.claude-session/sessions/<id>/responses/`, which the container sees read-only. This makes it impossible for the agent to plant a symlink that the host would then write through.
+- **Two directories.** Requests go into `~/.cactus/sessions/<id>/requests/`, mounted read-write at `/run/cactus-requests`. Responses are written by the host into `~/.cactus/sessions/<id>/responses/`, which the container sees read-only. This makes it impossible for the agent to plant a symlink that the host would then write through.
 - **Untrusted parsing.** The host processes only regular files: `lstat` check, symlinks rejected, name pattern `req-<n>.json`, size cap (for example 64 KB), and a cap on pending files. Files that fail validation are logged and ignored.
 - **Atomic writes.** The container writes a `.tmp` file and renames it. The host ignores `.tmp` files.
 - **Polling.** The host polls every 1–2 s. A directory listing of a small folder has negligible cost.
@@ -198,15 +198,15 @@ The hardening rules are:
 ### Main (implement now, then stop for testing)
 
 **M1. Claude UI in VS Code inside the container**
-- `devcontainer.json` is generated by the tool (`claude_session/devcontainer.py`, the single definition of what the container sees) with the Claude Code extension, the AWS CLI installed at start, and the mounts and environment from 4.4. It is rewritten on every start.
-- `claude-session start <workspace>` prepares the session and opens VS Code attached to the container with `code --folder-uri vscode-remote://dev-container+…` (host path in UNC form on WSL). If that fails it prints the exact command and the "Reopen in Container" fallback. `--no-ide` skips the editor.
+- `devcontainer.json` is generated by the tool (`cactus/devcontainer.py`, the single definition of what the container sees) with the Claude Code extension, the AWS CLI installed at start, and the mounts and environment from 4.4. It is rewritten on every start.
+- `cactus start <workspace>` prepares the session and opens VS Code attached to the container with `code --folder-uri vscode-remote://dev-container+…` (host path in UNC form on WSL). If that fails it prints the exact command and the "Reopen in Container" fallback. `--no-ide` skips the editor.
 - **Git protection:** the workspace root repo's `.git/config` and `.git/hooks/` are bind-mounted read-only, so the container cannot plant hooks or config that the host would execute later. Every other repo in the workspace (nested, submodules) is snapshotted at start and diffed at stop; new or changed hooks and dangerous config keys are printed and saved in `meta.json`, never moved or deleted.
-- Acceptance: the Claude Code panel works in the container, and `aws sts get-caller-identity` run by Claude returns `assumed-role/ClaudeCodeSession/claude-<user>-<id>`.
+- Acceptance: the Claude Code panel works in the container, and `aws sts get-caller-identity` run by Claude returns `assumed-role/CactusAgentRole/claude-<user>-<id>`.
 
 **M2. Single account, `default` host profile**
 - The source profile comes from `source_profile` (default `default`) or `--profile`.
 - The account id comes from `sts get-caller-identity`. The role ARN is built from `role_name`.
-- Provide `iam/claude-code-agent-role.yaml`. Its trust policy allows the Admin SSO role through `aws:PrincipalArn` `ArnLike` on `AWSReservedSSO_<PermissionSet>_*`, with the permission set name as a parameter (default `AdministratorAccess`), and requires a `RoleSessionName` matching `claude-*`. `RolePolicyArn` (default `PowerUserAccess`) is the ceiling; inline denies on the role block role assumption, credential persistence, `iam:PassRole` and audit tampering whatever the ceiling is.
+- Provide `iam/cactus-agent-role.yaml`. Its trust policy allows the Admin SSO role through `aws:PrincipalArn` `ArnLike` on `AWSReservedSSO_<PermissionSet>_*`, with the permission set name as a parameter (default `AdministratorAccess`), and requires a `RoleSessionName` matching `claude-*`. `RolePolicyArn` (default `PowerUserAccess`) is the ceiling; inline denies on the role block role assumption, credential persistence, `iam:PassRole` and audit tampering whatever the ceiling is.
 - Acceptance: a session starts with only `aws sso login` done beforehand.
 
 **M3. Read-only session policy**
@@ -227,7 +227,7 @@ The hardening rules are:
   - troubleshooting: SSO expired, no credentials in the container, extension not starting.
 
 **M5. Configuration file**
-- Load `~/.claude-session/claude-session.yaml` (or `--config`) with the precedence from 4.2.
+- Load `~/.cactus/cactus.yaml` (or `--config`) with the precedence from 4.2.
 - Main supports only `source_profile`, `role_name` and `region`, plus the debug renewal setting.
 - Running without any file uses the defaults.
 - Ship an annotated example file.
@@ -242,7 +242,7 @@ The hardening rules are:
 - Document that the role in each account remains the ceiling, independently of the mapping.
 
 **I2. Offline activity analysis**
-- The `claude-session report <session-id>` command collects:
+- The `cactus report <session-id>` command collects:
   - the chat, from the Claude Code transcript within the session window, parsed tolerantly because the format is internal;
   - CloudTrail **write** events (`readOnly=false`) via `LookupEvents`, filtered by each recorded AccessKeyId, in each session region plus `us-east-1`, using the host profiles.
 - It computes the deterministic findings (4.7) and builds `evidence.json` and an observed-actions policy (like `iam-agent-proxy policy`).
@@ -292,9 +292,9 @@ The hardening rules are:
   - always explain the reason with reference to the task and list the expected commands or calls.
 
 **O5. Permission requests (shared-directory channel, see 4.8)**
-- **Container command `claude-perm`.** It is a dependency-free script using a runtime already in the image, mounted read-only from the tool.
-  - `claude-perm request <file|stdin>` validates the request, writes it and returns an id immediately.
-  - `claude-perm wait <id>` waits up to about 60 s, then returns `pending`, `approved`, `denied` or `blocked`. Claude repeats `wait` while pending, which keeps it within Claude Code's Bash tool timeout.
+- **Container command `cactus-perm`.** It is a dependency-free script using a runtime already in the image, mounted read-only from the tool.
+  - `cactus-perm request <file|stdin>` validates the request, writes it and returns an id immediately.
+  - `cactus-perm wait <id>` waits up to about 60 s, then returns `pending`, `approved`, `denied` or `blocked`. Claude repeats `wait` while pending, which keeps it within Claude Code's Bash tool timeout.
 - **Request types** (all fields mandatory unless marked optional):
   - `aws-policy`: `profile`, `reason`, `statements` (Allow statements, optional `Condition`), `expected_calls`.
   - `deny-exception`: `profile`, `reason`, the `sid` of a **tool-generated** deny (I4/O2), plus the exact `actions` and resource ARNs or an explicit `Condition` for which the exception applies. The host implements it by rewriting that deny, for example splitting the actions into a statement with `NotResource` or an added condition. Denies defined in the IAM role cannot be lifted from a session: the tool refuses those requests with an explanation.
@@ -311,7 +311,7 @@ The hardening rules are:
 - **User prompt**, shown in the terminal running the session: request id, profile, reason, the policy diff that would be applied, the warnings and (O6) the AI review. The answers are:
   - `Y`: yes, this session only;
   - `N`: no;
-  - `A`: always, which also appends the statements to the persistent host file `~/.claude-session/policies/<profile>.json`, included in future sessions for that profile;
+  - `A`: always, which also appends the statements to the persistent host file `~/.cactus/policies/<profile>.json`, included in future sessions for that profile;
   - `D`: deny and stop, which auto-rejects further requests for the rest of the session.
   
   No answer within a configurable timeout counts as `N`.
@@ -358,7 +358,7 @@ The hardening rules are:
 ## 7. Repository layout (suggested)
 
 ```
-claude_session/            host tool (Python 3, boto3, pyyaml)
+cactus/            host tool (Python 3, boto3, pyyaml)
   cli.py                   start / stop / setup
   config.py                config file + host directory layout
   credentials.py           AssumeRole, credential_process files, rotation
@@ -366,10 +366,10 @@ claude_session/            host tool (Python 3, boto3, pyyaml)
   gitguard.py              git audit (hooks and dangerous config keys)
   launcher.py              open/close VS Code on the container
   session.py               session lifecycle and meta.json
-container-bin/claude-perm  mounted read-only into the container (O5)
+container-bin/cactus-perm  mounted read-only into the container (O5)
 analyzer/                  Dockerfile + prompts + JSON schema (I2)
 iam/                       CloudFormation role template
-examples/                  annotated claude-session.yaml, policy files
+examples/                  annotated cactus.yaml, policy files
 docs/SETUP.md
 tests/                     unit tests (STS stubbed, docker faked)
 tests/e2e/                 opt-in end-to-end test: real session, Dev Containers CLI, docker exec
@@ -379,12 +379,12 @@ tests/e2e/                 opt-in end-to-end test: real session, Dev Containers 
 
 **For every group**
 - Unit tests for the pure logic: config loading and precedence, profile/policy resolution, credential file writing, session-policy composition, transcript parsing, event filtering, request validation and file-channel hardening (symlinks, oversize files, bad names). STS and CloudTrail are stubbed with `botocore.stub.Stubber`; docker calls are faked (`tests/conftest.py`).
-- The end-to-end test (`CLAUDE_SESSION_E2E=1 pytest tests/e2e -m e2e`) keeps passing. It uses the host profile `default` and only `sts:GetCallerIdentity` / `sts:AssumeRole`; it must never create or modify AWS resources.
+- The end-to-end test (`CACTUS_E2E=1 pytest tests/e2e -m e2e`) keeps passing. It uses the host profile `default` and only `sts:GetCallerIdentity` / `sts:AssumeRole`; it must never create or modify AWS resources.
 - `README.md` and `docs/SETUP.md` updated.
 - A short summary for the user: what was built, how to test it, and known limits.
 
 **Manual checklist to hand over at the end of Main** (the user runs it on WSL)
-1. `aws sso login` on the host, then `claude-session start <project>` with no config file, then again with a minimal config file.
+1. `aws sso login` on the host, then `cactus start <project>` with no config file, then again with a minimal config file.
 2. In the container: `ls ~/.aws` (absent or empty); `aws configure list-profiles` (only the session profile); `aws sts get-caller-identity` (a `claude-<id>` session).
 3. A read call succeeds; `aws s3 mb s3://<random>` fails with AccessDenied.
 4. With the short renewal debug setting, a new AccessKeyId appears in `meta.json` and AWS calls keep working.

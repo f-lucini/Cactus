@@ -1,1 +1,1 @@
-"""FastAPI backend for claude-session UI."""
+"""FastAPI backend for cactus UI."""

@@ -1,21 +1,35 @@
 """Report API routes."""
 
 import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
-from claude_session.config import Config, Layout
-from claude_session.session import SessionError, load_metadata, list_sessions
+from cactus.config import Config, Layout
+from cactus.session import load_metadata, list_sessions
 
 from ..models import ErrorResponse, ReportContent, ReportSummary, validate_session_id
+from ..session_manager import get_session_manager
 
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
+# A generation that is still "in progress" after this long was left behind by
+# a server that died (the CloudTrail lookup and the analysis take minutes, not hours).
+STALE_LOCK_SECONDS = 2 * 60 * 60
+
 
 def _get_layout() -> Layout:
-    return Layout()
+    return get_session_manager().layout
+
+
+def _mtime_iso(path: Path) -> str | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
+    except OSError:
+        return None
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -32,25 +46,17 @@ def _validate_session_id(session_id: str) -> str:
     summary="List available reports",
     description="Returns sessions that have ended and may have reports.",
 )
-async def list_reports() -> list[ReportSummary]:
+def list_reports() -> list[ReportSummary]:
     layout = _get_layout()
     result: list[ReportSummary] = []
-    
+
     for meta in list_sessions(layout):
         session_dir = layout.session_dir(meta.session_id)
         report_path = session_dir / "report.md"
-        evidence_path = session_dir / "evidence.json"
-        
+
         has_report = report_path.exists() and not report_path.is_symlink()
-        generated_at = None
-        if has_report:
-            try:
-                generated_at = evidence_path.stat().st_mtime
-                from datetime import datetime, timezone
-                generated_at = datetime.fromtimestamp(generated_at, tz=timezone.utc).isoformat()
-            except OSError:
-                pass
-        
+        generated_at = _mtime_iso(report_path) if has_report else None
+
         result.append(ReportSummary(
             session_id=meta.session_id,
             workspace=meta.workspace_path,
@@ -72,19 +78,19 @@ async def list_reports() -> list[ReportSummary]:
         404: {"model": ErrorResponse, "description": "Report not found"},
     },
 )
-async def get_report(session_id: str, include_evidence: bool = False) -> ReportContent:
+def get_report(session_id: str, include_evidence: bool = False) -> ReportContent:
     session_id = _validate_session_id(session_id)
     layout = _get_layout()
     session_dir = layout.session_dir(session_id)
     report_path = session_dir / "report.md"
     evidence_path = session_dir / "evidence.json"
-    
+
     if not report_path.exists() or report_path.is_symlink():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Report for session {session_id} not found",
         )
-    
+
     try:
         markdown = report_path.read_text(encoding="utf-8")
     except OSError as e:
@@ -92,25 +98,19 @@ async def get_report(session_id: str, include_evidence: bool = False) -> ReportC
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Cannot read report: {e}",
         )
-    
+
     evidence = None
-    generated_at = None
-    
-    if evidence_path.exists() and not evidence_path.is_symlink():
+    if include_evidence and evidence_path.exists() and not evidence_path.is_symlink():
         try:
-            if include_evidence:
-                evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-            generated_at = evidence_path.stat().st_mtime
-            from datetime import datetime, timezone
-            generated_at = datetime.fromtimestamp(generated_at, tz=timezone.utc).isoformat()
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             pass
-    
+
     return ReportContent(
         session_id=session_id,
         markdown=markdown,
         evidence=evidence,
-        generated_at=generated_at,
+        generated_at=_mtime_iso(report_path),
     )
 
 
@@ -126,44 +126,48 @@ async def get_report(session_id: str, include_evidence: bool = False) -> ReportC
         409: {"model": ErrorResponse, "description": "Report generation already in progress"},
     },
 )
-async def generate_report(
+def generate_report(
     session_id: str,
     background_tasks: BackgroundTasks,
     level: str = "critical",
     no_analysis: bool = False,
 ) -> dict:
     session_id = _validate_session_id(session_id)
-    
+
     # Validate level parameter
     if level not in ("critical", "medium", "low"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="level must be one of: critical, medium, low",
         )
-    
+
     layout = _get_layout()
     meta = load_metadata(layout.session_dir(session_id))
-    
+
     if meta is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         )
-    
+
     if not meta.access_key_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Session has no credentials to report on",
         )
-    
-    # Check if already generating (simple lock file)
+
+    # Check if already generating (simple lock file); a stale one is ignored
     lock_path = layout.session_dir(session_id) / ".report-generating"
-    if lock_path.exists():
+    try:
+        lock_age = time.time() - lock_path.stat().st_mtime
+    except OSError:
+        lock_age = None
+    if lock_age is not None and lock_age < STALE_LOCK_SECONDS:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Report generation already in progress",
         )
-    
+
     # Create lock and start background task
     try:
         lock_path.touch()
@@ -189,14 +193,13 @@ def _generate_report_task(
 ) -> None:
     """Background task to generate a report."""
     try:
-        from claude_session.report import run_report
+        from cactus.report import run_report
         
         config = Config.load()
         if level in ("critical", "medium", "low"):
             config.analysis.level = level
         
-        layout = Layout()
-        run_report(session_id, config, layout, analyze=analyze)
+        run_report(session_id, config, _get_layout(), analyze=analyze)
         
     except Exception as e:
         # Log error but don't crash

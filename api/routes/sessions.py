@@ -1,14 +1,26 @@
-"""Session management API routes."""
+"""
+Session management API routes.
 
-from fastapi import APIRouter, HTTPException, Path, status
+The handlers are plain `def`: FastAPI runs them in a worker thread, so the
+STS calls, Docker teardown and thread joins behind them never block the
+event loop that serves the WebSocket and every other request.
+"""
 
-from claude_session.config import Config
-from claude_session.session import SessionError
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, status
+
+from typing import Any, Optional
+
+from cactus.cli import resolve_workspace, wants_no_aws
+from cactus.config import Config, apply_cli_policies, parse_permission_args, parse_role_args
+from cactus.session import SessionError, SessionMetadata, load_metadata, start_options
 
 from ..models import (
     ErrorResponse,
     PermissionRequestInfo,
     PermissionResponseRequest,
+    RestartSessionRequest,
     SessionDetail,
     SessionSummary,
     StartSessionRequest,
@@ -34,7 +46,7 @@ def _validate_session_id(session_id: str) -> str:
     summary="List all sessions",
     description="Returns active sessions and recent historical sessions.",
 )
-async def list_sessions() -> list[SessionSummary]:
+def list_sessions() -> list[SessionSummary]:
     manager = get_session_manager()
     return manager.list_sessions()
 
@@ -50,24 +62,51 @@ async def list_sessions() -> list[SessionSummary]:
         409: {"model": ErrorResponse, "description": "Session already running on workspace"},
     },
 )
-async def start_session(request: StartSessionRequest) -> dict:
+def start_session(request: StartSessionRequest) -> dict:
+    return _start(request)
+
+
+def _start(request: StartSessionRequest) -> dict:
+    """The same steps as `cmd_start` in the CLI, with the same parsers."""
     manager = get_session_manager()
-    
+
     try:
-        # Build config overrides from request
-        config = Config.load(cli_overrides={
-            "profiles": request.profiles,
-            "ask_access": request.ask_access,
-        })
-        
+        workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
+        no_aws = wants_no_aws(request.all_permissions, request.no_aws)
+        profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
+        role_name, roles = parse_role_args(request.roles)
+        config_path = Path(request.config_path) if request.config_path else None
+        config = Config.load(
+            config_path=config_path,
+            cli_overrides={
+                # [] is a real override ("no AWS"); None means "leave the config alone".
+                "profiles": [] if no_aws else (profiles or None),
+                "role_name": role_name, "roles": roles or None,
+                "region": request.region, "ask_access": request.ask_access,
+                "escalation_guard": request.escalation_guard,
+                "extensions": request.extensions or None, "tools": request.tools or None,
+            },
+        )
+        if permissions or request.policy_files:
+            config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
+
+        options = start_options(
+            str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
+            policy_files=request.policy_files,
+            roles=request.roles, region=request.region, ask_access=request.ask_access,
+            escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
+            launch_ide=request.launch_ide, config_path=request.config_path,
+        )
         session_id = manager.start_session(
-            workspace=request.workspace,
+            workspace=str(workspace),
             config=config,
             launch_ide=request.launch_ide,
+            config_path=config_path,
+            options=options,
         )
-        
-        return {"session_id": session_id, "status": "starting"}
-        
+
+        return {"session_id": session_id, "status": "starting", "options": options}
+
     except SessionError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -80,6 +119,59 @@ async def start_session(request: StartSessionRequest) -> dict:
         )
 
 
+def restart_options(meta: SessionMetadata) -> tuple[dict[str, Any], bool]:
+    """
+    What to start a session again with: the options recorded at its start,
+    or - for a session older than the record - the profiles, managed policies
+    and roles reconstructed from its metadata (inline files, region and the
+    other flags cannot be recovered and fall back to the config).
+
+    Returns:
+        (options, reconstructed).
+    """
+    if meta.start_options and meta.start_options.get("workspace"):
+        return dict(meta.start_options), False
+    permissions: list[str] = []
+    roles: list[str] = []
+    for profile in meta.profiles:
+        managed = (meta.session_policies.get(profile) or {}).get("managed") or []
+        permissions += [f"{profile}={arn}" for arn in managed] or [profile]
+        role_arn = meta.roles.get(profile)
+        if role_arn:
+            roles.append(f"{profile}={role_arn.rsplit('/', 1)[-1]}")
+    return start_options(meta.workspace_path or "", permissions=permissions, roles=roles), True
+
+
+@router.post(
+    "/{session_id}/restart",
+    response_model=dict,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start a finished session again",
+    description="Starts a new session on the same workspace with the options the given session was started "
+                "with (its `start_options`), or, for older sessions, with the profiles, policies and roles "
+                "recorded in its metadata. Returns the new session ID immediately.",
+    responses={
+        400: {"model": ErrorResponse, "description": "Invalid options, or the workspace is gone"},
+        404: {"model": ErrorResponse, "description": "Session not found"},
+        409: {"model": ErrorResponse, "description": "Session already running on workspace"},
+    },
+)
+def restart_session(session_id: str, request: Optional[RestartSessionRequest] = None) -> dict:
+    session_id = _validate_session_id(session_id)
+    meta = load_metadata(get_session_manager().layout.session_dir(session_id))
+    if meta is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    options, reconstructed = restart_options(meta)
+    if not options.get("workspace"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Session {session_id} has no workspace recorded")
+    options["create_workspace"] = bool(request and request.create_workspace)
+    try:
+        start_request = StartSessionRequest(**options)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}")
+    return {**_start(start_request), "restarted_from": session_id, "reconstructed": reconstructed}
+
+
 @router.get(
     "/{session_id}",
     response_model=SessionDetail,
@@ -88,17 +180,17 @@ async def start_session(request: StartSessionRequest) -> dict:
         404: {"model": ErrorResponse, "description": "Session not found"},
     },
 )
-async def get_session(session_id: str) -> SessionDetail:
+def get_session(session_id: str) -> SessionDetail:
     session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     detail = manager.get_session(session_id)
-    
+
     if detail is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         )
-    
+
     return detail
 
 
@@ -110,10 +202,10 @@ async def get_session(session_id: str) -> SessionDetail:
         404: {"model": ErrorResponse, "description": "Session not found or not running"},
     },
 )
-async def stop_session(session_id: str) -> None:
+def stop_session(session_id: str) -> None:
     session_id = _validate_session_id(session_id)
     manager = get_session_manager()
-    
+
     if not manager.stop_session(session_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -129,17 +221,17 @@ async def stop_session(session_id: str) -> None:
         404: {"model": ErrorResponse, "description": "Session not found"},
     },
 )
-async def list_permissions(session_id: str) -> list[PermissionRequestInfo]:
+def list_permissions(session_id: str) -> list[PermissionRequestInfo]:
     session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     detail = manager.get_session(session_id)
-    
+
     if detail is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         )
-    
+
     return detail.pending_permissions
 
 
@@ -151,11 +243,10 @@ async def list_permissions(session_id: str) -> list[PermissionRequestInfo]:
                 "Only one client can respond; others see a WebSocket event.",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid request or statements"},
-        404: {"model": ErrorResponse, "description": "Session or request not found"},
-        409: {"model": ErrorResponse, "description": "Request already handled"},
+        404: {"model": ErrorResponse, "description": "Session or request not found, or already answered"},
     },
 )
-async def respond_to_permission(
+def respond_to_permission(
     session_id: str,
     request_id: str,
     response: PermissionResponseRequest,
@@ -163,7 +254,7 @@ async def respond_to_permission(
     session_id = _validate_session_id(session_id)
     request_id = _validate_session_id(request_id)  # Same format validation
     manager = get_session_manager()
-    
+
     try:
         if not manager.respond_to_permission(
             session_id=session_id,

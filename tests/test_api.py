@@ -1,0 +1,637 @@
+"""The UI backend: launcher, browser-side guards, and the session manager over a real Session."""
+
+import json
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.testclient import WebSocketDenialResponse
+from starlette.websockets import WebSocketDisconnect
+
+from api import launcher, session_manager as sm_module
+from api.launcher import _is_our_server, get_running_pid, start_server_background
+from api.models import SessionStatus, WSEventType
+from api.security import is_allowed_origin
+from api.session_manager import SessionManager
+from cactus.session import SessionError, load_metadata
+
+from .conftest import stubbed_sts
+from .test_session import (  # noqa: F401  (fixtures)
+    REQUEST,
+    drop_request,
+    perm_config,
+    quiet_host,
+    read_response,
+    use_sts,
+    workspace,
+)
+
+
+# --- launcher ---------------------------------------------------------------
+
+
+class TestLauncher:
+    def test_background_server_is_detached_without_preexec_fn(self, monkeypatch, tmp_path):
+        """setsid() (start_new_session) and setpgrp() together fail: the child is a session leader."""
+        monkeypatch.setattr(launcher, "PID_FILE", tmp_path / "s" / "api.pid")
+        calls = []
+
+        def fake_popen(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return SimpleNamespace(pid=4242)
+
+        monkeypatch.setattr(launcher.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(launcher.subprocess, "Popen", fake_popen)
+
+        assert start_server_background(8420) == 4242
+        cmd, kwargs = calls[0]
+        assert cmd[1:4] == ["-m", "uvicorn", "api.main:app"] and cmd[-2:] == ["--port", "8420"]
+        assert kwargs["start_new_session"] is True
+        assert "preexec_fn" not in kwargs
+        assert kwargs["stdout"].closed  # the parent does not keep the log handle
+        assert (tmp_path / "s" / "api.pid").read_text() == "4242"
+
+    def test_stale_pid_file_is_dropped_and_a_reused_pid_is_not_ours(self, monkeypatch, tmp_path):
+        pid_file = tmp_path / "api.pid"
+        monkeypatch.setattr(launcher, "PID_FILE", pid_file)
+        monkeypatch.setattr(launcher.platform, "system", lambda: "Linux")
+
+        pid_file.write_text("999999999")
+        assert get_running_pid() is None
+        assert not pid_file.exists()
+
+        # Alive, but running something else: never signalled.
+        pid_file.write_text("1")
+        monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: None)
+        monkeypatch.setattr(launcher.Path, "read_bytes", lambda self: b"/sbin/init\0splash\0")
+        assert _is_our_server(1) is False
+        assert get_running_pid() is None
+
+        pid_file.write_text("1")
+        monkeypatch.setattr(launcher.Path, "read_bytes", lambda self: b"python\0-m\0uvicorn\0api.main:app\0")
+        assert get_running_pid() == 1
+
+    def test_wsl_shortcut_is_a_lnk_with_icon_over_a_bat(self, monkeypatch, tmp_path):
+        desktop = tmp_path / "Desktop"
+        desktop.mkdir()
+        monkeypatch.setattr(launcher, "_get_windows_desktop_from_wsl", lambda: desktop)
+        monkeypatch.setattr(launcher, "_wsl_to_windows_path", lambda p: "C:" + str(p).replace("/", "\\"))
+        monkeypatch.setattr(launcher.sys, "executable", "/home/me/my venv/bin/python")
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+        lnks = []
+        monkeypatch.setattr(launcher, "_write_lnk", lambda **kw: lnks.append(kw))
+
+        path = launcher._create_shortcut_wsl(9000)
+
+        app_dir = tmp_path / "AppData" / "Local" / "cactus"
+        text = (app_dir / "cactus-ui.bat").read_bytes().decode()
+        assert path == str(desktop / "Cactus UI.lnk")
+        # The distro name is unquoted (quoted, wsl.exe reports WSL_E_DISTRO_NOT_FOUND
+        # when run from a batch file) and the file has CRLF line endings for cmd.exe.
+        assert "wsl.exe -d Ubuntu-24.04 '/home/me/my venv/bin/python' -m api.launcher --port 9000\r\n" in text
+        assert "\n" not in text.replace("\r\n", "")
+        assert (app_dir / "cactus.ico").read_bytes() == launcher.ICON_ICO.read_bytes()
+        assert lnks[0]["target"].endswith("cactus-ui.bat")
+        assert lnks[0]["icon"].endswith("cactus.ico")
+        assert not (desktop / "cactus-ui.bat").exists()
+
+    def test_wsl_shortcut_falls_back_to_a_desktop_bat_without_powershell(self, monkeypatch, tmp_path):
+        desktop = tmp_path / "Desktop"
+        desktop.mkdir()
+        monkeypatch.setattr(launcher, "_get_windows_desktop_from_wsl", lambda: desktop)
+        monkeypatch.setattr(launcher, "_wsl_to_windows_path", lambda p: str(p))
+        monkeypatch.setattr(launcher.sys, "executable", "/home/me/venv/bin/python")
+
+        def fail(**kw):
+            raise RuntimeError("no powershell")
+
+        monkeypatch.setattr(launcher, "_write_lnk", fail)
+        path = launcher._create_shortcut_wsl(9000)
+        assert path == str(desktop / "cactus-ui.bat")
+        assert "-m api.launcher --port 9000" in (desktop / "cactus-ui.bat").read_text()
+        assert launcher._shortcut_exists_wsl()
+
+    def test_linux_desktop_entry_has_the_cactus_icon(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
+        path = launcher._create_shortcut_linux(8420)
+        text = Path(path).read_text()
+        assert f"Icon={launcher.ICON_PNG}" in text
+        assert launcher.ICON_PNG.exists()
+
+    def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
+        monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
+        monkeypatch.setattr(launcher, "get_running_pid", lambda: None)
+        monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
+        opened = []
+        monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
+        assert launcher.main(["--port", "8420"]) == 1
+        assert "in use by another program" in capsys.readouterr().err
+        assert opened == []
+
+    def test_running_server_just_opens_the_browser(self, monkeypatch):
+        monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
+        monkeypatch.setattr(launcher, "get_running_pid", lambda: 77)
+        monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
+        opened = []
+        monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
+        assert launcher.main(["--port", "8420"]) == 0
+        assert opened == ["http://127.0.0.1:8420"]
+
+
+# --- browser-side guards ----------------------------------------------------
+
+
+@pytest.fixture
+def client(monkeypatch, layout):
+    """The app with a throwaway session manager (no ~/.cactus access)."""
+    manager = SessionManager(layout=layout)
+    monkeypatch.setattr(sm_module, "_manager", manager)
+    from api.main import app
+
+    # The default base URL sends `Host: testserver`, which the host guard refuses.
+    with TestClient(app, base_url="http://127.0.0.1:8420") as client:
+        yield client
+
+
+class TestOriginAndHost:
+    def test_origin_rule(self):
+        assert is_allowed_origin(None)  # curl, the VS Code extension
+        assert is_allowed_origin("http://127.0.0.1:8420")
+        assert is_allowed_origin("http://localhost:5173")
+        assert not is_allowed_origin("http://evil.example")
+        assert not is_allowed_origin("http://localhost.evil.example")
+        assert not is_allowed_origin("null")
+
+    def test_dns_rebinding_host_is_refused(self, client):
+        assert client.get("/api/health", headers={"host": "evil.example"}).status_code == 400
+        assert client.get("/api/health", headers={"host": "testserver"}).status_code == 400
+        assert client.get("/api/health").status_code == 200  # Host: 127.0.0.1:8420
+        assert client.get("/api/health", headers={"host": "localhost"}).status_code == 200
+
+    def test_cross_site_post_is_refused_reads_are_left_to_cors(self, client):
+        # sendBeacon / form posts carry Origin and skip the preflight
+        r = client.post("/api/sessions/cactus-abc/permissions/1",
+                        headers={"origin": "http://evil.example"},
+                        content=b'{"action":"always"}')
+        assert r.status_code == 403
+        assert client.get("/api/health", headers={"origin": "http://evil.example"}).status_code == 200
+        assert "access-control-allow-origin" not in client.get(
+            "/api/health", headers={"origin": "http://evil.example"}).headers
+
+    def test_same_site_and_non_browser_posts_go_through(self, client):
+        # 404: past the guard, no such session
+        r = client.post("/api/sessions/cactus-abc/permissions/1",
+                        headers={"origin": "http://localhost:8420"}, json={"action": "deny"})
+        assert r.status_code == 404
+        r = client.post("/api/sessions/cactus-abc/permissions/1", json={"action": "deny"})
+        assert r.status_code == 404
+        assert client.options("/api/sessions", headers={
+            "origin": "http://localhost:9000", "access-control-request-method": "POST",
+        }).headers["access-control-allow-origin"] == "http://localhost:9000"
+
+    def test_websocket_from_a_foreign_page_is_closed(self, client):
+        # websocket_connect does not take Host from base_url; a browser sends it
+        host = {"host": "127.0.0.1:8420"}
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):
+            with client.websocket_connect("/api/ws", headers={**host, "origin": "http://evil.example"}):
+                pass
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):  # DNS rebinding
+            with client.websocket_connect("/api/ws", headers={"host": "evil.example"}):
+                pass
+        with client.websocket_connect("/api/ws", headers={**host, "origin": "http://127.0.0.1:8420"}) as ws:
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert ws.receive_json() == {"type": "pong"}
+            ws.send_text("not json")
+            assert ws.receive_json()["type"] == "error"
+            ws.send_text(json.dumps({"type": "subscribe", "session_id": 5}))  # ignored: not a string
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert ws.receive_json() == {"type": "pong"}
+
+    def test_web_ui_is_served_when_built_without_a_restart(self, client, monkeypatch, tmp_path):
+        from api import main
+
+        monkeypatch.setattr(main, "STATIC_DIR", tmp_path / "dist")
+        assert client.get("/").json()["web_ui"].startswith("not built")
+        assert client.get("/reports").status_code == 404
+
+        (tmp_path / "dist" / "assets").mkdir(parents=True)
+        (tmp_path / "dist" / "index.html").write_text("<html>ui</html>")
+        (tmp_path / "dist" / "assets" / "app.js").write_text("js")
+        (tmp_path / "secret.txt").write_text("no")
+        assert client.get("/").text == "<html>ui</html>"
+        assert client.get("/reports").text == "<html>ui</html>"  # SPA route
+        assert client.get("/assets/app.js").text == "js"
+        # Traversal never reaches the file: the SPA page comes back instead
+        assert client.get("/assets/../secret.txt").text == "<html>ui</html>"
+        assert client.get("/%2e%2e/secret.txt").text == "<html>ui</html>"
+        assert client.get("/api/nope").status_code == 404
+
+    def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
+        """-p / --policy-file / --role / --region / --ask-access / --no-ide / --yes, parsed by the CLI's own code."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(workspace=workspace, config=config, launch_ide=launch_ide, config_path=config_path, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        (tmp_path / "inline.json").write_text("{}")
+        ws = tmp_path / "new-project"
+
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["dev=poweruser", "prod"]})
+        assert r.status_code == 400 and "does not exist" in r.json()["detail"]
+
+        r = client.post("/api/sessions", json={
+            "workspace": str(ws), "create_workspace": True,
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
+            "policy_files": [f"prod={tmp_path / 'inline.json'}"],
+            "roles": ["MyRole", "prod=ProdRole"],
+            "region": "eu-west-1", "ask_access": False, "launch_ide": False,
+            "escalation_guard": "medium", "extensions": ["ms-python.python"], "tools": ["jq"],
+        })
+        assert r.status_code == 202, r.text
+        assert ws.is_dir()
+        config = seen["config"]
+        assert seen["workspace"] == str(ws) and seen["launch_ide"] is False and seen["config_path"] is None
+        assert config.profiles == ["dev", "prod"]
+        assert config.role_name == "MyRole" and config.roles == {"prod": "ProdRole"}
+        assert config.region == "eu-west-1" and config.ask_access is False
+        assert config.policies.rules[0].match == ["dev"]
+        assert config.policies.rules[0].spec.managed == ["poweruser", "AWSLambda_FullAccess"]
+        assert config.policies.inline_overrides == {"prod": tmp_path / "inline.json"}
+        assert config.escalation_guard.session_level == "medium"
+        assert config.extensions == ["ms-python.python"] and config.tools == ["jq"]
+        # What "start again" will post: the options as given, nothing the config decided
+        assert seen["options"] == r.json()["options"] == {
+            "workspace": str(ws), "launch_ide": False,
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
+            "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole", "prod=ProdRole"],
+            "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium",
+            "extensions": ["ms-python.python"], "tools": ["jq"],
+        }
+
+        r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["bad role!"]})
+        assert r.status_code == 400 and "not a valid IAM role name" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
+        assert r.status_code == 400 and "escalation_guard.level must be" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "tools": ["jq; rm -rf /"]})
+        assert r.status_code == 400 and "not a valid package name" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": "relative/path"})
+        assert r.status_code == 422
+
+    def test_start_session_without_aws(self, client, monkeypatch, tmp_path):
+        """`no_aws` (the UI's checkbox, `--no-aws` / `-p none` on the CLI) beats the config file's profiles."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("profiles: [from-file]\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+
+        r = client.post("/api/sessions", json={"workspace": str(ws), "no_aws": True, "config_path": str(cfg)})
+        assert r.status_code == 202, r.text
+        assert seen["config"].profiles == [] and seen["config"].no_aws is True
+        assert seen["options"]["no_aws"] is True and "permissions" not in seen["options"]
+
+        # `-p none` spelled as a permission works the same way, from an older client too.
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["none"]})
+        assert r.status_code == 202 and seen["config"].no_aws is True
+
+        r = client.post("/api/sessions", json={"workspace": str(ws), "no_aws": True, "permissions": ["dev"]})
+        assert r.status_code == 400 and "cannot be combined" in r.json()["detail"]
+
+    def test_restart_uses_the_recorded_options_or_reconstructs_them(self, client, monkeypatch, tmp_path, layout):
+        from cactus.session import SessionMetadata, save_metadata
+
+        seen = []
+        monkeypatch.setattr(sm_module._manager, "start_session",
+                            lambda workspace, config, launch_ide, config_path=None, options=None: seen.append(options) or "cactus-new")
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        ws = tmp_path / "proj"
+        ws.mkdir()
+
+        recorded = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=poweruser"], "escalation_guard": "high"}
+        save_metadata(SessionMetadata(session_id="cactus-0000000000000001", start_time="2026-01-01T00:00:00+00:00",
+                                      workspace_path=str(ws), start_options=recorded),
+                      layout.session_dir("cactus-0000000000000001"))
+        r = client.post("/api/sessions/cactus-0000000000000001/restart")
+        assert r.status_code == 202, r.text
+        assert r.json()["session_id"] == "cactus-new" and r.json()["reconstructed"] is False
+        assert r.json()["restarted_from"] == "cactus-0000000000000001"
+        assert seen[-1] == recorded
+
+        # A session from before the record: profiles, managed policies and roles come from its metadata.
+        save_metadata(SessionMetadata(
+            session_id="cactus-0000000000000002", start_time="2026-01-02T00:00:00+00:00", workspace_path=str(ws),
+            profiles=["dev", "prod"], roles={"dev": "arn:aws:iam::1:role/DevRole", "prod": "arn:aws:iam::2:role/CactusAgentRole"},
+            session_policies={"dev": {"managed": ["arn:aws:iam::aws:policy/PowerUserAccess"]}, "prod": {"managed": []}},
+        ), layout.session_dir("cactus-0000000000000002"))
+        r = client.post("/api/sessions/cactus-0000000000000002/restart", json={"create_workspace": False})
+        assert r.status_code == 202, r.text
+        assert r.json()["reconstructed"] is True
+        assert seen[-1]["permissions"] == ["dev=arn:aws:iam::aws:policy/PowerUserAccess", "prod"]
+        assert seen[-1]["roles"] == ["dev=DevRole", "prod=CactusAgentRole"]
+
+        # A workspace that is gone is created only on request, like --yes.
+        gone = {**recorded, "workspace": str(tmp_path / "gone")}
+        save_metadata(SessionMetadata(session_id="cactus-0000000000000003", start_time="2026-01-03T00:00:00+00:00",
+                                      workspace_path=gone["workspace"], start_options=gone),
+                      layout.session_dir("cactus-0000000000000003"))
+        r = client.post("/api/sessions/cactus-0000000000000003/restart")
+        assert r.status_code == 400 and "does not exist" in r.json()["detail"]
+        r = client.post("/api/sessions/cactus-0000000000000003/restart", json={"create_workspace": True})
+        assert r.status_code == 202 and (tmp_path / "gone").is_dir()
+        assert client.post("/api/sessions/cactus-0000000000000009/restart").status_code == 404
+
+    def test_path_stat_and_pasted_policy_file(self, client, monkeypatch, tmp_path):
+        r = client.get("/api/fs/stat", params={"path": str(tmp_path)})
+        assert r.json() == {"path": str(tmp_path), "exists": True, "is_dir": True}
+        assert client.get("/api/fs/stat", params={"path": str(tmp_path / "new")}).json()["exists"] is False
+        assert client.get("/api/fs/stat", params={"path": "relative"}).status_code == 400
+
+        monkeypatch.setattr("api.routes.config.POLICIES_DIR", tmp_path / "policies")
+        document = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "*"}]}
+        r = client.post("/api/config/policy-files", json={"name": "s3-list", "content": json.dumps(document)})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"path": str(tmp_path / "policies" / "s3-list.json"), "statements": 1}
+        assert json.loads((tmp_path / "policies" / "s3-list.json").read_text()) == document
+        r = client.post("/api/config/policy-files", json={"content": json.dumps(document)})
+        assert Path(r.json()["path"]).name.startswith("inline-")
+        r = client.post("/api/config/policy-files", json={"content": "{not json"})
+        assert r.status_code == 400 and "not valid JSON" in r.json()["detail"]
+        r = client.post("/api/config/policy-files", json={"content": json.dumps({"Statement": []})})
+        assert r.status_code == 400 and "Version" in r.json()["detail"]
+        assert client.post("/api/config/policy-files", json={"name": "../x", "content": "{}"}).status_code == 422
+
+    def test_documentation_pages(self, client):
+        pages = client.get("/api/documentation").json()
+        assert [p["name"] for p in pages][:2] == ["readme", "setup"] and all(p["available"] for p in pages)
+        page = client.get("/api/documentation/readme").json()
+        assert page["title"].startswith("Overview") and page["markdown"].startswith("# Cactus")
+        assert "](#/docs/setup)" in page["markdown"]  # docs/SETUP.md links are rewritten to the UI's routes
+        assert page["base"] == "" and client.get("/api/documentation/setup").json()["base"] == "docs"
+        assert client.get("/api/documentation/nope").status_code == 404
+
+        # Repository files the docs link to are readable as text; nothing else is
+        r = client.get("/api/documentation/file", params={"path": "cactus/escalation.py"})
+        assert r.status_code == 200 and "LEVEL_BUDGETS" in r.text and r.headers["content-type"].startswith("text/plain")
+        assert client.get("/api/documentation/file", params={"path": "examples/cactus.yaml"}).status_code == 200
+        for bad in ("../etc/passwd", "cactus/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus"):
+            assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
+
+    def test_config_file_read_write_and_validation(self, client, monkeypatch, tmp_path):
+        path = tmp_path / "cfg" / "cactus.yaml"
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", path)
+        monkeypatch.setattr("api.routes.config.DEFAULT_CONFIG_PATH", path)
+
+        r = client.get("/api/config")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["config_exists"] is False and body["file_data"] == {}
+        assert body["role_name"] == "CactusAgentRole" and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
+        assert body["defaults"]["escalation_costs"]["high"] <= body["defaults"]["escalation_budgets"]["high"] == 1024
+        assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
+        assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git"]
+        assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
+        assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])
+
+        r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}})
+        assert r.status_code == 200, r.text
+        assert r.json()["profiles"] == ["dev-*"] and r.json()["claude_cli"] is True
+        assert r.json()["escalation_guard"] == {"level": "medium"} and r.json()["tools"] == ["jq"]
+        assert r.json()["file_data"] == {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}
+        assert "profiles:\n- dev-*" in path.read_text()
+
+        for bad, message in (
+            ({"nope": 1}, "unknown keys: nope"),
+            ({"sandbox_context": True}, "obsolete keys"),
+            ({"escalation_guard": "extreme"}, "escalation_guard.level must be"),
+            ({"role_name": "bad role!"}, "role_name"),
+        ):
+            r = client.put("/api/config", json={"data": bad})
+            assert r.status_code == 400 and message in r.json()["detail"], (bad, r.text)
+        assert "dev-*" in path.read_text()  # untouched by the refused writes
+
+        raw = "# my config\nprofiles: [prod]\nregion: eu-south-1\n"
+        r = client.put("/api/config/file", json={"content": raw})
+        assert r.status_code == 200 and r.json()["content"] == raw
+        assert client.get("/api/config/file").json()["content"] == raw  # comments and layout kept
+        assert client.get("/api/config").json()["region"] == "eu-south-1"
+        r = client.put("/api/config/file", json={"content": "profiles: [\n"})
+        assert r.status_code == 400 and "not valid YAML" in r.json()["detail"]
+
+    def test_directory_listing_and_recent_workspaces(self, client, tmp_path, layout):
+        (tmp_path / "b-dir").mkdir()
+        (tmp_path / "a-dir").mkdir()
+        (tmp_path / ".hidden").mkdir()
+        (tmp_path / "file.json").write_text("{}")
+        r = client.get("/api/fs/list", params={"path": str(tmp_path)})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["path"] == str(tmp_path) and body["parent"] == str(tmp_path.parent)
+        assert [e["name"] for e in body["entries"]] == ["a-dir", "b-dir"]
+        r = client.get("/api/fs/list", params={"path": str(tmp_path), "files": "true", "hidden": "true"})
+        assert [(e["name"], e["type"]) for e in r.json()["entries"]] == [
+            (".hidden", "dir"), ("a-dir", "dir"), ("b-dir", "dir"), ("file.json", "file")]
+        assert client.get("/api/fs/list", params={"path": "relative"}).status_code == 400
+        assert client.get("/api/fs/list", params={"path": str(tmp_path / "file.json")}).status_code == 400
+
+        from cactus.session import SessionMetadata, save_metadata
+
+        for i, ws in enumerate(["a-dir", "b-dir", "gone"]):
+            save_metadata(SessionMetadata(session_id=f"claude-{i}", start_time=f"2026-01-0{i + 1}T00:00:00+00:00",
+                                          workspace_path=str(tmp_path / ws)), layout.session_dir(f"claude-{i}"))
+        assert client.get("/api/workspaces").json() == [str(tmp_path / "b-dir"), str(tmp_path / "a-dir")]
+
+    def test_session_id_format_is_enforced(self, client):
+        assert client.get("/api/sessions/../etc").status_code in (400, 404)
+        assert client.get("/api/sessions/claude-%2e%2e").status_code == 400
+        assert client.get("/api/reports/x%20y").status_code == 400
+
+
+# --- session manager over a real Session ------------------------------------
+
+
+def wait_for(predicate, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class TestSessionManager:
+    def start(self, monkeypatch, layout, workspace, assume_role_responses=2):
+        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+        use_sts(monkeypatch, sts)
+        manager = SessionManager(layout=layout)
+        events = []
+        manager.add_event_callback(events.append)
+        sid = manager.start_session(str(workspace), config=perm_config(), launch_ide=False)
+        assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.RUNNING), manager.get_session(sid).error
+        return manager, sid, events, stubber
+
+    def session(self, manager, sid):
+        return manager._sessions[sid].session
+
+    def test_start_poll_approve_stop(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            assert [e.type for e in events] == [WSEventType.SESSION_STARTED]
+            assert manager.get_active_count() == 1
+            assert manager.list_sessions()[0].status == SessionStatus.RUNNING
+            with pytest.raises(SessionError):  # one per workspace
+                manager.start_session(str(workspace), config=perm_config(), launch_ide=False)
+
+            session = self.session(manager, sid)
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            manager._poll_sessions()
+            manager._poll_sessions()  # the second pass sees the file again: no duplicate
+            detail = manager.get_session(sid)
+            assert [r.id for r in detail.pending_permissions] == ["100"]
+            assert [e.type for e in events].count(WSEventType.PERMISSION_REQUEST) == 1
+            assert manager.list_sessions()[0].has_pending_permissions
+
+            assert manager.respond_to_permission(sid, "100", "approve") is True
+            assert manager.respond_to_permission(sid, "100", "approve") is False  # answered once
+            assert read_response(session, "100")["status"] == "approved"
+            assert manager.get_session(sid).pending_permissions == []
+            # Applied by the core path: new credentials, the policy, and the audit log.
+            creds = json.loads((session.aws_dir / "default.json").read_text())
+            assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
+            assert "Grant100" in session._states[0].params.inline_policy
+            log = [json.loads(l) for l in layout.permission_log(sid).read_text().splitlines()]
+            assert log[0]["status"] == "approved" and log[0]["answer"] == "session"
+            assert [e.type for e in events][-2:] == [WSEventType.PERMISSION_RESPONDED, WSEventType.CREDENTIALS_RENEWED]
+            stubber.assert_no_pending_responses()
+        finally:
+            assert manager.stop_session(sid) is True
+        assert manager.get_session(sid).status == SessionStatus.STOPPED
+        assert manager.get_session(sid).end_time
+        assert events[-1].type == WSEventType.SESSION_STOPPED
+        assert not (session.aws_dir / "default.json").exists()
+        assert manager.stop_session(sid) is False
+
+    def test_deny_and_always(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "1", REQUEST)
+            drop_request(session, "2", REQUEST)
+            manager._poll_sessions()
+            assert manager.respond_to_permission(sid, "1", "deny")
+            assert read_response(session, "1")["status"] == "denied"
+            assert manager.respond_to_permission(sid, "2", "always")
+            assert read_response(session, "2")["status"] == "approved"
+            assert layout.workspace_policy_file(session.ws_hash, "default").exists()
+            assert [e.type for e in events].count(WSEventType.CREDENTIALS_RENEWED) == 1
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
+    def test_edited_statements_are_what_is_granted(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "800", REQUEST)
+            manager._poll_sessions()
+            narrower = [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::bucket/reports/report.json"}]
+            assert manager.respond_to_permission(sid, "800", "approve", edited_statements=narrower)
+            response = read_response(session, "800")
+            assert response["status"] == "approved" and response["edited"] is True
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert inline[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
+            # The log keeps what the agent asked next to what the user granted.
+            log = [json.loads(l) for l in layout.permission_log(sid).read_text().splitlines()]
+            assert log[0]["edited"] is True
+            assert log[0]["request"]["statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
+            assert log[0]["edited_statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
+        finally:
+            manager.stop_session(sid)
+
+    def test_invalid_edit_keeps_the_request_pending(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "9", REQUEST)
+            manager._poll_sessions()
+            with pytest.raises(SessionError, match="Invalid edited statements"):
+                manager.respond_to_permission(sid, "9", "approve", edited_statements=[{"Effect": "Deny", "Action": "*", "Resource": "*"}])
+            assert [r.id for r in manager.get_session(sid).pending_permissions] == ["9"]
+            assert not (layout.responses_dir(sid) / "req-9.json").exists()
+        finally:
+            manager.stop_session(sid)
+
+    def test_malformed_requests_are_answered_not_left_hanging(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            session = self.session(manager, sid)
+            (layout.requests_dir(sid) / "req-5.json").write_text("{not json")
+            drop_request(session, "6", {**REQUEST, "profile": "nope"})
+            manager._poll_sessions()
+            assert read_response(session, "5")["status"] == "rejected"
+            assert read_response(session, "6")["status"] == "rejected"
+            assert manager.get_session(sid).pending_permissions == []
+            assert not any(e.type == WSEventType.PERMISSION_REQUEST for e in events)
+            assert not (layout.requests_dir(sid) / "req-5.json").exists()
+        finally:
+            manager.stop_session(sid)
+
+    def test_expiry_warning_is_sent_once(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            state = self.session(manager, sid)._states[0]
+            expires = state.credentials.expiration.timestamp()
+            monkeypatch.setattr(sm_module.time, "time", lambda: expires - 120)
+            manager._poll_sessions()
+            manager._poll_sessions()
+            warnings = [e for e in events if e.type == WSEventType.CREDENTIALS_EXPIRING]
+            assert len(warnings) == 1 and warnings[0].data["profile"] == "default"
+        finally:
+            monkeypatch.undo()
+            manager.stop_session(sid)
+
+    def test_failed_start_is_reported_as_error(self, monkeypatch, quiet_host, layout, workspace):
+        from botocore.stub import Stubber
+        import boto3
+
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_client_error("get_caller_identity", "ExpiredToken", "expired")
+        stubber.activate()
+        use_sts(monkeypatch, sts)
+        manager = SessionManager(layout=layout)
+        events = []
+        manager.add_event_callback(events.append)
+        sid = manager.start_session(str(workspace), config=perm_config(), launch_ide=False)
+        assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.ERROR)
+        assert wait_for(lambda: events and events[-1].type == WSEventType.SESSION_STOPPED)
+        detail = manager.get_session(sid)
+        assert detail.status == SessionStatus.ERROR and "aws sso login" in detail.error
+        assert manager.list_sessions()[0].error == detail.error
+        assert manager.get_active_count() == 0
+        assert load_metadata(layout.session_dir(sid)) is None  # nothing to audit
+
+    def test_stop_all_tears_every_session_down(self, monkeypatch, quiet_host, layout, workspace):
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        other = workspace.parent / "other"
+        other.mkdir()
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        sid2 = manager.start_session(str(other), config=perm_config(), launch_ide=False)
+        assert wait_for(lambda: manager.get_session(sid2).status == SessionStatus.RUNNING)
+        manager.stop_all()
+        assert manager.get_active_count() == 0
+        for s in (sid, sid2):
+            assert manager.get_session(s).status == SessionStatus.STOPPED
+            assert not layout.active_file(self.session(manager, s).ws_hash).exists()

@@ -5,8 +5,8 @@ import json
 import subprocess
 from unittest.mock import patch
 
-from claude_session import launcher
-from claude_session.launcher import (
+from cactus import launcher
+from cactus.launcher import (
     close_vscode_window,
     detect_platform,
     devcontainer_uri,

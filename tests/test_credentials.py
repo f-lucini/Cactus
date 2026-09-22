@@ -9,7 +9,7 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from claude_session.credentials import (
+from cactus.credentials import (
     AWS_MOUNT,
     AssumeRoleParams,
     CredentialRotator,
@@ -36,14 +36,14 @@ class TestAssumeRole:
 
     def test_managed_policy_arns(self):
         sts, stubber = self._stubbed({
-            "RoleArn": "arn:aws:iam::123456789012:role/ClaudeCodeSession",
-            "RoleSessionName": "claude-test123",
+            "RoleArn": "arn:aws:iam::123456789012:role/CactusAgentRole",
+            "RoleSessionName": "cactus-test123",
             "DurationSeconds": 3600,
             "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}],
         })
         params = AssumeRoleParams(
-            role_arn="arn:aws:iam::123456789012:role/ClaudeCodeSession",
-            session_name="claude-test123",
+            role_arn="arn:aws:iam::123456789012:role/CactusAgentRole",
+            session_name="cactus-test123",
             policy_arns=["arn:aws:iam::aws:policy/ReadOnlyAccess"],
         )
         with stubber:
@@ -104,13 +104,23 @@ class TestCredentialFiles:
         write_credential_file(CREDS, path)
         assert os.stat(path).st_mode & 0o777 == 0o600
 
-    def test_aws_config_first_profile_is_default(self, tmp_path):
+    def test_aws_config_has_no_default_profile_unless_asked(self, tmp_path):
+        """Every profile keeps its own name; `[default]` is opt-in (`default_profile`)."""
         write_aws_config(["dev", "prod"], tmp_path)
         content = (tmp_path / "config").read_text()
-        assert "[default]\n" in content
-        assert f"credential_process = cat {AWS_MOUNT}/dev.json" in content
-        assert "[profile prod]\n" in content
-        assert f"credential_process = cat {AWS_MOUNT}/prod.json" in content
+        assert "[default]\n" not in content
+        assert "[profile dev]\n" in content and f"credential_process = cat {AWS_MOUNT}/dev.json" in content
+        assert "[profile prod]\n" in content and f"credential_process = cat {AWS_MOUNT}/prod.json" in content
+
+    def test_aws_config_default_profile_is_an_alias(self, tmp_path):
+        write_aws_config(["dev", "prod"], tmp_path, default_profile="prod")
+        content = (tmp_path / "config").read_text()
+        assert f"[default]\ncredential_process = cat {AWS_MOUNT}/prod.json" in content
+        assert "[profile prod]\n" in content  # still reachable under its own name
+
+    def test_aws_config_ignores_a_default_profile_not_in_the_list(self, tmp_path):
+        write_aws_config(["dev"], tmp_path, default_profile="prod")
+        assert "[default]" not in (tmp_path / "config").read_text()
 
     def test_delete_removes_json_and_config_only(self, tmp_path):
         for name in ("dev.json", "prod.json", "config", "keep.txt"):

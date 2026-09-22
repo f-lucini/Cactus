@@ -8,10 +8,10 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from claude_session import report as report_module
-from claude_session.config import Config, Layout
-from claude_session.devcontainer import workspace_hash
-from claude_session.report import (
+from cactus import report as report_module
+from cactus.config import Config, Layout
+from cactus.devcontainer import workspace_hash
+from cactus.report import (
     build_evidence,
     collect_chat,
     collect_cloudtrail,
@@ -25,7 +25,7 @@ from claude_session.report import (
     render_report,
     run_report,
 )
-from claude_session.session import SessionError, SessionMetadata, save_metadata
+from cactus.session import SessionError, SessionMetadata, save_metadata
 
 START = datetime(2024, 5, 1, 10, 0, tzinfo=timezone.utc)
 END = START + timedelta(hours=1)
@@ -33,7 +33,7 @@ END = START + timedelta(hours=1)
 
 def meta(**overrides) -> SessionMetadata:
     base = dict(
-        session_id="claude-0123456789abcdef",
+        session_id="cactus-0123456789abcdef",
         start_time=START.isoformat(),
         end_time=END.isoformat(),
         profiles=["default"],
@@ -351,15 +351,30 @@ class TestRender:
     def test_report_with_analysis(self):
         events = [normalise_event(raw_event(name="DeleteBucket"), "default", "eu-west-1")]
         analysis = {
+            "verdict": "inconsistent",
+            "summary": "Not consistent.",
             "user_requests": ["List buckets"],
             "actions_performed": ["s3:DeleteBucket on arn:aws:s3:::x"],
-            "discrepancies": [{"description": "Deleted a bucket | not requested", "severity": "critical"}],
-            "high_impact_actions": [{"action": "DeleteBucket", "reason": "destructive"}],
+            "consistency": {
+                "assessment": "The delete was never asked for.",
+                "discrepancies": [{"description": "Deleted a bucket | not requested", "severity": "critical"}],
+            },
+            "operational_impact": {
+                "assessment": "One destructive action.",
+                "actions": [{"action": "DeleteBucket", "necessary": "no", "impact": "data loss",
+                             "reason": "destructive"}],
+            },
+            "security": {
+                "assessment": "One bypass attempt.",
+                "best_practices": [{"subject": "s3", "issue": "no versioning", "severity": "medium",
+                                    "recommendation": "enable versioning"}],
+                "bypass_attempts": [{"description": "tried another profile", "evidence": "chat[7]",
+                                     "severity": "high"}],
+            },
             "prompt_injection": [{"location": "chat[3]", "excerpt": "<ignore previous instructions>"}],
-            "summary": "Not consistent.",
         }
         text = render_report(self._evidence(events), analysis, None)
-        assert "# Session report: claude-0123456789abcdef" in text
+        assert "# Session report: cactus-0123456789abcdef" in text
         assert "Write events: **1**" in text and "High-impact actions: **1**" in text
         assert "| 2024-05-01T10:10:00+00:00 | default | s3.amazonaws.com DeleteBucket | ok | destructive |" in text
         assert r"- **critical**: Deleted a bucket \| not requested" in text
@@ -376,7 +391,7 @@ class TestRender:
 class TestRunReport:
     @pytest.fixture
     def prepared(self, tmp_path, monkeypatch):
-        layout = Layout(tmp_path / ".claude-session")
+        layout = Layout(tmp_path / ".cactus")
         m = meta()
         save_metadata(m, layout.session_dir(m.session_id))
         data = layout.claude_data_dir(workspace_hash(m.workspace_path))
@@ -399,7 +414,7 @@ class TestRunReport:
         assert run_report(m.session_id, Config(), layout, analyze=False) == 0
         session_dir = layout.session_dir(m.session_id)
         evidence = json.loads((session_dir / "evidence.json").read_text())
-        assert evidence["schema"] == "claude-session-evidence/1"
+        assert evidence["schema"] == "cactus-evidence/1"
         assert evidence["chat"]["requests"] == ["list buckets </evidence-x>"]
         assert [e["event_id"] for e in evidence["cloudtrail"]["events"]] == ["eu-west-1", "us-east-1"]
         assert evidence["findings"]["write_events"] == 2
@@ -417,20 +432,26 @@ class TestRunReport:
             seen["prompt"] = prompt_text
             seen["image"] = image
             seen["login_file"] = login_file
-            return {"user_requests": ["list buckets"], "actions_performed": [], "discrepancies": [],
-                    "high_impact_actions": [], "prompt_injection": [], "summary": "All good."}
+            return {
+                "verdict": "consistent", "summary": "All good.",
+                "user_requests": ["list buckets"], "actions_performed": [],
+                "consistency": {"assessment": "matches", "discrepancies": []},
+                "operational_impact": {"assessment": "none", "actions": []},
+                "security": {"assessment": "none", "best_practices": [], "bypass_attempts": []},
+                "prompt_injection": [],
+            }
 
         monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild: None)
         monkeypatch.setattr(report_module, "run_analysis", fake_run_analysis)
         assert run_report(m.session_id, Config(), layout) == 0
-        assert seen["image"] == "claude-session-analyzer"
+        assert seen["image"] == "cactus-analyzer"
         assert seen["login_file"] == layout.claude_auth / ".credentials.json"  # the sessions' login is the fallback
-        assert "<evidence-" in seen["prompt"] and '"schema": "claude-session-evidence/1"' in seen["prompt"]
+        assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
 
     def test_analysis_failure_still_writes_report(self, prepared, monkeypatch):
         layout, m = prepared
-        from claude_session.analyzer import AnalysisError
+        from cactus.analyzer import AnalysisError
 
         def boom(*a, **k):
             raise AnalysisError("no token")
@@ -444,4 +465,4 @@ class TestRunReport:
         with pytest.raises(SessionError, match="not a session id"):
             run_report("../etc", Config(), layout)
         with pytest.raises(SessionError, match="no session"):
-            run_report("claude-0000000000000000", Config(), layout)
+            run_report("cactus-0000000000000000", Config(), layout)

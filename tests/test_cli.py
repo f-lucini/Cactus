@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from claude_session import cli
-from claude_session.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
-from claude_session.cli import build_parser, main, normalize_argv, resolve_workspace
-from claude_session.session import SessionError
+from cactus import cli
+from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
+from cactus.cli import build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
+from cactus.session import SessionError
 
 
 class TestArgv:
@@ -52,7 +52,7 @@ class TestArgv:
     def test_removed_flags(self):
         for argv in (["start", "ws", "--task", "t"], ["start", "ws", "--policy", "X"], ["start", "ws", "--profile", "p"],
                      ["start", "ws", "--sandbox-context"], ["start", "ws", "--permission-requests"],
-                     ["start", "ws", "--claude-perm", "true"]):
+                     ["start", "ws", "--cactus-perm", "true"]):
             with pytest.raises(SystemExit):
                 build_parser().parse_args(argv)
 
@@ -65,9 +65,57 @@ class TestArgv:
         assert "permission level" not in out
 
     def test_report_options(self):
-        args = build_parser().parse_args(["report", "claude-abc", "--no-analysis", "--build"])
-        assert (args.session_id, args.no_analysis, args.build) == ("claude-abc", True, True)
+        args = build_parser().parse_args(["report", "cactus-abc", "--no-analysis", "--build"])
+        assert (args.session_id, args.no_analysis, args.build) == ("cactus-abc", True, True)
         assert build_parser().parse_args(["report"]).session_id is None
+
+
+class TestNoAws:
+    """`-p none` (and --no-aws): a session with no AWS credentials at all."""
+
+    @pytest.mark.parametrize("token", ["none", "null", "no", "off", "-", "NONE", " None "])
+    def test_tokens(self, token):
+        assert wants_no_aws([token], False) is True
+
+    def test_flag(self):
+        assert wants_no_aws([], True) is True
+
+    def test_real_profiles_are_not_no_aws(self):
+        assert wants_no_aws(["dev", "prod-*=readonly"], False) is False
+
+    def test_cannot_be_mixed_with_a_profile(self):
+        with pytest.raises(ValueError, match="cannot be combined"):
+            wants_no_aws(["none", "dev"], False)
+
+    def test_start_passes_empty_profiles_and_records_the_option(self, monkeypatch, tmp_path):
+        """[] must reach the config as a real override, or the config file's profiles would win."""
+        seen = {}
+
+        class FakeSession:
+            def __init__(self, config, workspace, options=None, **kwargs):
+                seen["profiles"] = config.profiles
+                seen["no_aws"] = config.no_aws
+                seen["options"] = options
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("profiles: [from-file]\n")
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--no-ide", "-y"]) == 0
+        assert seen["profiles"] == [] and seen["no_aws"] is True
+        assert seen["options"]["no_aws"] is True
+
+    def test_mixing_is_reported_as_an_error(self, monkeypatch, tmp_path, capsys):
+        assert main(["start", str(tmp_path), "-p", "none", "-p", "dev", "-y"]) == 1
+        assert "cannot be combined" in capsys.readouterr().err
 
 
 class TestResolveWorkspace:
@@ -80,7 +128,7 @@ class TestResolveWorkspace:
         assert not (tmp_path / "nope").exists()
 
     def test_missing_dir_is_created_after_confirmation(self, tmp_path, monkeypatch, capsys):
-        """A new project: `claude-session ~/new-thing` asks, then creates it."""
+        """A new project: `cactus ~/new-thing` asks, then creates it."""
         target = tmp_path / "new" / "project"
         prompts = []
         monkeypatch.setattr(builtins, "input", lambda prompt: prompts.append(prompt) or "y")
@@ -128,9 +176,10 @@ class TestCommands:
         events = []
 
         class FakeSession:
-            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None):
+            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
                 events.append(("init", config.profiles, workspace, launch_ide, assume_yes))
                 events.append(("policies", config.policies))
+                events.append(("options", options))
 
             def start(self):
                 events.append("start")
@@ -156,6 +205,9 @@ class TestCommands:
                 rules=[PolicyRule(match=["dev-*"], spec=PolicySpec(managed=["poweruser"]))],
                 inline_overrides={"*": Path("extra.json")},
             )),
+            # The record kept in meta.json for "start again": the flags as given, config file included
+            ("options", {"workspace": str(tmp_path.resolve()), "launch_ide": False, "config_path": str(cfg),
+                         "permissions": ["cli-profile", "dev-*=poweruser"], "policy_files": ["extra.json"]}),
             "start", "wait", "stop",
         ]
 
@@ -259,6 +311,37 @@ class TestCommands:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "ws", "--claude-cli"])
 
+    def test_escalation_guard_extension_and_tool_flags_reach_the_config(self, monkeypatch, tmp_path, capsys):
+        configs = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, **kwargs):
+                configs.append(config)
+
+            def start(self):
+                raise SessionError("stop here")
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("escalation_guard: low\ntools: [jq]\nextensions: [ms-python.python]\n")
+
+        assert normalize_argv(["-g", "medium", "-e", "x.y", "-t", "jq", str(tmp_path)]) == \
+            ["start", "-g", "medium", "-e", "x.y", "-t", "jq", str(tmp_path)]
+        main(["start", str(tmp_path), "-c", str(cfg)])
+        assert configs[-1].escalation_guard.session_level == "low"
+        main(["start", str(tmp_path), "-c", str(cfg), "--escalation-guard", "off", "-e", "hashicorp.terraform", "-t", "ripgrep"])
+        assert configs[-1].escalation_guard.session_level == "off"
+        assert configs[-1].extensions == ["ms-python.python", "hashicorp.terraform"]  # added to the file's
+        assert configs[-1].tools == ["jq", "ripgrep"]
+        assert build_parser().parse_args(["start", "ws", "-g", "high"]).escalation_guard == "high"
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["start", "ws", "-g", "extreme"])
+        assert main(["start", str(tmp_path), "-t", "Not a package"]) == 1
+        assert "not a valid package name" in capsys.readouterr().err
+
     def test_ask_access_needs_true_or_false(self):
         for argv in (["start", "ws", "--ask-access"], ["start", "ws", "--ask-access", "maybe"]):
             with pytest.raises(SystemExit):
@@ -337,7 +420,7 @@ class TestCommands:
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
         assert main(["setup"]) == 0
         for name in ("sessions", "claude-auth", "workspaces"):
-            assert (tmp_path / ".claude-session" / name).is_dir()
+            assert (tmp_path / ".cactus" / name).is_dir()
 
     def test_stop_dispatches(self, monkeypatch, tmp_path):
         seen = []
@@ -350,16 +433,16 @@ class TestCommands:
         assert main(["stop", str(tmp_path)]) == 1
 
     def test_report_without_id_lists_sessions(self, monkeypatch, tmp_path, capsys):
-        from claude_session.session import SessionMetadata, save_metadata
+        from cactus.session import SessionMetadata, save_metadata
 
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
         assert main(["report"]) == 1
         assert "No sessions" in capsys.readouterr().out
 
-        session_dir = tmp_path / ".claude-session" / "sessions" / "claude-abc"
-        save_metadata(SessionMetadata("claude-abc", "2024-01-01T00:00:00+00:00", profiles=["default"]), session_dir)
+        session_dir = tmp_path / ".cactus" / "sessions" / "cactus-abc"
+        save_metadata(SessionMetadata("cactus-abc", "2024-01-01T00:00:00+00:00", profiles=["default"]), session_dir)
         assert main(["report"]) == 0
-        assert "claude-abc" in capsys.readouterr().out
+        assert "cactus-abc" in capsys.readouterr().out
 
     def test_report_dispatches(self, monkeypatch, tmp_path):
         seen = []
@@ -367,8 +450,8 @@ class TestCommands:
         cfg = tmp_path / "c.yaml"
         cfg.write_text("")
         monkeypatch.setattr(
-            "claude_session.report.run_report",
+            "cactus.report.run_report",
             lambda sid, config, layout, analyze, rebuild_image: seen.append((sid, analyze, rebuild_image)) or 0,
         )
-        assert main(["report", "claude-abc", "-c", str(cfg), "--no-analysis"]) == 0
-        assert seen == [("claude-abc", False, False)]
+        assert main(["report", "cactus-abc", "-c", str(cfg), "--no-analysis"]) == 0
+        assert seen == [("cactus-abc", False, False)]

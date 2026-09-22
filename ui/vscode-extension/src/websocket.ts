@@ -14,29 +14,53 @@ export class WebSocketClient {
   private handlers: EventHandler[] = [];
   private subscriptions = new Set<string>();
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
-  private reconnectInterval = 3000;
+  private maxReconnectAttempts = 20;
+  private baseReconnectInterval = 1000;
+  private maxReconnectInterval = 30000;
+  private outputChannel: vscode.OutputChannel | null = null;
 
-  constructor() {}
+  constructor() {
+    this.outputChannel = vscode.window.createOutputChannel('Cactus WebSocket');
+  }
+
+  private log(message: string): void {
+    const timestamp = new Date().toISOString();
+    this.outputChannel?.appendLine(`[${timestamp}] ${message}`);
+  }
 
   private getWsUrl(): string {
-    const config = vscode.workspace.getConfiguration('claudeSession');
+    const config = vscode.workspace.getConfiguration('cactus');
     const apiUrl = config.get('apiUrl', 'http://127.0.0.1:8420');
     return apiUrl.replace(/^http/, 'ws') + '/api/ws';
   }
 
+  private getReconnectDelay(): number {
+    // Exponential backoff with jitter
+    const baseDelay = Math.min(
+      this.baseReconnectInterval * Math.pow(1.5, this.reconnectAttempts),
+      this.maxReconnectInterval
+    );
+    const jitter = Math.random() * 0.3 * baseDelay;
+    return Math.floor(baseDelay + jitter);
+  }
+
   connect(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) {
       return;
     }
 
+    const wsUrl = this.getWsUrl();
+    this.log(`Connecting to ${wsUrl}`);
+
     try {
-      this.ws = new WebSocket(this.getWsUrl());
+      this.ws = new WebSocket(wsUrl);
 
       this.ws.on('open', () => {
+        this.log('Connected');
         this.reconnectAttempts = 0;
         // Re-subscribe to all sessions
         this.subscriptions.forEach((sessionId) => {
+          this.log(`Re-subscribing to session ${sessionId}`);
           this.ws?.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
         });
       });
@@ -44,26 +68,31 @@ export class WebSocketClient {
       this.ws.on('message', (data) => {
         try {
           const event = JSON.parse(data.toString()) as WSEvent;
+          this.log(`Event received: ${event.type} for session ${event.session_id}`);
           this.handlers.forEach((handler) => {
             try {
               handler(event);
-            } catch {
-              // Ignore handler errors
+            } catch (e) {
+              this.log(`Handler error: ${e}`);
             }
           });
-        } catch {
-          // Ignore non-JSON messages
+        } catch (e) {
+          this.log(`Failed to parse message: ${e}`);
         }
       });
 
-      this.ws.on('close', () => {
+      this.ws.on('close', (code, reason) => {
+        this.log(`Disconnected: code=${code}, reason=${reason?.toString() || 'none'}`);
+        this.ws = null;
         this.scheduleReconnect();
       });
 
-      this.ws.on('error', () => {
+      this.ws.on('error', (error) => {
+        this.log(`Error: ${error.message}`);
         // Error handling - reconnect will happen on close
       });
-    } catch {
+    } catch (e) {
+      this.log(`Connection failed: ${e}`);
       this.scheduleReconnect();
     }
   }
@@ -74,28 +103,35 @@ export class WebSocketClient {
     }
 
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.log(`Max reconnect attempts (${this.maxReconnectAttempts}) reached, giving up`);
       return;
     }
 
+    const delay = this.getReconnectDelay();
     this.reconnectAttempts++;
+    this.log(`Scheduling reconnect in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+    
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, this.reconnectInterval);
+    }, delay);
   }
 
   disconnect(): void {
+    this.log('Disconnecting');
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.ws?.close();
     this.ws = null;
+    this.outputChannel?.dispose();
   }
 
   subscribe(sessionId: string): void {
     this.subscriptions.add(sessionId);
     if (this.ws?.readyState === WebSocket.OPEN) {
+      this.log(`Subscribing to session ${sessionId}`);
       this.ws.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
     }
   }
@@ -103,6 +139,7 @@ export class WebSocketClient {
   unsubscribe(sessionId: string): void {
     this.subscriptions.delete(sessionId);
     if (this.ws?.readyState === WebSocket.OPEN) {
+      this.log(`Unsubscribing from session ${sessionId}`);
       this.ws.send(JSON.stringify({ type: 'unsubscribe', session_id: sessionId }));
     }
   }
@@ -119,5 +156,20 @@ export class WebSocketClient {
 
   get isConnected(): boolean {
     return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** Force a reconnect (e.g., after server restart) */
+  reconnect(): void {
+    this.log('Forcing reconnect');
+    this.reconnectAttempts = 0;
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connect();
   }
 }

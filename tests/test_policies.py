@@ -7,8 +7,8 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from claude_session.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
-from claude_session.policies import (
+from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
+from cactus.policies import (
     ASSUME_ROLE_DENY,
     ASSUME_ROLE_DENY_SID,
     INLINE_POLICY_MAX_CHARS,
@@ -257,9 +257,9 @@ class TestInline:
         document, warnings = compose_inline(None)
         parsed = json.loads(document)
         assert parsed["Statement"] == [ASSUME_ROLE_DENY]
-        assert set(ASSUME_ROLE_DENY["Action"]) == {
-            "sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sts:GetFederationToken",
-        }
+        # One wildcard covers AssumeRole, AssumeRoleWithSAML/WebIdentity and AssumeRoot;
+        # GetFederationToken cannot be called with role credentials, so it is not listed.
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
         assert warnings == []
 
     def test_compose_appends_the_deny_to_custom_statements(self):

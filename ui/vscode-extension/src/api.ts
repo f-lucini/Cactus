@@ -1,30 +1,29 @@
 /**
- * API client for the claude-session backend.
+ * API client for the cactus backend.
  */
 
 import * as vscode from 'vscode';
 import type {
-  SessionSummary,
-  SessionDetail,
-  ReportSummary,
+  ConfigInfo,
+  PermissionAction,
   PermissionRequestInfo,
+  PermissionStatement,
+  ReportLevel,
+  ReportSummary,
+  SessionDetail,
+  SessionSummary,
+  StartSessionOptions,
 } from './types';
 
 export class ApiClient {
-  private baseUrl: string;
-
-  constructor() {
-    this.baseUrl = this.getBaseUrl();
-  }
-
-  private getBaseUrl(): string {
-    const config = vscode.workspace.getConfiguration('claudeSession');
+  get baseUrl(): string {
+    const config = vscode.workspace.getConfiguration('cactus');
     return config.get('apiUrl', 'http://127.0.0.1:8420');
   }
 
   private async fetch<T>(path: string, options: RequestInit = {}): Promise<T> {
     const url = `${this.baseUrl}/api${path}`;
-    
+
     const response = await fetch(url, {
       ...options,
       headers: {
@@ -36,8 +35,11 @@ export class ApiClient {
     if (!response.ok) {
       let detail = `API error: ${response.status}`;
       try {
-        const body = await response.json();
-        detail = body.detail || body.error || detail;
+        const body = (await response.json()) as { detail?: unknown; error?: unknown };
+        const d = body.detail ?? body.error;
+        detail = Array.isArray(d)
+          ? d.map((e: { loc?: unknown[]; msg: string }) => `${(e.loc || []).slice(1).join('.')}: ${e.msg}`).join('; ')
+          : typeof d === 'string' && d ? d : detail;
       } catch {
         // Ignore JSON parse errors
       }
@@ -48,10 +50,10 @@ export class ApiClient {
       return undefined as T;
     }
 
-    return response.json();
+    return (await response.json()) as T;
   }
 
-  async checkHealth(): Promise<{ status: string; version: string; sessions_active: number }> {
+  async checkHealth(): Promise<{ status: string; version: string; sessions_active: number; platform?: string }> {
     return this.fetch('/health');
   }
 
@@ -73,24 +75,19 @@ export class ApiClient {
     return this.fetch(`/sessions/${sessionId}`);
   }
 
-  async startSession(workspace: string, options?: {
-    profiles?: string[];
-    askAccess?: boolean;
-    launchIde?: boolean;
-  }): Promise<{ session_id: string; status: string }> {
-    return this.fetch('/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        workspace,
-        profiles: options?.profiles,
-        ask_access: options?.askAccess,
-        launch_ide: options?.launchIde ?? true,
-      }),
-    });
+  async startSession(options: StartSessionOptions): Promise<{ session_id: string; status: string }> {
+    return this.fetch('/sessions', { method: 'POST', body: JSON.stringify(options) });
   }
 
   async stopSession(sessionId: string): Promise<void> {
     return this.fetch(`/sessions/${sessionId}`, { method: 'DELETE' });
+  }
+
+  async restartSession(sessionId: string, createWorkspace = false): Promise<{ session_id: string; status: string; restarted_from: string; reconstructed: boolean }> {
+    return this.fetch(`/sessions/${sessionId}/restart`, {
+      method: 'POST',
+      body: JSON.stringify({ create_workspace: createWorkspace }),
+    });
   }
 
   // Permissions
@@ -101,11 +98,12 @@ export class ApiClient {
   async respondToPermission(
     sessionId: string,
     requestId: string,
-    action: 'approve' | 'deny' | 'always'
+    action: PermissionAction,
+    editedStatements?: PermissionStatement[]
   ): Promise<void> {
     return this.fetch(`/sessions/${sessionId}/permissions/${requestId}`, {
       method: 'POST',
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, edited_statements: editedStatements }),
     });
   }
 
@@ -114,16 +112,31 @@ export class ApiClient {
     return this.fetch('/reports');
   }
 
-  async getReportContent(sessionId: string): Promise<{ session_id: string; markdown: string }> {
+  async getReportContent(sessionId: string): Promise<{ session_id: string; markdown: string; generated_at?: string | null }> {
     return this.fetch(`/reports/${sessionId}`);
   }
 
-  async generateReport(sessionId: string): Promise<{ status: string; session_id: string }> {
-    return this.fetch(`/reports/${sessionId}`, { method: 'POST' });
+  async generateReport(
+    sessionId: string,
+    options: { level?: ReportLevel; noAnalysis?: boolean } = {}
+  ): Promise<{ status: string; session_id: string }> {
+    const q = new URLSearchParams();
+    if (options.level) q.set('level', options.level);
+    if (options.noAnalysis) q.set('no_analysis', 'true');
+    const query = q.toString();
+    return this.fetch(`/reports/${sessionId}${query ? `?${query}` : ''}`, { method: 'POST' });
   }
 
-  // AWS Profiles
-  async getAwsProfiles(): Promise<Array<{ name: string; region?: string }>> {
+  // Config
+  async getConfig(): Promise<ConfigInfo> {
+    return this.fetch('/config');
+  }
+
+  async getAwsProfiles(): Promise<Array<{ name: string; region?: string | null }>> {
     return this.fetch('/config/profiles');
+  }
+
+  async getRecentWorkspaces(): Promise<string[]> {
+    return this.fetch('/workspaces');
   }
 }

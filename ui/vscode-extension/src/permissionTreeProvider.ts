@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { ApiClient } from './api';
 import type { PermissionRequestInfo, SessionSummary } from './types';
 
-interface PermissionItem {
+export interface PermissionItem {
   sessionId: string;
   request: PermissionRequestInfo;
 }
@@ -48,7 +48,9 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
   }
 
   addPermission(sessionId: string, request: PermissionRequestInfo): void {
-    this.permissions.push({ sessionId, request });
+    if (!this.permissions.some((p) => p.sessionId === sessionId && p.request.id === request.id)) {
+      this.permissions.push({ sessionId, request });
+    }
     this._onDidChangeTreeData.fire(undefined);
   }
 
@@ -57,6 +59,15 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
       (p) => !(p.sessionId === sessionId && p.request.id === requestId)
     );
     this._onDidChangeTreeData.fire(undefined);
+  }
+
+  removeSession(sessionId: string): void {
+    this.permissions = this.permissions.filter((p) => p.sessionId !== sessionId);
+    this._onDidChangeTreeData.fire(undefined);
+  }
+
+  all(): PermissionItem[] {
+    return [...this.permissions];
   }
 
   getTreeItem(element: PermissionTreeItem): vscode.TreeItem {
@@ -89,6 +100,11 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
       item.tooltip = this.buildTooltip(p);
       item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
       item.contextValue = 'permissionRequest';
+      item.command = {
+        command: 'cactus.answerPermission',
+        title: 'Answer',
+        arguments: [item],
+      };
 
       return item;
     });

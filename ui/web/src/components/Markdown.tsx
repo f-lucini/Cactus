@@ -1,0 +1,188 @@
+/**
+ * A small Markdown renderer for the tool's own text: the activity reports and
+ * the documentation pages. Headings (with GitHub-style ids, so `#anchor`
+ * links work), paragraphs, fenced code, tables, nested bullet and numbered
+ * lists, block quotes, rules; bold, italic, code spans and links inline.
+ */
+
+import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { colors, s } from '../ui';
+
+export function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/`/g, '')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+}
+
+// Source only: `inline` is recursive, so each call compiles its own matcher.
+// A single shared /g regex would have its `lastIndex` reset by the inner call
+// and the outer loop would match the same token again, for ever.
+const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*]*\*(?!\w)|(?<![\w_])_[^_\s][^_]*_(?![\w_]))/;
+
+/** Where a link goes: the page decides (in-page anchors, repository files, app routes). */
+export type LinkResolver = (href: string) => { href: string; external: boolean };
+
+const defaultResolver: LinkResolver = (href) => ({ href, external: /^https?:\/\//.test(href) });
+
+// Set per render by <Markdown>; the inline parser is a plain function.
+let resolveLink: LinkResolver = defaultResolver;
+
+function inline(text: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = new RegExp(INLINE.source, 'g');
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let key = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const token = m[0];
+    if (token.startsWith('**')) out.push(<strong key={key++}>{inline(token.slice(2, -2))}</strong>);
+    else if (token.startsWith('`')) out.push(<code key={key++} style={styles.code}>{token.slice(1, -1)}</code>);
+    else if (token.startsWith('[')) {
+      const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token)!;
+      const { href, external } = resolveLink(link[2]);
+      out.push(
+        <a key={key++} href={href} target={external ? '_blank' : undefined} rel={external ? 'noopener' : undefined} style={styles.link}>
+          {inline(link[1])}
+        </a>
+      );
+    } else out.push(<em key={key++}>{inline(token.slice(1, -1))}</em>);
+    last = m.index + token.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+type ListItem = { text: string; indent: number; ordered: boolean };
+
+function renderList(items: ListItem[], key: number): ReactNode {
+  // Group by indentation: an item deeper than the previous one starts a sublist.
+  const base = items[0].indent;
+  const nodes: ReactNode[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    const children: ListItem[] = [];
+    let j = i + 1;
+    while (j < items.length && items[j].indent > base) children.push(items[j++]);
+    nodes.push(
+      <li key={i} style={{ marginBottom: 3 }}>
+        {inline(item.text)}
+        {children.length > 0 && renderList(children, i)}
+      </li>
+    );
+    i = j;
+  }
+  const Tag = items[0].ordered ? 'ol' : 'ul';
+  return <Tag key={key} style={{ marginLeft: 22, marginBottom: base === 0 ? 10 : 2, fontSize: 14, lineHeight: 1.55 }}>{nodes}</Tag>;
+}
+
+const LIST_LINE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+
+export function Markdown({ text, resolver }: { text: string; resolver?: LinkResolver }) {
+  resolveLink = resolver || defaultResolver;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith('```')) {
+      const code: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith('```')) code.push(lines[i++]);
+      i++;
+      blocks.push(<pre key={key++} style={{ ...s.pre, whiteSpace: 'pre', marginBottom: 12 }}>{code.join('\n')}</pre>);
+      continue;
+    }
+    if (line.startsWith('|')) {
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].startsWith('|')) {
+        const cells = lines[i].split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim().replace(/\\\|/g, '|'));
+        if (!cells.every((c) => /^:?-+:?$/.test(c))) rows.push(cells);
+        i++;
+      }
+      blocks.push(
+        <div key={key++} style={{ overflowX: 'auto', marginBottom: 12 }}>
+          <table style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%' }}>
+            <thead>
+              <tr>{rows[0]?.map((c, j) => <th key={j} style={styles.th}>{inline(c)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.slice(1).map((r, ri) => (
+                <tr key={ri}>{r.map((c, j) => <td key={j} style={styles.td}>{inline(c)}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+    const listMatch = LIST_LINE.exec(line);
+    if (listMatch) {
+      const items: ListItem[] = [];
+      while (i < lines.length) {
+        const m = LIST_LINE.exec(lines[i]);
+        if (m) {
+          items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), text: m[3] });
+          i++;
+        } else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) {
+          items[items.length - 1].text += ' ' + lines[i].trim(); // continuation line
+          i++;
+        } else break;
+      }
+      blocks.push(renderList(items, key++));
+      continue;
+    }
+    if (line.startsWith('>')) {
+      const quote: string[] = [];
+      while (i < lines.length && lines[i].startsWith('>')) quote.push(lines[i++].replace(/^>\s?/, ''));
+      blocks.push(
+        <blockquote key={key++} style={styles.quote}>
+          <Markdown text={quote.join('\n')} resolver={resolver} />
+        </blockquote>
+      );
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks.push(<hr key={key++} style={{ border: 'none', borderTop: `1px solid ${colors.border}`, margin: '18px 0' }} />);
+      i++;
+      continue;
+    }
+    const heading = /^(#{1,6}) (.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const size = [26, 21, 17, 15, 14, 13][level - 1];
+      const title = heading[2].replace(/\s#+$/, '');
+      blocks.push(
+        <div key={key++} id={slugify(title)} style={{ fontSize: size, fontWeight: 600, marginTop: level === 1 ? 0 : level === 2 ? 26 : 18, marginBottom: 8, scrollMarginTop: 16, lineHeight: 1.3 }}>
+          {inline(title)}
+        </div>
+      );
+      i++;
+      continue;
+    }
+    if (line.trim()) {
+      // A paragraph runs until a blank line or the start of another block.
+      const para: string[] = [];
+      while (i < lines.length && lines[i].trim() && !/^(```|\||>|#{1,6} )/.test(lines[i]) && !LIST_LINE.test(lines[i]) && !/^(-{3,}|\*{3,})\s*$/.test(lines[i])) {
+        para.push(lines[i++]);
+      }
+      blocks.push(<p key={key++} style={{ marginBottom: 10, fontSize: 14, lineHeight: 1.6 }}>{para.map((p, j) => <Fragment key={j}>{j > 0 && ' '}{inline(p)}</Fragment>)}</p>);
+      continue;
+    }
+    i++;
+  }
+  return <div style={{ wordBreak: 'break-word' }}>{blocks}</div>;
+}
+
+const styles: Record<string, CSSProperties> = {
+  code: { ...s.mono, backgroundColor: colors.bg, padding: '1px 5px', borderRadius: 4, fontSize: '0.9em' },
+  link: { color: colors.primary, textDecoration: 'none', borderBottom: `1px solid ${colors.primaryBg}` },
+  th: { textAlign: 'left', borderBottom: `2px solid ${colors.border}`, padding: '5px 8px', whiteSpace: 'nowrap' },
+  td: { borderBottom: `1px solid ${colors.border}`, padding: '5px 8px', verticalAlign: 'top' },
+  quote: { borderLeft: `3px solid ${colors.primary}`, backgroundColor: colors.primaryBg, padding: '8px 12px', borderRadius: 6, margin: '0 0 12px' },
+};

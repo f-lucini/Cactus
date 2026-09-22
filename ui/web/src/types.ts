@@ -1,6 +1,5 @@
 /**
- * TypeScript types matching the API models.
- * Duplicated here for simplicity - in production, import from shared package.
+ * TypeScript types matching the API models (api/models.py).
  */
 
 export type SessionStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
@@ -8,27 +7,28 @@ export type CredentialStatus = 'active' | 'expiring_soon' | 'expired' | 'error';
 
 export interface ProfileInfo {
   name: string;
-  account_id?: string;
-  region?: string;
-  role_arn?: string;
+  account_id?: string | null;
+  region?: string | null;
+  role_arn?: string | null;
 }
 
 export interface CredentialInfo {
   status: CredentialStatus;
-  expires_at?: string;
-  expires_in_seconds?: number;
-  error?: string;
+  expires_at?: string | null;
+  expires_in_seconds?: number | null;
+  error?: string | null;
 }
 
 export interface SessionSummary {
   session_id: string;
-  workspace?: string;
+  workspace?: string | null;
   status: SessionStatus;
   profiles: string[];
   accounts: string[];
-  start_time?: string;
-  end_time?: string;
+  start_time?: string | null;
+  end_time?: string | null;
   has_pending_permissions: boolean;
+  error?: string | null;
 }
 
 export interface PermissionStatement {
@@ -51,31 +51,176 @@ export interface PermissionRequestInfo {
 
 export interface SessionDetail {
   session_id: string;
-  workspace?: string;
+  workspace?: string | null;
   status: SessionStatus;
   profiles: ProfileInfo[];
   credentials: Record<string, CredentialInfo>;
-  start_time?: string;
-  end_time?: string;
+  start_time?: string | null;
+  end_time?: string | null;
   pending_permissions: PermissionRequestInfo[];
   git_findings: string[];
+  error?: string | null;
+  /** The `cactus start` options recorded at start (absent for sessions older than the record). */
+  start_options?: Partial<StartSessionOptions> | null;
 }
+
+/** The deny set a session policy carries; each level is a compact set with a fixed character budget. */
+export type SessionEscalationLevel = 'off' | 'low' | 'medium' | 'high';
+export type EscalationLevel = SessionEscalationLevel;
+
+/** The options of `cactus start`, spelled as on the command line. */
+export interface StartSessionOptions {
+  workspace: string;
+  permissions?: string[];   // PROFILE[=POLICY]
+  no_aws?: boolean | null;  // --no-aws (-p none): no AWS credentials at all
+  policy_files?: string[];  // [PROFILE=]PATH
+  roles?: string[];         // [PROFILE=]ROLE
+  region?: string | null;
+  ask_access?: boolean | null;
+  escalation_guard?: SessionEscalationLevel | null;
+  extensions?: string[];    // --extension ID
+  tools?: string[];         // --tool PACKAGE
+  launch_ide?: boolean;     // --no-ide when false
+  create_workspace?: boolean;
+  config_path?: string | null;
+}
+
+export interface SessionStarted {
+  session_id: string;
+  status: string;
+  options?: Partial<StartSessionOptions>;
+  /** Set by /sessions/{id}/restart */
+  restarted_from?: string;
+  reconstructed?: boolean;
+}
+
+export interface PathStat {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+}
+
+export interface PolicyFileSaved {
+  path: string;
+  statements: number;
+}
+
+export interface PolicyOption {
+  value: string;
+  label: string;
+  group: string;
+}
+
+export interface DocSummary {
+  name: string;
+  title: string;
+  available: boolean;
+}
+
+export interface DocPage {
+  name: string;
+  title: string;
+  path: string;
+  base: string; // directory of the page relative to the repository ("" or "docs")
+  markdown: string;
+}
+
+export type PermissionAction = 'approve' | 'deny' | 'always';
 
 export interface ReportSummary {
   session_id: string;
-  workspace?: string;
-  start_time?: string;
-  end_time?: string;
+  workspace?: string | null;
+  start_time?: string | null;
+  end_time?: string | null;
   profiles: string[];
   has_report: boolean;
-  report_generated_at?: string;
+  report_generated_at?: string | null;
 }
 
 export interface ReportContent {
   session_id: string;
   markdown: string;
-  evidence?: Record<string, unknown>;
-  generated_at?: string;
+  evidence?: Record<string, unknown> | null;
+  generated_at?: string | null;
+}
+
+export type ReportLevel = 'critical' | 'medium' | 'low';
+
+export interface PolicySpec {
+  managed: string[];
+  inline: string | null;
+}
+
+export interface PolicyRule extends PolicySpec {
+  match: string[];
+}
+
+export interface ConfigResponse {
+  profiles: string[];
+  role_name: string;
+  roles: Record<string, string>;
+  region: string | null;
+  ask_access: boolean;
+  claude_cli: boolean;
+  forward_host_sockets: boolean;
+  editor: string | null;
+  extensions: string[];
+  tools: string[];
+  debug_renewal_seconds: number | null;
+  policies: { default: PolicySpec | null; rules: PolicyRule[] };
+  analysis: { image: string; token_file: string; auto: boolean; delay_minutes: number; level: ReportLevel };
+  /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
+  escalation_guard: { level: SessionEscalationLevel };
+  config_path: string;
+  config_exists: boolean;
+  file_data: Record<string, unknown>;
+  defaults: {
+    profiles: string[];
+    role_name: string;
+    region: string | null;
+    ask_access: boolean;
+    claude_cli: boolean;
+    forward_host_sockets: boolean;
+    editor: string | null;
+    extensions: string[];
+    tools: string[];
+    builtin_extensions: string[];
+    builtin_tools: string[];
+    policies: { default: PolicySpec; rules: PolicyRule[] };
+    analysis: { image: string; token_file: string; auto: boolean; delay_minutes: number; level: ReportLevel };
+    escalation_guard: { level: SessionEscalationLevel };
+    analysis_levels: ReportLevel[];
+    escalation_levels: SessionEscalationLevel[];
+    escalation_costs: Record<SessionEscalationLevel, number>;
+    escalation_budgets: Record<'low' | 'medium' | 'high', number>;
+    inline_policy_max_chars: number;
+    role_escalation_levels: Array<'low' | 'medium' | 'high'>;
+    common_policies: PolicyOption[];
+    known_keys: string[];
+  };
+}
+
+export interface ConfigFile {
+  path: string;
+  exists: boolean;
+  content: string;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+}
+
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  entries: DirEntry[];
+}
+
+export interface AwsProfile {
+  name: string;
+  region?: string | null;
 }
 
 export interface WSEvent {

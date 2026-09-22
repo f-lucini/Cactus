@@ -1,385 +1,157 @@
 /**
- * Reports page - view and generate session reports.
+ * Reports page: the `cactus report` command per session and the report itself.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as api from '../api';
-import type { ReportSummary, ReportContent } from '../types';
+import type { ReportContent, ReportLevel, ReportSummary } from '../types';
+import { Button, baseName, colors, formatDate, s } from '../ui';
+import { Markdown } from '../components/Markdown';
+
+type Level = ReportLevel | 'off';
+
+const LEVELS: { value: Level; label: string }[] = [
+  { value: 'critical', label: 'critical (default): write events' },
+  { value: 'medium', label: 'medium' },
+  { value: 'low', label: 'low: read events too' },
+  { value: 'off', label: 'off: evidence only, no analysis' },
+];
 
 export function ReportsPage() {
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [reportContent, setReportContent] = useState<ReportContent | null>(null);
+  const [content, setContent] = useState<ReportContent | null>(null);
   const [loading, setLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
   const [generating, setGenerating] = useState<string | null>(null);
+  const [level, setLevel] = useState<Level>('critical');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const loadReports = useCallback(async () => {
-    try {
-      const data = await api.getReports();
-      setReports(data);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load reports');
-    } finally {
-      setLoading(false);
-    }
+  // Load reports list on mount and periodically
+  useEffect(() => {
+    const load = () => {
+      api.getReports()
+        .then(setReports)
+        .catch((e) => setError(e.message))
+        .finally(() => setLoading(false));
+    };
+    load();
+    const interval = setInterval(load, 15000);
+    return () => clearInterval(interval);
   }, []);
 
-  const loadReportContent = useCallback(async (sessionId: string) => {
+  // Load report content when selection changes
+  useEffect(() => {
+    if (!selectedId) {
+      setContent(null);
+      return;
+    }
     setContentLoading(true);
-    try {
-      const content = await api.getReportContent(sessionId);
-      setReportContent(content);
-    } catch (e) {
-      // Report might not exist yet
-      setReportContent(null);
-    } finally {
-      setContentLoading(false);
-    }
-  }, []);
+    api.getReportContent(selectedId)
+      .then(setContent)
+      .catch(() => setContent(null))
+      .finally(() => setContentLoading(false));
+  }, [selectedId]);
 
-  useEffect(() => {
-    loadReports();
-  }, [loadReports]);
-
-  useEffect(() => {
-    if (selectedId) {
-      loadReportContent(selectedId);
-    } else {
-      setReportContent(null);
-    }
-  }, [selectedId, loadReportContent]);
+  const selected = reports.find((r) => r.session_id === selectedId);
 
   const handleGenerate = async (sessionId: string) => {
     setGenerating(sessionId);
+    setError(null);
     try {
-      await api.generateReport(sessionId);
-      alert('Report generation started. This may take several minutes.');
-      loadReports();
+      await api.generateReport(sessionId, level === 'off' ? { noAnalysis: true } : { level });
+      setNotice(`Report generation started for ${sessionId}`);
+      const data = await api.getReports();
+      setReports(data);
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'Failed to generate report');
+      setError(e instanceof Error ? e.message : 'Failed to generate report');
     } finally {
       setGenerating(null);
     }
   };
 
-  if (loading) {
-    return <div style={styles.loading}>Loading reports...</div>;
-  }
+  if (loading) return <div style={s.empty}>Loading…</div>;
 
   return (
-    <div style={styles.container}>
-      <div style={styles.header}>
-        <h2 style={styles.title}>Reports</h2>
+    <div>
+      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
+        <h2 style={s.h2}>Reports</h2>
+        <div style={s.row}>
+          <label style={s.muted}>Level</label>
+          <select style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
+            {LEVELS.map((l) => (
+              <option key={l.value} value={l.value}>{l.label}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
-      {error && <div style={styles.error}>{error}</div>}
+      {error && <div style={s.error}>{error}</div>}
+      {notice && (
+        <div style={{ ...s.success, ...s.row, justifyContent: 'space-between' }}>
+          <span>{notice}</span>
+          <Button kind="link" small onClick={() => setNotice(null)}>✕</Button>
+        </div>
+      )}
 
-      <div style={styles.grid}>
-        <div style={styles.list}>
+      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 16 }}>
+        <div>
           {reports.length === 0 ? (
-            <div style={styles.empty}>
-              No sessions available for reporting. Complete a session first.
-            </div>
+            <div style={s.empty}>No finished sessions yet.</div>
           ) : (
             reports.map((report) => (
-              <ReportCard
+              <div
                 key={report.session_id}
-                report={report}
-                selected={report.session_id === selectedId}
-                onSelect={() => setSelectedId(report.session_id)}
-                onGenerate={() => handleGenerate(report.session_id)}
-                generating={generating === report.session_id}
-              />
+                onClick={() => setSelectedId(report.session_id)}
+                style={{ ...s.card, cursor: 'pointer', marginBottom: 8, padding: 12, borderColor: report.session_id === selectedId ? colors.primary : colors.border, backgroundColor: report.session_id === selectedId ? colors.primaryBg : colors.surface }}
+              >
+                <div style={{ ...s.row, justifyContent: 'space-between' }}>
+                  <strong style={{ fontSize: 14 }}>{report.has_report ? '📄' : '📋'} {baseName(report.workspace)}</strong>
+                  <Button
+                    small
+                    kind={report.has_report ? 'secondary' : 'primary'}
+                    disabled={generating === report.session_id}
+                    onClick={(e) => { e.stopPropagation(); handleGenerate(report.session_id); }}
+                  >
+                    {generating === report.session_id ? '…' : report.has_report ? 'Regenerate' : 'Generate'}
+                  </Button>
+                </div>
+                <div style={{ ...s.muted, fontSize: 11 }}>{report.session_id}</div>
+                <div style={{ ...s.muted, fontSize: 11 }}>
+                  {formatDate(report.start_time)}{report.end_time ? ` → ${formatDate(report.end_time)}` : ' (running)'} · {report.profiles.join(', ')}
+                </div>
+                {report.has_report && report.report_generated_at && (
+                  <div style={{ fontSize: 11, color: colors.success, marginTop: 2 }}>✅ generated {formatDate(report.report_generated_at)}</div>
+                )}
+              </div>
             ))
           )}
         </div>
 
-        <div style={styles.detail}>
+        <div style={{ ...s.card, minHeight: 400, overflow: 'auto' }}>
           {contentLoading ? (
-            <div style={styles.loading}>Loading report...</div>
-          ) : reportContent ? (
-            <ReportViewer content={reportContent} />
-          ) : selectedId ? (
-            <div style={styles.empty}>
-              <p>No report generated yet.</p>
-              <button
-                onClick={() => handleGenerate(selectedId)}
-                disabled={generating === selectedId}
-                style={styles.generateButton}
-              >
-                {generating === selectedId ? 'Generating...' : 'Generate Report'}
-              </button>
-              <p style={styles.hint}>
-                This may take several minutes due to CloudTrail lookup.
-              </p>
+            <div style={s.empty}>Loading report…</div>
+          ) : content ? (
+            <>
+              <div style={{ ...s.row, justifyContent: 'space-between', ...s.muted, paddingBottom: 10, borderBottom: `1px solid ${colors.border}`, marginBottom: 12 }}>
+                <span>Session {content.session_id}</span>
+                {content.generated_at && <span>Generated {formatDate(content.generated_at)}</span>}
+              </div>
+              <Markdown text={content.markdown} />
+            </>
+          ) : selected ? (
+            <div style={s.empty}>
+              <p>No report for this session yet.</p>
+              <Button kind="primary" style={{ marginTop: 12 }} disabled={generating === selected.session_id} onClick={() => handleGenerate(selected.session_id)}>
+                {generating === selected.session_id ? 'Starting…' : `Generate report (level ${level})`}
+              </Button>
             </div>
           ) : (
-            <div style={styles.empty}>
-              Select a session to view its report
-            </div>
+            <div style={s.empty}>Select a session to view its report</div>
           )}
         </div>
       </div>
     </div>
   );
 }
-
-function ReportCard({
-  report,
-  selected,
-  onSelect,
-  onGenerate,
-  generating,
-}: {
-  report: ReportSummary;
-  selected: boolean;
-  onSelect: () => void;
-  onGenerate: () => void;
-  generating: boolean;
-}) {
-  const workspaceName = report.workspace?.split('/').pop() || 'Unknown';
-
-  return (
-    <div
-      onClick={onSelect}
-      style={{
-        ...styles.card,
-        borderColor: selected ? '#3b82f6' : '#e5e7eb',
-        backgroundColor: selected ? '#eff6ff' : '#fff',
-      }}
-    >
-      <div style={styles.cardHeader}>
-        <div style={styles.cardTitle}>
-          {report.has_report ? '📄' : '📋'} {workspaceName}
-        </div>
-        {!report.has_report && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onGenerate();
-            }}
-            disabled={generating}
-            style={styles.smallButton}
-          >
-            {generating ? '...' : 'Generate'}
-          </button>
-        )}
-      </div>
-      <div style={styles.cardMeta}>
-        {report.session_id}
-      </div>
-      <div style={styles.cardMeta}>
-        {report.start_time && new Date(report.start_time).toLocaleString()}
-        {report.end_time && ` - ${new Date(report.end_time).toLocaleString()}`}
-      </div>
-      {report.has_report && report.report_generated_at && (
-        <div style={styles.cardStatus}>
-          ✅ Report generated {new Date(report.report_generated_at).toLocaleString()}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ReportViewer({ content }: { content: ReportContent }) {
-  // Very simple markdown rendering
-  const renderMarkdown = (markdown: string) => {
-    const lines = markdown.split('\n');
-    const elements: React.ReactNode[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-
-      if (line.startsWith('# ')) {
-        elements.push(
-          <h1 key={i} style={styles.h1}>{line.slice(2)}</h1>
-        );
-      } else if (line.startsWith('## ')) {
-        elements.push(
-          <h2 key={i} style={styles.h2}>{line.slice(3)}</h2>
-        );
-      } else if (line.startsWith('### ')) {
-        elements.push(
-          <h3 key={i} style={styles.h3}>{line.slice(4)}</h3>
-        );
-      } else if (line.startsWith('- ')) {
-        elements.push(
-          <li key={i} style={styles.li}>{line.slice(2)}</li>
-        );
-      } else if (line.startsWith('|')) {
-        // Skip tables for now (complex to render)
-        elements.push(
-          <pre key={i} style={styles.pre}>{line}</pre>
-        );
-      } else if (line.trim()) {
-        elements.push(
-          <p key={i} style={styles.p}>{line}</p>
-        );
-      } else {
-        elements.push(<br key={i} />);
-      }
-    }
-
-    return elements;
-  };
-
-  return (
-    <div style={styles.reportContainer}>
-      <div style={styles.reportHeader}>
-        <span>Session: {content.session_id}</span>
-        {content.generated_at && (
-          <span>Generated: {new Date(content.generated_at).toLocaleString()}</span>
-        )}
-      </div>
-      <div style={styles.reportContent}>
-        {renderMarkdown(content.markdown)}
-      </div>
-    </div>
-  );
-}
-
-const styles: Record<string, React.CSSProperties> = {
-  container: {},
-  header: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: 600,
-    margin: 0,
-  },
-  loading: {
-    padding: 40,
-    textAlign: 'center',
-    color: '#6b7280',
-  },
-  error: {
-    padding: 12,
-    backgroundColor: '#fef2f2',
-    color: '#dc2626',
-    borderRadius: 6,
-    marginBottom: 16,
-  },
-  empty: {
-    padding: 40,
-    textAlign: 'center',
-    color: '#9ca3af',
-  },
-  hint: {
-    fontSize: 12,
-    marginTop: 12,
-  },
-  grid: {
-    display: 'grid',
-    gridTemplateColumns: '300px 1fr',
-    gap: 24,
-  },
-  list: {},
-  detail: {
-    backgroundColor: '#fff',
-    border: '1px solid #e5e7eb',
-    borderRadius: 8,
-    padding: 20,
-    minHeight: 500,
-    overflow: 'auto',
-  },
-  card: {
-    padding: 12,
-    border: '1px solid #e5e7eb',
-    borderRadius: 8,
-    marginBottom: 8,
-    cursor: 'pointer',
-    transition: 'all 0.15s ease',
-  },
-  cardHeader: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  cardTitle: {
-    fontWeight: 600,
-    fontSize: 14,
-  },
-  cardMeta: {
-    fontSize: 11,
-    color: '#6b7280',
-  },
-  cardStatus: {
-    fontSize: 11,
-    color: '#22c55e',
-    marginTop: 4,
-  },
-  smallButton: {
-    padding: '2px 8px',
-    backgroundColor: '#3b82f6',
-    color: '#fff',
-    border: 'none',
-    borderRadius: 4,
-    fontSize: 11,
-    cursor: 'pointer',
-  },
-  generateButton: {
-    padding: '10px 20px',
-    backgroundColor: '#3b82f6',
-    color: '#fff',
-    border: 'none',
-    borderRadius: 6,
-    fontSize: 14,
-    cursor: 'pointer',
-    marginTop: 16,
-  },
-  reportContainer: {},
-  reportHeader: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    fontSize: 12,
-    color: '#6b7280',
-    marginBottom: 16,
-    paddingBottom: 12,
-    borderBottom: '1px solid #e5e7eb',
-  },
-  reportContent: {
-    fontSize: 14,
-    lineHeight: 1.6,
-  },
-  h1: {
-    fontSize: 24,
-    fontWeight: 700,
-    marginTop: 24,
-    marginBottom: 12,
-  },
-  h2: {
-    fontSize: 20,
-    fontWeight: 600,
-    marginTop: 20,
-    marginBottom: 10,
-  },
-  h3: {
-    fontSize: 16,
-    fontWeight: 600,
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  p: {
-    marginBottom: 8,
-  },
-  li: {
-    marginLeft: 20,
-    marginBottom: 4,
-  },
-  pre: {
-    backgroundColor: '#f9fafb',
-    padding: '2px 8px',
-    borderRadius: 4,
-    fontSize: 12,
-    fontFamily: 'monospace',
-    overflow: 'auto',
-  },
-};

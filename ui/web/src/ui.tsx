@@ -1,0 +1,227 @@
+/**
+ * Shared styles and small building blocks for the pages.
+ */
+
+import React from 'react';
+
+/**
+ * Palette as CSS variables: the light and dark values live in index.html
+ * (`:root` and `[data-theme]`), so switching theme is a data attribute flip.
+ */
+export const colors = {
+  primary: 'var(--c-primary)',
+  primaryBg: 'var(--c-primary-bg)',
+  onPrimary: 'var(--c-on-primary)',
+  text: 'var(--c-text)',
+  muted: 'var(--c-muted)',
+  faint: 'var(--c-faint)',
+  border: 'var(--c-border)',
+  bg: 'var(--c-bg)',
+  surface: 'var(--c-surface)',
+  surfaceRaised: 'var(--c-surface-raised)',
+  danger: 'var(--c-danger)',
+  dangerBg: 'var(--c-danger-bg)',
+  onDanger: 'var(--c-on-danger)',
+  success: 'var(--c-success)',
+  warning: 'var(--c-warning)',
+  warningBg: 'var(--c-warning-bg)',
+  onWarning: 'var(--c-on-warning)',
+  overlay: 'var(--c-overlay)',
+  shadow: 'var(--c-shadow)',
+};
+
+export type ThemeMode = 'auto' | 'light' | 'dark';
+const THEME_KEY = 'cactus.theme';
+
+export function loadThemeMode(): ThemeMode {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function saveThemeMode(mode: ThemeMode) {
+  try {
+    if (mode === 'auto') localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, mode);
+  } catch {
+    /* private mode etc. */
+  }
+}
+
+/**
+ * Resolve `auto`: a `?theme=` hint in the URL wins (the VS Code extension
+ * passes its own color theme when it opens the Web UI), else dark. Dark is the
+ * default; the OS setting is not consulted.
+ */
+export function resolveTheme(mode: ThemeMode): 'light' | 'dark' {
+  if (mode !== 'auto') return mode;
+  const hint = new URLSearchParams(window.location.search).get('theme');
+  return hint === 'light' ? 'light' : 'dark';
+}
+
+export function applyTheme(mode: ThemeMode) {
+  document.documentElement.dataset.theme = resolveTheme(mode);
+}
+
+export const s: Record<string, React.CSSProperties> = {
+  card: {
+    backgroundColor: colors.surface,
+    border: `1px solid ${colors.border}`,
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+    boxShadow: colors.shadow,
+  },
+  h2: { fontSize: 22, fontWeight: 600, margin: 0, color: colors.text },
+  h3: { fontSize: 16, fontWeight: 600, margin: '0 0 12px 0', color: colors.text },
+  h4: { fontSize: 14, fontWeight: 600, margin: '16px 0 8px 0', color: colors.text },
+  label: { display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4, color: colors.muted },
+  hint: { fontSize: 12, color: colors.muted, marginTop: 4 },
+  input: {
+    width: '100%',
+    padding: '8px 10px',
+    border: `1px solid ${colors.border}`,
+    borderRadius: 6,
+    fontSize: 14,
+    fontFamily: 'inherit',
+    backgroundColor: colors.bg,
+    color: colors.text,
+  },
+  mono: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 },
+  row: { display: 'flex', gap: 8, alignItems: 'center' },
+  field: { marginBottom: 14 },
+  checkbox: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, cursor: 'pointer' },
+  error: {
+    padding: 10,
+    backgroundColor: colors.dangerBg,
+    color: colors.danger,
+    borderRadius: 6,
+    marginBottom: 12,
+    fontSize: 13,
+    whiteSpace: 'pre-wrap',
+  },
+  success: {
+    padding: 10,
+    backgroundColor: colors.primaryBg,
+    color: colors.success,
+    borderRadius: 6,
+    marginBottom: 12,
+    fontSize: 13,
+  },
+  muted: { color: colors.muted, fontSize: 13 },
+  empty: { padding: 32, textAlign: 'center', color: colors.faint },
+  pre: {
+    backgroundColor: colors.bg,
+    border: `1px solid ${colors.border}`,
+    padding: 10,
+    borderRadius: 6,
+    fontSize: 12,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    overflow: 'auto',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-all',
+  },
+  badge: {
+    display: 'inline-block',
+    padding: '2px 8px',
+    borderRadius: 10,
+    fontSize: 11,
+    fontWeight: 600,
+    backgroundColor: colors.warningBg,
+    color: colors.warning,
+  },
+  modalOverlay: {
+    position: 'fixed',
+    inset: 0,
+    backgroundColor: colors.overlay,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 100,
+  },
+  modal: {
+    backgroundColor: colors.surfaceRaised,
+    border: `1px solid ${colors.border}`,
+    borderRadius: 12,
+    padding: 20,
+    width: 560,
+    maxWidth: '95%',
+    maxHeight: '85vh',
+    display: 'flex',
+    flexDirection: 'column',
+  },
+};
+
+type ButtonKind = 'primary' | 'secondary' | 'danger' | 'success' | 'link';
+
+const buttonStyles: Record<ButtonKind, React.CSSProperties> = {
+  primary: { backgroundColor: colors.primary, color: colors.onPrimary },
+  secondary: { backgroundColor: colors.surfaceRaised, color: colors.text, border: `1px solid ${colors.border}` },
+  danger: { backgroundColor: colors.danger, color: colors.onDanger },
+  success: { backgroundColor: colors.success, color: colors.onPrimary },
+  link: { backgroundColor: 'transparent', color: colors.primary, padding: '4px 6px' },
+};
+
+export function Button({
+  kind = 'secondary',
+  small,
+  style,
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; small?: boolean }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      style={{
+        padding: small ? '4px 10px' : '8px 16px',
+        border: 'none',
+        borderRadius: 6,
+        fontSize: small ? 12 : 14,
+        fontWeight: 500,
+        cursor: props.disabled ? 'not-allowed' : 'pointer',
+        opacity: props.disabled ? 0.6 : 1,
+        ...buttonStyles[kind],
+        ...style,
+      }}
+    />
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div style={s.field}>
+      <label style={s.label}>{label}</label>
+      {children}
+      {hint && <div style={s.hint}>{hint}</div>}
+    </div>
+  );
+}
+
+export function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
+  return (
+    <div style={s.modalOverlay} onClick={onClose}>
+      <div style={{ ...s.modal, width: width ?? s.modal.width }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexShrink: 0 }}>
+          <h3 style={{ ...s.h3, margin: 0 }}>{title}</h3>
+          <Button kind="link" onClick={onClose} aria-label="Close">✕</Button>
+        </div>
+        <div style={{ overflowY: 'auto', flex: 1 }}>
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function formatDate(value?: string | null): string {
+  if (!value) return '';
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? value : d.toLocaleString();
+}
+
+export function baseName(path?: string | null): string {
+  return path?.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Unknown';
+}

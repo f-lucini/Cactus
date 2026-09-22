@@ -1,8 +1,10 @@
 /**
- * VS Code extension entry point for claude-session.
- * 
- * Provides TreeView navigation for sessions, permission requests, and reports,
- * with native VS Code notifications for permission requests.
+ * VS Code extension entry point for cactus.
+ *
+ * Sessions (start with the CLI's options, stop, details), permission
+ * requests (approve / always / edit / deny, with native notifications) and
+ * reports (generate with a level, view) live in the sidebar; the settings
+ * page is the Web UI's, one click away, and the config file opens in the editor.
  */
 
 import * as vscode from 'vscode';
@@ -11,12 +13,14 @@ import { WebSocketClient } from './websocket';
 import { SessionTreeProvider, SessionTreeItem } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
 import { ReportTreeProvider, ReportTreeItem } from './reportTreeProvider';
-import type { PermissionRequestInfo, WSEvent } from './types';
+import { answerRequest, showRequestDetails, type AnswerPreset, type PermissionRef } from './permissions';
+import { describeOptions, editSessionOptions, startSessionWizard } from './startSession';
+import type { PermissionRequestInfo, ReportLevel, StartSessionOptions, WSEvent } from './types';
 
 let outputChannel: vscode.OutputChannel;
 
 export async function activate(context: vscode.ExtensionContext) {
-  outputChannel = vscode.window.createOutputChannel('Claude Session');
+  outputChannel = vscode.window.createOutputChannel('Cactus');
   context.subscriptions.push(outputChannel);
 
   const api = new ApiClient();
@@ -27,320 +31,379 @@ export async function activate(context: vscode.ExtensionContext) {
   const permissionProvider = new PermissionTreeProvider(api);
   const reportProvider = new ReportTreeProvider(api);
 
-  // Register tree views
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('claudeSession.sessions', sessionProvider),
-    vscode.window.registerTreeDataProvider('claudeSession.permissions', permissionProvider),
-    vscode.window.registerTreeDataProvider('claudeSession.reports', reportProvider)
+    vscode.window.registerTreeDataProvider('cactus.sessions', sessionProvider),
+    vscode.window.registerTreeDataProvider('cactus.permissions', permissionProvider),
+    vscode.window.registerTreeDataProvider('cactus.reports', reportProvider)
   );
+
+  const refreshAll = async () => {
+    try {
+      const sessions = await api.getSessions();
+      sessionProvider.refresh();
+      await permissionProvider.loadPermissions(sessions);
+      reportProvider.refresh();
+    } catch (error) {
+      outputChannel.appendLine(`Refresh error: ${error}`);
+    }
+  };
+
+  const register = (command: string, handler: (...args: unknown[]) => unknown) =>
+    context.subscriptions.push(vscode.commands.registerCommand(command, handler));
+
+  // Open the Web UI with a `?theme=` hint so its "auto" theme matches VS Code's
+  const openWebUI = (hash = '') => {
+    const kind = vscode.window.activeColorTheme.kind;
+    const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+    return vscode.env.openExternal(vscode.Uri.parse(`${api.baseUrl}/?theme=${light ? 'light' : 'dark'}${hash}`));
+  };
+
+  // Resolve a permission reference from a tree item, a notification payload, or a picker
+  const resolvePermission = async (item?: unknown): Promise<PermissionRef | undefined> => {
+    if (item instanceof PermissionTreeItem && item.sessionId && item.request) {
+      return { sessionId: item.sessionId, request: item.request };
+    }
+    if (item && typeof item === 'object' && 'sessionId' in item && 'request' in item) {
+      return item as PermissionRef;
+    }
+    const pending = permissionProvider.all();
+    if (pending.length === 0) {
+      vscode.window.showInformationMessage('No pending permission requests');
+      return undefined;
+    }
+    if (pending.length === 1) {
+      return pending[0];
+    }
+    const pick = await vscode.window.showQuickPick(
+      pending.map((p) => ({ label: `#${p.request.id} ${p.request.profile}`, description: p.request.reason.slice(0, 80), value: p })),
+      { placeHolder: 'Which request?' }
+    );
+    return pick?.value;
+  };
+
+  const respond = async (item: unknown, preset?: AnswerPreset) => {
+    const ref = await resolvePermission(item);
+    if (!ref) {
+      return;
+    }
+    try {
+      const action = await answerRequest(api, ref, preset);
+      if (action) {
+        vscode.window.showInformationMessage(`Permission request #${ref.request.id}: ${action === 'deny' ? 'denied' : action === 'always' ? 'approved for this workspace' : 'approved for this session'}`);
+        permissionProvider.removePermission(ref.sessionId, ref.request.id);
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to answer: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  };
 
   // Handle WebSocket events
   context.subscriptions.push(
-    ws.onEvent((event) => handleWebSocketEvent(event, sessionProvider, permissionProvider, api))
+    ws.onEvent((event) => handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, respond))
   );
-
-  // Connect WebSocket
   ws.connect();
   context.subscriptions.push(new vscode.Disposable(() => ws.disconnect()));
 
-  // Refresh command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.refresh', async () => {
-      await refreshAll(api, sessionProvider, permissionProvider, reportProvider);
-    })
-  );
+  register('cactus.refresh', refreshAll);
 
-  // Start session command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.startSession', async () => {
-      const workspace = await vscode.window.showInputBox({
-        prompt: 'Enter the workspace path',
-        placeHolder: '/path/to/project',
-        value: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-      });
+  // --- sessions ---
 
-      if (!workspace) {
-        return;
+  register('cactus.startSession', async () => {
+    if (!(await api.isServerRunning())) {
+      const choice = await vscode.window.showWarningMessage('The Cactus API server is not running.', 'Start server');
+      if (choice === 'Start server') {
+        await vscode.commands.executeCommand('cactus.startServer');
       }
+      return;
+    }
+    const options = await startSessionWizard(api);
+    if (!options) {
+      return;
+    }
+    try {
+      const result = await api.startSession(options);
+      vscode.window.showInformationMessage(`Session ${result.session_id} starting: ${describeOptions(options)}`);
+      ws.subscribe(result.session_id);
+      await refreshAll();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to start session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
 
-      const launchIde = await vscode.window.showQuickPick(
-        [
-          { label: 'Yes', description: 'Open VS Code in the container', value: true },
-          { label: 'No', description: 'Just start the session', value: false },
-        ],
-        { placeHolder: 'Open VS Code in the container?' }
+  register('cactus.stopSession', async (item?: unknown) => {
+    let sessionId = typeof item === 'string' ? item : item instanceof SessionTreeItem ? item.session?.session_id : undefined;
+    if (!sessionId) {
+      const running = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'running' || s.status === 'starting');
+      const pick = await vscode.window.showQuickPick(
+        running.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        { placeHolder: 'Session to stop' }
       );
+      sessionId = pick?.description;
+    }
+    if (!sessionId) {
+      return;
+    }
+    const confirm = await vscode.window.showWarningMessage(`Stop session ${sessionId}?`, { modal: true }, 'Stop');
+    if (confirm !== 'Stop') {
+      return;
+    }
+    try {
+      await api.stopSession(sessionId);
+      vscode.window.showInformationMessage(`Session ${sessionId} stopping...`);
+      await refreshAll();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to stop session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
 
-      try {
-        const result = await api.startSession(workspace, {
-          launchIde: launchIde?.value ?? true,
-        });
-        vscode.window.showInformationMessage(`Session ${result.session_id} starting...`);
-        
-        // Subscribe to this session's events
-        ws.subscribe(result.session_id);
-        
-        await refreshAll(api, sessionProvider, permissionProvider, reportProvider);
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to start session: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
-
-  // Stop session command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.stopSession', async (item?: SessionTreeItem | string) => {
-      const sessionId = typeof item === 'string' ? item : item?.session?.session_id;
-      
-      if (!sessionId) {
-        vscode.window.showErrorMessage('No session selected');
-        return;
-      }
-
-      const confirm = await vscode.window.showWarningMessage(
-        `Stop session ${sessionId}?`,
-        { modal: true },
-        'Stop'
+  register('cactus.restartSession', async (item?: unknown) => {
+    let sessionId = typeof item === 'string' ? item : item instanceof SessionTreeItem ? item.session?.session_id : undefined;
+    if (!sessionId) {
+      const stopped = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'stopped');
+      const pick = await vscode.window.showQuickPick(
+        stopped.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        { placeHolder: 'Session to restart' }
       );
+      sessionId = pick?.description;
+    }
+    if (!sessionId) {
+      return;
+    }
+    try {
+      const result = await api.restartSession(sessionId);
+      vscode.window.showInformationMessage(`Session ${result.session_id} starting (restarted from ${sessionId})`);
+      ws.subscribe(result.session_id);
+      await refreshAll();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to restart session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
 
-      if (confirm !== 'Stop') {
-        return;
-      }
-
-      try {
-        await api.stopSession(sessionId);
-        vscode.window.showInformationMessage(`Session ${sessionId} stopping...`);
-        await refreshAll(api, sessionProvider, permissionProvider, reportProvider);
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to stop session: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
-
-  // View session command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.viewSession', async (sessionId: string) => {
-      try {
-        const detail = await api.getSession(sessionId);
-        
-        // Show session details in a quick pick (or could open a webview)
-        const items: vscode.QuickPickItem[] = [
-          { label: 'Session ID', description: detail.session_id },
-          { label: 'Status', description: detail.status },
-          { label: 'Workspace', description: detail.workspace || 'Unknown' },
-          { label: 'Profiles', description: detail.profiles.map(p => p.name).join(', ') || 'None' },
-        ];
-
-        if (detail.start_time) {
-          items.push({ label: 'Started', description: new Date(detail.start_time).toLocaleString() });
-        }
-
-        for (const [profile, cred] of Object.entries(detail.credentials)) {
-          const remaining = cred.expires_in_seconds 
-            ? `(${Math.floor(cred.expires_in_seconds / 60)}m remaining)` 
-            : '';
-          items.push({
-            label: `Credentials: ${profile}`,
-            description: `${cred.status} ${remaining}`,
-          });
-        }
-
-        if (detail.pending_permissions.length > 0) {
-          items.push({
-            label: `⚠️ Pending Permissions`,
-            description: `${detail.pending_permissions.length} request(s)`,
-          });
-        }
-
-        await vscode.window.showQuickPick(items, {
-          title: `Session ${sessionId}`,
-          canPickMany: false,
-        });
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to load session: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
-
-  // Approve permission command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.approvePermission', async (item?: PermissionTreeItem | { sessionId: string; requestId: string }) => {
-      const sessionId = item instanceof PermissionTreeItem ? item.sessionId : item?.sessionId;
-      const requestId = item instanceof PermissionTreeItem ? item.request?.id : item?.requestId;
-
-      if (!sessionId || !requestId) {
-        vscode.window.showErrorMessage('No permission request selected');
-        return;
-      }
-
-      const action = await vscode.window.showQuickPick(
-        [
-          { label: 'Approve (this session)', value: 'approve' as const },
-          { label: 'Always (this workspace)', value: 'always' as const },
-        ],
-        { placeHolder: 'Choose approval scope' }
+  register('cactus.editAndRestartSession', async (item?: unknown) => {
+    let sessionId = typeof item === 'string' ? item : item instanceof SessionTreeItem ? item.session?.session_id : undefined;
+    if (!sessionId) {
+      const stopped = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'stopped');
+      const pick = await vscode.window.showQuickPick(
+        stopped.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        { placeHolder: 'Session to edit and restart' }
       );
-
-      if (!action) {
+      sessionId = pick?.description;
+    }
+    if (!sessionId) {
+      return;
+    }
+    try {
+      const detail = await api.getSession(sessionId);
+      if (!detail.start_options) {
+        vscode.window.showErrorMessage('This session has no recorded start options. Use "Start New Session" instead.');
         return;
       }
-
-      try {
-        await api.respondToPermission(sessionId, requestId, action.value);
-        vscode.window.showInformationMessage(`Permission request #${requestId} approved`);
-        permissionProvider.removePermission(sessionId, requestId);
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to approve: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
-
-  // Deny permission command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.denyPermission', async (item?: PermissionTreeItem | { sessionId: string; requestId: string }) => {
-      const sessionId = item instanceof PermissionTreeItem ? item.sessionId : item?.sessionId;
-      const requestId = item instanceof PermissionTreeItem ? item.request?.id : item?.requestId;
-
-      if (!sessionId || !requestId) {
-        vscode.window.showErrorMessage('No permission request selected');
+      const options = await editSessionOptions(api, detail.start_options as StartSessionOptions);
+      if (!options) {
         return;
       }
+      const result = await api.startSession(options);
+      vscode.window.showInformationMessage(`Session ${result.session_id} starting: ${describeOptions(options)}`);
+      ws.subscribe(result.session_id);
+      await refreshAll();
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to start session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
 
-      try {
-        await api.respondToPermission(sessionId, requestId, 'deny');
-        vscode.window.showInformationMessage(`Permission request #${requestId} denied`);
-        permissionProvider.removePermission(sessionId, requestId);
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to deny: ${error instanceof Error ? error.message : 'Unknown error'}`
+  register('cactus.viewSession', async (sessionId: unknown) => {
+    if (typeof sessionId !== 'string') {
+      return;
+    }
+    try {
+      const detail = await api.getSession(sessionId);
+      const items: vscode.QuickPickItem[] = [
+        { label: 'Session ID', description: detail.session_id },
+        { label: 'Status', description: detail.status + (detail.error ? ` — ${detail.error}` : '') },
+        { label: 'Workspace', description: detail.workspace || 'Unknown' },
+      ];
+      if (detail.start_time) {
+        items.push({ label: 'Started', description: new Date(detail.start_time).toLocaleString() });
+      }
+      if (detail.end_time) {
+        items.push({ label: 'Ended', description: new Date(detail.end_time).toLocaleString() });
+      }
+      for (const p of detail.profiles) {
+        const cred = detail.credentials[p.name];
+        const remaining = cred?.expires_in_seconds != null ? ` (${Math.floor(cred.expires_in_seconds / 60)}m remaining)` : '';
+        items.push({ label: `Profile ${p.name}`, description: `${p.account_id || ''} ${p.role_arn || ''}`, detail: cred ? `credentials ${cred.status}${remaining}` : undefined });
+      }
+      if (detail.pending_permissions.length > 0) {
+        items.push({ label: '$(shield) Pending permission requests', description: `${detail.pending_permissions.length} — answer them from the Permission Requests view` });
+      }
+      for (const f of detail.git_findings) {
+        items.push({ label: '$(git-commit) Git finding', description: f });
+      }
+      const actions: vscode.QuickPickItem[] = [];
+      if (detail.status === 'running' || detail.status === 'starting') {
+        actions.push({ label: '$(debug-stop) Stop this session' });
+      }
+      if (detail.status === 'stopped' && detail.start_options) {
+        actions.push({ label: '$(play) Start again', description: 'same options' });
+        actions.push({ label: '$(settings-gear) Edit & Start again', description: 'modify options before starting' });
+      }
+      actions.push({ label: '$(browser) Open in the Web UI' });
+      const pick = await vscode.window.showQuickPick([...items, { label: '', kind: vscode.QuickPickItemKind.Separator }, ...actions], { title: `Session ${sessionId}` });
+      if (pick?.label.includes('Stop this session')) {
+        await vscode.commands.executeCommand('cactus.stopSession', sessionId);
+      } else if (pick?.label.includes('Start again') && !pick?.label.includes('Edit')) {
+        await vscode.commands.executeCommand('cactus.restartSession', sessionId);
+      } else if (pick?.label.includes('Edit & Start again')) {
+        await vscode.commands.executeCommand('cactus.editAndRestartSession', sessionId);
+      } else if (pick?.label.includes('Open in the Web UI')) {
+        await openWebUI('#/sessions');
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to load session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
+
+  // --- permissions ---
+
+  register('cactus.answerPermission', (item?: unknown) => respond(item));
+  register('cactus.approvePermission', (item?: unknown) => respond(item, 'approve'));
+  register('cactus.alwaysPermission', (item?: unknown) => respond(item, 'always'));
+  register('cactus.editPermission', (item?: unknown) => respond(item, 'edit'));
+  register('cactus.denyPermission', (item?: unknown) => respond(item, 'deny'));
+  register('cactus.viewPermission', async (item?: unknown) => {
+    const ref = await resolvePermission(item);
+    if (ref) {
+      await showRequestDetails(ref);
+    }
+  });
+
+  // --- reports ---
+
+  register('cactus.viewReport', async (item?: unknown) => {
+    const sessionId = typeof item === 'string' ? item : item instanceof ReportTreeItem ? item.report?.session_id : undefined;
+    if (!sessionId) {
+      vscode.window.showErrorMessage('No session selected');
+      return;
+    }
+    try {
+      const report = await api.getReportContent(sessionId);
+      const doc = await vscode.workspace.openTextDocument({ content: report.markdown, language: 'markdown' });
+      await vscode.window.showTextDocument(doc, { preview: true });
+      await vscode.commands.executeCommand('markdown.showPreviewToSide', doc.uri).then(undefined, () => undefined);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to load report: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
+
+  register('cactus.generateReport', async (item?: unknown) => {
+    const sessionId = typeof item === 'string' ? item : item instanceof ReportTreeItem ? item.report?.session_id : undefined;
+    if (!sessionId) {
+      vscode.window.showErrorMessage('No session selected');
+      return;
+    }
+    const level = await vscode.window.showQuickPick(
+      [
+        { label: 'critical', description: 'write events (default)', value: 'critical' as ReportLevel },
+        { label: 'medium', value: 'medium' as ReportLevel },
+        { label: 'low', description: 'read events too', value: 'low' as ReportLevel },
+      ],
+      { title: `Report level for ${sessionId} (--level)` }
+    );
+    if (!level) {
+      return;
+    }
+    const analysis = await vscode.window.showQuickPick(
+      [
+        { label: 'Evidence + sandboxed Claude analysis', value: false },
+        { label: 'Evidence only (--no-analysis)', value: true },
+      ],
+      { title: 'Analysis' }
+    );
+    if (!analysis) {
+      return;
+    }
+    try {
+      await api.generateReport(sessionId, { level: level.value, noAnalysis: analysis.value });
+      vscode.window.showInformationMessage(`Report generation started for ${sessionId}: the CloudTrail lookup and the analysis take a few minutes. The Reports view refreshes on its own.`);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to generate report: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
+
+  // --- settings and server ---
+
+  register('cactus.openWebUI', () => openWebUI());
+  register('cactus.openSettings', () => openWebUI('#/settings'));
+  register('cactus.editConfigFile', async () => {
+    try {
+      const config = await api.getConfig();
+      const uri = vscode.Uri.file(config.config_path);
+      if (!config.config_exists) {
+        const choice = await vscode.window.showInformationMessage(
+          `${config.config_path} does not exist yet (defaults apply). Create it, or use the Web UI settings page.`,
+          'Create and open',
+          'Open Web UI settings'
         );
+        if (choice === 'Open Web UI settings') {
+          await vscode.commands.executeCommand('cactus.openSettings');
+          return;
+        }
+        if (choice !== 'Create and open') {
+          return;
+        }
+        await vscode.workspace.fs.writeFile(uri, Buffer.from('# cactus configuration\n# profiles: [default]\n# role_name: CactusAgentRole\n', 'utf-8'));
       }
-    })
-  );
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+    } catch (error) {
+      vscode.window.showErrorMessage(`Cannot open the config file: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  });
 
-  // View report command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.viewReport', async (item?: ReportTreeItem | string) => {
-      const sessionId = typeof item === 'string' ? item : item?.report?.session_id;
+  register('cactus.startServer', async () => {
+    const terminal = vscode.window.createTerminal('Cactus API');
+    terminal.sendText('cactus-ui --no-browser');
+    terminal.show();
+    vscode.window.showInformationMessage('Starting the Cactus API server...');
+    setTimeout(() => {
+      ws.connect();
+      refreshAll();
+    }, 5000);
+  });
 
-      if (!sessionId) {
-        vscode.window.showErrorMessage('No session selected');
-        return;
-      }
+  register('cactus.stopServer', async () => {
+    // Disposing right after sendText kills the shell before it runs the command;
+    // the terminal stays open so the outcome is visible.
+    const terminal = vscode.window.createTerminal('Cactus');
+    terminal.sendText('cactus-ui --stop');
+    terminal.show();
+    vscode.window.showInformationMessage('Stopping the Cactus API server...');
+  });
 
-      try {
-        const report = await api.getReportContent(sessionId);
-        
-        // Open in a new untitled document
-        const doc = await vscode.workspace.openTextDocument({
-          content: report.markdown,
-          language: 'markdown',
-        });
-        await vscode.window.showTextDocument(doc, { preview: true });
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to load report: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
+  register('cactus.reconnectWebSocket', () => {
+    ws.reconnect();
+    vscode.window.showInformationMessage('Reconnecting to Cactus API...');
+  });
 
-  // Generate report command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.generateReport', async (item?: ReportTreeItem | string) => {
-      const sessionId = typeof item === 'string' ? item : item?.report?.session_id;
-
-      if (!sessionId) {
-        vscode.window.showErrorMessage('No session selected');
-        return;
-      }
-
-      try {
-        await api.generateReport(sessionId);
-        vscode.window.showInformationMessage(
-          `Report generation started for ${sessionId}. This may take several minutes.`
-        );
-      } catch (error) {
-        vscode.window.showErrorMessage(
-          `Failed to generate report: ${error instanceof Error ? error.message : 'Unknown error'}`
-        );
-      }
-    })
-  );
-
-  // Open Web UI command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.openWebUI', async () => {
-      const config = vscode.workspace.getConfiguration('claudeSession');
-      const apiUrl = config.get('apiUrl', 'http://127.0.0.1:8420');
-      await vscode.env.openExternal(vscode.Uri.parse(apiUrl));
-    })
-  );
-
-  // Start server command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.startServer', async () => {
-      const terminal = vscode.window.createTerminal('claude-session API');
-      terminal.sendText('claude-session-api');
-      terminal.show();
-      vscode.window.showInformationMessage('Starting claude-session API server...');
-    })
-  );
-
-  // Stop server command
-  context.subscriptions.push(
-    vscode.commands.registerCommand('claudeSession.stopServer', async () => {
-      const terminal = vscode.window.createTerminal('claude-session');
-      terminal.sendText('claude-session-ui --stop');
-      terminal.dispose();
-      vscode.window.showInformationMessage('Stopping claude-session API server...');
-    })
-  );
-
-  // Initial refresh
-  await refreshAll(api, sessionProvider, permissionProvider, reportProvider);
-
-  // Auto-refresh periodically
-  const refreshInterval = setInterval(async () => {
-    await refreshAll(api, sessionProvider, permissionProvider, reportProvider);
-  }, 10000); // Every 10 seconds
-
+  // Initial refresh, then periodically
+  await refreshAll();
+  const refreshInterval = setInterval(refreshAll, 10000);
   context.subscriptions.push(new vscode.Disposable(() => clearInterval(refreshInterval)));
 
-  outputChannel.appendLine('Claude Session extension activated');
-}
-
-async function refreshAll(
-  api: ApiClient,
-  sessionProvider: SessionTreeProvider,
-  permissionProvider: PermissionTreeProvider,
-  reportProvider: ReportTreeProvider
-): Promise<void> {
-  try {
-    const sessions = await api.getSessions();
-    sessionProvider.refresh();
-    await permissionProvider.loadPermissions(sessions);
-    reportProvider.refresh();
-  } catch (error) {
-    outputChannel.appendLine(`Refresh error: ${error}`);
+  if (vscode.workspace.getConfiguration('cactus').get('autoStartServer', false) && !(await api.isServerRunning())) {
+    await vscode.commands.executeCommand('cactus.startServer');
   }
+
+  outputChannel.appendLine('Cactus extension activated');
 }
 
 async function handleWebSocketEvent(
   event: WSEvent,
   sessionProvider: SessionTreeProvider,
   permissionProvider: PermissionTreeProvider,
-  api: ApiClient
+  reportProvider: ReportTreeProvider,
+  respond: (item: PermissionRef, preset?: AnswerPreset) => Promise<void>
 ): Promise<void> {
-  const config = vscode.workspace.getConfiguration('claudeSession');
+  const config = vscode.workspace.getConfiguration('cactus');
   const showNotifications = config.get('showPermissionNotifications', true);
 
   switch (event.type) {
@@ -351,79 +414,68 @@ async function handleWebSocketEvent(
 
     case 'session_stopped':
       sessionProvider.refresh();
+      permissionProvider.removeSession(event.session_id);
+      reportProvider.refresh();
       break;
 
     case 'session_error':
-      vscode.window.showErrorMessage(
-        `Session ${event.session_id} error: ${event.data.error || 'Unknown error'}`
-      );
+      vscode.window.showErrorMessage(`Session ${event.session_id} error: ${event.data.error || 'Unknown error'}`);
       sessionProvider.refresh();
       break;
 
-    case 'permission_request':
+    case 'permission_request': {
       const request = event.data as unknown as PermissionRequestInfo;
       permissionProvider.addPermission(event.session_id, request);
-      
+      sessionProvider.refresh();
       if (showNotifications) {
-        showPermissionNotification(event.session_id, request);
+        const ref: PermissionRef = { sessionId: event.session_id, request };
+        const choice = await vscode.window.showWarningMessage(
+          `Permission request #${request.id} (${request.profile}): ${request.reason.slice(0, 100)}`,
+          'Answer…',
+          'Details'
+        );
+        if (choice === 'Answer…') {
+          await respond(ref);
+        } else if (choice === 'Details') {
+          await showRequestDetails(ref);
+        }
       }
       break;
+    }
 
     case 'permission_responded':
-      const requestId = event.data.request_id as string;
-      permissionProvider.removePermission(event.session_id, requestId);
+      permissionProvider.removePermission(event.session_id, String(event.data.request_id));
+      sessionProvider.refresh();
       break;
 
-    case 'credentials_expiring':
+    case 'credentials_expiring': {
       const profile = event.data.profile as string;
       const remaining = event.data.expires_in_seconds as number;
-      vscode.window.showWarningMessage(
-        `Credentials for ${profile} expiring in ${Math.floor(remaining / 60)} minutes`
-      );
+      vscode.window.showWarningMessage(`Credentials for ${profile} expire in ${Math.floor(remaining / 60)} minutes (renewal is automatic)`);
       break;
+    }
 
     case 'credentials_renewed':
       sessionProvider.refresh();
       break;
-  }
-}
 
-async function showPermissionNotification(
-  sessionId: string,
-  request: PermissionRequestInfo
-): Promise<void> {
-  const actions = Array.isArray(request.statements[0]?.Action)
-    ? request.statements[0].Action.join(', ')
-    : request.statements[0]?.Action || 'Unknown';
-
-  const result = await vscode.window.showWarningMessage(
-    `Permission Request: ${request.reason.slice(0, 100)}`,
-    { modal: false },
-    'Approve',
-    'Deny',
-    'View Details'
-  );
-
-  switch (result) {
-    case 'Approve':
-      await vscode.commands.executeCommand('claudeSession.approvePermission', {
-        sessionId,
-        requestId: request.id,
+    case 'sso_expiring': {
+      const remaining = event.data.expires_in_seconds as number;
+      const message = event.data.message as string | undefined;
+      vscode.window.showWarningMessage(
+        message || `AWS SSO login expires in ${Math.floor(remaining / 60)} minutes. Run 'aws sso login' on the host to renew.`,
+        'Copy command'
+      ).then((choice) => {
+        if (choice === 'Copy command') {
+          vscode.env.clipboard.writeText('aws sso login');
+          vscode.window.showInformationMessage("Copied 'aws sso login' to clipboard");
+        }
       });
       break;
-    case 'Deny':
-      await vscode.commands.executeCommand('claudeSession.denyPermission', {
-        sessionId,
-        requestId: request.id,
-      });
-      break;
-    case 'View Details':
-      // Focus the permissions view
-      await vscode.commands.executeCommand('claudeSession.permissions.focus');
-      break;
+    }
   }
 }
 
 export function deactivate() {
-  outputChannel?.appendLine('Claude Session extension deactivated');
+  outputChannel?.appendLine('Cactus extension deactivated');
 }

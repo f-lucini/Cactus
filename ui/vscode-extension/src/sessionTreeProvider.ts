@@ -90,7 +90,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
       }
 
       item.command = {
-        command: 'claudeSession.viewSession',
+        command: 'cactus.viewSession',
         title: 'View Session',
         arguments: [session.session_id],
       };
