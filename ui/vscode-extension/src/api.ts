@@ -5,6 +5,7 @@
 import * as vscode from 'vscode';
 import type {
   ConfigInfo,
+  NotificationList,
   PermissionAction,
   PermissionRequestInfo,
   PermissionStatement,
@@ -138,5 +139,19 @@ export class ApiClient {
 
   async getRecentWorkspaces(): Promise<string[]> {
     return this.fetch('/workspaces');
+  }
+
+  // Notifications: raised by a finished activity analysis, and only when it
+  // found dangerous actions or a security problem. An empty list is normal.
+  async getNotifications(unreadOnly = true): Promise<NotificationList> {
+    return this.fetch(`/notifications${unreadOnly ? '?unread_only=true' : ''}`);
+  }
+
+  /** `ids` omitted marks every notification read. */
+  async markNotificationsRead(ids?: string[]): Promise<NotificationList> {
+    return this.fetch('/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify({ ids: ids ?? null }),
+    });
   }
 }

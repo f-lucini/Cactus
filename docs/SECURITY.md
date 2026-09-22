@@ -126,7 +126,7 @@ What it does **not** do: it does not review requests with a model, it does not r
 
 ### Traceability
 
-`RoleSessionName` is `claude-<user>-<session-id>` (the `claude-` prefix is kept across the rename so roles already deployed keep working), where `<user>` comes from the caller ARN of the host profile, so every call shows up in CloudTrail attributed to both. `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `cactus report` uses the keys to pull the session's CloudTrail events.
+`RoleSessionName` is `claude-<session-id>` (the `claude-` prefix is kept so roles already deployed keep working). It deliberately carries **no user name**: a RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves nothing. Who a session belonged to is established from `sts:SourceIdentity` - which STS stamps and the session cannot change - or, where the trust policy does not allow setting one, from the AssumeRole event CloudTrail recorded; see [docs/AUDIT.md](AUDIT.md#who-the-session-belonged-to). `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `cactus report` uses the keys to pull the session's CloudTrail events.
 
 ## Host-side handling
 
@@ -186,7 +186,7 @@ Authentication, one of two: with `analyzer-token`, the token goes in through the
 | Agent reaches the host's SSO tokens | `~/.aws` never mounted |
 | A profile ends up with no restriction | Fail-closed resolution: no policy, no credentials; the table (profile, account, role, policies) is confirmed before `AssumeRole` |
 | Agent talks you into widening its policy | Only through `cactus-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |
-| Actions cannot be attributed | `RoleSessionName` carries user and session id; `cactus report` lists every write event per AccessKeyId |
+| Actions cannot be attributed | `RoleSessionName` carries the session id; the user comes from `sts:SourceIdentity` or the AssumeRole event, neither of which the session can choose; `cactus report` lists every write event per AccessKeyId |
 | **Credentials exfiltrated before expiry** | **Not prevented.** 1h TTL and CloudTrail are the answer |
 
 ### 2. Code modification
@@ -222,4 +222,4 @@ Limits of the current implementation. The right-hand column is what *you* can do
 | With `claude_cli`, the image build pulls the Claude Code CLI from npm unpinned (AWS CLI and Terraform are signature-checked) | Leave it off (default), or pin the version in a custom image; the VS Code extension is unpinned as well |
 | A persistent grant (`a`) outlives the session that asked for it | Review `workspaces/<hash>/policies/` now and then; the start table shows the count |
 | The shared login can be read or replaced by any session: whatever a container writes to its `.credentials.json` becomes the shared copy within a second, and a login made in one workspace is offered to every other | Nothing in the tool keeps logins apart per workspace. Sign in with an account you are willing to share across every project you run in a session |
-| `SourceIdentity` and session tags are not set on `AssumeRole` (they need `sts:SetSourceIdentity` / `sts:TagSession` in the permission set and the trust policy) | `RoleSessionName` already carries user and session id |
+| Session tags are not set on `AssumeRole` (they need `sts:TagSession` in the permission set and the trust policy) | `SourceIdentity` is requested and the template allows it; without it the report reads the identity from the AssumeRole event |

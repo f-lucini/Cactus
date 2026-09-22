@@ -839,6 +839,7 @@ class Session:
         # what the pattern-based warnings above cannot. Its automatic fix is
         # offered first, so what the user approves is already corrected.
         outcome = self._check_policy(state, request.statements)
+        analyzer_fixed = False
         if outcome.fixed_statements is not None:
             print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
                                  INLINE_POLICY_MAX_CHARS, outcome.describe()))
@@ -849,6 +850,7 @@ class Session:
                     request, candidate = fixed
                     warnings = check_request(request)
                     outcome = self._check_policy(state, request.statements)
+                    analyzer_fixed = True
                     print("Access Analyzer's fix applied.")
 
         analyzer_lines = outcome.describe()
@@ -875,10 +877,15 @@ class Session:
             analyzer_lines = self._check_policy(state, request.statements).describe()
             print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
 
+        # The statements may differ from the request for two reasons: the user
+        # rewrote them (`e`), or they accepted Access Analyzer's correction.
+        # The agent plans with what was granted, so the answer says which.
         diff = statements_diff(original.statements, request.statements)
         edited = bool(diff)
+        changed_by = "Access Analyzer's correction, accepted by the user" if analyzer_fixed else "the user"
         # Log entries keep the agent's request and warnings; an edit is recorded next to them.
-        edit_record = {"edited": True, "edited_statements": request.statements, "edited_warnings": warnings, "diff": diff} if edited else {}
+        edit_record = {"edited": True, "edited_statements": request.statements, "edited_warnings": warnings,
+                       "diff": diff, "changed_by": "access_analyzer" if analyzer_fixed else "user"} if edited else {}
         # What Access Analyzer said about what is actually being granted, so the
         # report can show that the check ran and what it found.
         edit_record["policy_check"] = outcome.to_dict()
@@ -928,13 +935,14 @@ class Session:
         if edited:
             # The agent must plan with what was granted, not with what it asked for.
             message = (
-                f"approved WITH CHANGES for {scope} (profile {state.name}): the user edited the statements before "
-                "granting them. The permission granted is the 'statements' field of this answer, not the request "
-                f"you sent; use only that. Diff, requested -> granted:\n{diff}\n{propagation}"
+                f"approved WITH CHANGES for {scope} (profile {state.name}): the statements were changed by "
+                f"{changed_by} before being granted. The permission granted is the 'statements' field of this "
+                f"answer, not the request you sent; use only that. Diff, requested -> granted:\n{diff}\n{propagation}"
             )
         else:
             message = f"approved for {scope} (profile {state.name}). {propagation}"
-        print(f"Request {request.id}: approved ({scope}{', edited by you' if edited else ''}); new credentials written for {state.name}.")
+        how = f", changed by {changed_by}" if edited else ""
+        print(f"Request {request.id}: approved ({scope}{how}); new credentials written for {state.name}.")
         channel.log(request.id, STATUS_APPROVED, message, original, original_warnings, answer,
                     extra={**edit_record, "inline_policy_chars": len(candidate.inline_document)})
         channel.respond(request.id, STATUS_APPROVED, message,

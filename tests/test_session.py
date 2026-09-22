@@ -16,6 +16,7 @@ from cactus.config import (
     Config,
     Layout,
     PoliciesConfig,
+    PolicyCheckConfig,
     PolicyRule,
     PolicySpec,
 )
@@ -609,6 +610,190 @@ REQUEST = {
 }
 
 
+class FakeAccessAnalyzer:
+    """An `accessanalyzer` client returning prepared findings."""
+
+    def __init__(self, findings=None, access_result=None):
+        self.findings = findings or []
+        self.access_result = access_result
+        self.validated = []
+        self.checked = []
+
+    def validate_policy(self, **kwargs):
+        self.validated.append(kwargs["policyDocument"])
+        return {"findings": self.findings}
+
+    def check_access_not_granted(self, **kwargs):
+        self.checked.append(kwargs)
+        return self.access_result or {"result": "PASS"}
+
+
+def invalid_action_finding(statement_index=0, element_index=0):
+    return {
+        "findingType": "ERROR", "issueCode": "INVALID_ACTION",
+        "findingDetails": "The action s3:NoSuchAction does not exist.",
+        "locations": [{"path": [
+            {"value": "Statement"}, {"index": statement_index}, {"value": "Action"}, {"index": element_index},
+        ]}],
+    }
+
+
+class TestPermissionChecks:
+    """IAM Access Analyzer on a request, before the user is asked to approve it."""
+
+    def start(self, monkeypatch, layout, workspace, analyzer, config=None, assume_role_responses=2):
+        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+        use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
+        session = make_session(config or perm_config(), workspace, layout)
+        session.start()
+        return session, stubber
+
+    def test_findings_are_shown_with_the_request(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        analyzer = FakeAccessAnalyzer([{
+            "findingType": "SECURITY_WARNING", "issueCode": "PASS_ROLE_WITH_STAR_IN_RESOURCE",
+            "findingDetails": "Using PassRole with * is overly permissive.", "locations": [],
+        }])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "900", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert "IAM Access Analyzer:" in out
+            assert "SECURITY_WARNING PASS_ROLE_WITH_STAR_IN_RESOURCE" in out
+            # The statements were sent as a complete identity policy.
+            assert '"Version":"2012-10-17"' in analyzer.validated[0]
+            assert "s3:PutObject" in analyzer.validated[0]
+        finally:
+            session.stop()
+
+    def test_a_fixable_finding_is_offered_as_a_correction_before_the_decision(
+        self, monkeypatch, quiet_host, layout, workspace, capsys
+    ):
+        """The user should approve something clean, not approve and then discover the typo."""
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "901", {**REQUEST, "statements": [{
+                "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"],
+                "Resource": "arn:aws:s3:::bucket/reports/*",
+            }]})
+            # "y" to the fix, then "y" to the request.
+            assert session.handle_requests(prompt_input=answers("y", "y")) == 1
+
+            out = capsys.readouterr().out
+            assert "Proposed fix:" in out and "Access Analyzer's fix applied." in out
+            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            assert granted["Action"] == ["s3:PutObject"]  # the non-existent action is gone
+
+            # The agent plans with what was granted, and is told where the
+            # change came from - not left to assume the user retyped it.
+            answer = read_response(session, "901")
+            assert answer["status"] == "approved"
+            assert "Access Analyzer's correction, accepted by the user" in answer["message"]
+            assert answer["statements"][0]["Action"] == ["s3:PutObject"]
+        finally:
+            session.stop()
+
+    def test_declining_the_fix_grants_exactly_what_was_asked(
+        self, monkeypatch, quiet_host, layout, workspace, capsys
+    ):
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "902", {**REQUEST, "statements": [{
+                "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"],
+                "Resource": "arn:aws:s3:::bucket/reports/*",
+            }]})
+            session.handle_requests(prompt_input=answers("n", "y"))
+            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            assert granted["Action"] == ["s3:PutObject", "s3:NoSuchAction"]
+        finally:
+            session.stop()
+
+    def test_the_outcome_is_recorded_in_the_log(self, monkeypatch, quiet_host, layout, workspace):
+        """So the activity report can show that the check ran, and what it said."""
+        analyzer = FakeAccessAnalyzer([invalid_action_finding()])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "903", REQUEST)
+            session.handle_requests(prompt_input=answers("n", "n"))
+            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            check = entry["policy_check"]
+            assert check["findings"][0]["issue_code"] == "INVALID_ACTION"
+            assert check["errors"] == []
+        finally:
+            session.stop()
+
+    def test_check_access_not_granted_runs_only_when_asked_for(
+        self, monkeypatch, quiet_host, layout, workspace, capsys
+    ):
+        """It is billed per call, so the default must not reach it."""
+        analyzer = FakeAccessAnalyzer()
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "904", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            assert analyzer.checked == []
+        finally:
+            session.stop()
+
+        analyzer = FakeAccessAnalyzer(access_result={
+            "result": "FAIL", "reasons": [{"statementId": "Grant905", "statementIndex": 0}]})
+        config = perm_config(policy_validation=PolicyCheckConfig(
+            validate=True, check_access_not_granted=True, critical_actions=["iam:CreateUser"]))
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer, config=config)
+        try:
+            drop_request(session, "905", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            assert analyzer.checked[0]["access"] == [{"actions": ["iam:CreateUser"]}]
+            assert "CheckAccessNotGranted: FAIL" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_an_unreachable_analyzer_does_not_stop_the_user_answering(
+        self, monkeypatch, quiet_host, layout, workspace, capsys
+    ):
+        """Failing to reach Access Analyzer must not become a way to stall a session."""
+        class Broken:
+            def validate_policy(self, **kwargs):
+                raise RuntimeError("AccessDeniedException")
+
+        session, _ = self.start(monkeypatch, layout, workspace, Broken())
+        try:
+            drop_request(session, "906", REQUEST)
+            assert session.handle_requests(prompt_input=answers("y")) == 1
+            out = capsys.readouterr().out
+            assert "check could not run" in out and "approved (this session)" in out
+        finally:
+            session.stop()
+
+    def test_the_checks_can_be_turned_off_entirely(self, monkeypatch, quiet_host, layout, workspace):
+        analyzer = FakeAccessAnalyzer([invalid_action_finding()])
+        config = perm_config(policy_validation=PolicyCheckConfig(validate=False, check_access_not_granted=False))
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer, config=config)
+        try:
+            drop_request(session, "907", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            assert analyzer.validated == [] and analyzer.checked == []
+        finally:
+            session.stop()
+
+    def test_a_fix_is_revalidated_like_any_request(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """A correction is not trusted because it came from AWS."""
+        # A finding pointing past the end of the list: apply_fixes refuses it,
+        # so nothing is offered and the request stands unchanged.
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=9)])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "908", REQUEST)
+            session.handle_requests(prompt_input=answers("y"))
+            assert "Apply the fix" not in capsys.readouterr().out
+            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            assert granted["Action"] == ["s3:PutObject"]
+        finally:
+            session.stop()
+
+
 class TestWithoutAws:
     """`-p none` / `profiles: []`: the container and the git review, no AWS."""
 
@@ -862,7 +1047,7 @@ class TestPermissionRequests:
             out = capsys.readouterr().out
             assert out.count("PERMISSION REQUEST 800") == 2  # shown again, edited, before the decision
             assert "Your changes:" in out and '-      "arn:aws:s3:::bucket/reports/*"' in out
-            assert "approved (this session, edited by you)" in out
+            assert "approved (this session, changed by the user)" in out
 
             # The policy holds what the user wrote, not what the agent asked.
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]

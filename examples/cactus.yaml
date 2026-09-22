@@ -101,8 +101,12 @@ tools: []
 
 # `cactus report`: the sandboxed analysis.
 analysis:
-  # Run the report on its own after a session ends (Optional O1). On by default.
-  auto: true
+  # Run the report on its own after a session ends (Optional O1). OFF by
+  # default: the analysis sends the session's chat transcript and its AWS
+  # activity to a model, so it is a deliberate choice, not something that
+  # happens because the tool is installed. Without it, run `cactus report <id>`
+  # when you want one.
+  auto: false
   # Wait this many minutes first, so CloudTrail can catch up. CloudTrail delivery
   # can take ~15 min; raise this if the report shows 0 events. 0 runs immediately.
   delay_minutes: 5
@@ -116,6 +120,83 @@ analysis:
   # mode 0600. When it does not: the Claude login shared by the sessions
   # (~/.cactus/claude-auth/.credentials.json) is used.
   token_file: ~/.cactus/analyzer-token
+  # When a finished analysis found dangerous actions or a security problem, say
+  # so in the Web UI and in the VS Code extension. A clean session is never
+  # announced: the report runs detached, long after the session ended, and a
+  # notification that fires every time is one nobody reads. Read them from the
+  # terminal with `cactus notifications`.
+  notify: true
+
+# IAM Access Analyzer on a permission request, before you are asked to approve
+# it (`cactus-perm`). It knows the IAM grammar and the service authorization
+# reference, so it catches what the tool's own pattern-based warnings cannot:
+# an action that does not exist, an ARN that cannot match the action it is
+# paired with, a grant wider than it looks.
+policy_validation:
+  # ValidatePolicy: free, read-only, run on every request. Its findings are
+  # printed with the request.
+  validate: true
+  # Where a finding can be fixed by deleting exactly what it points at, offer
+  # the corrected statements before asking for the decision. A fix only ever
+  # removes something whose removal cannot change what the policy grants - a
+  # non-existent action, or an exact duplicate. Access Analyzer also calls
+  # ["arn:aws:s3:::b/*", "*"] redundant and points at the first entry; deleting
+  # that would widen one bucket to everything, so overlaps are reported, never
+  # fixed.
+  auto_fix: true
+  # CheckAccessNotGranted: asks whether the statements would grant any of
+  # `critical_actions`. Billed per call, so it is off by default - turn it on
+  # for the accounts where a wrong grant actually matters.
+  check_access_not_granted: false
+  # What that check asks about. Defaults to the actions that would let a session
+  # outlive itself or blind the account (IAM identity and policy changes,
+  # PassRole, AssumeRole, CloudTrail/Config/GuardDuty tampering, KMS). Wildcards
+  # are not accepted by the API; at most 100 entries.
+  # critical_actions: [iam:CreateUser, cloudtrail:StopLogging]
+
+# The organization's log archive account. Optional throughout: with no
+# `profile`, `cactus report` behaves as it always has (CloudTrail LookupEvents
+# in each member account).
+# logging_account:
+#   profile: org-logging          # a host AWS profile for the log archive account
+#   region: eu-west-1
+#
+#   # Query the organizational trail's table there instead of LookupEvents: one
+#   # query covers every account and region the session touched, and it reaches
+#   # further back than LookupEvents' 90 days. If the query fails the report
+#   # falls back to LookupEvents, so turning this on cannot make things worse.
+#   #
+#   # The trail and its bucket must already exist. `cactus setup-athena` deploys
+#   # the rest (iam/cactus-athena-audit.yaml): a Glue database, the table with
+#   # partition projection, an Athena workgroup and a results bucket. It takes
+#   # its parameters from these values, so the names cannot drift apart.
+#   athena:
+#     enabled: true
+#     database: cactus_cloudtrail_db
+#     table: cloudtrail_logs
+#     workgroup: cactus-audit
+#     # Only `cactus setup-athena` needs these, to build the table's S3 layout:
+#     organization_id: o-abcdefghij
+#     cloudtrail_bucket: my-org-cloudtrail-logs
+#     # cloudtrail_prefix: ""       # if the trail writes under a prefix
+#     # output_location: s3://...   # default: the workgroup's own location
+#     # timeout_seconds: 300
+#
+#   # A cheap second opinion on the same evidence, on the same profile. Off by
+#   # default. It adds a section to the report and never replaces the sandboxed
+#   # analysis; where the two disagree, that disagreement is worth reading.
+#   # Nova Micro is the least expensive Nova text model, and Nova text models are
+#   # served only through a cross-region inference profile (hence the `eu.`).
+#   bedrock:
+#     enabled: false
+#     model_id: eu.amazon.nova-micro-v1:0
+
+# Where the per-organization settings files live. Each is a YAML file with this
+# same schema whose top-level keys are laid over this one, so what a team shares
+# stays here and each organization's file says only what differs. Select one with
+# `--org NAME`, or remember it with `cactus orgs --use NAME` (the Web UI's
+# settings window writes the same choice).
+# orgs_dir: ~/.cactus/orgs
 
 # cactus-perm, on by default. Two things, one switch:
 # - a CLAUDE.md describing this session (profiles, accounts, roles, session

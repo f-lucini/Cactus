@@ -13,6 +13,7 @@ import { PermissionsPage } from './pages/PermissionsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
+import { NotificationBanner } from './components/NotificationBanner';
 import { useNotifications, useWebSocket } from './hooks';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
 import type { PermissionRequestInfo, WSEvent } from './types';
@@ -149,6 +150,8 @@ export function App() {
       </aside>
 
       <main style={styles.main}>
+        {/* Shows only when a finished analysis found something dangerous. */}
+        <NotificationBanner onOpenReports={() => { window.location.hash = '#/reports'; }} />
         {page === 'sessions' && <SessionsPage />}
         {page === 'permissions' && <PermissionsPage />}
         {page === 'reports' && <ReportsPage />}

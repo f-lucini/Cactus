@@ -15,7 +15,13 @@ import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProv
 import { ReportTreeProvider, ReportTreeItem } from './reportTreeProvider';
 import { answerRequest, showRequestDetails, type AnswerPreset, type PermissionRef } from './permissions';
 import { describeOptions, editSessionOptions, startSessionWizard } from './startSession';
-import type { PermissionRequestInfo, ReportLevel, StartSessionOptions, WSEvent } from './types';
+import type {
+  NotificationList,
+  PermissionRequestInfo,
+  ReportLevel,
+  StartSessionOptions,
+  WSEvent,
+} from './types';
 
 let outputChannel: vscode.OutputChannel;
 
@@ -389,11 +395,89 @@ export async function activate(context: vscode.ExtensionContext) {
   const refreshInterval = setInterval(refreshAll, 10000);
   context.subscriptions.push(new vscode.Disposable(() => clearInterval(refreshInterval)));
 
+  // The activity analysis runs detached, after the session has ended, so its
+  // findings arrive through the notification queue rather than the WebSocket.
+  // Only sessions with dangerous actions or a security problem produce one.
+  const analysisInterval = setInterval(() => void pollAnalysisNotifications(api, outputChannel), 30000);
+  context.subscriptions.push(new vscode.Disposable(() => clearInterval(analysisInterval)));
+  void pollAnalysisNotifications(api, outputChannel);
+
+  register('cactus.showAnalysisNotifications', async () => {
+    const list = await api.getNotifications(false);
+    if (list.notifications.length === 0) {
+      vscode.window.showInformationMessage('No activity analysis has flagged anything.');
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      list.notifications.map((n) => ({
+        label: `$(warning) [${n.severity}] ${n.title}`,
+        description: `${n.session_id} · ${new Date(n.time).toLocaleString()}`,
+        detail: n.reasons.join(' · '),
+        notification: n,
+      })),
+      { title: 'Cactus: analysis findings', matchOnDetail: true }
+    );
+    if (picked?.notification.report_path) {
+      await openReportFile(picked.notification.report_path);
+    }
+  });
+
   if (vscode.workspace.getConfiguration('cactus').get('autoStartServer', false) && !(await api.isServerRunning())) {
     await vscode.commands.executeCommand('cactus.startServer');
   }
 
   outputChannel.appendLine('Cactus extension activated');
+}
+
+/**
+ * Show what a finished analysis flagged, once per notification.
+ *
+ * Nothing is shown for a clean session: the queue stays empty, and a toast
+ * after every session would be one nobody reads. A notification is marked read
+ * as soon as it has been shown, so a slow reader is not nagged on every poll;
+ * `cactus.showAnalysisNotifications` lists them again at any time.
+ */
+async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputChannel): Promise<void> {
+  if (!vscode.workspace.getConfiguration('cactus').get('showAnalysisNotifications', true)) {
+    return;
+  }
+  let list: NotificationList;
+  try {
+    list = await api.getNotifications(true);
+  } catch {
+    return; // the server may not be running; this is a convenience, not a feature
+  }
+  for (const notification of list.notifications) {
+    output.appendLine(
+      `[analysis] ${notification.severity} ${notification.session_id}: ${notification.reasons.join('; ')}`
+    );
+    const show = notification.severity === 'critical' || notification.severity === 'high'
+      ? vscode.window.showErrorMessage
+      : vscode.window.showWarningMessage;
+    const detail = notification.reasons[0] ?? '';
+    const actions = notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
+    void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
+      if (choice === 'Open report' && notification.report_path) {
+        await openReportFile(notification.report_path);
+      }
+    });
+  }
+  if (list.notifications.length > 0) {
+    try {
+      await api.markNotificationsRead(list.notifications.map((n) => n.id));
+    } catch {
+      // Shown but not acknowledged: it will be shown again, which is the safe way round.
+    }
+  }
+}
+
+async function openReportFile(path: string): Promise<void> {
+  try {
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    await vscode.window.showTextDocument(document, { preview: false });
+  } catch {
+    vscode.window.showErrorMessage(`Cannot open the report at ${path}.`);
+  }
 }
 
 async function handleWebSocketEvent(

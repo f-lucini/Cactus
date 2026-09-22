@@ -133,6 +133,12 @@
         "title": "Reconnect to Server",
         "icon": "$(sync)",
         "category": "Cactus"
+      },
+      {
+        "command": "cactus.showAnalysisNotifications",
+        "title": "Show Analysis Findings",
+        "icon": "$(warning)",
+        "category": "Cactus"
       }
     ],
     "viewsContainers": {
@@ -284,6 +290,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show native notifications for permission requests"
+        },
+        "cactus.showAnalysisNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when a finished activity analysis found dangerous actions or a security problem. Clean sessions are never announced."
         }
       }
     }

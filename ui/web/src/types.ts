@@ -155,6 +155,78 @@ export interface PolicyRule extends PolicySpec {
   match: string[];
 }
 
+export interface PolicyValidationConfig {
+  /** Run ValidatePolicy on a permission request before it is shown (free, on by default). */
+  validate: boolean;
+  /** Offer Access Analyzer's correction before asking for the decision. */
+  auto_fix: boolean;
+  /** CheckAccessNotGranted is billed per call, so it is off unless asked for. */
+  check_access_not_granted: boolean;
+  critical_actions: string[];
+}
+
+export interface LoggingAccountConfig {
+  profile: string | null;
+  region: string | null;
+  athena: {
+    enabled: boolean;
+    database: string;
+    table: string;
+    workgroup: string;
+    output_location?: string | null;
+    organization_id?: string | null;
+    cloudtrail_bucket?: string | null;
+  };
+  bedrock: { enabled: boolean; model_id: string };
+}
+
+/** One organization settings file, as the settings window's switcher shows it. */
+export interface OrgSummary {
+  name: string;
+  path: string;
+  active: boolean;
+  valid: boolean;
+  error: string | null;
+  profiles: string[];
+  role_name: string | null;
+  analysis_auto: boolean | null;
+  /** "athena" when the report queries the logging account, else "cloudtrail". */
+  events_backend: string | null;
+  logging_profile: string | null;
+}
+
+export interface OrgList {
+  orgs_dir: string;
+  active: string | null;
+  orgs: OrgSummary[];
+}
+
+export interface OrgFile {
+  name: string;
+  path: string;
+  exists: boolean;
+  content: string;
+}
+
+/** Raised by a finished analysis, only when it found something worth interrupting for. */
+export interface NotificationRecord {
+  id: string;
+  session_id: string;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  reasons: string[];
+  report_path: string | null;
+  workspace: string | null;
+  time: string;
+  read: boolean;
+}
+
+export interface NotificationList {
+  path: string;
+  unread: number;
+  notifications: NotificationRecord[];
+}
+
 export interface ConfigResponse {
   profiles: string[];
   role_name: string;
@@ -168,9 +240,25 @@ export interface ConfigResponse {
   tools: string[];
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };
-  analysis: { image: string; token_file: string; auto: boolean; delay_minutes: number; level: ReportLevel };
+  analysis: {
+    image: string;
+    token_file: string;
+    /** Off by default: the analysis sends the session's chat and activity to a model. */
+    auto: boolean;
+    delay_minutes: number;
+    level: ReportLevel;
+    /** Raise a notification when the finished analysis found something dangerous. */
+    notify: boolean;
+  };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };
+  /** IAM Access Analyzer checks run before a permission request is approved. */
+  policy_validation: PolicyValidationConfig;
+  /** The organization's log archive account; empty unless configured. */
+  logging_account: LoggingAccountConfig;
+  /** The organization settings file in use, and where such files live. */
+  org: string | null;
+  orgs_dir: string | null;
   config_path: string;
   config_exists: boolean;
   file_data: Record<string, unknown>;

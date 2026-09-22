@@ -14,6 +14,7 @@ import { PathInput } from '../components/PathPicker';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
+import { OrgSwitcher } from '../components/OrgSwitcher';
 
 type Data = Record<string, unknown>;
 
@@ -57,7 +58,7 @@ export function SettingsPage() {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [data, setData] = useState<Data>({});
   const [raw, setRaw] = useState('');
-  const [tab, setTab] = useState<'form' | 'raw'>('form');
+  const [tab, setTab] = useState<'form' | 'raw' | 'orgs'>('form');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -184,20 +185,26 @@ export function SettingsPage() {
           <h2 style={s.h2}>Settings</h2>
           <div style={{ ...s.muted, ...s.mono }}>
             {config.config_path} {config.config_exists ? '' : '(not created yet: defaults apply)'}
+            {config.org ? ` · organization: ${config.org}` : ''}
           </div>
         </div>
         <div style={s.row}>
           <Button kind={tab === 'form' ? 'primary' : 'secondary'} onClick={() => setTab('form')}>Form</Button>
           <Button kind={tab === 'raw' ? 'primary' : 'secondary'} onClick={() => setTab('raw')}>Raw YAML</Button>
-          <Button onClick={load} disabled={saving}>Reload</Button>
-          <Button kind="success" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button kind={tab === 'orgs' ? 'primary' : 'secondary'} onClick={() => setTab('orgs')}>Organizations</Button>
+          {tab !== 'orgs' && <Button onClick={load} disabled={saving}>Reload</Button>}
+          {tab !== 'orgs' && (
+            <Button kind="success" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
+          )}
         </div>
       </div>
 
       {error && <div style={s.error}>{error}</div>}
       {saved && <div style={s.success}>{saved}</div>}
 
-      {tab === 'raw' ? (
+      {tab === 'orgs' ? (
+        <OrgSwitcher />
+      ) : tab === 'raw' ? (
         <div style={s.card}>
           <textarea
             style={{ ...s.input, ...s.mono, minHeight: 480, resize: 'vertical' }}

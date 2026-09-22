@@ -7,7 +7,7 @@ Run **Claude Code (VS Code extension)** inside a devcontainer with AWS credentia
 - **Temporary**: role-chained STS credentials, 1 hour maximum
 - **Restricted**: by a session policy per profile (`ReadOnlyAccess` by default, mapped per account in the config)
 - **Rotated automatically**: while the session is open
-- **Traceable**: `RoleSessionName = claude-<user>-<session-id>` in CloudTrail, plus an offline activity report
+- **Traceable**: `RoleSessionName = claude-<session-id>` in CloudTrail, with the user established from `sts:SourceIdentity` or the AssumeRole event rather than from a name the caller chose ([docs/AUDIT.md](docs/AUDIT.md)), plus an offline activity report
 
 Everything runs locally. The only thing deployed in AWS is the IAM role that Claude assumes, one per account.
 
@@ -36,7 +36,7 @@ cactus report <session-id>
 
 If the workspace directory does not exist, the tool asks before creating it. The first time, sign in to Claude Code inside the container: the login is saved on the host and shared by every later session on any workspace.
 
-See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL, and [docs/SECURITY.md](docs/SECURITY.md) for the security model, the threat model and the known gaps.
+See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL, [docs/SECURITY.md](docs/SECURITY.md) for the security model, the threat model and the known gaps, and [docs/AUDIT.md](docs/AUDIT.md) for what a finished session can be shown to have done, and by whom.
 
 ## Commands
 
@@ -73,7 +73,7 @@ cactus ~/proj -p none                           # the sandbox without any AWS cr
 
 Role vs policy: the **role** is *who* the session is in each account (fixed, deployed once); the **session policy** is *what it may do* (chosen per session, per profile). Effective permissions = role's own policy ∩ session policy, minus the role's denies.
 
-`report` options: `--no-analysis` (collect the evidence and the deterministic findings only, no Docker, no Claude), `--build` (rebuild the analyzer image), `--level critical|medium|low` (override the config; `low` also pulls read events), `--config/-c`. By default the report runs **automatically** `analysis.delay_minutes` after a session ends (`analysis.auto: true`); set `auto: false` to only run it by hand.
+`report` options: `--no-analysis` (collect the evidence and the deterministic findings only, no Docker, no Claude), `--build` (rebuild the analyzer image), `--level critical|medium|low` (override the config; `low` also pulls read events), `--config/-c`. The report is **not** run automatically: the analysis sends the session's chat and AWS activity to a model, so it is opt-in. Set `analysis.auto: true` to have it run `analysis.delay_minutes` after a session ends. Also `--org NAME` (organization settings), `--athena true|false` (query the logging account instead of CloudTrail LookupEvents), `--bedrock true|false` and `--no-notify`. See [docs/AUDIT.md](docs/AUDIT.md).
 
 ### Web UI and VS Code extension
 
@@ -319,7 +319,7 @@ CACTUS_E2E=1 pytest tests/e2e -m e2e -v -s   # end-to-end
 The end-to-end test starts a real session on a temporary workspace with the host
 profile `default`, brings the generated `devcontainer.json` up with the Dev
 Containers CLI (`devcontainer` on PATH, or `npx @devcontainers/cli`), and checks
-through `docker exec` that: the identity is `assumed-role/CactusAgentRole/claude-<user>-<id>`,
+through `docker exec` that: the identity is `assumed-role/CactusAgentRole/claude-<session-id>`,
 only the session profile is visible, `~/.aws` holds the session files only and is
 read-only like `.devcontainer`, `aws` and `terraform` are installed at their default
 locations (and `claude` is not, since `claude_cli` is off), `sudo` fails, the container has the expected capabilities/network/labels,
@@ -339,13 +339,13 @@ stubbed CloudTrail and a fake `docker`.
 - **Role name** is `CactusAgentRole` (template default), not `ClaudeCodeAgent`, and can differ per profile (`roles`).
 - **Credentials are per session** (`sessions/<id>/aws/`) rather than in one fixed directory: with a fixed directory two concurrent sessions overwrote each other's files and the first `stop` deleted the second session's credentials, and a per-session directory is what a per-session policy needs. The Claude login is still shared.
 - **Git protection uses read-only bind mounts** instead of `chattr +i`: it needs no root, works on every Docker host, and the container cannot undo it.
-- **`SourceIdentity` / session tags** are not set (see [docs/SECURITY.md](docs/SECURITY.md#known-gaps)).
+- **Session tags** are not set. `SourceIdentity` is now requested on every `AssumeRole`; where the trust policy does not allow `sts:SetSourceIdentity` for the calling principal the tool falls back to the AssumeRole event in CloudTrail (see [docs/AUDIT.md](docs/AUDIT.md#who-the-session-belonged-to)).
 - **VS Code** is opened with `code --folder-uri vscode-remote://dev-container+...`, which attaches straight to the container; the `--no-ide` flag skips it. On WSL the window is closed again at stop, found by its title (workspace name + the devcontainer name, which carries the workspace hash) among all VS Code windows.
 - **Sandbox files** live in `cactus/sandbox/` (package data) rather than a top-level `analyzer/`, so an installed tool finds them without the repository checkout.
 - **Policy names** are resolved with `iam:GetPolicy` (AWS managed first, then the profile's account); an ARN skips the lookup and the default `ReadOnlyAccess` is stored as an ARN so the plain case makes no IAM call.
 - **Observed-actions policy** covers write events by default; report level `low` (`analysis.level: low`) also collects and analyses read events, at more cost.
 - **Tools come from a prebuilt image**, not from devcontainer features run at every build and not from a download at container start: `aws`, `terraform` and (opt-in) `claude` are installed into `/usr/local` when the tool builds `cactus-devcontainer` once, and `devcontainer.json` references it by name with no features, so starts are fast. The session's `aws/` directory is mounted as `~/.aws` itself rather than under `/run` with `AWS_CONFIG_FILE`. The Claude CLI is off by default and, when on, baked into a separate image tag (there is no per-start `--claude-cli` flag any more); the extension does not need it.
-- **Escalation guard has graded levels** (`low`/`medium`/`high` on the role, via the CloudFormation template's `EscalationGuardLevel`; `off`/`low`/`medium`/`high` on the session policy, via the config's `escalation_guard` or `--escalation-guard`), replacing the single always-on deny. The session sets in `escalation.py` are compact, budgeted subsets (≤ 256/512/1024 chars) so grants keep their room; the config never describes the deployed role, it only sets the session default. **The report runs automatically** after a session ends by default (`analysis.auto`, 5 min), with a `critical`/`medium`/`low` detail level (`analysis.level`). The `e` permission edit uses a configurable `editor`. Extra VS Code extensions and image tools are added through `extensions` and `tools` (or `--extension`/`--tool` per session), the latter as Ubuntu packages baked into a per-set tools image ([docs/EXTENDING.md](docs/EXTENDING.md)).
+- **Escalation guard has graded levels** (`low`/`medium`/`high` on the role, via the CloudFormation template's `EscalationGuardLevel`; `off`/`low`/`medium`/`high` on the session policy, via the config's `escalation_guard` or `--escalation-guard`), replacing the single always-on deny. The session sets in `escalation.py` are compact, budgeted subsets (≤ 256/512/1024 chars) so grants keep their room; the config never describes the deployed role, it only sets the session default. **The report is opt-in** (`analysis.auto`, off by default; 5 min delay when on), with a `critical`/`medium`/`low` detail level (`analysis.level`). The `e` permission edit uses a configurable `editor`. Extra VS Code extensions and image tools are added through `extensions` and `tools` (or `--extension`/`--tool` per session), the latter as Ubuntu packages baked into a per-set tools image ([docs/EXTENDING.md](docs/EXTENDING.md)).
 - **Permission requests** are the `aws-policy` type only, answered with `y` / `a` / `n` (no `D`, no timeout: the prompt waits, and no terminal means `n`). `a` persists per **workspace and profile** (`workspaces/<hash>/policies/<profile>.json`) rather than per profile alone. No declared-expiration trick for SDK caches: the answer tells Claude that SDKs and MCP servers pick the change up at their next refresh or restart. No AI review of requests. The instructions file (O4) and the request channel (O5) are one switch, `ask_access`, on by default: the file is what tells Claude how to ask.
 - **Shared login** is a host-side copy, not a symlink: Claude Code replaces `.credentials.json` with a new file on every token refresh, which turned the symlink into a private copy per workspace and, refresh tokens being single-use, broke the login everywhere else. The host now keeps `claude-auth/.credentials.json` and the workspace copy equal (newest wins) while the session runs.
 - **Analysis login**: the report falls back to the shared Claude login when `analyzer-token` does not exist, so `claude setup-token` (which needs the CLI on the host) is optional.

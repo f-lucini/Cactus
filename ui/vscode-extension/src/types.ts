@@ -84,6 +84,30 @@ export interface ConfigInfo {
   ask_access: boolean;
   config_path: string;
   config_exists: boolean;
+  /** The organization settings file in use, when one is selected. */
+  org?: string | null;
+}
+
+/**
+ * Raised by a finished activity analysis, and only when it found evidence of
+ * dangerous actions or a security problem. A clean session produces none.
+ */
+export interface NotificationRecord {
+  id: string;
+  session_id: string;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  reasons: string[];
+  report_path: string | null;
+  workspace: string | null;
+  time: string;
+  read: boolean;
+}
+
+export interface NotificationList {
+  path: string;
+  unread: number;
+  notifications: NotificationRecord[];
 }
 
 export interface WSEvent {

@@ -9,6 +9,9 @@ import type {
   DirListing,
   DocPage,
   DocSummary,
+  NotificationList,
+  OrgFile,
+  OrgList,
   PathStat,
   PermissionAction,
   PermissionRequestInfo,
@@ -144,6 +147,43 @@ export async function saveConfigFile(content: string): Promise<ConfigFile> {
 
 export async function getAwsProfiles(): Promise<AwsProfile[]> {
   return apiFetch('/config/profiles');
+}
+
+// Organization settings: one file per organization, laid over the base config.
+// The selection is shared with the CLI through ~/.cactus/active-org.
+export async function getOrgs(): Promise<OrgList> {
+  return apiFetch('/config/orgs');
+}
+
+/** `name: null` goes back to the base config alone. */
+export async function selectOrg(name: string | null): Promise<OrgList> {
+  return apiFetch('/config/orgs/active', { method: 'PUT', body: JSON.stringify({ name }) });
+}
+
+export async function getOrgFile(name: string): Promise<OrgFile> {
+  return apiFetch(`/config/orgs/${encodeURIComponent(name)}/file`);
+}
+
+export async function saveOrgFile(name: string, content: string): Promise<OrgFile> {
+  return apiFetch(`/config/orgs/${encodeURIComponent(name)}/file`, {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  });
+}
+
+export async function deleteOrg(name: string): Promise<OrgList> {
+  return apiFetch(`/config/orgs/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+// Notifications: raised by a finished analysis, and only when it found
+// dangerous actions or a security problem. An empty list is the normal state.
+export async function getNotifications(unreadOnly = false): Promise<NotificationList> {
+  return apiFetch(`/notifications${query({ unread_only: unreadOnly || undefined })}`);
+}
+
+/** `ids` omitted marks every notification read. */
+export async function markNotificationsRead(ids?: string[]): Promise<NotificationList> {
+  return apiFetch('/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) });
 }
 
 /** Save a policy typed in the UI under ~/.cactus/policies; the path goes into --policy-file. */

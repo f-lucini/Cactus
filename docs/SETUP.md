@@ -148,7 +148,7 @@ A workspace's `~/.claude` never sees another workspace's.
 Verify inside the container terminal:
 
 ```bash
-aws sts get-caller-identity          # assumed-role/CactusAgentRole/claude-<user>-<session-id>
+aws sts get-caller-identity          # assumed-role/CactusAgentRole/claude-<session-id>
 aws configure list-profiles          # default
 ls ~/.aws                            # config  default.json   (read-only, the session's own directory)
 aws s3 ls                            # works (read)
@@ -227,7 +227,7 @@ Check the table printed at start before answering `y`: it shows, per profile, th
 
 ```bash
 aws configure list-profiles                          # default, dev-orders, prod-a, ...
-aws sts get-caller-identity --profile prod-a         # assumed-role/CactusAgentRole/claude-<user>-<id> in that account
+aws sts get-caller-identity --profile prod-a         # assumed-role/CactusAgentRole/claude-<session-id> in that account
 aws sts assume-role --role-arn arn:aws:iam::<acct>:role/CactusAgentRole --role-session-name x   # AccessDenied
 ```
 
@@ -299,14 +299,22 @@ cactus-perm wait <id>           # repeat while "pending"; answer on the host ter
 
 ## 10. Activity report
 
-By default the report runs **automatically** a few minutes after a session ends
-(`analysis.auto: true`, `analysis.delay_minutes: 5`): a detached background job
-produces `~/.cactus/sessions/<id>/report.md` and logs to `auto-report.log`
-in the same directory. Because CloudTrail delivery can take up to ~15 minutes, a
-5-minute default may catch few events — raise `delay_minutes`, or re-run the report
-by hand later. Set `analysis.auto: false` to only run it manually.
+The report is **not** run automatically. It sends the session's chat transcript
+and its AWS activity to a model, so it is a deliberate choice rather than
+something that happens because the tool is installed.
 
-Manually, once CloudTrail has caught up (about 15 minutes):
+Set `analysis.auto: true` to have it run a few minutes after every session ends
+(`analysis.delay_minutes: 5`): a detached background job produces
+`~/.cactus/sessions/<id>/report.md` and logs to `auto-report.log` in the same
+directory. Because CloudTrail delivery can take up to ~15 minutes, a 5-minute
+delay may catch few events — raise `delay_minutes`, or re-run the report by hand
+later. When it finds dangerous actions or a security problem it raises a
+notification in the Web UI and the VS Code extension; a clean session is never
+announced. See [AUDIT.md](AUDIT.md) for that, for querying the organization's
+log archive account through Athena instead of CloudTrail LookupEvents, and for
+how the report establishes who a session belonged to.
+
+Run one, once CloudTrail has caught up (about 15 minutes):
 
 ```bash
 cactus report                     # lists recent sessions

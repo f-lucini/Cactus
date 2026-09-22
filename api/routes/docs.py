@@ -27,6 +27,7 @@ PAGES: dict[str, tuple[str, Path]] = {
     "setup": ("Setup guide", DOCS_DIR / "SETUP.md"),
     "ui": ("Web UI and VS Code extension", DOCS_DIR / "ui-installation.md"),
     "security": ("Security model", DOCS_DIR / "SECURITY.md"),
+    "audit": ("Auditing a session", DOCS_DIR / "AUDIT.md"),
     "extending": ("Adding extensions and tools", DOCS_DIR / "EXTENDING.md"),
     "ui-architecture": ("UI architecture", DOCS_DIR / "ui-architecture.md"),
 }

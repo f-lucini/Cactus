@@ -1,0 +1,258 @@
+# Auditing a session
+
+What the tool can say about a finished session, how firmly it can say it, and
+what it costs to know more.
+
+- [Who the session belonged to](#who-the-session-belonged-to)
+- [Where the events come from](#where-the-events-come-from)
+- [Checking a permission before granting it](#checking-a-permission-before-granting-it)
+- [Being told when it matters](#being-told-when-it-matters)
+- [Settings per organization](#settings-per-organization)
+
+## Who the session belonged to
+
+A `RoleSessionName` is a free-text parameter chosen by whoever calls
+`sts:AssumeRole`. Anyone who can assume the role can put a colleague's name in
+it, and CloudTrail will record that name faithfully. So it establishes nothing,
+and the tool no longer puts a user name in it:
+
+    claude-<session-id>
+
+The session id is a random token that identifies this session's record on this
+host. The `claude-` prefix is kept because deployed roles require
+`sts:RoleSessionName` like `claude-*` in their trust policy.
+
+`cactus report` resolves the user from what AWS itself recorded
+(`cactus/identity.py`), in this order:
+
+1. **`sts:SourceIdentity`** — set on the AssumeRole request and stamped by STS
+   on every event of the session. A session cannot set or change its own, and
+   it survives further role assumptions. The strongest evidence there is.
+2. **The AssumeRole event that issued the session's access key.** Its
+   `userIdentity` is the host principal STS authenticated — the human's
+   IAM Identity Center session — and its `responseElements` carry the key the
+   session then used. CloudTrail writes both; nothing in the container can
+   influence either.
+3. **The host's own `meta.json`**, as a cross-check only. It is this tool's
+   word, not AWS's, so a disagreement with CloudTrail is reported as an
+   *identity conflict* rather than resolved in the host's favour.
+
+The report names the user and how it was established, and says plainly when the
+answer is unconfirmed.
+
+### Why a source identity is often missing
+
+Setting one requires `sts:SetSourceIdentity` in the role's trust policy **for
+the exact principal assuming the role** — an identity policy granting `*` is
+not enough. IAM Identity Center does not set a source identity of its own
+either, so an SSO session that has never been given that permission simply
+has none.
+
+`iam/cactus-agent-role.yaml` allows `sts:SetSourceIdentity` alongside
+`sts:AssumeRole`, so roles deployed from it get one. Where it is not allowed,
+AssumeRole fails with an `AccessDenied` naming `sts:SetSourceIdentity`; the tool
+recognises that specific refusal, prints one line, drops the parameter for that
+profile, and carries on. The report then uses source 2, which is just as
+trustworthy — only less convenient, since it needs a CloudTrail lookup.
+
+To check where you stand:
+
+```console
+$ aws sts assume-role --role-arn arn:aws:iam::<account>:role/CactusAgentRole \
+      --role-session-name claude-probe --source-identity "$USER" \
+      --query SourceIdentity --output text
+```
+
+An `AccessDenied` mentioning `sts:SetSourceIdentity` means the trust policy
+(or an SCP) does not allow it for your principal.
+
+## Where the events come from
+
+By default the report calls CloudTrail `LookupEvents` once per member account
+and region, for each access key the session was issued. That needs no setup and
+works anywhere, but it only reaches back 90 days and cannot filter on anything
+but its five indexed attributes.
+
+With a log archive account, the report can instead run **one Athena query**
+against the organizational trail's table:
+
+```yaml
+logging_account:
+  profile: org-logging
+  region: eu-west-1
+  athena:
+    enabled: true
+    database: cactus_cloudtrail_db
+    table: cloudtrail_logs
+    workgroup: cactus-audit
+    organization_id: o-abcdefghij
+    cloudtrail_bucket: my-org-cloudtrail-logs
+```
+
+One query covers every account and region the session touched, and it reaches
+as far back as the bucket does. If the query fails, the report falls back to
+`LookupEvents` — turning Athena on can never leave you with less than before.
+
+The trail and its bucket are assumed to exist: they belong to the landing zone.
+Everything else is deployed by
+
+```console
+$ cactus setup-athena            # add --dry-run to see the parameters first
+```
+
+which applies `iam/cactus-athena-audit.yaml` with the values above as its
+parameters, so the deployed names and the queried names cannot drift apart. It
+creates a Glue database, an external table with **partition projection** (no
+crawler, no `ALTER TABLE ADD PARTITION` as days pass), an Athena workgroup and
+a results bucket whose objects expire after a week. The table's `useridentity`
+struct includes `sourceIdentity`, which is what lets source 1 above work.
+
+`account_id` is an *injected* projected partition, so every query must filter on
+it; the tool always does, from the session's own account list. Account ids,
+access keys and the session name are checked against strict patterns before they
+reach the SQL — some of that comes from a session record an agent could have
+influenced.
+
+Per report, either way:
+
+```console
+$ cactus report <session-id> --athena true|false
+```
+
+### A second opinion
+
+`logging_account.bedrock` runs a small, cheap model over the same evidence on
+the same profile and adds a section to the report. It is **off by default** and
+never replaces the sandboxed analysis; where the two disagree, that
+disagreement is the interesting part.
+
+```yaml
+logging_account:
+  bedrock:
+    enabled: true
+    model_id: eu.amazon.nova-micro-v1:0
+```
+
+Nova Micro is the least expensive Nova text model and is enough for the bounded
+judgement asked of it (a few hundred input tokens per session). Nova text models
+are served only through cross-region inference profiles, hence the `eu.` prefix —
+use the prefix for your region.
+
+## Checking a permission before granting it
+
+When the agent asks for an AWS permission (`cactus-perm`), the tool prints
+deterministic warnings of its own: wildcards, `Resource: *`, sensitive services.
+Those are pattern matches on action names.
+
+**IAM Access Analyzer `ValidatePolicy`** now runs on the request first. It knows
+the actual IAM grammar and the actual service authorization reference, so it
+catches what a pattern cannot — an action that does not exist, an ARN that
+cannot match the action it is paired with, a condition that never applies. Its
+findings are printed with the request; `ERROR` and `SECURITY_WARNING` are
+highlighted. It is free and read-only, so it is on by default.
+
+Where a finding can be fixed by deleting exactly what it points at, you are
+offered the corrected statements **before** you are asked to decide:
+
+```
+IAM Access Analyzer:
+  * ERROR INVALID_ACTION (Statement[0].Action[1]): The action s3:NoSuchAction does not exist.
+Proposed fix:
+--- requested
++++ edited-by-user
+...
+IAM Access Analyzer can correct the statements above. Apply the fix before you decide? [y] yes  [N] no:
+```
+
+The fix only ever removes something whose removal **cannot change what the
+policy grants**: a non-existent action, or an exact duplicate. Access Analyzer
+also reports `["arn:aws:s3:::b/*", "*"]` as redundant and points at the *first*
+entry — deleting that would widen one bucket to everything, which is the
+opposite of what an automatic fix may do — so overlaps are reported and never
+fixed. A fix that is applied goes back through the same validation as a request
+from the container, so an approved grant can only ever be something a request
+could have asked for.
+
+**`CheckAccessNotGranted`** answers one question: would this policy grant any of
+these actions? It is billed per call, so it is opt-in:
+
+```yaml
+policy_validation:
+  check_access_not_granted: true
+  # critical_actions: [...]   # defaults to the identity/audit/KMS actions below
+```
+
+The default list is the actions that would let a session outlive itself or blind
+the account: IAM identity and policy changes, `iam:PassRole`, `sts:AssumeRole`,
+CloudTrail/Config/GuardDuty tampering, and KMS key destruction. The API answers
+with the *statements* responsible, not the individual actions, and the report
+says exactly that rather than claiming more than it knows. Wildcards are not
+accepted; at most 100 actions per call.
+
+Both checks are advisory. They add to what you are told and never approve or
+deny anything. A check that cannot run — no network, no permission, an
+unavailable region — is reported as such and the request is shown anyway:
+failing to reach Access Analyzer must not become a way to stall a session.
+
+## Being told when it matters
+
+`analysis.auto` is **off by default**. The analysis sends the session's chat
+transcript and its AWS activity to a model, which is a deliberate choice, not
+something that should happen because the tool was installed. Run one when you
+want it:
+
+```console
+$ cactus report <session-id>
+```
+
+When the analysis does run, it finishes minutes after the session ended and
+nobody is watching that terminal. So it raises a notification — in the Web UI
+and in the VS Code extension — **only when it found something worth
+interrupting for**:
+
+- high-impact CloudTrail events (destructive, identity, audit-tampering);
+- evidence-delimiter copies stripped from the session data (a prompt-injection
+  attempt);
+- an identity conflict (see above);
+- five or more `AccessDenied` responses — a handful is normal exploration, a
+  stream is an agent probing the edges of its policy;
+- from the analysis itself: an inconsistent verdict, suspected prompt injection,
+  a bypass attempt, or a high-severity security finding.
+
+A clean session produces nothing at all. That is the point: a notification that
+fires every time is one nobody reads.
+
+```console
+$ cactus notifications            # unread ones
+$ cactus notifications --all
+$ cactus notifications --mark-read
+```
+
+Turn it off with `analysis.notify: false`, per run with `--no-notify`, or in the
+extension with `cactus.showAnalysisNotifications`.
+
+## Settings per organization
+
+One YAML file per organization under `orgs_dir` (default `~/.cactus/orgs`), with
+the same schema as `cactus.yaml`. Its top-level keys are laid over the main
+config, so what a team shares stays in one file and each organization's file
+says only what differs — typically its profiles, its role and its logging
+account.
+
+```console
+$ cactus orgs                     # list them; * marks the one in use
+$ cactus orgs --use acme          # use it when --org is not given
+$ cactus start --org acme ~/project
+$ cactus report <id> --org acme
+```
+
+The Web UI's **Settings → Organizations** tab lists, creates, edits and switches
+them. Both write `~/.cactus/active-org`, so the UI and the CLI cannot disagree
+about which settings apply. An organization name is validated before it becomes
+a path, so it can never point outside the directory.
+
+`orgs_dir` can be moved to a shared, synced folder:
+
+```yaml
+orgs_dir: ~/Team/cactus-orgs
+```
