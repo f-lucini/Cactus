@@ -17,7 +17,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from .models import HealthResponse
-from .routes import config, docs, fs, reports, sessions
+from .routes import config, docs, fs, notifications, reports, sessions
 from .security import ALLOWED_HOSTS, ALLOWED_ORIGIN_RE, OriginGuardMiddleware
 from .session_manager import get_session_manager
 from .websocket import get_ws_manager, setup_session_manager_events, websocket_endpoint
@@ -85,6 +85,7 @@ app.include_router(reports.router, prefix="/api")
 app.include_router(config.router, prefix="/api")
 app.include_router(fs.router, prefix="/api")
 app.include_router(docs.router, prefix="/api")
+app.include_router(notifications.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

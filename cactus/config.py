@@ -734,6 +734,58 @@ def list_orgs(orgs_dir: Optional[Path] = None) -> list[str]:
     return sorted(n for n in names if ORG_NAME_PATTERN.match(n))
 
 
+ACTIVE_ORG_FILE = "active-org"
+
+
+def active_org_path(base: Optional[Path] = None) -> Path:
+    """Where the selected organization is remembered, for the UI's switcher."""
+    return (base or Path.home() / BASE_DIR_NAME) / ACTIVE_ORG_FILE
+
+
+def read_active_org(base: Optional[Path] = None) -> Optional[str]:
+    """
+    The organization the UI (or `cactus use-org`) last selected, or None.
+
+    Never raises, and never returns a name that could be a path: an unreadable
+    or malformed file means "no organization", which is the safe answer.
+    """
+    try:
+        name = active_org_path(base).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return name if name and ORG_NAME_PATTERN.match(name) else None
+
+
+def write_active_org(org: Optional[str], base: Optional[Path] = None) -> None:
+    """
+    Remember (or forget, with None) the selected organization.
+
+    Raises:
+        ValueError: the name is not a plain identifier.
+        OSError: the file could not be written.
+    """
+    path = active_org_path(base)
+    if org is None:
+        path.unlink(missing_ok=True)
+        return
+    if not ORG_NAME_PATTERN.match(org):
+        raise ValueError(f"org: {org!r} must be 1-64 characters of letters, digits, '.', '_' or '-'")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, org + "\n")
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """A tiny private write (0600), without importing credentials.py from here."""
+    temp = path.with_name(f".{path.name}.tmp")
+    with open(temp, "w", encoding="utf-8") as f:
+        f.write(content)
+    try:
+        temp.chmod(0o600)
+    except (OSError, NotImplementedError):
+        pass
+    temp.replace(path)
+
+
 def _parse_orgs_dir(value: Any) -> Path:
     if value is None:
         return DEFAULT_ORGS_DIR

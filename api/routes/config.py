@@ -6,7 +6,7 @@ or as text), host profiles, and inline policies pasted in the UI.
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import yaml
 from fastapi import APIRouter, HTTPException, status
@@ -23,7 +23,12 @@ from cactus.config import (
     DEFAULT_ANALYSIS_DELAY_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
     DEFAULT_ANALYZER_IMAGE,
+    DEFAULT_ANALYSIS_NOTIFY,
+    DEFAULT_BEDROCK_MODEL,
+    DEFAULT_CHECK_ACCESS_NOT_GRANTED,
     DEFAULT_CONFIG_PATH,
+    DEFAULT_CRITICAL_ACTIONS,
+    DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
@@ -35,6 +40,10 @@ from cactus.config import (
     SESSION_ESCALATION_LEVELS,
     Config,
     Layout,
+    list_orgs,
+    org_config_path,
+    read_active_org,
+    write_active_org,
 )
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
@@ -46,6 +55,11 @@ from ..models import (
     ConfigResponse,
     ConfigUpdateRequest,
     ErrorResponse,
+    OrgFileRequest,
+    OrgFileResponse,
+    OrgListResponse,
+    OrgSelectRequest,
+    OrgSummary,
     PolicyFileRequest,
     PolicyFileResponse,
 )
@@ -96,7 +110,22 @@ DEFAULTS: dict[str, Any] = {
         "auto": DEFAULT_ANALYSIS_AUTO,
         "delay_minutes": DEFAULT_ANALYSIS_DELAY_MINUTES,
         "level": DEFAULT_ANALYSIS_LEVEL,
+        "notify": DEFAULT_ANALYSIS_NOTIFY,
     },
+    "policy_validation": {
+        "validate": True,
+        "auto_fix": True,
+        "check_access_not_granted": DEFAULT_CHECK_ACCESS_NOT_GRANTED,
+        "critical_actions": list(DEFAULT_CRITICAL_ACTIONS),
+    },
+    "logging_account": {
+        "profile": None,
+        "region": None,
+        "athena": {"enabled": False, "database": "cactus_cloudtrail_db", "table": "cloudtrail_logs",
+                   "workgroup": "cactus-audit"},
+        "bedrock": {"enabled": False, "model_id": DEFAULT_BEDROCK_MODEL},
+    },
+    "orgs_dir": str(DEFAULT_ORGS_DIR),
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
     "analysis_levels": list(ANALYSIS_LEVELS),
     # What a session policy can carry, and what each level costs of the 2048
@@ -200,8 +229,34 @@ def get_config() -> ConfigResponse:
             "auto": config.analysis.auto,
             "delay_minutes": config.analysis.delay_minutes,
             "level": config.analysis.level,
+            "notify": config.analysis.notify,
         },
         escalation_guard={"level": config.escalation_guard.session_level},
+        policy_validation={
+            "validate": config.policy_validation.validate,
+            "auto_fix": config.policy_validation.auto_fix,
+            "check_access_not_granted": config.policy_validation.check_access_not_granted,
+            "critical_actions": config.policy_validation.critical_actions,
+        },
+        logging_account={
+            "profile": config.logging_account.profile,
+            "region": config.logging_account.region,
+            "athena": {
+                "enabled": config.logging_account.athena.enabled,
+                "database": config.logging_account.athena.database,
+                "table": config.logging_account.athena.table,
+                "workgroup": config.logging_account.athena.workgroup,
+                "output_location": config.logging_account.athena.output_location,
+                "organization_id": config.logging_account.athena.organization_id,
+                "cloudtrail_bucket": config.logging_account.athena.cloudtrail_bucket,
+            },
+            "bedrock": {
+                "enabled": config.logging_account.bedrock.enabled,
+                "model_id": config.logging_account.bedrock.model_id,
+            },
+        },
+        org=read_active_org(),
+        orgs_dir=str(config.orgs_dir),
         config_path=str(DEFAULT_CONFIG_PATH),
         config_exists=exists,
         file_data=file_data,
@@ -286,6 +341,144 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
     statements = document["Statement"]
     return PolicyFileResponse(path=str(path), statements=len(statements) if isinstance(statements, list) else 1)
+
+
+# --- organization settings --------------------------------------------------
+#
+# One YAML file per organization under `orgs_dir`, same schema as the main
+# config. Its top-level keys are laid over the base config, so the settings a
+# team shares stay in one place and each organization's file only says what
+# differs. The settings window lists them and switches between them; the
+# selection is remembered in ~/.cactus/active-org, the same file `cactus orgs
+# --use` writes, so the UI and the CLI never disagree about which one applies.
+
+
+def _orgs_dir() -> Path:
+    try:
+        return Config.load().orgs_dir
+    except ValueError:
+        return DEFAULT_ORGS_DIR
+
+
+def _org_summary(name: str, orgs_dir: Path, active: Optional[str]) -> OrgSummary:
+    path = org_config_path(name, orgs_dir)
+    summary = OrgSummary(name=name, path=str(path), active=name == active)
+    try:
+        config = Config.load(org=name, orgs_dir=orgs_dir)
+    except ValueError as e:
+        return summary.model_copy(update={"valid": False, "error": str(e)})
+    return summary.model_copy(update={
+        "profiles": config.profiles,
+        "role_name": config.role_name,
+        "analysis_auto": config.analysis.auto,
+        "events_backend": "athena" if config.logging_account.athena_enabled else "cloudtrail",
+        "logging_profile": config.logging_account.profile,
+    })
+
+
+@router.get(
+    "/orgs",
+    response_model=OrgListResponse,
+    summary="List the organization settings files",
+    description="One file per organization under orgs_dir, plus which one is currently selected.",
+)
+def get_orgs() -> OrgListResponse:
+    orgs_dir = _orgs_dir()
+    active = read_active_org()
+    return OrgListResponse(
+        orgs_dir=str(orgs_dir), active=active,
+        orgs=[_org_summary(name, orgs_dir, active) for name in list_orgs(orgs_dir)],
+    )
+
+
+@router.put(
+    "/orgs/active",
+    response_model=OrgListResponse,
+    summary="Select the organization to use by default",
+    description="Remembers the choice in ~/.cactus/active-org; sessions started without --org use it.",
+    responses={400: {"model": ErrorResponse, "description": "Unknown organization"}},
+)
+def select_org(request: OrgSelectRequest) -> OrgListResponse:
+    orgs_dir = _orgs_dir()
+    if request.name is not None and request.name not in list_orgs(orgs_dir):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"no organization settings file {request.name!r} in {orgs_dir}")
+    try:
+        write_active_org(request.name)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except OSError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Cannot remember the selection: {e}")
+    return get_orgs()
+
+
+@router.get(
+    "/orgs/{name}/file",
+    response_model=OrgFileResponse,
+    summary="Get an organization's settings file as text",
+    responses={400: {"model": ErrorResponse, "description": "Not a valid organization name"}},
+)
+def get_org_file(name: str) -> OrgFileResponse:
+    path = _checked_org_path(name)
+    content, exists = "", path.is_file() and not path.is_symlink()
+    if exists:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                                detail=f"Cannot read {path}: {e}")
+    return OrgFileResponse(name=name, path=str(path), exists=exists, content=content)
+
+
+@router.put(
+    "/orgs/{name}/file",
+    response_model=OrgFileResponse,
+    summary="Write an organization's settings file",
+    description="The YAML is parsed and validated exactly like the main config before it is written.",
+    responses={400: {"model": ErrorResponse, "description": "Invalid YAML or configuration"}},
+)
+def update_org_file(name: str, request: OrgFileRequest) -> OrgFileResponse:
+    path = _checked_org_path(name)
+    try:
+        data = yaml.safe_load(request.content) or {}
+    except yaml.YAMLError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid YAML: {e}")
+    _validate_mapping(data)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write(path, request.content if request.content.endswith("\n") else request.content + "\n", 0o600)
+    except OSError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
+    return get_org_file(name)
+
+
+@router.delete(
+    "/orgs/{name}",
+    response_model=OrgListResponse,
+    summary="Delete an organization's settings file",
+    responses={400: {"model": ErrorResponse, "description": "Not a valid organization name"}},
+)
+def delete_org(name: str) -> OrgListResponse:
+    path = _checked_org_path(name)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot delete {path}: {e}")
+    if read_active_org() == name:  # do not leave the UI pointing at a file that is gone
+        try:
+            write_active_org(None)
+        except OSError:
+            pass
+    return get_orgs()
+
+
+def _checked_org_path(name: str) -> Path:
+    """The file for `name`, with the name checked before it becomes a path."""
+    try:
+        return org_config_path(name, _orgs_dir())
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get(

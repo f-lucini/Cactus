@@ -313,6 +313,14 @@ class ConfigResponse(BaseModel):
     policies: dict[str, Any]
     analysis: dict[str, Any]
     escalation_guard: dict[str, Any]
+    # IAM Access Analyzer checks run before a permission request is approved.
+    policy_validation: dict[str, Any] = {}
+    # The organization's log archive account: Athena over the organizational
+    # trail, and the optional Bedrock cross-check. Absent unless configured.
+    logging_account: dict[str, Any] = {}
+    # The organization settings file in use, and where such files live.
+    org: Optional[str] = None
+    orgs_dir: Optional[str] = None
     config_path: str
     config_exists: bool
     file_data: dict[str, Any] = {}  # the file's own mapping (what the user set), {} when absent
@@ -329,6 +337,55 @@ class DirListing(BaseModel):
     path: str
     parent: Optional[str]
     entries: list[DirEntry]
+
+
+class OrgSummary(BaseModel):
+    """One organization settings file, for the settings window's switcher."""
+    name: str
+    path: str
+    active: bool = False
+    valid: bool = True
+    error: Optional[str] = None
+    profiles: list[str] = []
+    role_name: Optional[str] = None
+    analysis_auto: Optional[bool] = None
+    events_backend: Optional[str] = Field(
+        None, description='"athena" when the report queries the logging account, else "cloudtrail"')
+    logging_profile: Optional[str] = None
+
+
+class OrgListResponse(BaseModel):
+    orgs_dir: str
+    active: Optional[str] = None
+    orgs: list[OrgSummary] = []
+
+
+class OrgSelectRequest(BaseModel):
+    """`name: null` forgets the selection and goes back to the base config alone."""
+    name: Optional[str] = None
+
+
+class OrgFileResponse(BaseModel):
+    name: str
+    path: str
+    exists: bool
+    content: str
+
+
+class OrgFileRequest(BaseModel):
+    content: str
+
+
+class NotificationsResponse(BaseModel):
+    """What the analysis wants the user to look at; empty for clean sessions."""
+    path: str
+    unread: int = 0
+    notifications: list[dict[str, Any]] = []
+
+
+class NotificationsReadRequest(BaseModel):
+    """`ids: null` marks every notification read."""
+    ids: Optional[list[str]] = None
 
 
 class HealthResponse(BaseModel):

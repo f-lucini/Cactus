@@ -19,6 +19,8 @@ from .config import (
     list_orgs,
     parse_permission_args,
     parse_role_args,
+    read_active_org,
+    write_active_org,
 )
 from .devcontainer import WorkspaceSafetyError
 from .session import Session, SessionError, list_sessions, start_options, stop_workspace
@@ -159,8 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
     setup_athena.add_argument("--dry-run", action="store_true", help="print the parameters and the template path, deploy nothing")
     setup_athena.set_defaults(func=cmd_setup_athena)
 
-    orgs = sub.add_parser("orgs", help="list the organization settings files")
+    orgs = sub.add_parser(
+        "orgs", help="list the organization settings files, or select the one to use by default")
     orgs.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
+    orgs.add_argument("--use", metavar="NAME",
+                      help="remember NAME as the organization to use when --org is not given (the UI's switcher "
+                           "writes the same file); --use '' forgets it")
     orgs.set_defaults(func=cmd_orgs)
 
     notifications = sub.add_parser(
@@ -199,12 +205,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_start(args: argparse.Namespace) -> int:
     workspace = resolve_workspace(args.workspace, create=True, assume_yes=args.yes)
+    org = selected_org(args)
     no_aws = wants_no_aws(args.permission or [], args.no_aws)
     profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
     role_name, roles = parse_role_args(args.role or [])
+    if org:
+        print(f"Organization settings: {org}")
     config = Config.load(
         config_path=args.config,
-        org=args.org,
+        org=org,
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
@@ -220,7 +229,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         policy_files=args.policy_file, roles=args.role,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=args.extension, tools=args.tool, launch_ide=not args.no_ide,
-        config_path=str(args.config) if args.config else None, org=args.org,
+        config_path=str(args.config) if args.config else None, org=org,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
@@ -267,7 +276,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         import time
         time.sleep(args.after)
 
-    config = Config.load(config_path=args.config, org=args.org)
+    config = Config.load(config_path=args.config, org=selected_org(args))
     if args.level:
         config.analysis.level = args.level
     if args.athena is not None:
@@ -286,21 +295,35 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_orgs(args: argparse.Namespace) -> int:
     config = Config.load(config_path=args.config)
     names = list_orgs(config.orgs_dir)
+
+    if args.use is not None:
+        wanted = args.use.strip() or None
+        if wanted and wanted not in names:
+            raise ValueError(f"no organization settings file {wanted!r} in {config.orgs_dir} "
+                             f"(found: {', '.join(names) or 'none'})")
+        write_active_org(wanted)
+        print(f"Using organization {wanted}." if wanted else "No organization selected.")
+        return 0
+
     if not names:
         print(f"No organization settings files in {config.orgs_dir}.")
         print("Create one (same schema as cactus.yaml) and select it with --org <name>.")
         return 0
-    print(f"Organization settings in {config.orgs_dir} (use with --org <name>):")
+    active = read_active_org()
+    print(f"Organization settings in {config.orgs_dir} (use with --org <name>, or `cactus orgs --use <name>`):")
     for name in names:
+        marker = "*" if name == active else " "
         try:
             org_config = Config.load(config_path=args.config, org=name)
         except ValueError as e:
-            print(f"  {name}  (unreadable: {e})")
+            print(f"{marker} {name}  (unreadable: {e})")
             continue
         logging_account = org_config.logging_account
         backend = "athena" if logging_account.athena_enabled else "cloudtrail lookup"
-        print(f"  {name}  profiles={', '.join(org_config.profiles) or 'none'}  role={org_config.role_name}  "
+        print(f"{marker} {name}  profiles={', '.join(org_config.profiles) or 'none'}  role={org_config.role_name}  "
               f"analysis={'auto' if org_config.analysis.auto else 'manual'}  events={backend}")
+    if active:
+        print(f"\n* is the selected organization; it applies when --org is not given.")
     return 0
 
 
@@ -329,7 +352,7 @@ def cmd_setup_athena(args: argparse.Namespace) -> int:
     """Deploy the Athena audit stack into the logging account."""
     from .athenasetup import AthenaSetupError, deploy_stack, stack_parameters
 
-    config = Config.load(config_path=args.config, org=args.org)
+    config = Config.load(config_path=args.config, org=selected_org(args))
     logging_account = config.logging_account
     if not logging_account.profile:
         raise ValueError("logging_account.profile must be set in the config before running setup-athena")
@@ -356,6 +379,14 @@ def cmd_setup_athena(args: argparse.Namespace) -> int:
     except AthenaSetupError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
+
+
+def selected_org(args: argparse.Namespace) -> Optional[str]:
+    """
+    `--org NAME`, else the organization remembered by `cactus orgs --use` (the
+    same file the UI's settings window writes). None means the base config alone.
+    """
+    return getattr(args, "org", None) or read_active_org()
 
 
 def wants_no_aws(permissions: list[str], flag: bool) -> bool:

@@ -1,0 +1,192 @@
+"""The settings window's organization switcher and the notification queue, over the API."""
+
+import json
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from api.main import app
+from cactus.notify import Notification, publish
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A private ~/.cactus for the whole API: config, orgs and notifications."""
+    base = tmp_path / ".cactus"
+    orgs = base / "orgs"
+    orgs.mkdir(parents=True)
+
+    from api.routes import config as config_routes
+    from cactus import config as config_module
+
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", base / "cactus.yaml")
+    monkeypatch.setattr(config_module, "DEFAULT_ORGS_DIR", orgs)
+    monkeypatch.setattr(config_routes, "DEFAULT_CONFIG_PATH", base / "cactus.yaml")
+    monkeypatch.setattr(config_routes, "DEFAULT_ORGS_DIR", orgs)
+    monkeypatch.setattr(config_module.Path, "home", classmethod(lambda cls: tmp_path))
+    return base
+
+
+@pytest.fixture
+def client(home):
+    # The default base URL sends `Host: testserver`, which the host guard refuses.
+    with TestClient(app, base_url="http://127.0.0.1:8420") as test_client:
+        yield test_client
+
+
+def write_org(home, name, data):
+    path = home / "orgs" / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+class TestOrgs:
+    def test_an_empty_directory_lists_nothing(self, client, home):
+        body = client.get("/api/config/orgs").json()
+        assert body["orgs"] == [] and body["active"] is None
+        assert body["orgs_dir"].endswith("orgs")
+
+    def test_each_org_is_summarised_for_the_switcher(self, client, home):
+        write_org(home, "acme", {"role_name": "AcmeRole", "profiles": ["acme-dev"],
+                                 "analysis": {"auto": True}})
+        write_org(home, "beta", {"role_name": "BetaRole"})
+        orgs = {o["name"]: o for o in client.get("/api/config/orgs").json()["orgs"]}
+        assert set(orgs) == {"acme", "beta"}
+        assert orgs["acme"]["role_name"] == "AcmeRole"
+        assert orgs["acme"]["profiles"] == ["acme-dev"]
+        assert orgs["acme"]["analysis_auto"] is True
+        assert orgs["acme"]["events_backend"] == "cloudtrail"
+        assert orgs["acme"]["valid"] is True
+
+    def test_athena_shows_as_the_events_backend(self, client, home):
+        write_org(home, "acme", {"logging_account": {"profile": "org-logging", "athena": {"enabled": True}}})
+        [org] = client.get("/api/config/orgs").json()["orgs"]
+        assert org["events_backend"] == "athena" and org["logging_profile"] == "org-logging"
+
+    def test_a_broken_file_is_listed_as_invalid_not_hidden(self, client, home):
+        """The switcher must show it, or the user cannot find what to fix."""
+        write_org(home, "broken", {"role_name": "not a valid role name!"})
+        [org] = client.get("/api/config/orgs").json()["orgs"]
+        assert org["valid"] is False and "role_name" in org["error"]
+
+    def test_selecting_an_org_is_remembered(self, client, home):
+        write_org(home, "acme", {"role_name": "AcmeRole"})
+        body = client.put("/api/config/orgs/active", json={"name": "acme"}).json()
+        assert body["active"] == "acme"
+        assert [o["active"] for o in body["orgs"]] == [True]
+        assert (home / "active-org").read_text().strip() == "acme"
+        assert client.get("/api/config").json()["org"] == "acme"
+
+    def test_the_selection_can_be_cleared(self, client, home):
+        write_org(home, "acme", {})
+        client.put("/api/config/orgs/active", json={"name": "acme"})
+        assert client.put("/api/config/orgs/active", json={"name": None}).json()["active"] is None
+
+    def test_selecting_an_unknown_org_is_refused(self, client, home):
+        response = client.put("/api/config/orgs/active", json={"name": "nope"})
+        assert response.status_code == 400 and "no organization settings file" in response.json()["detail"]
+
+    def test_an_org_name_can_never_escape_the_directory(self, client, home):
+        """
+        The name becomes a path, so anything that is not a plain identifier is
+        refused before it is one. (`..` as a bare segment never reaches the
+        server: the client normalises it out of the URL.)
+        """
+        for bad in ("a b", "..%2f..%2fetc%2fpasswd", "%2e%2e", "-" * 200):
+            response = client.get(f"/api/config/orgs/{bad}/file")
+            assert response.status_code in (400, 404), f"{bad!r} was accepted"
+        assert not list((home / "orgs").iterdir())
+
+    def test_a_traversing_name_cannot_write_outside_the_directory(self, client, home):
+        response = client.put("/api/config/orgs/%2e%2e%2fescaped/file", json={"content": "region: eu-west-1\n"})
+        assert response.status_code in (400, 404, 405)
+        assert not (home / "escaped.yaml").exists()
+        assert not (home / "orgs" / "escaped.yaml").exists()
+
+    def test_reading_and_writing_an_org_file(self, client, home):
+        content = "role_name: AcmeRole\nregion: eu-west-1\n"
+        body = client.put("/api/config/orgs/acme/file", json={"content": content}).json()
+        assert body["exists"] is True and body["content"] == content
+        assert yaml.safe_load((home / "orgs" / "acme.yaml").read_text())["role_name"] == "AcmeRole"
+        assert client.get("/api/config/orgs/acme/file").json()["content"] == content
+
+    def test_a_file_that_does_not_exist_yet_reads_as_empty(self, client, home):
+        body = client.get("/api/config/orgs/acme/file").json()
+        assert body["exists"] is False and body["content"] == ""
+
+    def test_invalid_yaml_is_refused_before_it_is_written(self, client, home):
+        response = client.put("/api/config/orgs/acme/file", json={"content": "role_name: [unclosed"})
+        assert response.status_code == 400 and "not valid YAML" in response.json()["detail"]
+        assert not (home / "orgs" / "acme.yaml").exists()
+
+    def test_an_invalid_setting_is_refused_like_the_main_config(self, client, home):
+        response = client.put("/api/config/orgs/acme/file",
+                              json={"content": "logging_account:\n  athena:\n    enabled: true\n"})
+        assert response.status_code == 400
+        assert "needs logging_account.profile" in response.json()["detail"]
+
+    def test_unknown_keys_are_refused(self, client, home):
+        response = client.put("/api/config/orgs/acme/file", json={"content": "rolename: X\n"})
+        assert response.status_code == 400 and "unknown keys" in response.json()["detail"]
+
+    def test_deleting_an_org_also_clears_it_if_it_was_selected(self, client, home):
+        write_org(home, "acme", {})
+        client.put("/api/config/orgs/active", json={"name": "acme"})
+        body = client.delete("/api/config/orgs/acme").json()
+        assert body["orgs"] == [] and body["active"] is None
+        assert not (home / "orgs" / "acme.yaml").exists()
+
+    def test_the_config_route_reports_the_new_sections(self, client, home):
+        body = client.get("/api/config").json()
+        assert body["analysis"]["auto"] is False  # off by default
+        assert body["analysis"]["notify"] is True
+        assert body["policy_validation"]["validate"] is True
+        assert body["policy_validation"]["check_access_not_granted"] is False
+        assert body["logging_account"]["profile"] is None
+        assert "nova" in body["defaults"]["logging_account"]["bedrock"]["model_id"]
+
+
+class TestNotifications:
+    def test_nothing_to_show_for_clean_sessions(self, client, home):
+        body = client.get("/api/notifications").json()
+        assert body["notifications"] == [] and body["unread"] == 0
+
+    def test_a_notification_is_served_newest_first(self, client, home):
+        path = home / "notifications.jsonl"
+        publish(Notification("cactus-1", "high", "Dangerous actions", ["deleted a bucket"]), path)
+        publish(Notification("cactus-2", "critical", "Security problem", ["prompt injection"]), path)
+        body = client.get("/api/notifications").json()
+        assert [n["session_id"] for n in body["notifications"]] == ["cactus-2", "cactus-1"]
+        assert body["unread"] == 2
+        assert body["notifications"][0]["reasons"] == ["prompt injection"]
+
+    def test_marking_one_read_leaves_the_others(self, client, home):
+        path = home / "notifications.jsonl"
+        publish(Notification("cactus-1", "high", "One"), path)
+        publish(Notification("cactus-2", "high", "Two"), path)
+        first = client.get("/api/notifications").json()["notifications"][-1]["id"]
+
+        body = client.post("/api/notifications/read", json={"ids": [first]}).json()
+        assert body["unread"] == 1
+        assert client.get("/api/notifications?unread_only=true").json()["notifications"][0]["session_id"] == "cactus-2"
+
+    def test_marking_everything_read(self, client, home):
+        path = home / "notifications.jsonl"
+        publish(Notification("cactus-1", "high", "One"), path)
+        assert client.post("/api/notifications/read", json={"ids": None}).json()["unread"] == 0
+
+    def test_the_limit_is_bounded(self, client, home):
+        path = home / "notifications.jsonl"
+        for i in range(5):
+            publish(Notification(f"cactus-{i}", "high", "x"), path)
+        assert len(client.get("/api/notifications?limit=2").json()["notifications"]) == 2
+        # An absurd limit does not become an absurd read.
+        assert len(client.get("/api/notifications?limit=100000").json()["notifications"]) == 5
+
+    def test_records_are_plain_json_for_the_extension(self, client, home):
+        publish(Notification("cactus-1", "critical", "Security problem", ["x"], "/tmp/r.md", "/ws"),
+                home / "notifications.jsonl")
+        [record] = client.get("/api/notifications").json()["notifications"]
+        assert json.loads(json.dumps(record))["report_path"] == "/tmp/r.md"
+        assert record["workspace"] == "/ws"
