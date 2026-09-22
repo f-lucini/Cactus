@@ -28,6 +28,14 @@ host. The `claude-` prefix is kept because deployed roles require
 1. **`sts:SourceIdentity`** — set on the AssumeRole request and stamped by STS
    on every event of the session. A session cannot set or change its own, and
    it survives further role assumptions. The strongest evidence there is.
+
+   CloudTrail records it in two different places, and both have to be read: the
+   events the session goes on to make carry it at
+   `userIdentity.sessionContext.sourceIdentity`, while the `AssumeRole` call
+   that created the session carries it at `requestParameters.sourceIdentity`.
+   The second is only taken as established when that call succeeded — anyone
+   may *ask* for any value, but STS applies it only for a principal the trust
+   policy allows to set one.
 2. **The AssumeRole event that issued the session's access key.** Its
    `userIdentity` is the host principal STS authenticated — the human's
    IAM Identity Center session — and its `responseElements` carry the key the

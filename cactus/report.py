@@ -463,10 +463,13 @@ def _assume_role_records_from_rows(rows: list[dict[str, str]], session_keys: set
     """Athena rows for AssumeRole -> the records identity.py expects."""
     from .identity import AssumeRoleRecord
 
+    from .identity import requested_source_identity
+
     records = []
     for row in rows:
         detail = {
             "eventName": "AssumeRole", "eventSource": "sts.amazonaws.com",
+            "errorCode": row.get("errorcode") or "",
             "requestParameters": _json_or_empty(row.get("requestparameters")),
             "responseElements": _json_or_empty(row.get("responseelements")),
         }
@@ -483,7 +486,10 @@ def _assume_role_records_from_rows(rows: list[dict[str, str]], session_keys: set
         records.append(AssumeRoleRecord(
             caller_arn=row.get("useridentity_arn") or None,
             caller_principal_id=row.get("principal_id") or None,
-            source_identity=row.get("source_identity") or None,
+            # The AssumeRole event carries the source identity in
+            # requestParameters, not in useridentity: the selected column is
+            # empty for these rows even when the session does have one.
+            source_identity=requested_source_identity(detail) or row.get("source_identity") or None,
             session_name=requested,
             access_key_id=next(iter(issued & session_keys), None) or next(iter(issued), None),
             time=row.get("eventtime") or None,

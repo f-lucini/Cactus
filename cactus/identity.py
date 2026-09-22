@@ -131,9 +131,15 @@ def session_name_from_arn(arn: Any) -> str:
 
 def source_identity_of(detail: dict[str, Any]) -> Optional[str]:
     """
-    The `sourceIdentity` of one CloudTrail record, wherever that release of
-    CloudTrail put it: on `userIdentity` itself for the AssumeRole call, and
-    under `sessionContext` for the events the resulting session makes.
+    The source identity STS stamped on the principal that made this call.
+
+    For an event made *by* a session that has one, CloudTrail puts it at
+    `userIdentity.sessionContext.sourceIdentity` (measured); `userIdentity`
+    itself is checked too, since CloudTrail has used both.
+
+    This is deliberately not where the AssumeRole call records it - that one
+    carries the *requested* value in `requestParameters`, which is only
+    established once the call has succeeded. See `requested_source_identity`.
     """
     user_identity = detail.get("userIdentity")
     if not isinstance(user_identity, dict):
@@ -141,6 +147,26 @@ def source_identity_of(detail: dict[str, Any]) -> Optional[str]:
     for holder in (user_identity, user_identity.get("sessionContext")):
         if isinstance(holder, dict) and holder.get("sourceIdentity"):
             return _clip(holder["sourceIdentity"]) or None
+    return None
+
+
+def requested_source_identity(detail: dict[str, Any]) -> Optional[str]:
+    """
+    The source identity an AssumeRole call asked for, but only if the call
+    succeeded.
+
+    CloudTrail records it under `requestParameters.sourceIdentity`. A request
+    is not proof on its own - anyone may ask for any value - but STS accepts it
+    only from a principal the trust policy allows to set one, and then stamps it
+    on the session immutably. So on an event with no `errorCode` the requested
+    value IS the session's source identity; on a failed one it is merely what
+    someone tried, and is ignored here.
+    """
+    if detail.get("errorCode"):
+        return None
+    params = detail.get("requestParameters")
+    if isinstance(params, dict) and params.get("sourceIdentity"):
+        return _clip(params["sourceIdentity"]) or None
     return None
 
 
@@ -204,7 +230,10 @@ def read_assume_role(detail: dict[str, Any], session_keys: set[str], session_nam
     return AssumeRoleRecord(
         caller_arn=_clip(user_identity.get("arn")) or None,
         caller_principal_id=_clip(user_identity.get("principalId")) or None,
-        source_identity=source_identity_of(detail),
+        # On the AssumeRole event the value lives in requestParameters; the
+        # userIdentity form is checked too, in case the caller was itself a
+        # session that already carried one (role chaining propagates it).
+        source_identity=requested_source_identity(detail) or source_identity_of(detail),
         session_name=requested,
         access_key_id=next(iter(issued & session_keys), None) or next(iter(issued), None),
         time=_clip(detail.get("eventTime")) or None,

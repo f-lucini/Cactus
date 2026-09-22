@@ -247,6 +247,31 @@ class TestCollectAthena:
         assert [r.caller_arn for r in records if r.caller_arn] == [
             "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe"]
 
+    def test_the_assume_role_rows_source_identity_comes_from_request_parameters(self):
+        """
+        The AssumeRole event records it there, so the selected
+        `source_identity` column is empty for those rows; reading only that
+        column loses the strongest evidence the report has.
+        """
+        from cactus.report import _assume_role_records_from_rows
+
+        row = {
+            "eventtime": "2026-09-22T00:59:00Z",
+            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe",
+            "principal_id": "AROA1:jane.doe",
+            "errorcode": "",
+            "source_identity": "",
+            "requestparameters": '{"roleSessionName": "claude-abc", "sourceIdentity": "jane.doe"}',
+            "responseelements": '{"credentials": {"accessKeyId": "ASIASESSION00000"}}',
+        }
+        [record] = _assume_role_records_from_rows([row], {"ASIASESSION00000"}, "claude-abc")
+        assert record.source_identity == "jane.doe"
+
+        # A refused attempt proves nothing.
+        [record] = _assume_role_records_from_rows([{**row, "errorcode": "AccessDenied"}],
+                                                 {"ASIASESSION00000"}, "claude-abc")
+        assert record.source_identity is None
+
     def test_a_failed_query_is_a_warning_the_caller_can_fall_back_on(self):
         from cactus.report import collect_athena
 

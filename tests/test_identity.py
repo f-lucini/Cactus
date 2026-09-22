@@ -13,6 +13,7 @@ from cactus.identity import (
     issued_access_keys,
     read_assume_role,
     requested_session_name,
+    requested_source_identity,
     resolve_identity,
     session_name_from_arn,
     source_identity_of,
@@ -66,13 +67,38 @@ class TestSessionNameFromArn:
 
 
 class TestReadingCloudTrail:
-    def test_source_identity_is_found_in_both_places_cloudtrail_puts_it(self):
-        """The AssumeRole call carries it on userIdentity; the session's own events under sessionContext."""
-        assert source_identity_of({"userIdentity": {"sourceIdentity": "jane.doe"}}) == "jane.doe"
+    def test_a_session_event_carries_it_under_session_context(self):
+        """Measured against real CloudTrail: userIdentity.sessionContext.sourceIdentity."""
         assert source_identity_of(
             {"userIdentity": {"sessionContext": {"sourceIdentity": "jane.doe"}}}) == "jane.doe"
+        assert source_identity_of({"userIdentity": {"sourceIdentity": "jane.doe"}}) == "jane.doe"
         assert source_identity_of({"userIdentity": {}}) is None
         assert source_identity_of({}) is None
+
+    def test_the_assume_role_event_carries_it_in_request_parameters_instead(self):
+        """
+        The AssumeRole call records the value under requestParameters, NOT under
+        userIdentity - looking only at userIdentity finds nothing and the report
+        silently falls back to a weaker origin.
+        """
+        detail = assume_role_detail()
+        detail["requestParameters"]["sourceIdentity"] = "jane.doe"
+        assert source_identity_of(detail) is None
+        assert requested_source_identity(detail) == "jane.doe"
+
+        record = read_assume_role(detail, {"ASIASESSION00000"}, "claude-abc123")
+        assert record.source_identity == "jane.doe"
+
+    def test_a_requested_source_identity_on_a_FAILED_call_establishes_nothing(self):
+        """Anyone may ask for any value; only a call STS accepted proves one."""
+        detail = assume_role_detail()
+        detail["requestParameters"]["sourceIdentity"] = "someone.else"
+        detail["errorCode"] = "AccessDenied"
+        assert requested_source_identity(detail) is None
+
+    def test_a_chained_caller_that_already_had_one_is_still_read(self):
+        detail = assume_role_detail(source_identity="jane.doe")
+        assert read_assume_role(detail, {"ASIASESSION00000"}, "claude-abc123").source_identity == "jane.doe"
 
     def test_issued_access_keys_reads_the_response(self):
         assert issued_access_keys(assume_role_detail("ASIAKEY0000000000")) == {"ASIAKEY0000000000"}
@@ -108,6 +134,17 @@ class TestResolveIdentity:
         identity = resolve_identity([event("jane.doe")], [])
         assert identity.source_identity == "jane.doe"
         assert identity.user == "jane.doe"
+        assert identity.origin == ORIGIN_SOURCE_IDENTITY
+        assert identity.trusted
+
+    def test_a_source_identity_only_on_the_assume_role_event_is_still_the_strongest_origin(self):
+        """
+        The session's own events have not been delivered yet (CloudTrail takes
+        ~15 minutes), but the AssumeRole event already proves the source identity.
+        """
+        records = [AssumeRoleRecord(SSO_ARN, "AROA1:jane.doe", "jane.doe", "claude-abc123", "ASIA1")]
+        identity = resolve_identity([], records)
+        assert identity.source_identity == "jane.doe"
         assert identity.origin == ORIGIN_SOURCE_IDENTITY
         assert identity.trusted
 
