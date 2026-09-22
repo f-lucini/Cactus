@@ -40,20 +40,62 @@ host. The `claude-` prefix is kept because deployed roles require
 The report names the user and how it was established, and says plainly when the
 answer is unconfirmed.
 
-### Why a source identity is often missing
+### The trust-policy trap that silently disables it
 
-Setting one requires `sts:SetSourceIdentity` in the role's trust policy **for
-the exact principal assuming the role** — an identity policy granting `*` is
-not enough. IAM Identity Center does not set a source identity of its own
-either, so an SSO session that has never been given that permission simply
-has none.
+Setting a source identity requires `sts:SetSourceIdentity` in the role's trust
+policy. IAM Identity Center does not set one of its own, so it has to be granted
+explicitly.
 
-`iam/cactus-agent-role.yaml` allows `sts:SetSourceIdentity` alongside
-`sts:AssumeRole`, so roles deployed from it get one. Where it is not allowed,
-AssumeRole fails with an `AccessDenied` naming `sts:SetSourceIdentity`; the tool
-recognises that specific refusal, prints one line, drops the parameter for that
-profile, and carries on. The report then uses source 2, which is just as
-trustworthy — only less convenient, since it needs a CloudTrail lookup.
+The catch — measured on a real account, not inferred — is **where** it is
+granted. This looks correct and does not work:
+
+```yaml
+# WRONG: SetSourceIdentity is never actually granted
+- Effect: Allow
+  Principal: {AWS: 'arn:aws:iam::111122223333:root'}
+  Action: [sts:AssumeRole, sts:SetSourceIdentity]
+  Condition:
+    ArnLike:   {aws:PrincipalArn: 'arn:aws:iam::111122223333:role/aws-reserved/...'}
+    StringLike: {sts:RoleSessionName: 'claude-*'}
+```
+
+`sts:RoleSessionName` is **not in the request context when AWS authorises
+`sts:SetSourceIdentity`** (nor `sts:TagSession`). A `StringLike` on a key that
+is not there evaluates to false, so the statement stops granting those two
+actions — while it keeps granting `sts:AssumeRole`, for which the key *is*
+present. The result is an `AccessDenied` naming `sts:SetSourceIdentity` even
+though the action is listed, the principal matches, the identity policy is
+`AdministratorAccess` and `SimulatePrincipalPolicy` reports `allowed` (it does
+not evaluate trust policies).
+
+Measured, on the same role, one condition at a time:
+
+| trust policy condition | `AssumeRole` | `+ SourceIdentity` | `+ session tags` |
+|---|---|---|---|
+| `sts:RoleSessionName` only | allowed | **denied** | **denied** |
+| `aws:PrincipalArn` only | allowed | **allowed** | allowed |
+
+The fix is to split the statement, which is what
+[`iam/cactus-agent-role.yaml`](../iam/cactus-agent-role.yaml) does: the session
+name stays constrained on `sts:AssumeRole`, and `sts:SetSourceIdentity` gets its
+own statement conditioned only on the principal.
+
+```yaml
+- Sid: AllowAssumeFromSSO
+  Action: sts:AssumeRole
+  Condition:
+    ArnLike:    {aws:PrincipalArn: '...'}
+    StringLike: {sts:RoleSessionName: 'claude-*'}
+- Sid: AllowSetSourceIdentity
+  Action: sts:SetSourceIdentity
+  Condition:
+    ArnLike: {aws:PrincipalArn: '...'}
+```
+
+Where it is still refused, the tool recognises that specific `AccessDenied`,
+prints one line, drops the parameter for that profile and carries on; the report
+then uses source 2 above, which is just as trustworthy — only less convenient,
+since it needs a CloudTrail lookup.
 
 To check where you stand:
 
@@ -63,8 +105,43 @@ $ aws sts assume-role --role-arn arn:aws:iam::<account>:role/CactusAgentRole \
       --query SourceIdentity --output text
 ```
 
-An `AccessDenied` mentioning `sts:SetSourceIdentity` means the trust policy
-(or an SCP) does not allow it for your principal.
+Note that a trust-policy change takes about **two minutes** to take effect, so a
+probe run straight after an edit still measures the old policy.
+
+### Requiring one, and whether it can be forced to be truthful
+
+The trust policy can refuse to create a session that does not declare a source
+identity at all — the `RequireSourceIdentity` parameter of the template adds:
+
+```yaml
+'Null': {sts:SourceIdentity: 'false'}
+```
+
+to the `AssumeRole` statement. With it, a caller that passes no source identity
+gets an `AccessDenied`, so no session can exist whose user is known only from
+the AssumeRole event. It is off by default: if any principal that needs the role
+cannot set one, their sessions stop starting rather than degrading.
+
+Making the declared value *truthful* is a different problem, and it needs a
+trusted attribute to compare against. With attribute-based access control
+enabled in IAM Identity Center, the directory's attributes arrive as session
+tags and the trust policy can bind the two:
+
+```yaml
+Condition:
+  StringEquals: {sts:SourceIdentity: '${aws:PrincipalTag/userName}'}
+```
+
+The caller cannot choose that tag, so it cannot declare someone else. Without
+ABAC there is no such attribute — on the instance this was tested against, a
+trust policy requiring any of `aws:PrincipalTag/userName`, `Email`, `email` or
+`UserName` denied every assumption, so none of them is set.
+
+That is less of a gap than it looks. A source identity **cannot be changed once
+set** and propagates through every further role assumption, and CloudTrail
+records the real caller on the AssumeRole event regardless. So a false
+declaration is both permanent and contradicted by the record — which is exactly
+what the report reports as an *identity conflict*.
 
 ## Where the events come from
 

@@ -1,0 +1,145 @@
+"""
+Guards on the CloudFormation templates that a reader cannot be expected to
+remember, and that no amount of reviewing the YAML would catch.
+"""
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "iam"
+AGENT_ROLE = TEMPLATES / "cactus-agent-role.yaml"
+ATHENA_AUDIT = TEMPLATES / "cactus-athena-audit.yaml"
+
+
+class CfnLoader(yaml.SafeLoader):
+    """yaml.safe_load, but tolerant of CloudFormation's short-form intrinsics."""
+
+
+def _intrinsic(loader, tag_suffix, node):
+    name = f"Fn::{tag_suffix}" if tag_suffix != "Ref" else "Ref"
+    if isinstance(node, yaml.ScalarNode):
+        return {name: loader.construct_scalar(node)}
+    if isinstance(node, yaml.SequenceNode):
+        return {name: loader.construct_sequence(node, deep=True)}
+    return {name: loader.construct_mapping(node, deep=True)}
+
+
+CfnLoader.add_multi_constructor("!", _intrinsic)
+
+
+def load(path):
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=CfnLoader)
+
+
+def statements(template):
+    role = template["Resources"]["CactusAgentRole"]["Properties"]
+    return role["AssumeRolePolicyDocument"]["Statement"]
+
+
+def actions_of(statement):
+    action = statement["Action"]
+    return [action] if isinstance(action, str) else list(action)
+
+
+def conditions_of(statement):
+    """Every condition mapping a statement can end up with, !If branches included."""
+    condition = statement.get("Condition")
+    if condition is None:
+        return []
+    if isinstance(condition, dict) and "Fn::If" in condition:
+        return [branch for branch in condition["Fn::If"][1:] if isinstance(branch, dict)]
+    return [condition]
+
+
+@pytest.fixture(scope="module")
+def agent_role():
+    return load(AGENT_ROLE)
+
+
+class TestAgentRoleTrustPolicy:
+    def test_set_source_identity_is_never_conditioned_on_the_role_session_name(self, agent_role):
+        """
+        The trap this template exists to avoid.
+
+        `sts:RoleSessionName` is not in the request context when AWS authorises
+        `sts:SetSourceIdentity` or `sts:TagSession`, so a StringLike on it
+        evaluates to false and the statement silently stops granting them -
+        while it keeps granting `sts:AssumeRole`, for which the key IS present.
+        Merging these statements back together "to tidy up" would reintroduce an
+        AccessDenied that looks like a missing permission and is not one.
+        See docs/AUDIT.md.
+        """
+        for statement in statements(agent_role):
+            granted = set(actions_of(statement))
+            if not granted & {"sts:SetSourceIdentity", "sts:TagSession"}:
+                continue
+            for condition in conditions_of(statement):
+                assert "sts:RoleSessionName" not in str(condition), (
+                    f"statement {statement.get('Sid')!r} grants {sorted(granted)} under a "
+                    "sts:RoleSessionName condition, which silently denies it"
+                )
+
+    def test_assume_role_still_constrains_the_session_name_and_the_principal(self, agent_role):
+        """Splitting the statements must not have loosened the session itself."""
+        [assume] = [s for s in statements(agent_role) if actions_of(s) == ["sts:AssumeRole"]]
+        for condition in conditions_of(assume):
+            assert "sts:RoleSessionName" in str(condition)
+            assert "aws:PrincipalArn" in str(condition)
+
+    def test_every_statement_constrains_the_principal(self, agent_role):
+        """`Principal: root` delegates to the account, so the ArnLike is the real gate."""
+        for statement in statements(agent_role):
+            assert statement["Principal"] == {"AWS": {"Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root"}}
+            conditions = conditions_of(statement)
+            assert conditions, f"statement {statement.get('Sid')!r} has no condition at all"
+            for condition in conditions:
+                assert "aws:PrincipalArn" in str(condition)
+
+    def test_source_identity_can_be_made_mandatory_and_is_not_by_default(self, agent_role):
+        """
+        Requiring one turns a degraded session into a failed one, so it is opt-in.
+        """
+        parameter = agent_role["Parameters"]["RequireSourceIdentity"]
+        assert parameter["Default"] == "false"
+        assert sorted(parameter["AllowedValues"]) == ["false", "true"]
+
+        [assume] = [s for s in statements(agent_role) if actions_of(s) == ["sts:AssumeRole"]]
+        branches = conditions_of(assume)
+        assert len(branches) == 2, "the AssumeRole condition should have a with/without branch"
+        required, plain = branches
+        # YAML would read a bare `Null` key as the null value, so it must be quoted.
+        assert required.get("Null") == {"sts:SourceIdentity": "false"}
+        assert "Null" not in plain
+
+    def test_the_role_cannot_outlive_a_chained_session(self, agent_role):
+        assert agent_role["Resources"]["CactusAgentRole"]["Properties"]["MaxSessionDuration"] == 3600
+
+
+class TestAthenaAuditTemplate:
+    def test_the_table_carries_source_identity(self):
+        """
+        Without it the report cannot read the strongest evidence of who a
+        session belonged to, and the query that selects it fails to compile.
+        """
+        template = load(ATHENA_AUDIT)
+        columns = template["Resources"]["GlueTable"]["Properties"]["TableInput"]["StorageDescriptor"]["Columns"]
+        [user_identity] = [c for c in columns if c["Name"] == "useridentity"]
+        assert user_identity["Type"].count("sourceIdentity") == 2, (
+            "useridentity needs sourceIdentity both at the top level (the AssumeRole call) "
+            "and under sessionContext (the events the session then makes)"
+        )
+
+    def test_the_account_partition_is_injected_so_queries_must_filter_on_it(self):
+        template = load(ATHENA_AUDIT)
+        parameters = template["Resources"]["GlueTable"]["Properties"]["TableInput"]["Parameters"]
+        assert parameters["projection.enabled"] == "true"
+        assert parameters["projection.account_id.type"] == "injected"
+
+    def test_query_results_expire(self):
+        """They hold excerpts of CloudTrail records."""
+        bucket = load(ATHENA_AUDIT)["Resources"]["ResultsBucket"]["Properties"]
+        [rule] = bucket["LifecycleConfiguration"]["Rules"]
+        assert rule["Status"] == "Enabled"

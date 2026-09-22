@@ -60,9 +60,26 @@ Parameters:
         updates, EC2 user data) and detection-evasion knobs (GuardDuty suppression/IP
         sets, EventBridge rule removal). This clearly gets in a builder's way.
 
+  RequireSourceIdentity:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: |
+      Refuse to create a session that does not declare a source identity
+      (Null sts:SourceIdentity false on the AssumeRole statement).
+
+      'true' makes the identity in CloudTrail non-optional: the role cannot be
+      assumed at all without one, so no session can exist whose user is only
+      known from the AssumeRole event. Turn it on once you have checked that
+      every principal that needs this role can actually set one - if any cannot,
+      their sessions stop starting rather than degrading. `cactus` always asks
+      for a source identity, so with the default trust policy above it will
+      normally succeed.
+
 Conditions:
   GuardMediumOrHigh: !Or [!Equals [!Ref EscalationGuardLevel, medium], !Equals [!Ref EscalationGuardLevel, high]]
   GuardHigh: !Equals [!Ref EscalationGuardLevel, high]
+  SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
 
 Resources:
   CactusAgentRole:
@@ -72,6 +89,14 @@ Resources:
       Description: Role for cactus sessions (restricted by a session policy)
       MaxSessionDuration: 3600  # 1 hour: the maximum for role chaining
 
+      # TWO statements, on purpose. `sts:SetSourceIdentity` MUST NOT sit in a
+      # statement conditioned on sts:RoleSessionName: that key is not in the
+      # request context when AWS authorises SetSourceIdentity (nor TagSession),
+      # so the StringLike evaluates to false and the statement silently stops
+      # granting it. The symptom is an AccessDenied naming sts:SetSourceIdentity
+      # even though the action is listed and the caller is an administrator -
+      # while plain AssumeRole, for which the key IS present, keeps working.
+      # Measured on a real account; see docs/AUDIT.md.
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -79,26 +104,38 @@ Resources:
             Effect: Allow
             Principal:
               AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
-            Action:
-              - sts:AssumeRole
-              # Lets the tool stamp the human's identity on the session with
-              # sts:SourceIdentity. Unlike the RoleSessionName, a source
-              # identity cannot be chosen by the session itself, cannot be
-              # changed once set, and travels through any further role
-              # assumption - so CloudTrail can say who a session belonged to.
-              # IAM Identity Center does NOT set one of its own, which is why
-              # it has to be allowed here; where it is not allowed, the tool
-              # notices the refusal, drops the parameter and falls back to the
-              # AssumeRole event for the identity.
-              - sts:SetSourceIdentity
+            Action: sts:AssumeRole
+            Condition: !If
+              - SourceIdentityRequired
+              - ArnLike:
+                  # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>
+                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                StringLike:
+                  # claude-<session-id>. The prefix is kept so roles deployed
+                  # before the rename keep working.
+                  sts:RoleSessionName: 'claude-*'
+                # The session cannot be created at all without a source identity.
+                'Null':
+                  sts:SourceIdentity: 'false'
+              - ArnLike:
+                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                StringLike:
+                  sts:RoleSessionName: 'claude-*'
+
+          # Lets the tool stamp the caller's identity on the session. Unlike the
+          # RoleSessionName - which whoever calls AssumeRole picks freely - a
+          # source identity can only be set by a principal this policy allows to
+          # set one, cannot be changed afterwards, and travels through any
+          # further role assumption, so CloudTrail can say who a session
+          # belonged to. IAM Identity Center does not set one of its own.
+          - Sid: AllowSetSourceIdentity
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: sts:SetSourceIdentity
             Condition:
               ArnLike:
-                # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>
                 aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
-              StringLike:
-                # claude-<session-id>. The prefix is kept so roles deployed
-                # before the rename keep working.
-                sts:RoleSessionName: 'claude-*'
 
       ManagedPolicyArns:
         - !Ref RolePolicyArn

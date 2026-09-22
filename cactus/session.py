@@ -684,14 +684,13 @@ class Session:
 
         A source identity is the only part of a session's identity that the
         session itself cannot choose, so it is worth asking for; but setting one
-        needs `sts:SetSourceIdentity` in the role's trust policy *for this exact
-        principal*, and IAM Identity Center does not set one on the SSO session
-        either. Where that permission is missing the request is refused with a
-        message naming the action, and the session is created without it - the
-        report then falls back to the AssumeRole event in CloudTrail, which is
-        just as trustworthy (identity.py). The attempt is made once per profile:
-        after the first refusal the parameter is dropped for good, so renewals
-        and grants do not pay for it again.
+        needs `sts:SetSourceIdentity` in the role's trust policy. Where it is
+        missing the request is refused with a message naming the action, and the
+        session is created without it - the report then falls back to the
+        AssumeRole event in CloudTrail, which is just as trustworthy
+        (identity.py). The attempt is made once per profile: after the first
+        refusal the parameter is dropped for good, so renewals and grants do not
+        pay for it again.
         """
         try:
             state.credentials = assume_role(state.sts, state.params)
@@ -700,10 +699,15 @@ class Session:
                 raise
             if not state.source_identity_refused:
                 state.source_identity_refused = True
-                print(f"  [{state.name}] sts:SetSourceIdentity is not allowed for your principal on "
-                      f"{state.params.role_arn}; continuing without a source identity. The report identifies "
-                      f"the user from the AssumeRole event in CloudTrail instead. To get one, allow "
-                      f"sts:SetSourceIdentity in the role's trust policy (iam/cactus-agent-role.yaml does).")
+                print(f"  [{state.name}] sts:SetSourceIdentity was refused on {state.params.role_arn}; "
+                      f"continuing without a source identity. The report identifies the user from the "
+                      f"AssumeRole event in CloudTrail instead.\n"
+                      f"    The usual cause is not a missing permission but a trust policy that grants "
+                      f"sts:SetSourceIdentity in a statement conditioned on sts:RoleSessionName: that key is "
+                      f"absent when AWS authorises SetSourceIdentity, so the condition is false and the grant "
+                      f"does not apply - while plain AssumeRole, where the key is present, keeps working. "
+                      f"Put sts:SetSourceIdentity in its own statement (iam/cactus-agent-role.yaml does; "
+                      f"see docs/AUDIT.md).")
             state.params.source_identity = None
             state.credentials = assume_role(state.sts, state.params)
 
