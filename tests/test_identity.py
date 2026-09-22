@@ -1,0 +1,205 @@
+"""Who a session belonged to, resolved from what AWS recorded (cactus/identity.py)."""
+
+import json
+from datetime import datetime, timezone
+
+from cactus.identity import (
+    ORIGIN_ASSUME_ROLE_EVENT,
+    ORIGIN_HOST_RECORD,
+    ORIGIN_SOURCE_IDENTITY,
+    ORIGIN_UNKNOWN,
+    AssumeRoleRecord,
+    collect_assume_role_events,
+    issued_access_keys,
+    read_assume_role,
+    requested_session_name,
+    resolve_identity,
+    session_name_from_arn,
+    source_identity_of,
+)
+
+
+SSO_ARN = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
+OTHER_ARN = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/mallory"
+
+
+def assume_role_detail(access_key="ASIASESSION00000", session_name="claude-abc123",
+                       caller=SSO_ARN, source_identity=None, principal_id="AROA1:jane.doe"):
+    user_identity = {"arn": caller, "principalId": principal_id}
+    if source_identity:
+        user_identity["sourceIdentity"] = source_identity
+    return {
+        "eventName": "AssumeRole",
+        "eventSource": "sts.amazonaws.com",
+        "eventTime": "2026-09-22T10:00:00Z",
+        "userIdentity": user_identity,
+        "requestParameters": {"roleSessionName": session_name,
+                              "roleArn": "arn:aws:iam::123456789012:role/CactusAgentRole"},
+        "responseElements": {"credentials": {"accessKeyId": access_key}},
+    }
+
+
+def event(source_identity=""):
+    return {"event_id": "e1", "name": "CreateBucket", "source_identity": source_identity}
+
+
+class TestSessionNameFromArn:
+    """
+    The separator in an assumed-role ARN is `:assumed-role/`, not
+    `/assumed-role/` - the segment before it ends with the account id and a
+    colon. Looking for the wrong one silently finds nothing, which made the
+    report's "is this our session's event?" filter pass everything through.
+    """
+
+    def test_the_session_name_is_the_last_segment(self):
+        assert session_name_from_arn(
+            "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-abc123") == "claude-abc123"
+
+    def test_an_sso_role_session(self):
+        assert session_name_from_arn(SSO_ARN) == "jane.doe"
+
+    def test_anything_else_has_no_session_name(self):
+        assert session_name_from_arn("arn:aws:iam::123456789012:user/jane.doe") == ""
+        assert session_name_from_arn("arn:aws:sts::1:assumed-role/OnlyARole") == ""
+        assert session_name_from_arn(None) == ""
+        assert session_name_from_arn("") == ""
+
+
+class TestReadingCloudTrail:
+    def test_source_identity_is_found_in_both_places_cloudtrail_puts_it(self):
+        """The AssumeRole call carries it on userIdentity; the session's own events under sessionContext."""
+        assert source_identity_of({"userIdentity": {"sourceIdentity": "jane.doe"}}) == "jane.doe"
+        assert source_identity_of(
+            {"userIdentity": {"sessionContext": {"sourceIdentity": "jane.doe"}}}) == "jane.doe"
+        assert source_identity_of({"userIdentity": {}}) is None
+        assert source_identity_of({}) is None
+
+    def test_issued_access_keys_reads_the_response(self):
+        assert issued_access_keys(assume_role_detail("ASIAKEY0000000000")) == {"ASIAKEY0000000000"}
+        assert issued_access_keys({"responseElements": None}) == set()
+
+    def test_requested_session_name(self):
+        assert requested_session_name(assume_role_detail(session_name="claude-xyz")) == "claude-xyz"
+        assert requested_session_name({"requestParameters": {}}) is None
+
+    def test_only_assume_role_events_for_this_session_are_read(self):
+        keys = {"ASIASESSION00000"}
+        assert read_assume_role(assume_role_detail(), keys, "claude-abc123") is not None
+        # Someone else's AssumeRole, in the same window: not ours.
+        assert read_assume_role(assume_role_detail("ASIAOTHER0000000", "claude-zzz"), keys, "claude-abc123") is None
+        # A different API call entirely.
+        assert read_assume_role({"eventName": "GetCallerIdentity"}, keys, "claude-abc123") is None
+
+    def test_a_failed_assume_role_is_still_ours_when_the_session_name_matches(self):
+        """It issued no key, but it is evidence about this session, so it is kept."""
+        detail = assume_role_detail(session_name="claude-abc123")
+        detail["responseElements"] = None
+        record = read_assume_role(detail, {"ASIASESSION00000"}, "claude-abc123")
+        assert record is not None and record.caller_arn == SSO_ARN
+
+    def test_control_characters_are_stripped_from_what_cloudtrail_returns(self):
+        detail = assume_role_detail(caller="arn:aws:sts::1:assumed-role/R/ja\x1b[31mne")
+        record = read_assume_role(detail, {"ASIASESSION00000"}, None)
+        assert "\x1b" not in record.caller_arn
+
+
+class TestResolveIdentity:
+    def test_source_identity_wins_when_sts_stamped_one(self):
+        identity = resolve_identity([event("jane.doe")], [])
+        assert identity.source_identity == "jane.doe"
+        assert identity.user == "jane.doe"
+        assert identity.origin == ORIGIN_SOURCE_IDENTITY
+        assert identity.trusted
+
+    def test_falls_back_to_the_assume_role_event(self):
+        """No source identity: the AssumeRole event still says who got the credentials."""
+        records = [AssumeRoleRecord(SSO_ARN, "AROA1:jane.doe", None, "claude-abc123", "ASIASESSION00000")]
+        identity = resolve_identity([event()], records)
+        assert identity.source_identity is None
+        assert identity.caller_arn == SSO_ARN
+        assert identity.user == "jane.doe"  # from the principalId
+        assert identity.origin == ORIGIN_ASSUME_ROLE_EVENT
+        assert identity.trusted
+
+    def test_the_host_record_is_the_last_resort_and_says_so(self):
+        """CloudTrail has not caught up: the answer is the host's, and it is not 'trusted'."""
+        identity = resolve_identity([], [], {"default": "jane.doe"}, {"default": SSO_ARN})
+        assert identity.user == "jane.doe"
+        assert identity.origin == ORIGIN_HOST_RECORD
+        assert not identity.trusted
+
+    def test_nothing_anywhere(self):
+        identity = resolve_identity([], [])
+        assert identity.user is None and identity.origin == ORIGIN_UNKNOWN and not identity.trusted
+        assert "unknown" in identity.describe()
+
+    def test_two_source_identities_on_one_session_is_a_conflict(self):
+        identity = resolve_identity([event("jane.doe"), event("mallory")], [])
+        assert identity.conflicts and "more than one source identity" in identity.conflicts[0]
+        assert not identity.trusted
+
+    def test_two_callers_for_one_session_is_a_conflict(self):
+        records = [
+            AssumeRoleRecord(SSO_ARN, "AROA1:jane.doe", None, "claude-abc123", "ASIA1"),
+            AssumeRoleRecord(OTHER_ARN, "AROA1:mallory", None, "claude-abc123", "ASIA2"),
+        ]
+        identity = resolve_identity([], records)
+        assert identity.conflicts and "more than one caller" in identity.conflicts[0]
+        assert not identity.trusted
+
+    def test_cloudtrail_disagreeing_with_the_host_record_is_reported_not_resolved(self):
+        """The host record is this tool's own word; CloudTrail is AWS's. A mismatch is a finding."""
+        records = [AssumeRoleRecord(OTHER_ARN, "AROA1:mallory", None, "claude-abc123", "ASIA1")]
+        identity = resolve_identity([], records, host_caller_arns={"default": SSO_ARN})
+        assert identity.caller_arn == OTHER_ARN  # CloudTrail's answer stands
+        assert any("session record names" in c for c in identity.conflicts)
+        assert not identity.trusted
+
+    def test_a_source_identity_the_host_did_not_record_is_a_conflict(self):
+        identity = resolve_identity([event("mallory")], [], host_source_identities={"default": "jane.doe"})
+        assert any("stamped the source identity mallory" in c for c in identity.conflicts)
+
+    def test_to_dict_carries_everything_the_report_shows(self):
+        data = resolve_identity([event("jane.doe")], []).to_dict()
+        assert data["user"] == "jane.doe" and data["origin"] == ORIGIN_SOURCE_IDENTITY
+        assert data["trusted"] is True and data["conflicts"] == []
+
+
+class FakeCloudTrail:
+    """A LookupEvents client returning one page of prepared records."""
+
+    def __init__(self, details, fail=False):
+        self.details = details
+        self.fail = fail
+        self.calls = []
+
+    def lookup_events(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError("AccessDenied")
+        return {"Events": [{"CloudTrailEvent": json.dumps(d)} for d in self.details]}
+
+
+class TestCollectAssumeRoleEvents:
+    def test_collects_and_deduplicates_across_regions(self):
+        client = FakeCloudTrail([assume_role_detail(), {"eventName": "Other"}])
+        records, warnings = collect_assume_role_events(
+            lambda profile, region: client, [("default", "eu-west-1"), ("default", "us-east-1")],
+            {"ASIASESSION00000"}, "claude-abc123",
+            datetime(2026, 9, 22, tzinfo=timezone.utc), datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        )
+        assert len(records) == 1 and records[0].caller_arn == SSO_ARN
+        assert warnings == []
+        assert len(client.calls) == 2
+        assert client.calls[0]["LookupAttributes"] == [
+            {"AttributeKey": "EventName", "AttributeValue": "AssumeRole"}]
+
+    def test_a_failing_lookup_is_a_warning_not_an_error(self):
+        """The identity then comes from the next source down; the report still runs."""
+        records, warnings = collect_assume_role_events(
+            lambda profile, region: FakeCloudTrail([], fail=True), [("default", "eu-west-1")],
+            {"ASIA1"}, "claude-abc123",
+            datetime(2026, 9, 22, tzinfo=timezone.utc), datetime(2026, 9, 22, 12, tzinfo=timezone.utc),
+        )
+        assert records == []
+        assert len(warnings) == 1 and "AssumeRole lookup failed" in warnings[0]

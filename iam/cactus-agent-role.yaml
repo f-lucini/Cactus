@@ -2,8 +2,15 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: |
   IAM role assumed by cactus on behalf of a user signed in through
   IAM Identity Center. Every session is restricted by a session policy
-  (ReadOnlyAccess by default, or the policies mapped to the profile) and
-  identified in CloudTrail by RoleSessionName = claude-<user>-<session-id>.
+  (ReadOnlyAccess by default, or the policies mapped to the profile).
+
+  In CloudTrail a session appears as RoleSessionName = claude-<session-id>,
+  which identifies the SESSION and deliberately carries no user name: a
+  RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves
+  nothing. WHO the session was for comes from sts:SourceIdentity when the trust
+  policy below lets the caller set one, and otherwise from the AssumeRole event
+  CloudTrail recorded. See cactus/identity.py.
+
   Deploy it once per account that sessions should reach; the role's own
   policy is the ceiling for any session policy.
 
@@ -74,13 +81,23 @@ Resources:
               AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
             Action:
               - sts:AssumeRole
+              # Lets the tool stamp the human's identity on the session with
+              # sts:SourceIdentity. Unlike the RoleSessionName, a source
+              # identity cannot be chosen by the session itself, cannot be
+              # changed once set, and travels through any further role
+              # assumption - so CloudTrail can say who a session belonged to.
+              # IAM Identity Center does NOT set one of its own, which is why
+              # it has to be allowed here; where it is not allowed, the tool
+              # notices the refusal, drops the parameter and falls back to the
+              # AssumeRole event for the identity.
+              - sts:SetSourceIdentity
             Condition:
               ArnLike:
                 # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>
                 aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
               StringLike:
-                # The tool always uses claude-<user>-<session-id> (kept across
-                # the rename so roles already deployed keep working)
+                # claude-<session-id>. The prefix is kept so roles deployed
+                # before the rename keep working.
                 sts:RoleSessionName: 'claude-*'
 
       ManagedPolicyArns:

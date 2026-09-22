@@ -2,13 +2,17 @@
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:  # only for the type hint: botocore stays out of this module's imports
+    from botocore.exceptions import ClientError
 
 
 # Renew when this many seconds remain before expiration.
@@ -33,6 +37,10 @@ class SessionCredentials:
     expiration: datetime
     # Percentage of the session policy size limit used (managed + inline, packed).
     packed_policy_size: Optional[int] = None
+    # The source identity STS attached to the session, echoed back by AssumeRole.
+    # Set when the request carried one, or when the calling session already had
+    # one and STS propagated it. None means the session has no source identity.
+    source_identity: Optional[str] = None
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -51,6 +59,43 @@ class AssumeRoleParams:
     policy_arns: list[str] = field(default_factory=list)
     inline_policy: Optional[str] = None
     duration_seconds: int = MAX_ROLE_CHAIN_DURATION
+    # Who the session is really for. Unlike RoleSessionName - which the caller
+    # picks freely and which CloudTrail therefore cannot be trusted to identify
+    # anyone - a source identity can only be set by a principal the role's trust
+    # policy allows to set it, and STS then stamps it on every event and carries
+    # it through further role assumptions. None asks for no source identity,
+    # which is also what a session gets when SetSourceIdentity is refused.
+    source_identity: Optional[str] = None
+
+
+# STS's own constraints on SourceIdentity: 2-64 characters of a restricted set,
+# and the `aws:` prefix is reserved.
+SOURCE_IDENTITY_PATTERN = re.compile(r"^[\w+=,.@-]{2,64}$")
+
+
+def sanitise_source_identity(value: str) -> Optional[str]:
+    """
+    `value` reduced to something STS accepts as a SourceIdentity, or None if
+    nothing usable is left. The reserved `aws:` prefix is stripped.
+    """
+    cleaned = re.sub(r"[^\w+=,.@-]", "-", (value or "").strip())
+    cleaned = re.sub(r"^(?:aws:)+", "", cleaned, flags=re.IGNORECASE).strip("-")[:64]
+    return cleaned if SOURCE_IDENTITY_PATTERN.match(cleaned) else None
+
+
+def is_source_identity_denied(error: "ClientError") -> bool:
+    """
+    True when AssumeRole was refused specifically because the caller may not set
+    a source identity, as opposed to not being allowed to assume the role at all.
+
+    IAM Identity Center does not set a source identity of its own, and many
+    permission sets cannot set one either (the trust policy must allow
+    sts:SetSourceIdentity for that exact principal), so this is the common case
+    rather than an exceptional one: the caller drops the parameter and retries.
+    """
+    response = getattr(error, "response", None) or {}
+    info = response.get("Error", {})
+    return info.get("Code") == "AccessDenied" and "sts:SetSourceIdentity" in str(info.get("Message", ""))
 
 
 def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials:
@@ -69,6 +114,8 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
         kwargs["PolicyArns"] = [{"arn": arn} for arn in params.policy_arns]
     if params.inline_policy:
         kwargs["Policy"] = params.inline_policy
+    if params.source_identity:
+        kwargs["SourceIdentity"] = params.source_identity
 
     response = sts_client.assume_role(**kwargs)
     creds = response["Credentials"]
@@ -78,6 +125,7 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
         session_token=creds["SessionToken"],
         expiration=creds["Expiration"],
         packed_policy_size=response.get("PackedPolicySize"),
+        source_identity=response.get("SourceIdentity") or params.source_identity,
     )
 
 

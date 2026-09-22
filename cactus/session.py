@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -28,6 +28,8 @@ from .credentials import (
     assume_role,
     atomic_write,
     delete_credential_files,
+    is_source_identity_denied,
+    sanitise_source_identity,
     write_aws_config,
     write_credential_file,
 )
@@ -58,13 +60,16 @@ from .permissions import (
     RequestChannel,
     RequestError,
     ask,
+    ask_fix,
     check_request,
     edit_statements,
     format_request,
     parse_request,
+    parse_statements,
     run_editor,
     statements_diff,
 )
+from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -109,6 +114,12 @@ class SessionMetadata:
     session_policies: dict[str, Any] = field(default_factory=dict)  # profile -> ResolvedPolicy.to_dict()
     access_key_ids: list[str] = field(default_factory=list)  # every key issued, all profiles
     access_keys: dict[str, list[str]] = field(default_factory=dict)  # profile -> keys issued
+    # profile -> the source identity STS attached, or None when it refused one.
+    # A hint for the report, which still resolves the identity from CloudTrail.
+    source_identities: dict[str, Optional[str]] = field(default_factory=dict)
+    # profile -> the ARN of the host principal that assumed the role. Written by
+    # the tool on the host, so the agent cannot influence it.
+    caller_arns: dict[str, str] = field(default_factory=dict)
     workspace_path: Optional[str] = None
     git_state_at_start: list[str] = field(default_factory=list)
     git_findings: list[str] = field(default_factory=list)
@@ -155,6 +166,7 @@ def start_options(
     tools: Optional[list[str]] = None,
     launch_ide: bool = True,
     config_path: Optional[str] = None,
+    org: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     The options of `cactus start`, spelled as on the command line, as the
@@ -171,7 +183,7 @@ def start_options(
             record[key] = list(value)
     for key, value in (
         ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
-        ("escalation_guard", escalation_guard), ("config_path", config_path),
+        ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org),
     ):
         if value is not None:
             record[key] = value
@@ -180,13 +192,36 @@ def start_options(
 
 def username_from_arn(caller_arn: str) -> str:
     """
-    Last path element of the caller ARN, sanitised for RoleSessionName.
+    Last path element of the caller ARN, sanitised.
 
         arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_x/john.doe -> john.doe
         arn:aws:iam::123:user/john.doe                                -> john.doe
+
+    This is a *candidate* source identity, never a RoleSessionName: STS decides
+    whether it may be attached to the session, and the report reads the identity
+    back from CloudTrail rather than from anything the caller chose. See
+    identity.py.
     """
     username = caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     return re.sub(r"[^a-zA-Z0-9=,.@\-]", "-", username)[:32]
+
+
+def session_role_name(session_id: str) -> str:
+    """
+    The RoleSessionName for a session: `claude-<session-id>`, and nothing else.
+
+    It deliberately carries no user name. A RoleSessionName is chosen by
+    whoever calls AssumeRole, so a name in it proves nothing about who ran the
+    session - anyone able to assume the role could put someone else's name
+    there, and CloudTrail would faithfully record the lie. The session id is a
+    random token that only identifies the session's own record on this host;
+    who the session belongs to comes from the source identity STS attached, or
+    from the AssumeRole event CloudTrail recorded (identity.py).
+
+    The `claude-` prefix is kept because deployed roles require
+    `sts:RoleSessionName` like `claude-*` in their trust policy.
+    """
+    return f"claude-{session_id.removeprefix('cactus-')}"
 
 
 def build_role_arn(account_id: str, role_name: str) -> str:
@@ -257,6 +292,9 @@ class ProfileState:
     policy: ResolvedPolicy
     params: AssumeRoleParams
     credentials: Optional[SessionCredentials] = None
+    # sts:SetSourceIdentity was refused for this profile, so the parameter was
+    # dropped and the message printed once rather than at every renewal.
+    source_identity_refused: bool = False
 
 
 def format_policy_table(states: list[ProfileState]) -> list[str]:
@@ -604,14 +642,15 @@ class Session:
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
-        # RoleSessionName keeps the claude- prefix: the role's trust policy
-        # requires sts:RoleSessionName like claude-*, so roles already deployed
-        # keep working after the rename.
+        # The session name identifies the session, not the user (see
+        # `session_role_name`); who the user is travels as the source identity
+        # when STS lets it, and is read back from CloudTrail either way.
         params = AssumeRoleParams(
             role_arn=build_role_arn(account_id, self.config.role_for(profile)),
-            session_name=f"claude-{username_from_arn(identity['Arn'])}-{self.session_id.removeprefix('cactus-')}",
+            session_name=session_role_name(self.session_id),
             policy_arns=policy.managed_arns,
             inline_policy=policy.inline_document,
+            source_identity=sanitise_source_identity(username_from_arn(identity["Arn"])),
         )
         state = ProfileState(
             name=profile,
@@ -639,13 +678,44 @@ class Session:
         return answer.strip().lower() in ("y", "yes")
 
     def _assume(self, state: ProfileState) -> None:
-        state.credentials = assume_role(state.sts, state.params)
+        """
+        AssumeRole for one profile, asking STS to stamp the caller's identity on
+        the session.
+
+        A source identity is the only part of a session's identity that the
+        session itself cannot choose, so it is worth asking for; but setting one
+        needs `sts:SetSourceIdentity` in the role's trust policy *for this exact
+        principal*, and IAM Identity Center does not set one on the SSO session
+        either. Where that permission is missing the request is refused with a
+        message naming the action, and the session is created without it - the
+        report then falls back to the AssumeRole event in CloudTrail, which is
+        just as trustworthy (identity.py). The attempt is made once per profile:
+        after the first refusal the parameter is dropped for good, so renewals
+        and grants do not pay for it again.
+        """
+        try:
+            state.credentials = assume_role(state.sts, state.params)
+        except ClientError as e:
+            if not (state.params.source_identity and is_source_identity_denied(e)):
+                raise
+            if not state.source_identity_refused:
+                state.source_identity_refused = True
+                print(f"  [{state.name}] sts:SetSourceIdentity is not allowed for your principal on "
+                      f"{state.params.role_arn}; continuing without a source identity. The report identifies "
+                      f"the user from the AssumeRole event in CloudTrail instead. To get one, allow "
+                      f"sts:SetSourceIdentity in the role's trust policy (iam/cactus-agent-role.yaml does).")
+            state.params.source_identity = None
+            state.credentials = assume_role(state.sts, state.params)
+
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
+        self.metadata.source_identities[state.name] = state.credentials.source_identity
+        self.metadata.caller_arns[state.name] = state.caller_arn
         size = state.credentials.packed_policy_size
         if size is not None and size >= PACKED_SIZE_WARN_PERCENT:
             print(f"  Warning [{state.name}]: session policy uses {size}% of the packed size limit")
-        print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}")
+        stamped = f", source identity {state.credentials.source_identity}" if state.credentials.source_identity else ""
+        print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}{stamped}")
 
     def _write_credentials(self) -> None:
         for state in self._states:
@@ -763,31 +833,55 @@ class Session:
         # the user's edited version, and the log and the answer carry the diff.
         original = request
         warnings = original_warnings = check_request(request)
+
+        # IAM Access Analyzer, before anything is shown for approval: it knows
+        # the IAM grammar and the service authorization reference, so it catches
+        # what the pattern-based warnings above cannot. Its automatic fix is
+        # offered first, so what the user approves is already corrected.
+        outcome = self._check_policy(state, request.statements)
+        if outcome.fixed_statements is not None:
+            print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
+                                 INLINE_POLICY_MAX_CHARS, outcome.describe()))
+            print("Proposed fix:\n" + (statements_diff(request.statements, outcome.fixed_statements) or "  (none)"))
+            if ask_fix(prompt_input):
+                fixed = self._apply_analyzer_fix(state, request, outcome.fixed_statements)
+                if fixed is not None:
+                    request, candidate = fixed
+                    warnings = check_request(request)
+                    outcome = self._check_policy(state, request.statements)
+                    print("Access Analyzer's fix applied.")
+
+        analyzer_lines = outcome.describe()
         while True:
-            print(format_request(request, state.account_id, warnings, len(candidate.inline_document), INLINE_POLICY_MAX_CHARS))
+            print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
+                                 INLINE_POLICY_MAX_CHARS, analyzer_lines))
             answer = ask(prompt_input)
             if answer != "edit":
                 break
-            outcome = edit_statements(request, open_editor)
-            if outcome.error:
-                print(f"Edit not applied ({outcome.error}); the statements are unchanged.")
+            outcome_edit = edit_statements(request, open_editor)
+            if outcome_edit.error:
+                print(f"Edit not applied ({outcome_edit.error}); the statements are unchanged.")
                 continue
-            if not outcome.changed:
+            if not outcome_edit.changed:
                 print("No change.")
                 continue
             try:
-                candidate = state.policy.with_grants(state.policy.grants + outcome.request.statements)
+                candidate = state.policy.with_grants(state.policy.grants + outcome_edit.request.statements)
             except PolicyError as e:
                 print(f"Edit not applied ({e}); the statements are unchanged.")
                 continue
-            request = outcome.request
+            request = outcome_edit.request
             warnings = check_request(request)
+            analyzer_lines = self._check_policy(state, request.statements).describe()
             print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
 
         diff = statements_diff(original.statements, request.statements)
         edited = bool(diff)
         # Log entries keep the agent's request and warnings; an edit is recorded next to them.
         edit_record = {"edited": True, "edited_statements": request.statements, "edited_warnings": warnings, "diff": diff} if edited else {}
+        # What Access Analyzer said about what is actually being granted, so the
+        # report can show that the check ran and what it found.
+        edit_record["policy_check"] = outcome.to_dict()
 
         if answer in ("deny", "no-terminal"):
             message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
@@ -846,6 +940,44 @@ class Session:
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {})})
 
+    def _check_policy(self, state: ProfileState, statements: list[dict[str, Any]]) -> CheckOutcome:
+        """
+        Run the configured Access Analyzer checks on a request's statements.
+
+        The client is built on the session's own host profile, so the checks are
+        made with the user's credentials in the account the grant is for.
+        Anything that goes wrong lands in `outcome.errors`: a check that cannot
+        run must not stop the user from answering the request.
+        """
+        config = self.config.policy_validation
+        if not config.validate and not config.check_access_not_granted:
+            return CheckOutcome()
+        return run_checks(
+            statements, config,
+            client_factory=lambda: client_for_profile(state.name, state.region),
+        )
+
+    def _apply_analyzer_fix(
+        self, state: ProfileState, request: Any, fixed_statements: list[dict[str, Any]],
+    ) -> Optional[tuple[Any, Any]]:
+        """
+        The request with Access Analyzer's corrected statements, re-validated
+        exactly like one that arrived from the container.
+
+        A fix is not trusted because it came from AWS: it goes back through
+        `parse_statements` and through the policy's own size and shape checks,
+        so an approved grant can only ever be something a request could have
+        asked for. None means the fix did not survive that, and the original
+        request stands.
+        """
+        try:
+            statements = parse_statements(fixed_statements, request.id)
+            candidate = state.policy.with_grants(state.policy.grants + statements)
+        except (RequestError, PolicyError) as e:
+            print(f"Access Analyzer's fix was not applied ({e}); the request is unchanged.")
+            return None
+        return replace(request, statements=statements), candidate
+
     def _schedule_auto_report(self) -> None:
         """
         Optional O1: run `cactus report` on its own after the session ends.
@@ -860,6 +992,8 @@ class Session:
         cmd = [sys.executable, "-m", "cactus", "report", self.session_id, "--after", str(delay * 60)]
         if self.config_path is not None:
             cmd += ["--config", str(self.config_path)]
+        if self.config.org:  # the detached run must see the same organization settings
+            cmd += ["--org", self.config.org]
         try:
             log = open(log_path, "w", encoding="utf-8")
         except OSError:

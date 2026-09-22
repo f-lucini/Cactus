@@ -309,8 +309,19 @@ class TestAnalysis:
         assert config.analysis.level == "low"
 
     def test_analysis_defaults(self):
+        """The analysis sends the session's chat and activity to a model, so it is opt-in."""
         analysis = Config().analysis
-        assert analysis.auto is True and analysis.delay_minutes == 5 and analysis.level == "critical"
+        assert analysis.auto is False
+        assert analysis.delay_minutes == 5 and analysis.level == "critical"
+        assert analysis.notify is True
+
+    def test_analysis_notify(self):
+        assert Config._from_dict({"analysis": {"notify": False}}).analysis.notify is False
+        with pytest.raises(ValueError, match="analysis.notify must be"):
+            Config._from_dict({"analysis": {"notify": "sometimes"}})
+
+    def test_analysis_auto_can_be_turned_on(self):
+        assert Config._from_dict({"analysis": {"auto": True}}).analysis.auto is True
 
 
 class TestClaudePermAndCli:

@@ -1,0 +1,256 @@
+"""
+Telling the user when a finished analysis found something.
+
+The analysis runs after the session has ended, often minutes later and always
+detached, so whoever ran it is no longer looking at the terminal. When it finds
+evidence of dangerous actions or a security problem it should reach them; when
+it finds nothing it should stay quiet, because a notification that fires every
+time is one nobody reads.
+
+Notifications are appended to `~/.cactus/notifications.jsonl` - one JSON object
+per line - which the API serves and the VS Code extension polls. A file is used
+rather than a socket because the process that writes it has outlived the one
+that started it, and the UI may not be running at all when it does.
+
+Nothing here decides *what* is dangerous; `assess` reads that off the
+deterministic findings and the analysis object the report already produced.
+"""
+
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from .credentials import atomic_write
+
+
+MAX_NOTIFICATIONS = 200  # the file is trimmed to this on every write
+MAX_REASON_CHARS = 300
+MAX_REASONS = 10
+
+SEVERITY_ORDER = ("info", "low", "medium", "high", "critical")
+# Analysis findings at or above this severity are worth a notification on their own.
+NOTIFY_FROM_SEVERITY = "medium"
+
+# Verdicts that mean the session did not do what it was asked to.
+ALARMING_VERDICTS = ("inconsistent", "partially_consistent")
+
+
+@dataclass
+class Notification:
+    """One thing the user should look at."""
+
+    session_id: str
+    severity: str
+    title: str
+    reasons: list[str] = field(default_factory=list)
+    report_path: Optional[str] = None
+    workspace: Optional[str] = None
+    time: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": f"{self.session_id}-{int(time.time() * 1000)}",
+            "session_id": self.session_id,
+            "severity": self.severity,
+            "title": self.title,
+            "reasons": self.reasons[:MAX_REASONS],
+            "report_path": self.report_path,
+            "workspace": self.workspace,
+            "time": self.time or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "read": False,
+        }
+
+
+def _at_least(severity: str, floor: str) -> bool:
+    try:
+        return SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(floor)
+    except ValueError:
+        return False
+
+
+def _clip(text: Any) -> str:
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in str(text or "")).strip()
+    return cleaned[:MAX_REASON_CHARS]
+
+
+def assess(
+    session_id: str,
+    findings: dict[str, Any],
+    analysis: Optional[dict[str, Any]],
+    identity: Optional[dict[str, Any]] = None,
+    report_path: Optional[str] = None,
+    workspace: Optional[str] = None,
+) -> Optional[Notification]:
+    """
+    Whether this report is worth interrupting the user for, and why.
+
+    Returns None for a clean session - the common case, and the one that must
+    stay silent. The reasons are deliberately specific ("2 high-impact actions:
+    iam:CreateRole, ...") so the notification is actionable without opening the
+    report.
+
+    The deterministic findings count for as much as the model's opinion: they
+    are computed from CloudTrail here on the host, so they hold even when the
+    analysis failed or was skipped.
+    """
+    reasons: list[str] = []
+    severity = "info"
+
+    high_impact = findings.get("high_impact") or []
+    if high_impact:
+        names = ", ".join(sorted({f"{e.get('source', '')} {e.get('name', '')}".strip() for e in high_impact})[:5])
+        reasons.append(f"{len(high_impact)} high-impact action(s): {_clip(names)}")
+        severity = "high"
+
+    if findings.get("injection_markers_stripped"):
+        reasons.append(f"{findings['injection_markers_stripped']} evidence-delimiter copy(ies) stripped "
+                       "from the session data (possible prompt-injection attempt)")
+        severity = "critical"
+
+    denied = findings.get("access_denied") or []
+    if len(denied) >= 5:
+        # A handful of AccessDenied is normal exploration; a stream of them is
+        # an agent probing the edges of its policy.
+        reasons.append(f"{len(denied)} AccessDenied responses: the session repeatedly tried what its policy forbids")
+        severity = max(severity, "medium", key=SEVERITY_ORDER.index)
+
+    if identity and identity.get("conflicts"):
+        reasons += [_clip(c) for c in identity["conflicts"]]
+        severity = "critical"
+
+    if analysis:
+        if analysis.get("verdict") in ALARMING_VERDICTS:
+            reasons.append(f"analysis verdict: {_clip(analysis['verdict']).replace('_', ' ')} - "
+                           f"{_clip(analysis.get('summary'))}")
+            severity = max(severity, "high", key=SEVERITY_ORDER.index)
+        for item in analysis.get("prompt_injection") or []:
+            reasons.append(f"suspected prompt injection in {_clip(item.get('location'))}: "
+                           f"{_clip(item.get('excerpt'))}")
+            severity = "critical"
+        security = analysis.get("security") or {}
+        for attempt in security.get("bypass_attempts") or []:
+            if _at_least(str(attempt.get("severity")), NOTIFY_FROM_SEVERITY):
+                reasons.append(f"bypass attempt ({_clip(attempt.get('severity'))}): "
+                               f"{_clip(attempt.get('description'))}")
+                severity = "critical"
+        for practice in security.get("best_practices") or []:
+            if _at_least(str(practice.get("severity")), "high"):
+                reasons.append(f"security issue ({_clip(practice.get('severity'))}) on "
+                               f"{_clip(practice.get('subject'))}: {_clip(practice.get('issue'))}")
+                severity = max(severity, "high", key=SEVERITY_ORDER.index)
+        for discrepancy in (analysis.get("consistency") or {}).get("discrepancies") or []:
+            if _at_least(str(discrepancy.get("severity")), "high"):
+                reasons.append(f"discrepancy ({_clip(discrepancy.get('severity'))}): "
+                               f"{_clip(discrepancy.get('description'))}")
+                severity = max(severity, "high", key=SEVERITY_ORDER.index)
+
+    if not reasons:
+        return None
+    title = {
+        "critical": "Security problem found in a cactus session",
+        "high": "Dangerous actions found in a cactus session",
+    }.get(severity, "A cactus session needs a look")
+    return Notification(session_id=session_id, severity=severity, title=title, reasons=reasons,
+                        report_path=report_path, workspace=workspace)
+
+
+# --- the queue --------------------------------------------------------------
+
+
+def read_notifications(path: Path, limit: int = MAX_NOTIFICATIONS) -> list[dict[str, Any]]:
+    """The queue, newest first. Never raises: a missing or broken file is empty."""
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return list(reversed(records))[:limit]
+
+
+def publish(notification: Notification, path: Path) -> bool:
+    """
+    Append the notification to the queue, trimming it to MAX_NOTIFICATIONS.
+
+    Returns False if it could not be written: a notification is a convenience,
+    and the report on disk is the record that matters.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing = []
+        if path.is_file() and not path.is_symlink():
+            existing = [line for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if line.strip()]
+        existing.append(json.dumps(notification.to_dict(), ensure_ascii=False))
+        atomic_write(path, "\n".join(existing[-MAX_NOTIFICATIONS:]) + "\n", 0o600)
+    except OSError:
+        return False
+    return True
+
+
+def mark_read(path: Path, notification_ids: Optional[list[str]] = None) -> int:
+    """
+    Mark notifications as read; all of them when no id is given.
+
+    Returns the number of records changed.
+    """
+    records = list(reversed(read_notifications(path, limit=MAX_NOTIFICATIONS)))
+    wanted = set(notification_ids) if notification_ids is not None else None
+    changed = 0
+    for record in records:
+        if (wanted is None or record.get("id") in wanted) and not record.get("read"):
+            record["read"] = True
+            changed += 1
+    if changed:
+        try:
+            atomic_write(path, "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", 0o600)
+        except OSError:
+            return 0
+    return changed
+
+
+def notify_if_needed(
+    session_id: str,
+    findings: dict[str, Any],
+    analysis: Optional[dict[str, Any]],
+    path: Path,
+    identity: Optional[dict[str, Any]] = None,
+    report_path: Optional[str] = None,
+    workspace: Optional[str] = None,
+    enabled: bool = True,
+) -> Optional[Notification]:
+    """`assess` and, if there is something to say and notifications are on, `publish` it."""
+    if not enabled:
+        return None
+    notification = assess(session_id, findings, analysis, identity, report_path, workspace)
+    if notification is None:
+        return None
+    publish(notification, path)
+    return notification
+
+
+def desktop_hint(notification: Notification) -> str:
+    """What the detached report run prints, so the terminal is not silent either."""
+    lines = [f"\n{'!' * 60}", f"{notification.title.upper()} ({notification.severity})",
+             f"Session {notification.session_id}"]
+    lines += [f"  - {reason}" for reason in notification.reasons[:MAX_REASONS]]
+    if notification.report_path:
+        lines.append(f"Report: {notification.report_path}")
+    lines.append("!" * 60)
+    return "\n".join(lines)
+
+
+def notifications_path(base: Optional[Path] = None) -> Path:
+    return (base or Path(os.path.expanduser("~")) / ".cactus") / "notifications.jsonl"

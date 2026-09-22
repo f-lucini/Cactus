@@ -1,0 +1,302 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Athena view over an existing organizational CloudTrail, for `cactus report`.
+
+  Deploy it ONCE, in the account the organization trail delivers to (the log
+  archive account). It creates a Glue database, an external table over the
+  trail's S3 layout with partition projection, an Athena workgroup and a results
+  bucket. The trail itself and its bucket are NOT created here: they belong to
+  the landing zone and this stack only reads them.
+
+  With it in place, `cactus report` runs one query for every account and region
+  the session touched, instead of calling CloudTrail LookupEvents per account -
+  and it can look further back than LookupEvents' 90 days.
+
+  Deploy with: cactus setup-athena   (which fills the parameters from
+  logging_account.athena in the config, so the names cannot drift apart).
+
+Parameters:
+  CloudTrailBucket:
+    Type: String
+    Description: Existing S3 bucket the organization trail delivers to.
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+
+  CloudTrailPrefix:
+    Type: String
+    Default: ''
+    Description: |
+      Optional key prefix configured on the trail, without leading or trailing
+      slashes. Leave empty when the trail writes straight to AWSLogs/.
+
+  OrganizationId:
+    Type: String
+    Description: AWS organization id; it is part of the trail's S3 path.
+    AllowedPattern: 'o-[a-z0-9]{10,32}'
+
+  DatabaseName:
+    Type: String
+    Default: cactus_cloudtrail_db
+    Description: Glue database to create (must match logging_account.athena.database).
+    AllowedPattern: '[A-Za-z0-9_]{1,127}'
+
+  TableName:
+    Type: String
+    Default: cloudtrail_logs
+    Description: Table to create (must match logging_account.athena.table).
+    AllowedPattern: '[A-Za-z0-9_]{1,127}'
+
+  WorkgroupName:
+    Type: String
+    Default: cactus-audit
+    Description: Athena workgroup to create (must match logging_account.athena.workgroup).
+    AllowedPattern: '[A-Za-z0-9._-]{1,127}'
+
+  KmsKeyArn:
+    Type: String
+    Default: ''
+    Description: |
+      KMS key the trail is encrypted with, when it is. Only used to grant
+      kms:Decrypt to the workgroup's readers; leave empty for an SSE-S3 trail.
+
+  ResultsRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 365
+    Description: |
+      How long Athena query results are kept. They contain excerpts of
+      CloudTrail records, so the default is deliberately short.
+
+Conditions:
+  HasCloudTrailPrefix: !Not [!Equals [!Ref CloudTrailPrefix, '']]
+  HasKmsKey: !Not [!Equals [!Ref KmsKeyArn, '']]
+
+Resources:
+  # Query results. Separate from the trail's bucket so a reader never needs
+  # write access to the audit log itself.
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'cactus-athena-results-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireQueryResults
+            Status: Enabled
+            ExpirationInDays: !Ref ResultsRetentionDays
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  ResultsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ResultsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub 'arn:aws:s3:::${ResultsBucket}'
+              - !Sub 'arn:aws:s3:::${ResultsBucket}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          - Sid: DenyUnencryptedUploads
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource: !Sub 'arn:aws:s3:::${ResultsBucket}/*'
+            Condition:
+              StringNotEquals:
+                's3:x-amz-server-side-encryption': 'AES256'
+
+  AthenaWorkgroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Ref WorkgroupName
+      Description: cactus session audit queries
+      State: ENABLED
+      WorkGroupConfiguration:
+        # The query cannot send its results anywhere else.
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${ResultsBucket}/cactus-query-results/'
+          EncryptionConfiguration:
+            EncryptionOption: SSE_S3
+
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref 'AWS::AccountId'
+      DatabaseInput:
+        Name: !Ref DatabaseName
+        Description: Organization CloudTrail logs, read by cactus report
+
+  # Partition projection: Athena derives the partitions from the S3 path
+  # template instead of from the catalog, so nothing has to add partitions as
+  # days pass. account_id is `injected`, which means every query MUST filter on
+  # it - cactus always does, from the session's own account list.
+  GlueTable:
+    Type: AWS::Glue::Table
+    DependsOn: GlueDatabase
+    Properties:
+      CatalogId: !Ref 'AWS::AccountId'
+      DatabaseName: !Ref DatabaseName
+      TableInput:
+        Name: !Ref TableName
+        Description: Organization CloudTrail logs with partition projection
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          EXTERNAL: 'TRUE'
+          projection.enabled: 'true'
+          projection.account_id.type: injected
+          projection.region.type: enum
+          projection.region.values: 'us-east-1,us-east-2,us-west-1,us-west-2,af-south-1,ap-east-1,ap-south-1,ap-northeast-1,ap-northeast-2,ap-northeast-3,ap-southeast-1,ap-southeast-2,ap-southeast-3,ca-central-1,eu-central-1,eu-west-1,eu-west-2,eu-west-3,eu-north-1,eu-south-1,me-south-1,sa-east-1'
+          projection.year.type: integer
+          projection.year.range: '2020,2035'
+          projection.year.digits: '4'
+          projection.month.type: integer
+          projection.month.range: '1,12'
+          projection.month.digits: '2'
+          projection.day.type: integer
+          projection.day.range: '1,31'
+          projection.day.digits: '2'
+          storage.location.template: !If
+            - HasCloudTrailPrefix
+            - !Sub 's3://${CloudTrailBucket}/${CloudTrailPrefix}/AWSLogs/${OrganizationId}/${!account_id}/CloudTrail/${!region}/${!year}/${!month}/${!day}'
+            - !Sub 's3://${CloudTrailBucket}/AWSLogs/${OrganizationId}/${!account_id}/CloudTrail/${!region}/${!year}/${!month}/${!day}'
+        PartitionKeys:
+          - {Name: account_id, Type: string}
+          - {Name: region, Type: string}
+          - {Name: year, Type: string}
+          - {Name: month, Type: string}
+          - {Name: day, Type: string}
+        StorageDescriptor:
+          Location: !If
+            - HasCloudTrailPrefix
+            - !Sub 's3://${CloudTrailBucket}/${CloudTrailPrefix}/AWSLogs/${OrganizationId}/'
+            - !Sub 's3://${CloudTrailBucket}/AWSLogs/${OrganizationId}/'
+          InputFormat: com.amazon.emr.cloudtrail.CloudTrailInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hive.hcatalog.data.JsonSerDe
+          Columns:
+            - {Name: eventversion, Type: string}
+            # sourceIdentity is what makes the report able to say who a session
+            # belonged to without trusting the RoleSessionName (cactus/identity.py).
+            - Name: useridentity
+              Type: 'struct<type:string,principalId:string,arn:string,accountId:string,invokedBy:string,accessKeyId:string,userName:string,sourceIdentity:string,sessionContext:struct<attributes:struct<mfaAuthenticated:string,creationDate:string>,sessionIssuer:struct<type:string,principalId:string,arn:string,accountId:string,userName:string>,sourceIdentity:string>>'
+            - {Name: eventtime, Type: string}
+            - {Name: eventsource, Type: string}
+            - {Name: eventname, Type: string}
+            - {Name: awsregion, Type: string}
+            - {Name: sourceipaddress, Type: string}
+            - {Name: useragent, Type: string}
+            - {Name: errorcode, Type: string}
+            - {Name: errormessage, Type: string}
+            - {Name: requestparameters, Type: string}
+            - {Name: responseelements, Type: string}
+            - {Name: additionaleventdata, Type: string}
+            - {Name: requestid, Type: string}
+            - {Name: eventid, Type: string}
+            - {Name: readonly, Type: string}
+            - {Name: resources, Type: 'array<struct<arn:string,accountId:string,type:string>>'}
+            - {Name: eventtype, Type: string}
+            - {Name: apiversion, Type: string}
+            - {Name: recipientaccountid, Type: string}
+            - {Name: serviceeventdetails, Type: string}
+            - {Name: sharedeventid, Type: string}
+            - {Name: vpcendpointid, Type: string}
+
+  # Attach this to whoever runs `cactus report` in this account. It is a managed
+  # policy rather than a role, because the reader is an existing identity (an
+  # SSO permission set, or the profile named by logging_account.profile).
+  ReaderPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-reader'
+      Description: Read-only access to the cactus CloudTrail table through Athena
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AthenaQuery
+            Effect: Allow
+            Action:
+              - athena:StartQueryExecution
+              - athena:GetQueryExecution
+              - athena:GetQueryResults
+              - athena:StopQueryExecution
+              - athena:GetWorkGroup
+            Resource: !Sub 'arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${WorkgroupName}'
+          - Sid: GlueCatalogRead
+            Effect: Allow
+            Action:
+              - glue:GetDatabase
+              - glue:GetTable
+              - glue:GetPartitions
+            Resource:
+              - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog'
+              - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${DatabaseName}'
+              - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${DatabaseName}/${TableName}'
+          - Sid: ReadTrailObjects
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:ListBucket
+              - s3:GetBucketLocation
+            Resource:
+              - !Sub 'arn:aws:s3:::${CloudTrailBucket}'
+              - !Sub 'arn:aws:s3:::${CloudTrailBucket}/*'
+          - Sid: QueryResults
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:ListBucket
+              - s3:GetBucketLocation
+              - s3:AbortMultipartUpload
+            Resource:
+              - !Sub 'arn:aws:s3:::${ResultsBucket}'
+              - !Sub 'arn:aws:s3:::${ResultsBucket}/*'
+          - !If
+            - HasKmsKey
+            - Sid: DecryptTrail
+              Effect: Allow
+              Action: kms:Decrypt
+              Resource: !Ref KmsKeyArn
+            - !Ref 'AWS::NoValue'
+
+Outputs:
+  DatabaseName:
+    Description: Value for logging_account.athena.database
+    Value: !Ref DatabaseName
+
+  TableName:
+    Description: Value for logging_account.athena.table
+    Value: !Ref TableName
+
+  WorkgroupName:
+    Description: Value for logging_account.athena.workgroup
+    Value: !Ref WorkgroupName
+
+  ResultsBucketName:
+    Description: Where query results land (lifecycle-expired)
+    Value: !Ref ResultsBucket
+
+  ReaderPolicyArn:
+    Description: Attach this to the identity behind logging_account.profile
+    Value: !Ref ReaderPolicy

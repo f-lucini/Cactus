@@ -359,7 +359,8 @@ def check_request(request: PermissionRequest) -> list[str]:
 # --- terminal ---------------------------------------------------------------
 
 
-def format_request(request: PermissionRequest, account_id: str, warnings: list[str], inline_chars: int, inline_max: int) -> str:
+def format_request(request: PermissionRequest, account_id: str, warnings: list[str], inline_chars: int,
+                   inline_max: int, analyzer_lines: Optional[list[str]] = None) -> str:
     """What the user sees before answering: the complete request, nothing summarised away."""
     bar = "=" * 60
     out = [
@@ -377,7 +378,21 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
     ]
     if warnings:
         out += ["Warnings:", *(f"  ! {w}" for w in warnings)]
+    if analyzer_lines:
+        out += ["IAM Access Analyzer:", *(f"  * {line}" for line in analyzer_lines)]
     return "\n".join(out)
+
+
+FIX_PROMPT = ("IAM Access Analyzer can correct the statements above. Apply the fix before you decide? "
+              "[y] yes  [N] no, keep the request as sent: ")
+
+
+def ask_fix(prompt_input=input) -> bool:
+    """Whether to apply Access Analyzer's automatic fix. Anything unclear is a no."""
+    try:
+        return prompt_input(FIX_PROMPT).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
 
 
 PROMPT = "Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the statements first  [N] no: "

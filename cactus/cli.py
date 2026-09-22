@@ -9,23 +9,25 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import (
     DEFAULT_CONFIG_PATH,
+    DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
     NO_AWS_TOKENS,
     SESSION_ESCALATION_LEVELS,
     Config,
     Layout,
     apply_cli_policies,
+    list_orgs,
     parse_permission_args,
     parse_role_args,
 )
 from .devcontainer import WorkspaceSafetyError
 from .session import Session, SessionError, list_sessions, start_options, stop_workspace
 
-COMMANDS = ("start", "setup", "stop", "report")
+COMMANDS = ("start", "setup", "setup-athena", "stop", "report", "orgs", "notifications")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
-    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t",
+    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org",
 )
 HELP_OPTIONS = ("--help", "-h")
 
@@ -128,12 +130,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="extra Ubuntu package baked into the tools image for this session, added to the config's `tools` "
              "(a new package set builds a new image once); repeatable",
     )
+    start.add_argument(
+        "--org", metavar="NAME",
+        help="organization settings file to lay over the config "
+             f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); see `cactus orgs`",
+    )
     start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
     start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
     start.set_defaults(func=cmd_start)
 
     setup = sub.add_parser("setup", help="create ~/.cactus without starting a session")
     setup.set_defaults(func=cmd_setup)
+
+    setup_athena = sub.add_parser(
+        "setup-athena",
+        help="deploy the Athena table for the organizational CloudTrail in the logging account",
+        description="Deploy iam/cactus-athena-audit.yaml into logging_account.profile: a Glue database, a "
+                    "CloudTrail table with partition projection, an Athena workgroup and a results bucket. "
+                    "The organizational trail and its bucket must already exist.",
+    )
+    setup_athena.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
+    setup_athena.add_argument("--org", metavar="NAME", help="organization settings file to use")
+    setup_athena.add_argument("--stack-name", default="cactus-athena-audit", help="CloudFormation stack name")
+    setup_athena.add_argument("--bucket", help="CloudTrail bucket (default from logging_account.athena.cloudtrail_bucket)")
+    setup_athena.add_argument("--organization-id", help="AWS organization id (default from the config)")
+    setup_athena.add_argument("--prefix", help="S3 prefix of the trail inside the bucket")
+    setup_athena.add_argument("--kms-key-arn", default="", help="KMS key that encrypts the trail, when it is encrypted")
+    setup_athena.add_argument("--dry-run", action="store_true", help="print the parameters and the template path, deploy nothing")
+    setup_athena.set_defaults(func=cmd_setup_athena)
+
+    orgs = sub.add_parser("orgs", help="list the organization settings files")
+    orgs.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
+    orgs.set_defaults(func=cmd_orgs)
+
+    notifications = sub.add_parser(
+        "notifications", help="show the analysis notifications (dangerous actions or security problems)")
+    notifications.add_argument("--all", action="store_true", help="include the ones already marked read")
+    notifications.add_argument("--mark-read", action="store_true", help="mark them read and exit")
+    notifications.set_defaults(func=cmd_notifications)
 
     stop = sub.add_parser("stop", help="stop the session running on a workspace")
     stop.add_argument("workspace", help="workspace directory")
@@ -145,6 +179,17 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--no-analysis", action="store_true", help="collect the evidence only, do not run the sandboxed analysis")
     report.add_argument("--build", action="store_true", help="rebuild the analyzer image even if it exists")
     report.add_argument("--level", choices=("critical", "medium", "low"), help="report level (default from config: critical); low also analyses read events")
+    report.add_argument("--org", metavar="NAME", help="organization settings file to use")
+    report.add_argument(
+        "--athena", type=parse_bool, metavar="true|false", default=None,
+        help="query the organizational trail's Athena table in the logging account instead of CloudTrail "
+             "LookupEvents (default from logging_account.athena.enabled)",
+    )
+    report.add_argument(
+        "--bedrock", type=parse_bool, metavar="true|false", default=None,
+        help="also run the cheap Bedrock cross-check on the logging account (default from logging_account.bedrock.enabled)",
+    )
+    report.add_argument("--no-notify", action="store_true", help="do not raise a UI notification for this run")
     # Used by the automatic analysis (analysis.auto): wait N seconds first, so CloudTrail can catch up.
     report.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
     report.set_defaults(func=cmd_report)
@@ -159,6 +204,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     role_name, roles = parse_role_args(args.role or [])
     config = Config.load(
         config_path=args.config,
+        org=args.org,
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
@@ -174,7 +220,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         policy_files=args.policy_file, roles=args.role,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=args.extension, tools=args.tool, launch_ide=not args.no_ide,
-        config_path=str(args.config) if args.config else None,
+        config_path=str(args.config) if args.config else None, org=args.org,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
@@ -221,10 +267,95 @@ def cmd_report(args: argparse.Namespace) -> int:
         import time
         time.sleep(args.after)
 
-    config = Config.load(config_path=args.config)
+    config = Config.load(config_path=args.config, org=args.org)
     if args.level:
         config.analysis.level = args.level
+    if args.athena is not None:
+        config.logging_account.athena.enabled = args.athena
+    if args.bedrock is not None:
+        config.logging_account.bedrock.enabled = args.bedrock
+    if args.no_notify:
+        config.analysis.notify = False
+    for what, enabled in (("athena", config.logging_account.athena.enabled),
+                          ("bedrock", config.logging_account.bedrock.enabled)):
+        if enabled and not config.logging_account.profile:
+            raise ValueError(f"--{what} needs logging_account.profile in the config")
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
+
+
+def cmd_orgs(args: argparse.Namespace) -> int:
+    config = Config.load(config_path=args.config)
+    names = list_orgs(config.orgs_dir)
+    if not names:
+        print(f"No organization settings files in {config.orgs_dir}.")
+        print("Create one (same schema as cactus.yaml) and select it with --org <name>.")
+        return 0
+    print(f"Organization settings in {config.orgs_dir} (use with --org <name>):")
+    for name in names:
+        try:
+            org_config = Config.load(config_path=args.config, org=name)
+        except ValueError as e:
+            print(f"  {name}  (unreadable: {e})")
+            continue
+        logging_account = org_config.logging_account
+        backend = "athena" if logging_account.athena_enabled else "cloudtrail lookup"
+        print(f"  {name}  profiles={', '.join(org_config.profiles) or 'none'}  role={org_config.role_name}  "
+              f"analysis={'auto' if org_config.analysis.auto else 'manual'}  events={backend}")
+    return 0
+
+
+def cmd_notifications(args: argparse.Namespace) -> int:
+    from .notify import mark_read, read_notifications
+
+    path = Layout().notifications
+    if args.mark_read:
+        print(f"Marked {mark_read(path)} notification(s) read.")
+        return 0
+    records = [r for r in read_notifications(path) if args.all or not r.get("read")]
+    if not records:
+        print("No notifications." if args.all else "No unread notifications.")
+        return 0
+    for record in records:
+        print(f"\n[{record.get('severity', '?')}] {record.get('title', '')}  ({record.get('time', '')})")
+        print(f"  session {record.get('session_id', '')}  {record.get('workspace') or ''}")
+        for reason in record.get("reasons") or []:
+            print(f"  - {reason}")
+        if record.get("report_path"):
+            print(f"  report: {record['report_path']}")
+    return 0
+
+
+def cmd_setup_athena(args: argparse.Namespace) -> int:
+    """Deploy the Athena audit stack into the logging account."""
+    from .athenasetup import AthenaSetupError, deploy_stack, stack_parameters
+
+    config = Config.load(config_path=args.config, org=args.org)
+    logging_account = config.logging_account
+    if not logging_account.profile:
+        raise ValueError("logging_account.profile must be set in the config before running setup-athena")
+    try:
+        parameters = stack_parameters(
+            logging_account,
+            cloudtrail_bucket=args.bucket,
+            organization_id=args.organization_id,
+            cloudtrail_prefix=args.prefix,
+            kms_key_arn=args.kms_key_arn,
+        )
+    except AthenaSetupError as e:
+        raise ValueError(str(e)) from e
+
+    print(f"Stack {args.stack_name} on profile {logging_account.profile} "
+          f"({logging_account.region or 'the profile default region'}):")
+    for key, value in parameters.items():
+        print(f"  {key} = {value}")
+    if args.dry_run:
+        print("\n--dry-run: nothing was deployed.")
+        return 0
+    try:
+        return deploy_stack(logging_account, args.stack_name, parameters)
+    except AthenaSetupError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
 
 def wants_no_aws(permissions: list[str], flag: bool) -> bool:

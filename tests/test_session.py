@@ -229,8 +229,15 @@ class TestLifecycle:
         assert meta.session_policies["default"]["inline_file"] is None
         assert meta.end_time is None
         params = session._states[0].params
-        # The RoleSessionName keeps the claude- prefix (the trust policy requires claude-*)
-        assert params.session_name.startswith("claude-jane.doe-")
+        # The RoleSessionName identifies the session and nothing else: it keeps
+        # the claude- prefix the trust policy requires, and carries no user name
+        # (anyone able to assume the role could have put one there). The user
+        # travels as the source identity instead.
+        assert params.session_name == f"claude-{session.session_id.removeprefix('cactus-')}"
+        assert "jane.doe" not in params.session_name
+        assert params.source_identity == "jane.doe"
+        assert meta.source_identities == {"default": "jane.doe"}
+        assert meta.caller_arns == {"default": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"}
         assert params.policy_arns == [RO]
         assert ASSUME_ROLE_DENY_SID in params.inline_policy
         assert "ReadOnlyAccess" in capsys.readouterr().out  # the policy table
@@ -244,10 +251,25 @@ class TestLifecycle:
         assert quiet_host.containers == {}
         assert network_name(ws_hash) not in quiet_host.networks
         assert load_metadata(session.session_dir).end_time is not None
-        # analysis.auto is on by default: stop schedules a detached report instead of printing the manual hint.
+        # analysis.auto is OFF by default: stopping prints how to run the report,
+        # and nothing is sent to a model unless the user asked for it.
+        assert "cactus report" in capsys.readouterr().out
+        assert quiet_host.auto_report_cmds == []
+        stubber.assert_no_pending_responses()
+
+    def test_stop_schedules_the_report_when_analysis_auto_is_on(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """analysis.auto: true brings back the detached report run after the session ends (O1)."""
+        from cactus.config import AnalysisConfig
+
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(analysis=AnalysisConfig(auto=True)), workspace, layout)
+        session.start()
+        capsys.readouterr()
+        session.stop()
+
         assert "Automatic analysis scheduled" in capsys.readouterr().out
         assert quiet_host.auto_report_cmds and session.session_id in quiet_host.auto_report_cmds[0]
-        stubber.assert_no_pending_responses()
 
     def test_escalation_guard_inline_adds_the_level_denies(self, monkeypatch, quiet_host, layout, workspace):
         """escalation_guard.inline + level medium: the inline policy carries the level's deny set (O2)."""

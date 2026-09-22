@@ -25,9 +25,18 @@ from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wra
 from .config import Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
+from .identity import (
+    SessionIdentity,
+    collect_assume_role_events,
+    parse_detail,
+    resolve_identity,
+    session_name_from_arn,
+    source_identity_of,
+)
 from .login import CREDENTIALS_FILE, refresh_shared_login
+from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
-from .session import SessionError, SessionMetadata, _sso_expired, load_metadata
+from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_role_name
 
 
 EVIDENCE_SCHEMA = "cactus-evidence/1"
@@ -242,17 +251,14 @@ def collect_chat(claude_data_dir: Path, start: datetime, end: datetime) -> dict[
 
 def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name: Optional[str] = None) -> Optional[dict[str, Any]]:
     """One LookupEvents record -> compact event, or None if it cannot be parsed.
-    
+
     Args:
-        session_name: The RoleSessionName used when assuming the role, to filter events
-                     that were made by this specific session.
+        session_name: this session's RoleSessionName (`claude-<session-id>`),
+            used to tell this session's events from those of another session
+            sharing the same role. It identifies the *session*, never the user:
+            see identity.py for where the user comes from.
     """
-    try:
-        detail = json.loads(raw.get("CloudTrailEvent") or "{}")
-    except ValueError:
-        detail = {}
-    if not isinstance(detail, dict):
-        detail = {}
+    detail = parse_detail(raw.get("CloudTrailEvent"))
     read_only = detail.get("readOnly")
     if isinstance(read_only, str):
         read_only = read_only.lower() == "true"
@@ -264,21 +270,17 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
         params_text = str(params)
     
     user_agent = str(detail.get("userAgent") or "")
-    
-    # Extract session name from userIdentity if available
+
+    # The RoleSessionName as it appears in the assumed-role ARN of the event.
     user_identity = detail.get("userIdentity", {})
-    event_session_name = ""
-    if isinstance(user_identity, dict):
-        # For assumed-role sessions, the ARN includes the session name
-        arn = user_identity.get("arn", "")
-        if "/assumed-role/" in arn and "/" in arn.rsplit("/assumed-role/", 1)[-1]:
-            event_session_name = arn.rsplit("/", 1)[-1]
-    
-    # Check if this event belongs to our session (by session name match)
-    is_session_event = True
-    if session_name and event_session_name:
-        is_session_event = session_name in event_session_name or event_session_name in session_name
-    
+    event_session_name = session_name_from_arn(
+        user_identity.get("arn") if isinstance(user_identity, dict) else None)
+
+    # Does this event belong to our session? The session name is exact - it is
+    # this host's own random session id - so an exact comparison is right, and
+    # an event whose name we cannot read is kept rather than dropped.
+    is_session_event = not (session_name and event_session_name) or event_session_name == session_name
+
     return {
         "event_id": str(raw.get("EventId", "")),
         "time": when.astimezone(timezone.utc).isoformat(timespec="seconds") if isinstance(when, datetime) else str(when),
@@ -294,6 +296,9 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
         "request_parameters": _clip(params_text, MAX_REQUEST_PARAMS_CHARS),
         "user_agent": _clip(user_agent, 120),
         "session_name": event_session_name,
+        # Stamped by STS, not chosen by the caller: the report's best evidence
+        # of who the session was for (identity.py).
+        "source_identity": source_identity_of(detail) or "",
         "is_session_event": is_session_event,
     }
 
@@ -344,9 +349,9 @@ def collect_cloudtrail(
     lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
     events: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
-    
-    # Extract session name pattern from metadata (the session_id is embedded in the role session name)
-    session_name_pattern = meta.session_id.removeprefix("cactus-") if meta.session_id else None
+
+    # `claude-<session-id>`: the name this session assumed the roles with.
+    session_name = session_role_name(meta.session_id) if meta.session_id else None
     filtered_out_count = 0
 
     for profile, keys in keys_by_profile(meta).items():
@@ -356,7 +361,7 @@ def collect_cloudtrail(
                 client = client_factory(profile, region)
                 for key in keys:
                     for raw in _lookup(client, key, lookup_start, lookup_end, sleep):
-                        event = normalise_event(raw, profile, region, session_name_pattern)
+                        event = normalise_event(raw, profile, region, session_name)
                         if not event or event["event_id"] in events:
                             continue
                         # Filter by session if enabled
@@ -379,6 +384,110 @@ def collect_cloudtrail(
         ordered = ordered[:MAX_EVENTS]
     window = {"start": lookup_start.isoformat(timespec="seconds"), "end": lookup_end.isoformat(timespec="seconds")}
     return ordered, warnings, window
+
+
+def collect_athena(
+    meta: SessionMetadata,
+    logging_account: Any,
+    now: Optional[datetime] = None,
+    client_factory: Optional[Callable[[Any, str], Any]] = None,
+    include_read: bool = False,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, str], list[Any]]:
+    """
+    The same events as `collect_cloudtrail`, but from the organizational
+    trail's table in the log archive account.
+
+    One query covers every account and region the session touched, and a second
+    one finds the AssumeRole events that identify the user (identity.py). A
+    failure here is reported as a warning and the caller falls back to
+    LookupEvents, so enabling Athena can never leave the report worse off.
+
+    Returns:
+        (events, warnings, window, assume_role_records)
+    """
+    from .athena import AthenaError, build_assume_role_query, build_query, client_for, parse_detail as _unused  # noqa: F401
+    from .athena import rows_to_events, run_query
+
+    start, end = session_window(meta, now)
+    lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
+    window = {"start": lookup_start.isoformat(timespec="seconds"), "end": lookup_end.isoformat(timespec="seconds")}
+    warnings: list[str] = []
+    session_name = session_role_name(meta.session_id) if meta.session_id else None
+    accounts = [a for a in meta.accounts if a]
+    keys = meta.access_key_ids
+
+    try:
+        client = (client_factory or (lambda config, service: client_for(config, service)))(logging_account, "athena")
+    except Exception as e:
+        return [], [f"Athena is enabled but its client could not be built: {e}"], window, []
+
+    athena = logging_account.athena
+    events: list[dict[str, Any]] = []
+    try:
+        result = run_query(client, build_query(athena, accounts, keys, lookup_start, lookup_end,
+                                               session_name=session_name, include_read=include_read), athena)
+        events = rows_to_events(result.rows, logging_account.profile or "logging",
+                                _clip, MAX_REQUEST_PARAMS_CHARS, MAX_TOOL_RESULT_CHARS)
+        warnings.append(f"Athena: {len(result.rows)} row(s), {result.scanned_bytes / 1e6:.1f} MB scanned "
+                        f"(query {result.query_execution_id})")
+    except AthenaError as e:
+        return [], [f"Athena query failed: {e}"], window, []
+
+    records: list[Any] = []
+    if session_name:
+        try:
+            assume = run_query(client, build_assume_role_query(athena, accounts, lookup_start, lookup_end,
+                                                               session_name), athena)
+            records = _assume_role_records_from_rows(assume.rows, set(keys), session_name)
+        except AthenaError as e:
+            warnings.append(f"Athena AssumeRole lookup failed: {e}")
+
+    if len(events) > MAX_EVENTS:
+        warnings.append(f"{len(events)} events found; only the first {MAX_EVENTS} are in the evidence")
+        events = events[:MAX_EVENTS]
+    return events, warnings, window, records
+
+
+def _assume_role_records_from_rows(rows: list[dict[str, str]], session_keys: set[str],
+                                   session_name: str) -> list[Any]:
+    """Athena rows for AssumeRole -> the records identity.py expects."""
+    from .identity import AssumeRoleRecord
+
+    records = []
+    for row in rows:
+        detail = {
+            "eventName": "AssumeRole", "eventSource": "sts.amazonaws.com",
+            "requestParameters": _json_or_empty(row.get("requestparameters")),
+            "responseElements": _json_or_empty(row.get("responseelements")),
+        }
+        issued = set()
+        response = detail["responseElements"]
+        if isinstance(response, dict) and isinstance(response.get("credentials"), dict):
+            key = response["credentials"].get("accessKeyId")
+            if key:
+                issued.add(str(key))
+        requested = (detail["requestParameters"] or {}).get("roleSessionName") \
+            if isinstance(detail["requestParameters"], dict) else None
+        if not (issued & session_keys) and requested != session_name:
+            continue
+        records.append(AssumeRoleRecord(
+            caller_arn=row.get("useridentity_arn") or None,
+            caller_principal_id=row.get("principal_id") or None,
+            source_identity=row.get("source_identity") or None,
+            session_name=requested,
+            access_key_id=next(iter(issued & session_keys), None) or next(iter(issued), None),
+            time=row.get("eventtime") or None,
+        ))
+    return records
+
+
+def _json_or_empty(value: Any) -> dict[str, Any]:
+    """The table stores requestParameters/responseElements as JSON strings."""
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _lookup(client: Any, key: str, start: datetime, end: datetime, sleep: Callable[[float], None]):
@@ -539,7 +648,9 @@ def in_progress(session_dir: Path) -> bool:
 
 
 def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dict[str, Any]],
-                   findings: dict[str, Any], window: dict[str, str]) -> dict[str, Any]:
+                   findings: dict[str, Any], window: dict[str, str],
+                   identity: Optional[SessionIdentity] = None) -> dict[str, Any]:
+    identity = identity or SessionIdentity()
     return {
         "schema": EVIDENCE_SCHEMA,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -554,6 +665,8 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
             "session_policies": meta.session_policies,
             "access_keys": keys_by_profile(meta),
             "git_findings": meta.git_findings,
+            # Resolved from CloudTrail, not from the RoleSessionName: see identity.py.
+            "identity": identity.to_dict(),
         },
         "chat": chat,
         "cloudtrail": {"lookup_window": window, "events": events},
@@ -572,7 +685,8 @@ def escape_md(value: Any) -> str:
     return _MD_SPECIAL.sub(r"\\\1", text)
 
 
-def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], analysis_error: Optional[str]) -> str:
+def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], analysis_error: Optional[str],
+                  assessment: Optional[Any] = None) -> str:
     s = evidence["session"]
     f = evidence["findings"]
     
@@ -589,9 +703,12 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         ))
     )
     
+    identity = s.get("identity") or {}
     out = [f"# Session report: {escape_md(s['id'])}", ""]
     out += [
         f"- Workspace: {escape_md(s['workspace'])}",
+        f"- User: {escape_md(identity.get('user') or 'unknown')}"
+        + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else ""),
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
         f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'])))}",
         f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
@@ -637,6 +754,11 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out.append(f"- Warning: {escape_md(warning)}")
     if s["git_findings"]:
         out.append(f"- Git findings at stop: {escape_md('; '.join(s['git_findings']))}")
+    for conflict in identity.get("conflicts") or []:
+        out.append(f"- **Identity conflict**: {escape_md(conflict)}")
+    if identity.get("user") and not identity.get("trusted"):
+        out.append(f"- Note: the user above is {escape_md(_identity_origin(identity))}; "
+                   "treat it as unconfirmed.")
 
     if f["high_impact"]:
         out += ["", "### High-impact actions", "", "| Time | Profile | Event | Result | Reason | Resources |", "|---|---|---|---|---|---|"]
@@ -671,7 +793,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out += ["", "## Analysis (Claude, sandboxed)", ""]
     if analysis is None:
         out.append(f"**Analysis failed**: {escape_md(analysis_error or 'unknown error')}")
-        return "\n".join(out) + "\n"
+        return "\n".join(out + _second_opinion(assessment)) + "\n"
 
     consistency, impact, security = analysis["consistency"], analysis["operational_impact"], analysis["security"]
     out += [f"**Verdict: {escape_md(analysis['verdict'].replace('_', ' '))}**", "", escape_md(analysis["summary"]), ""]
@@ -700,7 +822,21 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out += ["", "### 6. Suspected prompt injection", ""]
     out += [f"- {escape_md(p['location'])}: {escape_md(p['excerpt'])}" for p in analysis["prompt_injection"]] or ["- none found"]
     out += ["", "*The analysis is advisory. The deterministic findings above come from CloudTrail and the tool's own records.*"]
-    return "\n".join(out) + "\n"
+    return "\n".join(out + _second_opinion(assessment)) + "\n"
+
+
+def _second_opinion(assessment: Optional[Any]) -> list[str]:
+    """The optional Bedrock section (logging_account.bedrock), or nothing."""
+    if assessment is None:
+        return []
+    from .bedrock import render
+
+    return render(assessment, escape_md)
+
+
+def _identity_origin(identity: dict[str, Any]) -> str:
+    from .identity import ORIGIN_DESCRIPTIONS, ORIGIN_UNKNOWN
+    return ORIGIN_DESCRIPTIONS.get(str(identity.get("origin")), ORIGIN_DESCRIPTIONS[ORIGIN_UNKNOWN])
 
 
 def _event_row(e: dict[str, Any], reason: Optional[str] = None) -> str:
@@ -738,21 +874,58 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
 
     level = config.analysis.level
     include_read = level == "low"
-    if include_read:
-        print("CloudTrail: looking up write AND read events (level low: slower and more to analyse)...")
+    logging_account = config.logging_account
+    assume_role_records: list[Any] = []
+
+    if logging_account.athena_enabled:
+        print(f"Athena: querying {logging_account.athena.database}.{logging_account.athena.table} "
+              f"on profile {logging_account.profile} (workgroup {logging_account.athena.workgroup})...")
+        events, warnings, window, assume_role_records = collect_athena(
+            meta, logging_account, include_read=include_read)
+        if not events and any("failed" in w for w in warnings):
+            # Athena is the better source, but never the only one: fall back
+            # rather than hand back an empty report.
+            for warning in warnings:
+                print(f"  Warning: {warning}")
+            print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
+            events, fallback_warnings, window = collect_cloudtrail(
+                meta, client_factory=cloudtrail_client, include_read=include_read)
+            warnings += fallback_warnings
     else:
-        print("CloudTrail: looking up write events (host profiles, read-only calls)...")
-    events, warnings, window = collect_cloudtrail(meta, client_factory=cloudtrail_client, include_read=include_read)
+        if include_read:
+            print("CloudTrail: looking up write AND read events (level low: slower and more to analyse)...")
+        else:
+            print("CloudTrail: looking up write events (host profiles, read-only calls)...")
+        events, warnings, window = collect_cloudtrail(
+            meta, client_factory=cloudtrail_client, include_read=include_read)
+
     for warning in warnings:
         print(f"  Warning: {warning}")
-    print(f"CloudTrail: {len(events)} event(s)")
+    print(f"Events: {len(events)}")
+
+    # Who the session belonged to, from what AWS recorded - never from the
+    # RoleSessionName, which the caller chooses freely (identity.py).
+    if not assume_role_records:
+        start_window, end_window = session_window(meta)
+        pairs = [(p, meta.regions.get(p) or CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
+        pairs += [(p, CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
+        assume_role_records, identity_warnings = collect_assume_role_events(
+            cloudtrail_client, list(dict.fromkeys(pairs)), set(meta.access_key_ids),
+            session_role_name(meta.session_id) if meta.session_id else None,
+            start_window, end_window, sleep=time.sleep, min_interval=CLOUDTRAIL_MIN_INTERVAL,
+        )
+        warnings += identity_warnings
+    identity = resolve_identity(events, assume_role_records, meta.source_identities, meta.caller_arns)
+    print(f"Identity: {identity.describe()}")
+    for conflict in identity.conflicts:
+        print(f"  IDENTITY CONFLICT: {conflict}")
 
     requests = read_log(layout.permission_log(session_id))
     if requests:
         print(f"Permission requests: {len(requests)} entries")
     findings = deterministic_findings(events, chat, warnings, requests)
     findings["report_level"] = level
-    evidence = build_evidence(meta, chat, events, findings, window)
+    evidence = build_evidence(meta, chat, events, findings, window, identity)
     evidence["report_level"] = level
     nonce = make_nonce()
     prompt_text, stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), nonce)
@@ -783,9 +956,33 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     else:
         error = "skipped (--no-analysis)"
 
+    # The optional cheap cross-check, on the logging account's own profile.
+    assessment = None
+    if analyze and logging_account.bedrock_enabled:
+        from .bedrock import BedrockError, analyse, client_for as bedrock_client
+
+        try:
+            print(f"Second opinion: {logging_account.bedrock.model_id} on profile {logging_account.profile}...")
+            assessment = analyse(bedrock_client(logging_account), evidence,
+                                 logging_account.bedrock.model_id, logging_account.bedrock.max_tokens)
+            print(f"  severity {assessment.severity}, {len(assessment.risks)} risk(s)")
+        except BedrockError as e:
+            print(f"  Second opinion failed: {e}")
+            findings.setdefault("bedrock_error", str(e))
+
     report_path = session_dir / "report.md"
-    atomic_write(report_path, render_report(evidence, analysis, error), 0o600)
+    atomic_write(report_path, render_report(evidence, analysis, error, assessment), 0o600)
     print(f"Report: {report_path}")
     if analysis:
         print("\n" + analysis["summary"])
+
+    # Reach the user only when there is something to say: the report is written
+    # long after the session ended and nobody is watching this output.
+    notification = notify_if_needed(
+        session_id, findings, analysis, layout.notifications, identity=identity.to_dict(),
+        report_path=str(report_path), workspace=meta.workspace_path,
+        enabled=config.analysis.notify,
+    )
+    if notification:
+        print(desktop_hint(notification))
     return 0 if (analysis or not analyze) else 1

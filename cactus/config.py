@@ -12,6 +12,11 @@ import yaml
 
 BASE_DIR_NAME = ".cactus"
 DEFAULT_CONFIG_PATH = Path.home() / BASE_DIR_NAME / "cactus.yaml"
+# Per-organization settings files: one YAML per org, same schema as the main
+# config, selected with `--org NAME` (or from the UI's settings window). The
+# base path is configurable so a team can point it at a shared, synced folder.
+DEFAULT_ORGS_DIR = Path.home() / BASE_DIR_NAME / "orgs"
+ORG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_ROLE_NAME = "CactusAgentRole"
 DEFAULT_SOURCE_PROFILE = "default"
 DEFAULT_ANALYZER_IMAGE = "cactus-analyzer"
@@ -19,14 +24,18 @@ DEFAULT_ANALYZER_IMAGE = "cactus-analyzer"
 DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 DEFAULT_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 
-# Automatic analysis after a session ends (Optional O1): on by default. The
-# default delay is short so the report is ready soon; CloudTrail can still be
-# lagging (delivery takes up to ~15 min), so raise it if the report shows no
-# events.
-DEFAULT_ANALYSIS_AUTO = True
+# Automatic analysis after a session ends (Optional O1): OFF by default. The
+# analysis sends the session's chat and CloudTrail activity to a model, so it is
+# a deliberate choice, not something that happens because the tool was installed.
+# Turn it on with `analysis.auto: true` or `cactus report <id>` by hand. The
+# default delay lets CloudTrail catch up (delivery takes up to ~15 min).
+DEFAULT_ANALYSIS_AUTO = False
 DEFAULT_ANALYSIS_DELAY_MINUTES = 5
 DEFAULT_ANALYSIS_LEVEL = "critical"
 ANALYSIS_LEVELS = ("critical", "medium", "low")
+# When the analysis runs, tell the UI and the VS Code extension about it only if
+# it found something worth interrupting for (see notify.py). Silence otherwise.
+DEFAULT_ANALYSIS_NOTIFY = True
 
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
@@ -37,6 +46,51 @@ DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
 SESSION_ESCALATION_LEVELS = ("off", *ESCALATION_LEVELS)
 DEFAULT_SESSION_ESCALATION = "off"
+
+# IAM Access Analyzer checks run on a permission request before it is shown for
+# approval (see policycheck.py). ValidatePolicy is on by default: it is a free,
+# read-only lint of the statements the agent asked for, and its ERROR/SECURITY
+# findings are exactly what a human reviewer would miss. CheckAccessNotGranted
+# costs money per call and needs a list of actions that must never be granted,
+# so it is opt-in.
+DEFAULT_VALIDATE_POLICY = True
+DEFAULT_VALIDATE_AUTO_FIX = True
+DEFAULT_CHECK_ACCESS_NOT_GRANTED = False
+# What `check_access_not_granted` asks about when it is enabled and the config
+# names nothing else: the actions that would let a session outlive itself or
+# blind the account. Kept short - the API takes at most 100 actions.
+DEFAULT_CRITICAL_ACTIONS = (
+    "iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+    "iam:AttachUserPolicy", "iam:AttachRolePolicy", "iam:PutUserPolicy", "iam:PutRolePolicy",
+    "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:UpdateAssumeRolePolicy",
+    "iam:PassRole", "sts:AssumeRole",
+    "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
+    "config:StopConfigurationRecorder", "config:DeleteConfigurationRecorder",
+    "guardduty:DeleteDetector", "guardduty:UpdateDetector", "securityhub:DisableSecurityHub",
+    "kms:ScheduleKeyDeletion", "kms:PutKeyPolicy", "kms:DisableKey",
+)
+MAX_CRITICAL_ACTIONS = 100  # the CheckAccessNotGranted limit
+
+# `logging_account:` - the organization's log archive account. With Athena
+# enabled the report queries the organizational trail's table there instead of
+# calling CloudTrail LookupEvents in each member account: one query covers every
+# account and region, and it reaches further back than LookupEvents' 90 days.
+DEFAULT_ATHENA_DATABASE = "cactus_cloudtrail_db"
+DEFAULT_ATHENA_TABLE = "cloudtrail_logs"
+DEFAULT_ATHENA_WORKGROUP = "cactus-audit"
+ATHENA_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+S3_URI_PATTERN = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[^\s]*)?$")
+BUCKET_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+ORG_ID_PATTERN = re.compile(r"^o-[a-z0-9]{10,32}$")
+DEFAULT_ATHENA_TIMEOUT_SECONDS = 300
+
+# A second, cheap opinion on the evidence, run with Bedrock in the logging
+# account (`logging_account.bedrock`). Off by default. Nova Micro is the least
+# expensive Nova text model and is enough for the yes/no judgements asked of it;
+# it is only served through a cross-region inference profile, hence the prefix.
+DEFAULT_BEDROCK_MODEL = "eu.amazon.nova-micro-v1:0"
+BEDROCK_MODEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.:-]{1,127}$")
+DEFAULT_BEDROCK_MAX_TOKENS = 2000
 
 # The profile name becomes a filename and an AWS config section; the role name
 # becomes part of an ARN. Both are rejected unless they are plain identifiers, so
@@ -74,7 +128,7 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "forward_host_sockets",
+    "forward_host_sockets", "policy_validation", "logging_account", "orgs_dir",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -118,11 +172,93 @@ class AnalysisConfig:
 
     image: str = DEFAULT_ANALYZER_IMAGE
     token_file: Path = field(default_factory=lambda: DEFAULT_TOKEN_FILE)
-    # O1: run `cactus report` on its own after the session ends.
+    # O1: run `cactus report` on its own after the session ends. Off by default.
     auto: bool = DEFAULT_ANALYSIS_AUTO
     delay_minutes: int = DEFAULT_ANALYSIS_DELAY_MINUTES
     # O3: critical (default) | medium | low. `low` also pulls read events.
     level: str = DEFAULT_ANALYSIS_LEVEL
+    # Raise a UI / VS Code notification when the finished analysis found
+    # dangerous actions or security problems. Nothing is sent for a clean run.
+    notify: bool = DEFAULT_ANALYSIS_NOTIFY
+
+
+@dataclass
+class PolicyCheckConfig:
+    """
+    `policy_validation:` - the IAM Access Analyzer checks run on a permission
+    request before the user is asked to approve it (see policycheck.py).
+
+    `validate` runs ValidatePolicy (free, read-only) and shows its findings
+    next to the tool's own warnings; with `auto_fix` the fixable ones (a
+    mistyped action, a redundant resource) are offered as a corrected set of
+    statements that the user can accept before deciding. `check_access_not_granted`
+    additionally asks Access Analyzer whether the statements would grant any of
+    `critical_actions`; it is a paid API call, so it is off unless asked for.
+    """
+
+    validate: bool = DEFAULT_VALIDATE_POLICY
+    auto_fix: bool = DEFAULT_VALIDATE_AUTO_FIX
+    check_access_not_granted: bool = DEFAULT_CHECK_ACCESS_NOT_GRANTED
+    critical_actions: list[str] = field(default_factory=lambda: list(DEFAULT_CRITICAL_ACTIONS))
+
+
+@dataclass
+class AthenaConfig:
+    """
+    `logging_account.athena:` - the organizational trail's table in the log
+    archive account.
+
+    The trail and its bucket are assumed to exist already (an organization
+    trail delivering to the log archive account). The Glue database, table and
+    Athena workgroup can be created by `cactus setup-athena`, which deploys
+    iam/cactus-athena-audit.yaml with these names as its parameters.
+    """
+
+    enabled: bool = False
+    database: str = DEFAULT_ATHENA_DATABASE
+    table: str = DEFAULT_ATHENA_TABLE
+    workgroup: str = DEFAULT_ATHENA_WORKGROUP
+    # None uses the workgroup's own result location (what the template sets).
+    output_location: Optional[str] = None
+    # Needed only by `cactus setup-athena`, to build the table's S3 layout.
+    organization_id: Optional[str] = None
+    cloudtrail_bucket: Optional[str] = None
+    cloudtrail_prefix: str = ""
+    timeout_seconds: int = DEFAULT_ATHENA_TIMEOUT_SECONDS
+
+
+@dataclass
+class BedrockConfig:
+    """`logging_account.bedrock:` - the optional second opinion on the evidence."""
+
+    enabled: bool = False
+    model_id: str = DEFAULT_BEDROCK_MODEL
+    max_tokens: int = DEFAULT_BEDROCK_MAX_TOKENS
+
+
+@dataclass
+class LoggingAccountConfig:
+    """
+    `logging_account:` - where the organization keeps its CloudTrail logs.
+
+    Optional throughout: with no `profile` the report behaves exactly as before
+    (LookupEvents per member account). With one, and `athena.enabled`, the
+    report queries the trail's table on that profile instead, and `bedrock`
+    can run a cheap extra analysis on the same profile.
+    """
+
+    profile: Optional[str] = None
+    region: Optional[str] = None
+    athena: AthenaConfig = field(default_factory=AthenaConfig)
+    bedrock: BedrockConfig = field(default_factory=BedrockConfig)
+
+    @property
+    def athena_enabled(self) -> bool:
+        return bool(self.profile) and self.athena.enabled
+
+    @property
+    def bedrock_enabled(self) -> bool:
+        return bool(self.profile) and self.bedrock.enabled
 
 
 @dataclass
@@ -169,6 +305,12 @@ class Config:
     policies: PoliciesConfig = field(default_factory=PoliciesConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     escalation_guard: EscalationConfig = field(default_factory=EscalationConfig)
+    policy_validation: PolicyCheckConfig = field(default_factory=PolicyCheckConfig)
+    logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
+    # The organization settings file this config came from (`--org NAME`), and
+    # where such files live. Recorded so the UI can show and switch between them.
+    org: Optional[str] = None
+    orgs_dir: Path = field(default_factory=lambda: DEFAULT_ORGS_DIR)
     # `cactus-perm` inside the container: a generated CLAUDE.md with the session's
     # policies and rules (managed instructions) plus the command Claude uses to
     # ask you for an extra AWS permission. One switch, on by default.
@@ -216,17 +358,27 @@ class Config:
         cls,
         config_path: Optional[Path] = None,
         cli_overrides: Optional[dict[str, Any]] = None,
+        org: Optional[str] = None,
+        orgs_dir: Optional[Path] = None,
     ) -> "Config":
         """
-        Load the config file, then apply non-None CLI overrides on top.
+        Load the config file, lay the organization's file over it, then apply
+        non-None CLI overrides on top.
 
-        A missing default file is fine; a missing file given explicitly is an error.
-        Three keys merge rather than replace: `roles` (the CLI's entries are
-        checked before the file's), `extensions` and `tools` (the CLI's are
-        added to the file's).
+        A missing default file is fine; a missing file given explicitly - or a
+        named org with no file - is an error. Three keys merge rather than
+        replace: `roles` (the CLI's entries are checked before the file's),
+        `extensions` and `tools` (the CLI's are added to the file's).
+
+        Args:
+            org: name of a file under `orgs_dir` (without the .yaml suffix)
+                holding that organization's defaults. Its top-level keys replace
+                the base config's, so the shared settings can stay in one file.
+            orgs_dir: where those files live; DEFAULT_ORGS_DIR unless the base
+                config's `orgs_dir` or this argument says otherwise.
 
         Raises:
-            ValueError: invalid values or unreadable file.
+            ValueError: invalid values, unreadable file, or unknown org.
         """
         data: dict[str, Any] = {}
 
@@ -234,6 +386,11 @@ class Config:
             data = cls._read_file(config_path)
         elif DEFAULT_CONFIG_PATH.exists():
             data = cls._read_file(DEFAULT_CONFIG_PATH)
+
+        base_dir = orgs_dir or _parse_orgs_dir(data.get("orgs_dir"))
+        if org is not None:
+            data = {**data, **cls._read_file(org_config_path(org, base_dir))}
+        data["orgs_dir"] = str(base_dir)
 
         for key, value in (cli_overrides or {}).items():
             if value is None:
@@ -245,7 +402,9 @@ class Config:
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
             data[key] = value
 
-        return cls._from_dict(data)
+        config = cls._from_dict(data)
+        config.org = org
+        return config
 
     @staticmethod
     def _read_file(path: Path) -> dict[str, Any]:
@@ -345,6 +504,15 @@ class Config:
             if not isinstance(data["forward_host_sockets"], bool):
                 raise ValueError("forward_host_sockets must be true or false")
             config.forward_host_sockets = data["forward_host_sockets"]
+
+        if "policy_validation" in data:
+            config.policy_validation = _parse_policy_validation(data["policy_validation"])
+
+        if "logging_account" in data:
+            config.logging_account = _parse_logging_account(data["logging_account"])
+
+        if "orgs_dir" in data:
+            config.orgs_dir = _parse_orgs_dir(data["orgs_dir"])
 
         return config
 
@@ -540,12 +708,196 @@ def _parse_policies(value: Any) -> PoliciesConfig:
     return policies
 
 
+def org_config_path(org: str, orgs_dir: Optional[Path] = None) -> Path:
+    """
+    The settings file of an organization: `<orgs_dir>/<org>.yaml`.
+
+    The name is checked before it becomes a path, so `--org` can never reach
+    outside the directory.
+
+    Raises:
+        ValueError: the name is not a plain identifier.
+    """
+    if not isinstance(org, str) or not ORG_NAME_PATTERN.match(org):
+        raise ValueError(f"org: {org!r} must be 1-64 characters of letters, digits, '.', '_' or '-'")
+    return (orgs_dir or DEFAULT_ORGS_DIR) / f"{org}.yaml"
+
+
+def list_orgs(orgs_dir: Optional[Path] = None) -> list[str]:
+    """The organizations with a settings file under `orgs_dir`, sorted. Never raises."""
+    directory = orgs_dir or DEFAULT_ORGS_DIR
+    try:
+        names = [p.stem for p in directory.iterdir()
+                 if p.is_file() and not p.is_symlink() and p.suffix in (".yaml", ".yml")]
+    except OSError:
+        return []
+    return sorted(n for n in names if ORG_NAME_PATTERN.match(n))
+
+
+def _parse_orgs_dir(value: Any) -> Path:
+    if value is None:
+        return DEFAULT_ORGS_DIR
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("orgs_dir must be a directory path")
+    return Path(value).expanduser()
+
+
+def _parse_policy_validation(value: Any) -> PolicyCheckConfig:
+    """`policy_validation:` - a bool (the whole feature) or the full mapping."""
+    if value is None:
+        return PolicyCheckConfig()
+    if isinstance(value, bool):
+        return PolicyCheckConfig(validate=value, auto_fix=value and DEFAULT_VALIDATE_AUTO_FIX)
+    if not isinstance(value, dict):
+        raise ValueError("policy_validation must be true, false, or a mapping")
+    unknown = sorted(set(value) - {"validate", "auto_fix", "check_access_not_granted", "critical_actions"})
+    if unknown:
+        raise ValueError(f"policy_validation: unknown keys {', '.join(unknown)}")
+
+    checks = PolicyCheckConfig()
+    for key in ("validate", "auto_fix", "check_access_not_granted"):
+        if key in value:
+            if not isinstance(value[key], bool):
+                raise ValueError(f"policy_validation.{key} must be true or false")
+            setattr(checks, key, value[key])
+    if value.get("critical_actions") is not None:
+        actions = value["critical_actions"]
+        if isinstance(actions, str):
+            actions = [actions]
+        if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
+            raise ValueError("policy_validation.critical_actions must be a list of IAM actions (service:Action)")
+        for action in actions:
+            if not re.fullmatch(r"[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}", action):
+                raise ValueError(f"policy_validation.critical_actions: {action!r} is not an IAM action "
+                                 "(service:Action; wildcards are not accepted by CheckAccessNotGranted)")
+        if len(actions) > MAX_CRITICAL_ACTIONS:
+            raise ValueError(f"policy_validation.critical_actions: at most {MAX_CRITICAL_ACTIONS} actions")
+        checks.critical_actions = list(dict.fromkeys(actions))
+    if checks.check_access_not_granted and not checks.critical_actions:
+        raise ValueError("policy_validation.check_access_not_granted needs at least one critical_actions entry")
+    return checks
+
+
+def _parse_logging_account(value: Any) -> LoggingAccountConfig:
+    if value is None:
+        return LoggingAccountConfig()
+    if not isinstance(value, dict):
+        raise ValueError("logging_account must be a mapping")
+    unknown = sorted(set(value) - {"profile", "region", "athena", "bedrock"})
+    if unknown:
+        raise ValueError(f"logging_account: unknown keys {', '.join(unknown)}")
+
+    logging_account = LoggingAccountConfig()
+    if value.get("profile") is not None:
+        profile = value["profile"]
+        if not isinstance(profile, str) or not PROFILE_PATTERN.match(profile):
+            raise ValueError("logging_account.profile must be a host profile name")
+        logging_account.profile = profile
+    if value.get("region") is not None:
+        region = value["region"]
+        if not isinstance(region, str) or not REGION_PATTERN.match(region):
+            raise ValueError("logging_account.region must be an AWS region name")
+        logging_account.region = region
+    if "athena" in value:
+        logging_account.athena = _parse_athena(value["athena"])
+    if "bedrock" in value:
+        logging_account.bedrock = _parse_bedrock(value["bedrock"])
+
+    if logging_account.athena.enabled and not logging_account.profile:
+        raise ValueError("logging_account.athena.enabled needs logging_account.profile")
+    if logging_account.bedrock.enabled and not logging_account.profile:
+        raise ValueError("logging_account.bedrock.enabled needs logging_account.profile")
+    return logging_account
+
+
+def _parse_athena(value: Any) -> AthenaConfig:
+    if value is None:
+        return AthenaConfig()
+    if isinstance(value, bool):
+        return AthenaConfig(enabled=value)
+    if not isinstance(value, dict):
+        raise ValueError("logging_account.athena must be true, false, or a mapping")
+    known = {"enabled", "database", "table", "workgroup", "output_location", "organization_id",
+             "cloudtrail_bucket", "cloudtrail_prefix", "timeout_seconds"}
+    unknown = sorted(set(value) - known)
+    if unknown:
+        raise ValueError(f"logging_account.athena: unknown keys {', '.join(unknown)}")
+
+    athena = AthenaConfig()
+    if "enabled" in value:
+        if not isinstance(value["enabled"], bool):
+            raise ValueError("logging_account.athena.enabled must be true or false")
+        athena.enabled = value["enabled"]
+    for key in ("database", "table", "workgroup"):
+        if value.get(key) is not None:
+            name = value[key]
+            if not isinstance(name, str) or not ATHENA_NAME_PATTERN.match(name):
+                raise ValueError(f"logging_account.athena.{key} must be a Glue/Athena name "
+                                 "(letters, digits, '.', '_' or '-')")
+            setattr(athena, key, name)
+    if value.get("output_location") is not None:
+        location = value["output_location"]
+        if not isinstance(location, str) or not S3_URI_PATTERN.match(location):
+            raise ValueError("logging_account.athena.output_location must be an s3:// URI")
+        athena.output_location = location
+    if value.get("organization_id") is not None:
+        org_id = value["organization_id"]
+        if not isinstance(org_id, str) or not ORG_ID_PATTERN.match(org_id):
+            raise ValueError("logging_account.athena.organization_id must be an AWS organization id (o-...)")
+        athena.organization_id = org_id
+    if value.get("cloudtrail_bucket") is not None:
+        bucket = value["cloudtrail_bucket"]
+        if not isinstance(bucket, str) or not BUCKET_PATTERN.match(bucket):
+            raise ValueError("logging_account.athena.cloudtrail_bucket must be an S3 bucket name")
+        athena.cloudtrail_bucket = bucket
+    if value.get("cloudtrail_prefix") is not None:
+        prefix = value["cloudtrail_prefix"]
+        if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9!_.*'()/-]{0,512}", prefix):
+            raise ValueError("logging_account.athena.cloudtrail_prefix must be an S3 key prefix")
+        athena.cloudtrail_prefix = prefix.strip("/")
+    if value.get("timeout_seconds") is not None:
+        timeout = value["timeout_seconds"]
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 10 <= timeout <= 3600:
+            raise ValueError("logging_account.athena.timeout_seconds must be an integer between 10 and 3600")
+        athena.timeout_seconds = timeout
+    return athena
+
+
+def _parse_bedrock(value: Any) -> BedrockConfig:
+    if value is None:
+        return BedrockConfig()
+    if isinstance(value, bool):
+        return BedrockConfig(enabled=value)
+    if not isinstance(value, dict):
+        raise ValueError("logging_account.bedrock must be true, false, or a mapping")
+    unknown = sorted(set(value) - {"enabled", "model_id", "max_tokens"})
+    if unknown:
+        raise ValueError(f"logging_account.bedrock: unknown keys {', '.join(unknown)}")
+
+    bedrock = BedrockConfig()
+    if "enabled" in value:
+        if not isinstance(value["enabled"], bool):
+            raise ValueError("logging_account.bedrock.enabled must be true or false")
+        bedrock.enabled = value["enabled"]
+    if value.get("model_id") is not None:
+        model = value["model_id"]
+        if not isinstance(model, str) or not BEDROCK_MODEL_PATTERN.match(model):
+            raise ValueError("logging_account.bedrock.model_id must be a Bedrock model or inference profile id")
+        bedrock.model_id = model
+    if value.get("max_tokens") is not None:
+        max_tokens = value["max_tokens"]
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 100 <= max_tokens <= 10000:
+            raise ValueError("logging_account.bedrock.max_tokens must be an integer between 100 and 10000")
+        bedrock.max_tokens = max_tokens
+    return bedrock
+
+
 def _parse_analysis(value: Any) -> AnalysisConfig:
     if value is None:
         return AnalysisConfig()
     if not isinstance(value, dict):
         raise ValueError("analysis must be a mapping")
-    unknown = sorted(set(value) - {"image", "token_file", "auto", "delay_minutes", "level"})
+    unknown = sorted(set(value) - {"image", "token_file", "auto", "delay_minutes", "level", "notify"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
@@ -574,6 +926,10 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         if level not in ANALYSIS_LEVELS:
             raise ValueError(f"analysis.level must be one of {', '.join(ANALYSIS_LEVELS)}")
         analysis.level = level
+    if "notify" in value:
+        if not isinstance(value["notify"], bool):
+            raise ValueError("analysis.notify must be true or false")
+        analysis.notify = value["notify"]
     return analysis
 
 
@@ -678,6 +1034,11 @@ class Layout:
     @property
     def workspaces(self) -> Path:
         return self.base / "workspaces"
+
+    @property
+    def notifications(self) -> Path:
+        """Queue the UI and the VS Code extension poll; see notify.py."""
+        return self.base / "notifications.jsonl"
 
     def session_dir(self, session_id: str) -> Path:
         return self.sessions / session_id
