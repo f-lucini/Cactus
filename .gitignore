@@ -74,3 +74,6 @@ node_modules/
 # Project specific
 .cactus/
 *.local.yaml
+
+# Dev container used to develop cactus itself (generated locally)
+/.devcontainer/
