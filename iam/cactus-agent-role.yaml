@@ -60,6 +60,29 @@ Parameters:
         updates, EC2 user data) and detection-evasion knobs (GuardDuty suppression/IP
         sets, EventBridge rule removal). This clearly gets in a builder's way.
 
+  BindSourceIdentityToCaller:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: |
+      Refuse a source identity that is not the caller's own user name, so a
+      session cannot be attributed to someone else.
+
+      `aws:userid` of a role session is "<role unique id>:<session name>", and
+      for an IAM Identity Center session the session name is the SSO user name.
+      `${sts:SourceIdentity}` is an IAM policy variable, so comparing the two
+      checks the declared identity against the real one. No Identity Center ABAC
+      is needed for this.
+
+      On by default, because without it `sts:SourceIdentity` is only a claim.
+      Set it to 'false' if callers of this role are NOT Identity Center sessions
+      (an IAM user's aws:userid has no ":<user name>" part, so nothing would
+      match and setting a source identity would be refused), or if a caller
+      arrives already carrying a source identity from an earlier role
+      assumption. `cactus` declines to declare an identity it cannot state
+      exactly, so it degrades to the AssumeRole-event attribution rather than
+      failing - unless RequireSourceIdentity is also on.
+
   RequireSourceIdentity:
     Type: String
     Default: 'false'
@@ -70,16 +93,22 @@ Parameters:
 
       'true' makes the identity in CloudTrail non-optional: the role cannot be
       assumed at all without one, so no session can exist whose user is only
-      known from the AssumeRole event. Turn it on once you have checked that
-      every principal that needs this role can actually set one - if any cannot,
-      their sessions stop starting rather than degrading. `cactus` always asks
-      for a source identity, so with the default trust policy above it will
-      normally succeed.
+      known from the AssumeRole event. Together with BindSourceIdentityToCaller
+      it means a session can only exist if it declares its user truthfully.
+
+      Turn it on once you have checked that every principal that needs this role
+      can actually set one - if any cannot, their sessions stop starting rather
+      than degrading. `cactus` asks for a source identity whenever the caller's
+      user name is a value STS accepts unchanged (for Identity Center users it
+      normally is), so with the default trust policy above it will normally
+      succeed; a user name it cannot declare exactly - over 64 characters, or
+      with a character STS refuses - makes the session fail instead.
 
 Conditions:
   GuardMediumOrHigh: !Or [!Equals [!Ref EscalationGuardLevel, medium], !Equals [!Ref EscalationGuardLevel, high]]
   GuardHigh: !Equals [!Ref EscalationGuardLevel, high]
   SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
+  SourceIdentityBound: !Equals [!Ref BindSourceIdentityToCaller, 'true']
 
 Resources:
   CactusAgentRole:
@@ -133,9 +162,21 @@ Resources:
             Principal:
               AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
             Action: sts:SetSourceIdentity
-            Condition:
-              ArnLike:
-                aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+            Condition: !If
+              - SourceIdentityBound
+              - ArnLike:
+                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                StringLike:
+                  # aws:userid of a role session is "<role unique id>:<session
+                  # name>", and for an Identity Center session the session name
+                  # is the SSO user name. ${sts:SourceIdentity} is an IAM policy
+                  # variable - NOT a CloudFormation one, which is why this value
+                  # must never be wrapped in !Sub - so this compares what the
+                  # caller DECLARES with who the caller IS. Declaring a
+                  # colleague's name is refused, and so is a prefix of your own.
+                  aws:userid: '*:${sts:SourceIdentity}'
+              - ArnLike:
+                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
 
       ManagedPolicyArns:
         - !Ref RolePolicyArn

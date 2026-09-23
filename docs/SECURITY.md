@@ -126,7 +126,7 @@ What it does **not** do: it does not review requests with a model, it does not r
 
 ### Traceability
 
-`RoleSessionName` is `claude-<session-id>` (the `claude-` prefix is kept so roles already deployed keep working). It deliberately carries **no user name**: a RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves nothing. Who a session belonged to is established from `sts:SourceIdentity` - which STS stamps and the session cannot change - or, where the trust policy does not grant `sts:SetSourceIdentity`, from the AssumeRole event CloudTrail recorded; see [docs/AUDIT.md](AUDIT.md#who-the-session-belonged-to). The trust policy must grant that action in a statement of its own: [AUDIT.md](AUDIT.md#the-trust-policy-trap-that-silently-disables-it) explains why one conditioned on `sts:RoleSessionName` denies it without saying so. `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `cactus report` uses the keys to pull the session's CloudTrail events.
+`RoleSessionName` is `claude-<session-id>` (the `claude-` prefix is kept so roles already deployed keep working). It deliberately carries **no user name**: a RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves nothing. Who a session belonged to is established from `sts:SourceIdentity` - which STS stamps and the session cannot change - or, where the trust policy does not grant `sts:SetSourceIdentity`, from the AssumeRole event CloudTrail recorded; see [docs/AUDIT.md](AUDIT.md#who-the-session-belonged-to). The trust policy must grant that action in a statement of its own: [AUDIT.md](AUDIT.md#the-trust-policy-trap-that-silently-disables-it) explains why one conditioned on `sts:RoleSessionName` denies it without saying so. By default it is also bound to the caller (`aws:userid` like `*:${sts:SourceIdentity}`), so a session cannot declare a colleague's name ([AUDIT.md](AUDIT.md#requiring-one-and-whether-it-can-be-forced-to-be-truthful)). `meta.json` records the role ARN assumed per profile and every AccessKeyId a session used, per profile; `cactus report` uses the keys to pull the session's CloudTrail events.
 
 ## Host-side handling
 
@@ -186,7 +186,7 @@ Authentication, one of two: with `analyzer-token`, the token goes in through the
 | Agent reaches the host's SSO tokens | `~/.aws` never mounted |
 | A profile ends up with no restriction | Fail-closed resolution: no policy, no credentials; the table (profile, account, role, policies) is confirmed before `AssumeRole` |
 | Agent talks you into widening its policy | Only through `cactus-perm`, only Allow statements shown to you in full with warnings, only within the role's ceiling; the request text is agent-written and is treated as such (see above) |
-| Actions cannot be attributed | `RoleSessionName` carries the session id; the user comes from `sts:SourceIdentity` or the AssumeRole event, neither of which the session can choose; `cactus report` lists every write event per AccessKeyId |
+| Actions cannot be attributed | `RoleSessionName` carries the session id; the user comes from `sts:SourceIdentity` (bound by the trust policy to the caller's own user name) or the AssumeRole event, neither of which the session can choose; `cactus report` lists every write event per AccessKeyId |
 | **Credentials exfiltrated before expiry** | **Not prevented.** 1h TTL and CloudTrail are the answer |
 
 ### 2. Code modification

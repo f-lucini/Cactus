@@ -98,6 +98,35 @@ class TestAgentRoleTrustPolicy:
             for condition in conditions:
                 assert "aws:PrincipalArn" in str(condition)
 
+    def test_the_declared_source_identity_is_bound_to_the_caller_by_default(self, agent_role):
+        """
+        Requiring *a* source identity does not stop anyone declaring a
+        colleague's. `aws:userid` of a role session is
+        "<role unique id>:<session name>", and for an Identity Center session
+        the session name is the SSO user name, so comparing it against the
+        `${sts:SourceIdentity}` policy variable checks the claim against the
+        caller. Measured: the caller's own name is accepted, someone else's and
+        even a prefix of the caller's own are refused.
+        """
+        parameter = agent_role["Parameters"]["BindSourceIdentityToCaller"]
+        assert parameter["Default"] == "true", "an unbound source identity is only a claim"
+
+        [setter] = [s for s in statements(agent_role) if "sts:SetSourceIdentity" in actions_of(s)]
+        bound, unbound = conditions_of(setter)
+        assert bound["StringLike"]["aws:userid"] == "*:${sts:SourceIdentity}"
+        assert "StringLike" not in unbound
+
+    def test_the_binding_is_not_wrapped_in_sub(self, agent_role):
+        """
+        `${sts:SourceIdentity}` is an IAM policy variable, not a CloudFormation
+        one. Inside !Sub, CloudFormation would try to resolve it at deploy time
+        and fail - or worse, resolve it to something else.
+        """
+        [setter] = [s for s in statements(agent_role) if "sts:SetSourceIdentity" in actions_of(s)]
+        for condition in conditions_of(setter):
+            value = condition.get("StringLike", {}).get("aws:userid")
+            assert not isinstance(value, dict), "aws:userid must be a literal string, never a !Sub"
+
     def test_source_identity_can_be_made_mandatory_and_is_not_by_default(self, agent_role):
         """
         Requiring one turns a degraded session into a failed one, so it is opt-in.

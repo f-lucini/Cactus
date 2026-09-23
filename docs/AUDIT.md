@@ -86,7 +86,9 @@ Measured, on the same role, one condition at a time:
 The fix is to split the statement, which is what
 [`iam/cactus-agent-role.yaml`](../iam/cactus-agent-role.yaml) does: the session
 name stays constrained on `sts:AssumeRole`, and `sts:SetSourceIdentity` gets its
-own statement conditioned only on the principal.
+own statement conditioned on the principal (and, by default, on the declared
+identity being the caller's own — see
+[below](#requiring-one-and-whether-it-can-be-forced-to-be-truthful)).
 
 ```yaml
 - Sid: AllowAssumeFromSSO
@@ -130,26 +132,63 @@ gets an `AccessDenied`, so no session can exist whose user is known only from
 the AssumeRole event. It is off by default: if any principal that needs the role
 cannot set one, their sessions stop starting rather than degrading.
 
-Making the declared value *truthful* is a different problem, and it needs a
-trusted attribute to compare against. With attribute-based access control
-enabled in IAM Identity Center, the directory's attributes arrive as session
-tags and the trust policy can bind the two:
+Making the declared value *truthful* is a different problem: it needs a trusted
+attribute to compare against, and one is there without any extra setup.
+`aws:userid` of a role session is `<role unique id>:<session name>`, and for an
+IAM Identity Center session the session name is the SSO user name — chosen by
+Identity Center, not by the user. `${sts:SourceIdentity}` is an IAM policy
+variable, so the `AllowSetSourceIdentity` statement can compare the two. The
+`BindSourceIdentityToCaller` parameter of the template (on by default) adds:
 
 ```yaml
-Condition:
-  StringEquals: {sts:SourceIdentity: '${aws:PrincipalTag/userName}'}
+- Sid: AllowSetSourceIdentity
+  Action: sts:SetSourceIdentity
+  Condition:
+    ArnLike:    {aws:PrincipalArn: '...'}
+    StringLike: {aws:userid: '*:${sts:SourceIdentity}'}   # never inside !Sub
 ```
 
-The caller cannot choose that tag, so it cannot declare someone else. Without
-ABAC there is no such attribute — on the instance this was tested against, a
-trust policy requiring any of `aws:PrincipalTag/userName`, `Email`, `email` or
-`UserName` denied every assumption, so none of them is set.
+The value must be a literal string: inside `!Sub`, CloudFormation would try to
+resolve `${sts:SourceIdentity}` itself at deploy time.
 
-That is less of a gap than it looks. A source identity **cannot be changed once
-set** and propagates through every further role assumption, and CloudTrail
-records the real caller on the AssumeRole event regardless. So a false
-declaration is both permanent and contradicted by the record — which is exactly
-what the report reports as an *identity conflict*.
+Measured on a real account (trust policy `AWSReservedSSO_<set>_*` → role, caller
+`.../AWSReservedSSO_<set>_<suffix>/jane.doe@example.com`):
+
+| declared `SourceIdentity` | result |
+|---|---|
+| the caller's own user name (`jane.doe@example.com`) | allowed, stamped on the session |
+| a colleague's user name | **denied** (`sts:SetSourceIdentity`) |
+| a prefix of the caller's own (`jane.doe`) | **denied** — the match is anchored after the `:` |
+| none, with `RequireSourceIdentity` also on | **denied** (`sts:AssumeRole`) |
+
+A refusal names `sts:SetSourceIdentity`, so the tool's usual fallback applies:
+the session starts without a source identity and the report uses the AssumeRole
+event. Together with `RequireSourceIdentity` there is no fallback — a session
+exists only if it declares its user truthfully.
+
+The tool declares the caller's user name only when STS accepts it **unchanged**
+(`source_identity_for` in `cactus/session.py`). A name longer than 64
+characters or with a character STS refuses would have to be rewritten, and a
+rewritten name is neither true nor matched by the condition above, so nothing is
+declared at all.
+
+Turn `BindSourceIdentityToCaller` off if the role's callers are not Identity
+Center sessions (an IAM user's `aws:userid` is just its unique id, with no
+`:<user name>`, so every source identity would be refused), or if they arrive
+already carrying a source identity from an earlier role assumption.
+
+With attribute-based access control enabled in IAM Identity Center, a directory
+attribute could serve the same purpose
+(`StringEquals: {sts:SourceIdentity: '${aws:PrincipalTag/userName}'}`), but it
+is not needed: on the instance this was tested against, none of
+`aws:PrincipalTag/userName`, `Email`, `email` or `UserName` is set.
+
+Even with the binding off, a false declaration is less of a gap than it looks. A
+source identity **cannot be changed once set** and propagates through every
+further role assumption, and CloudTrail records the real caller on the
+AssumeRole event regardless. So a false declaration is both permanent and
+contradicted by the record — which is exactly what the report reports as an
+*identity conflict*.
 
 ## Where the events come from
 

@@ -192,18 +192,36 @@ def start_options(
 
 def username_from_arn(caller_arn: str) -> str:
     """
-    Last path element of the caller ARN, sanitised.
+    Last path element of the caller ARN, verbatim.
 
         arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_x/john.doe -> john.doe
         arn:aws:iam::123:user/john.doe                                -> john.doe
 
-    This is a *candidate* source identity, never a RoleSessionName: STS decides
-    whether it may be attached to the session, and the report reads the identity
-    back from CloudTrail rather than from anything the caller chose. See
-    identity.py.
+    For an IAM Identity Center session this is the SSO user name, and it is also
+    the part of `aws:userid` after the colon - which is what lets a trust policy
+    check that a declared source identity really is the caller's
+    (`iam/cactus-agent-role.yaml`). It is returned unaltered for exactly that
+    reason: see `source_identity_for`.
     """
-    username = caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-    return re.sub(r"[^a-zA-Z0-9=,.@\-]", "-", username)[:32]
+    return caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+def source_identity_for(caller_arn: str) -> Optional[str]:
+    """
+    The source identity to declare for this caller, or None to declare none.
+
+    STS only accepts a restricted character set, so the caller's user name has
+    to pass `sanitise_source_identity` first. If sanitising *changed* anything -
+    an unusual character, or a name longer than the 64 STS allows - the value no
+    longer equals the caller's user name, and declaring it would be both a
+    slightly false claim and a mismatch for a trust policy that binds
+    `sts:SourceIdentity` to `aws:userid`. In that case nothing is declared and
+    the report falls back to the AssumeRole event, which needs no cooperation
+    from the caller at all (identity.py).
+    """
+    username = username_from_arn(caller_arn)
+    cleaned = sanitise_source_identity(username)
+    return cleaned if cleaned == username else None
 
 
 def session_role_name(session_id: str) -> str:
@@ -650,8 +668,12 @@ class Session:
             session_name=session_role_name(self.session_id),
             policy_arns=policy.managed_arns,
             inline_policy=policy.inline_document,
-            source_identity=sanitise_source_identity(username_from_arn(identity["Arn"])),
+            source_identity=source_identity_for(identity["Arn"]),
         )
+        if params.source_identity is None:
+            print(f"  [{profile}] not declaring a source identity: {username_from_arn(identity['Arn'])!r} is not "
+                  f"a value STS accepts unchanged, and a truncated or rewritten one would neither be true nor "
+                  f"match a trust policy that binds it to the caller. The report will use the AssumeRole event.")
         state = ProfileState(
             name=profile,
             sts=sts,

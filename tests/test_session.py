@@ -37,6 +37,7 @@ from cactus.session import (
     migrate_shared_auth,
     save_metadata,
     stop_workspace,
+    source_identity_for,
     username_from_arn,
 )
 
@@ -102,12 +103,29 @@ class TestHelpers:
             ("arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com", "jane.doe@example.com"),
             ("arn:aws:iam::123456789012:user/john.doe", "john.doe"),
             ("arn:aws:iam::123456789012:root", "root"),
-            ("arn:aws:sts::1:assumed-role/R/bad name!", "bad-name-"),
-            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, "x" * 32),
+            # Returned verbatim: it has to stay comparable with aws:userid.
+            ("arn:aws:sts::1:assumed-role/R/bad name!", "bad name!"),
+            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, "x" * 80),
         ],
     )
     def test_username_from_arn(self, arn, expected):
         assert username_from_arn(arn) == expected
+
+    @pytest.mark.parametrize(
+        "arn,expected",
+        [
+            ("arn:aws:sts::1:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com", "jane.doe@example.com"),
+            ("arn:aws:iam::1:user/john.doe", "john.doe"),
+            # Anything STS would not take unchanged is not declared at all: a
+            # rewritten value is not the caller's name, and a trust policy that
+            # binds sts:SourceIdentity to aws:userid would refuse it anyway.
+            ("arn:aws:sts::1:assumed-role/R/bad name!", None),
+            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, None),
+            ("arn:aws:sts::1:assumed-role/R/a", None),  # STS wants at least 2 characters
+        ],
+    )
+    def test_source_identity_for(self, arn, expected):
+        assert source_identity_for(arn) == expected
 
     def test_build_role_arn(self):
         assert build_role_arn("123456789012", "CactusAgentRole") == "arn:aws:iam::123456789012:role/CactusAgentRole"
