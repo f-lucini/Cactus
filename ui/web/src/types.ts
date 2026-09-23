@@ -255,6 +255,16 @@ export interface NotificationList {
   notifications: NotificationRecord[];
 }
 
+export type AuthMode = 'login' | 'bedrock';
+
+export interface AuthConfig {
+  mode: AuthMode;
+  /** bedrock: host profile of the account that serves Bedrock. */
+  profile: string | null;
+  region: string | null;
+  model: string | null;
+}
+
 export interface ConfigResponse {
   profiles: string[];
   role_name: string;
@@ -278,10 +288,12 @@ export interface ConfigResponse {
   };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };
-  /** IAM Access Analyzer checks run before a permission request is approved. */
+  /** IAM Access Analyzer checks run (with the AI review) before a permission request is approved. */
   policy_validation: PolicyValidationConfig;
   /** The organization's log archive account; empty unless configured. */
   logging_account: LoggingAccountConfig;
+  /** How Claude Code signs in: the claude.ai login (default) or Amazon Bedrock through a host profile. */
+  auth: AuthConfig;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
@@ -309,7 +321,8 @@ export interface ConfigResponse {
     escalation_costs: Record<SessionEscalationLevel, number>;
     escalation_budgets: Record<'low' | 'medium' | 'high', number>;
     inline_policy_max_chars: number;
-    role_escalation_levels: Array<'low' | 'medium' | 'high'>;
+    auth: AuthConfig;
+    auth_modes: AuthMode[];
     common_policies: PolicyOption[];
     known_keys: string[];
     orgs_dir: string;

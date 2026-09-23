@@ -216,6 +216,23 @@ policy_validation:
 # false mounts neither. CLI: --ask-access / -a true|false
 ask_access: true
 
+# How Claude Code (and the analysis sandbox) reaches the model. One mode per user.
+#   login (default): the claude.ai sign-in - Pro, Max, Team or Enterprise plan -
+#     or a Claude Console account, made once with /login inside a container and
+#     shared by every workspace (~/.cactus/claude-auth/.credentials.json).
+#   bedrock: Amazon Bedrock in the account of a host profile. The host assumes
+#     the cactus role there with an invoke-only session policy and mounts the
+#     credentials read-only (renewed like the others); Claude Code reads them
+#     through its managed settings. Nothing from ~/.aws is copied, and no
+#     claude.ai login is used or copied into the container.
+# Not supported yet: Vertex AI, Microsoft Foundry, API keys, LLM gateways.
+auth: login
+# auth:
+#   mode: bedrock
+#   profile: ai-platform          # host profile of the account that serves Bedrock
+#   region: us-east-1             # default: the profile's region
+#   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
+
 # Build the Claude Code CLI (`claude` in the container terminal) into the tools
 # image, with Node.js. The VS Code extension does not need it. AWS CLI and
 # Terraform are always in the image. This is baked into the prebuilt image once

@@ -32,7 +32,6 @@ from cactus.config import (
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
-    ESCALATION_LEVELS,
     KNOWN_KEYS,
     LEGACY_KEYS,
     REMOVED_ANALYSIS_KEYS,
@@ -46,6 +45,7 @@ from cactus.config import (
     read_active_org,
     write_active_org,
 )
+from cactus.agents import AUTH_LOGIN, AUTH_MODES
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
@@ -125,13 +125,13 @@ DEFAULTS: dict[str, Any] = {
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
     "analysis_levels": list(ANALYSIS_LEVELS),
     # What a session policy can carry, and what each level costs of the 2048
-    # inline characters; the deployed role's own level is the CloudFormation
-    # parameter EscalationGuardLevel, not a config setting.
+    # inline characters (the deployed role only ever denies sts:AssumeRole*).
     "escalation_levels": list(SESSION_ESCALATION_LEVELS),
     "escalation_costs": level_costs(),
     "escalation_budgets": dict(LEVEL_BUDGETS),
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
-    "role_escalation_levels": list(ESCALATION_LEVELS),
+    "auth": {"mode": AUTH_LOGIN, "profile": None, "region": None, "model": None},
+    "auth_modes": list(AUTH_MODES),
     "common_policies": COMMON_POLICIES,
     "known_keys": sorted(KNOWN_KEYS),
 }
@@ -275,6 +275,8 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "max_tokens": config.logging_account.bedrock.max_tokens,
             },
         },
+        auth={"mode": config.auth.mode, "profile": config.auth.profile, "region": config.auth.region,
+              "model": config.auth.model},
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),

@@ -147,6 +147,7 @@ Host layout under `~/.cactus/`:
 | `sessions/<id>/bin/cactus-perm`, `requests/`, `responses/`, `permission-requests.jsonl` | The permission request command, its two directories and the log of every request and answer (`ask_access`) | command and responses read-only, requests read-write, log never |
 | `sessions/<id>/evidence.json`, `observed-policy.json`, `report.md` | Written by `cactus report` | never (the prompt file is mounted read-only into the *analysis* container while it runs, then deleted) |
 | `analyzer-token` | Optional: `claude setup-token` output or API key for the analysis sandbox, mode 0600; without it the report uses `claude-auth/.credentials.json` | never (passed to the analysis container as an environment variable) |
+| `sessions/<id>/agent-auth/bedrock.json` | `auth: bedrock` only: Claude Code's invoke-only Bedrock credentials, renewed with the session, deleted at stop | yes, read-only, at `/run/cactus/agent-auth` |
 | `claude-auth/.credentials.json` | Claude Code login, shared by every workspace: kept equal to each workspace's `claude-data/.credentials.json` by the host, newest wins | never (copied, not mounted) |
 | `workspaces/<hash>/claude-data/` | That workspace's `~/.claude` (history, IDE lock files, MCP config, hooks, synced skills, the login copy), kept between sessions | yes, read-write |
 | `workspaces/<hash>/active.json` | pid of the running session (used by `stop` and to refuse a second start) | never |
@@ -183,6 +184,7 @@ analysis:                    # cactus report
   level: critical            # critical | medium | low (low also analyses read events: slower, costlier)
   notify: true               # tell the UI / VS Code only when the analysis finds something dangerous
 ask_access: true            # managed CLAUDE.md with the session's policies + `cactus-perm` to ask for more
+auth: login                  # how Claude reaches the model: login (claude.ai / Console) | {mode: bedrock, profile: <host profile>, region, model}
 claude_cli: false            # bake the Claude Code CLI into the tools image (one-time image build)
 default_profile: null        # profile also written as [default] in the container; null = every command names its profile
 # debug_renewal_seconds: 3590   # renew when fewer than N seconds remain (testing rotation)
@@ -248,6 +250,10 @@ Sources for the deny lists are in [src/cactus/escalation.py](src/cactus/escalati
 - Resolution: `-p PROFILE=POLICY` entries first, then the file's rules in order (first `match` that fits the profile name wins), then `policies.default`. A `--policy-file` is then laid over the result for the profiles it names (or all of them), replacing the file's `inline` for them. Setting `default: null` makes an unmatched profile an error. A rule or default with no `Allow` anywhere (managed or inline) is also an error: nothing would be permitted.
 
 Managed and inline session policies are evaluated together like the policies of one principal: an action is allowed if any of them allows it and none denies it, and only within the role's own policy. The role's own policy is the ceiling: a session policy cannot grant what the role does not have.
+
+### Claude sign-in
+
+`auth: login` (default) is the claude.ai sign-in — Pro, Max, Team or Enterprise plans, or a Claude Console account — made once with `/login` in a container and shared by every workspace. `auth: {mode: bedrock, profile: <host profile>}` runs Claude Code on **Amazon Bedrock** instead: the host assumes the cactus role in that profile's account with an invoke-only session policy and mounts the credentials read-only, renewed with the session; Claude Code reads them through a managed `managed-settings.json`. No host credential file is copied and no claude.ai login is used. The report and the AI review use the same mode. Vertex AI, Microsoft Foundry, API keys and LLM gateways are not supported yet. See [docs/SETUP.md](docs/SETUP.md#claude-sign-in-auth).
 
 ## Permission requests (`cactus-perm`)
 
@@ -373,6 +379,8 @@ stubbed CloudTrail and a fake `docker`.
 ## Requirements
 
 Python 3.10+, Docker, VS Code with the Dev Containers extension, AWS CLI v2 for `aws sso login`. On WSL: Docker Engine inside WSL with systemd enabled, projects on the WSL filesystem, `cactus` run from the WSL shell.
+
+Platforms: tested on **WSL** (Ubuntu, Docker Engine in WSL, VS Code on Windows); native Linux and macOS with Docker Desktop use the same code paths (bind mounts under the home directory, no host listener) but are not tested yet. Everything platform-specific is in [src/cactus/host.py](src/cactus/host.py). Agent: **Claude Code** only; editor: **VS Code** only — both are single records ([src/cactus/agents.py](src/cactus/agents.py), `Editor` in [src/cactus/launcher.py](src/cactus/launcher.py)), see [docs/EXTENDING.md](docs/EXTENDING.md#another-agent-editor-or-platform).
 
 ## License
 

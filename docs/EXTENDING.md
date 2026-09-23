@@ -172,3 +172,14 @@ cactus start ~/project                  # rebuilds the image once
 
 Then rebuild the dev container in VS Code (*Dev Containers: Rebuild Container*)
 so the session picks up the new image.
+
+## Another agent, editor or platform
+
+Only Claude Code, VS Code and Linux/WSL are implemented. The code is arranged so each is one place to extend, not a rewrite:
+
+| To add | Where | What it takes |
+|---|---|---|
+| A coding agent (e.g. Codex) | an `Agent` record in [src/cactus/agents.py](../src/cactus/agents.py) | its VS Code extension, state directory and variable, where it reads managed instructions and settings, its sign-in; `devcontainer.py` builds the mounts and environment from the record. The session's AWS side (profiles, policies, rotation, `cactus-perm`) is agent-independent; the managed instructions file and the transcript parser (`report.collect_chat`) are Claude-specific |
+| A sign-in mode (e.g. Vertex AI) | `AUTH_MODES` and the Bedrock pattern in `agents.py`, `_start_agent_auth` in `session.py` | host-side short-lived credentials with a minimal policy, delivered read-only and renewed; never a copy of the host's credential files |
+| An editor (e.g. Cursor) | an `Editor` record in [src/cactus/launcher.py](../src/cactus/launcher.py) | its CLI command, remote URI scheme and Windows process names (to close its window on WSL) |
+| A platform (e.g. macOS) | [src/cactus/host.py](../src/cactus/host.py) | platform detection, and anything that differs: paths the editor sees, the host time zone, window handling |

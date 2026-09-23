@@ -36,6 +36,7 @@ from .credentials import (
 from .devcontainer import (
     CONTAINER_BIN_DIR,
     CONTEXT_FILE,
+    MANAGED_SETTINGS_FILE,
     PERM_COMMAND,
     devcontainer_image,
     ensure_devcontainer_image,
@@ -48,6 +49,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
+from .agents import BEDROCK_CREDENTIALS_FILE, BEDROCK_POLICY, bedrock_analysis_env, managed_settings
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
@@ -76,6 +78,7 @@ from .policies import (
     PACKED_SIZE_WARN_PERCENT,
     PolicyError,
     ResolvedPolicy,
+    compose_inline,
     describe_inline,
     describe_managed,
     effective_escalation_actions,
@@ -132,6 +135,10 @@ class SessionMetadata:
     # for the profiles whose escalation guard was raised to medium at start
     # (see Session._guard_broad_profiles). Shown as a warning by the UI.
     guard_raised: dict[str, list[str]] = field(default_factory=dict)
+    # How the agent reached its model (auth mode) and, for Bedrock, where: the
+    # profile, role ARN and every key issued. Kept apart from `access_keys`:
+    # those credentials are the agent's model access, not the session's AWS access.
+    agent_auth: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -410,6 +417,8 @@ class Session:
             config.escalation_guard.level, config.escalation_guard.inline
         )
         self._states: list[ProfileState] = []
+        # The agent's own Bedrock credentials (auth `bedrock`), renewed with the others.
+        self._agent_state: Optional[ProfileState] = None
         self._rotator: Optional[CredentialRotator] = None
         self._channel: Optional[RequestChannel] = None
         # The rotator thread and a granted request both re-assume and rewrite files.
@@ -464,10 +473,15 @@ class Session:
         # The newest login anywhere (another workspace, the host's own ~/.claude)
         # becomes the shared one, then the workspace's copy is brought up to date
         # before the container reads it.
-        self._adopt_login()
-        self._sync_login()
-        if not has_login(self.layout.claude_auth / CREDENTIALS_FILE):
-            print("Claude Code login: none yet. Sign in once inside the container; it is kept for every workspace.")
+        self.metadata.agent_auth = {"mode": self.config.auth.mode}
+        if self.config.auth.bedrock:
+            print(f"Claude Code signs in to Amazon Bedrock with profile {self.config.auth.profile} "
+                  f"(no claude.ai login in the container).")
+        else:
+            self._adopt_login()
+            self._sync_login()
+            if not has_login(self.layout.claude_auth / CREDENTIALS_FILE):
+                print("Claude Code login: none yet. Sign in once inside the container; it is kept for every workspace.")
 
         if self.config.no_aws:
             self._start_without_aws()
@@ -550,6 +564,7 @@ class Session:
                   " and can ask for extra AWS permissions; you answer on this terminal)")
         else:
             print(f"{PERM_COMMAND}: disabled (no managed CLAUDE.md, no permission requests)")
+        self._start_agent_auth()
 
         ensure_socket_block(self.session_dir)
         protected = write_devcontainer_json(
@@ -558,6 +573,7 @@ class Session:
             claude_cli=self.config.claude_cli,
             extensions=self.config.extensions,
             tools=self.config.tools,
+            bedrock=self.config.auth.bedrock,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -569,12 +585,7 @@ class Session:
         )
         save_metadata(self.metadata, self.session_dir)
 
-        self._rotator = CredentialRotator(
-            renew=self._renew_credentials,
-            expiration=min(s.credentials.expiration for s in self._states),
-            renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
-        )
-        self._rotator.start()
+        self._start_rotation()
 
         print("\n" + "=" * 60 + f"\nSESSION {self.session_id} STARTED\n" + "=" * 60)
         if self.launch_ide:
@@ -606,6 +617,7 @@ class Session:
             print("Warning: could not create a Docker network; the container will use the default bridge.")
 
         print(f"{PERM_COMMAND}: disabled (no AWS access in this session, so there is nothing to ask for)")
+        self._start_agent_auth()
 
         ensure_socket_block(self.session_dir)
         protected = write_devcontainer_json(
@@ -615,6 +627,7 @@ class Session:
             extensions=self.config.extensions,
             tools=self.config.tools,
             aws_credentials=False,
+            bedrock=self.config.auth.bedrock,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -624,6 +637,8 @@ class Session:
             0o600,
         )
         save_metadata(self.metadata, self.session_dir)
+        if self._agent_state:
+            self._start_rotation()
 
         print("\n" + "=" * 60 + f"\nSESSION {self.session_id} STARTED (no AWS access)\n" + "=" * 60)
         if self.launch_ide:
@@ -662,6 +677,7 @@ class Session:
         self._sync_login()  # a refresh in the last second must reach the shared copy
 
         delete_credential_files(self.aws_dir)
+        delete_credential_files(self.layout.agent_auth_dir(self.session_id))
         self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
         print("Credential files deleted.")
 
@@ -804,7 +820,7 @@ class Session:
             raise SessionError("no terminal to confirm the policies on; pass --yes to skip the prompt") from None
         return answer in ("y", "yes") or (default and not answer)
 
-    def _assume(self, state: ProfileState) -> None:
+    def _assume(self, state: ProfileState, record: bool = True) -> None:
         """
         AssumeRole for one profile, asking STS to stamp the caller's identity on
         the session.
@@ -838,6 +854,9 @@ class Session:
             state.params.source_identity = None
             state.credentials = assume_role(state.sts, state.params)
 
+        if not record:  # the agent's model credentials: recorded apart (metadata.agent_auth)
+            self.metadata.agent_auth.setdefault("access_keys", []).append(state.credentials.access_key_id)
+            return
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
         self.metadata.source_identities[state.name] = state.credentials.source_identity
@@ -849,9 +868,78 @@ class Session:
         print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}{stamped}")
 
     def _write_credentials(self) -> None:
+        if self._agent_state:
+            write_credential_file(self._agent_state.credentials,
+                                  self.layout.agent_auth_dir(self.session_id) / BEDROCK_CREDENTIALS_FILE)
+        if self.credentials_revoked or not self._states:
+            return  # revoked: the AWS files stay deleted, whatever renews
         for state in self._states:
             write_credential_file(state.credentials, self.aws_dir / f"{state.name}.json")
         write_aws_config([s.name for s in self._states], self.aws_dir, self.config.default_profile)
+
+    def _renewable(self) -> list[ProfileState]:
+        """Everything the rotator renews: the session's profiles (until revoked) and the agent's Bedrock access."""
+        return ([] if self.credentials_revoked else list(self._states)) + ([self._agent_state] if self._agent_state else [])
+
+    def _start_rotation(self) -> None:
+        self._rotator = CredentialRotator(
+            renew=self._renew_credentials,
+            expiration=min(s.credentials.expiration for s in self._renewable()),
+            renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
+        )
+        self._rotator.start()
+
+    def _start_agent_auth(self) -> None:
+        """
+        auth `bedrock`: the agent's own credentials for Amazon Bedrock, and the
+        managed settings that point Claude Code at them (agents.py).
+
+        The cactus role of the Bedrock account is assumed from the host profile
+        with a session policy that allows invoking models and nothing else, so
+        what reaches the container can do no more than Claude Code itself does
+        with it. Nothing from the host's ~/.aws is copied. Renewed with the
+        session's profiles; deleted at stop.
+        """
+        if not self.config.auth.bedrock:
+            return
+        auth = self.config.auth
+        boto_session = boto3.Session(profile_name=auth.profile, region_name=auth.region or self.config.region)
+        sts = boto_session.client("sts")
+        try:
+            identity = sts.get_caller_identity()
+        except (ClientError, BotoCoreError) as e:
+            if _sso_expired(e):
+                raise SessionError(f"your AWS SSO session for profile {auth.profile!r} has expired. Run: aws sso login") from e
+            raise
+        # Invoke-only, plus the usual sts:AssumeRole* deny.
+        policy = ResolvedPolicy(managed_arns=[], inline_document=compose_inline(BEDROCK_POLICY)[0],
+                                custom=BEDROCK_POLICY)
+        state = ProfileState(
+            name=f"bedrock:{auth.profile}", sts=sts, account_id=identity["Account"], caller_arn=identity["Arn"],
+            region=auth.region or boto_session.region_name or "us-east-1", policy=policy,
+            params=AssumeRoleParams(
+                role_arn=build_role_arn(identity["Account"], self.config.role_for(auth.profile)),
+                session_name=session_role_name(self.session_id), inline_policy=policy.inline_document,
+                source_identity=source_identity_for(identity["Arn"]),
+            ),
+        )
+        try:
+            self._assume(state, record=False)
+        except ClientError as e:
+            raise SessionError(
+                f"auth bedrock: cannot assume {state.params.role_arn} with profile {auth.profile!r} ({e}). "
+                f"The cactus role must exist in the Bedrock account and allow bedrock:InvokeModel*."
+            ) from e
+        self._agent_state = state
+        self.metadata.agent_auth.update({"profile": auth.profile, "role_arn": state.params.role_arn,
+                                         "region": state.region, "model": auth.model})
+        auth_dir = self.layout.agent_auth_dir(self.session_id)
+        self.layout.ensure_dirs(auth_dir, self.layout.context_dir(self.session_id))
+        write_credential_file(state.credentials, auth_dir / BEDROCK_CREDENTIALS_FILE)
+        atomic_write(self.layout.context_dir(self.session_id) / MANAGED_SETTINGS_FILE,
+                     managed_settings(state.region, auth.model), 0o600)
+        print(f"Claude Code on Amazon Bedrock: {state.params.role_arn} in {state.region} "
+              f"(invoke-only credentials, renewed with the session)")
 
     def _renew_credentials(self) -> Optional[datetime]:
         """
@@ -863,11 +951,11 @@ class Session:
         now = time.time()
         renewed = False
         with self._lock:
-            for state in self._states:
+            for state in self._renewable():
                 if now < state.credentials.expiration.timestamp() - threshold:
                     continue
                 try:
-                    self._assume(state)
+                    self._assume(state, record=state is not self._agent_state)
                     renewed = True
                 except (ClientError, BotoCoreError) as e:
                     if _sso_expired(e):
@@ -880,9 +968,9 @@ class Session:
                 return None
             save_metadata(self.metadata, self.session_dir)
             self._write_credentials()
-            return min(s.credentials.expiration for s in self._states)
+            return min(s.credentials.expiration for s in self._renewable())
 
-    def _adopt_login(self) -> None:
+    def _adopt_login(self) -> None:  # auth `login` only
         """The newest login among the workspaces' copies and the host's ~/.claude becomes the shared one; see login.py."""
         try:
             adopted = refresh_shared_login(self.layout.claude_auth / CREDENTIALS_FILE, self.layout.workspaces)
@@ -894,6 +982,8 @@ class Session:
 
     def _sync_login(self) -> None:
         """Keep the shared Claude login and this workspace's copy equal (newest wins); see login.py."""
+        if self.config.auth.bedrock:
+            return  # no claude.ai login is used, so none is copied into the workspace
         try:
             sync_login(self.layout.claude_auth / CREDENTIALS_FILE, self.layout.claude_data_dir(self.ws_hash) / CREDENTIALS_FILE)
         except OSError as e:
@@ -1233,7 +1323,7 @@ class Session:
             return []
         cutoff = cutoff_now()
         self.credentials_revoked = True
-        if self._rotator:
+        if self._rotator and not self._agent_state:  # the agent's Bedrock access keeps renewing
             self._rotator.stop()
         with self._lock:
             for state in self._states:
@@ -1353,8 +1443,10 @@ class Session:
             chat = session_chat(self.layout.claude_data_dir(self.ws_hash), self.metadata.start_time)
             evidence = build_evidence(request, warnings, policy, chat)
             print(f"AI review of request {request.id} running (up to a few minutes)...")
+            auth_env = bedrock_analysis_env(self.config) if self.config.auth.bedrock else None
             return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
-                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE), None
+                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE,
+                              auth_env=auth_env), None
         except AnalysisError as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer
@@ -1505,6 +1597,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     if active:
         session_dir = layout.session_dir(active["session_id"])
         delete_credential_files(layout.aws_dir(active["session_id"]))
+        delete_credential_files(layout.agent_auth_dir(active["session_id"]))
         metadata = load_metadata(session_dir)
         if metadata and not metadata.end_time:
             metadata.end_time = _now()

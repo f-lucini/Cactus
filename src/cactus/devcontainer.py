@@ -12,16 +12,20 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from .agents import AGENT_AUTH_MOUNT, CLAUDE_CODE
 from .config import BASE_DIR_NAME, BUILTIN_EXTENSIONS
 from .credentials import AWS_MOUNT
 from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
 
 
-CLAUDE_HOME = "/home/vscode/.claude"
-# Where Claude Code loads managed (organization-level) instructions on Linux;
-# they cannot be excluded by user or project settings.
-CONTEXT_MOUNT = "/etc/claude-code"
-CONTEXT_FILE = "CLAUDE.md"
+# The agent in the container (agents.py): its state directory, and where it
+# loads managed instructions and settings, which user or project settings
+# cannot override.
+AGENT = CLAUDE_CODE
+CLAUDE_HOME = AGENT.home
+CONTEXT_MOUNT = AGENT.managed_dir
+CONTEXT_FILE = AGENT.instructions_file
+MANAGED_SETTINGS_FILE = AGENT.managed_settings_file
 # Permission request channel (`ask_access`): two directories, one command.
 REQUESTS_MOUNT = "/run/cactus/requests"
 RESPONSES_MOUNT = "/run/cactus/responses"
@@ -52,7 +56,7 @@ SOCKET_BLOCK_FILE = "blocked-socket"
 DEVCONTAINER_IMAGE_DIR = Path(__file__).resolve().parent / "devcontainer-image"
 DEVCONTAINER_IMAGE = "cactus-devcontainer"
 DEVCONTAINER_IMAGE_CLI = "cactus-devcontainer-cli"
-CLAUDE_CODE_EXTENSION = "anthropic.claude-code"
+CLAUDE_CODE_EXTENSION = AGENT.vscode_extension
 
 DOCKER_TIMEOUT = 30
 IMAGE_BUILD_TIMEOUT = 20 * 60
@@ -101,6 +105,7 @@ def generate_devcontainer_json(
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
+    bedrock: bool = False,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -116,6 +121,9 @@ def generate_devcontainer_json(
         aws_credentials: mount this session's ~/.aws. False for a session
             started with no AWS access at all (`-p none`): there is no
             credential file to mount.
+        bedrock: the agent signs in to Amazon Bedrock (auth `bedrock`): the
+            session's managed settings and its Bedrock credential file are
+            mounted, and the extension's login prompt is turned off.
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never needs.
@@ -138,9 +146,13 @@ def generate_devcontainer_json(
         # The container must not edit its own confinement rules.
         f"source=${{localWorkspaceFolder}}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly",
     ]
+    if ask_access or bedrock:
+        # Managed instructions (ask_access) and managed settings (bedrock).
+        mounts.append(f"source={session}/context,target={CONTEXT_MOUNT},type=bind,readonly")
+    if bedrock:
+        mounts.append(f"source={session}/agent-auth,target={AGENT_AUTH_MOUNT},type=bind,readonly")
     if ask_access:
         mounts += [
-            f"source={session}/context,target={CONTEXT_MOUNT},type=bind,readonly",
             f"source={session}/bin/{PERM_COMMAND},target={PERM_COMMAND_MOUNT},type=bind,readonly",
             # Requests go one way, answers the other: the container can never
             # plant a symlink where the host writes.
@@ -174,7 +186,7 @@ def generate_devcontainer_json(
     container_env = {
         "AWS_SDK_LOAD_CONFIG": "1",
         "AWS_EC2_METADATA_DISABLED": "true",
-        "CLAUDE_CONFIG_DIR": CLAUDE_HOME,
+        AGENT.home_env: CLAUDE_HOME,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         # iam-policy-autopilot is in the tools image; it must not phone home
         # from a session (see src/cactus/devcontainer-image/Dockerfile).
@@ -203,7 +215,11 @@ def generate_devcontainer_json(
         "image": devcontainer_image(claude_cli, tools),
         "init": True,
         "updateRemoteUserUID": True,
-        "customizations": {"vscode": {"extensions": extension_ids}},
+        "customizations": {"vscode": {
+            "extensions": extension_ids,
+            # Bedrock needs no claude.ai sign-in; the extension must not ask for one.
+            **({"settings": {"claudeCode.disableLoginPrompt": True}} if bedrock else {}),
+        }},
         "runArgs": run_args,
         "mounts": mounts,
         "workspaceMount": f"source=${{localWorkspaceFolder}},target={in_container},type=bind,consistency=cached",
@@ -233,6 +249,7 @@ def write_devcontainer_json(
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
+    bedrock: bool = False,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -254,7 +271,7 @@ def write_devcontainer_json(
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions, tools,
-        aws_credentials,
+        aws_credentials, bedrock,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

@@ -1,10 +1,14 @@
 """
-Opening and closing VS Code on the session's devcontainer.
+Opening and closing the editor on the session's devcontainer.
 
 One mechanism for every platform: `code --folder-uri vscode-remote://dev-container+<hex>/...`
 attaches VS Code straight to the container, no "Reopen in Container" needed. On
 WSL the host path in the URI is the Windows UNC form of the workspace, because
 the editor runs on Windows.
+
+The editor is an `Editor` record: VS Code is the only one today. A VS Code
+fork with the Dev Containers remote (Cursor, for example) would be another
+record with its own command and process names.
 """
 
 import base64
@@ -12,12 +16,30 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Optional
 
 from .host import WSL, detect_platform, wsl_path_to_unc
 
 
-def devcontainer_uri(workspace_path: str) -> str:
+@dataclass(frozen=True)
+class Editor:
+    """An editor that attaches to the devcontainer from the host."""
+
+    name: str
+    # The CLI on the host that opens a folder URI.
+    command: str
+    # The remote URI scheme of its Dev Containers support.
+    remote_scheme: str
+    # Its Windows process names: how its window is found to close it on WSL.
+    windows_processes: tuple[str, ...]
+
+
+VSCODE = Editor(name="VS Code", command="code", remote_scheme="vscode-remote",
+                windows_processes=("Code", "Code - Insiders"))
+
+
+def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE) -> str:
     """
     vscode-remote://dev-container+<hex(json)>/workspaces/<name>
 
@@ -27,24 +49,24 @@ def devcontainer_uri(workspace_path: str) -> str:
     workspace = Path(workspace_path)
     host_path = wsl_path_to_unc(str(workspace)) if detect_platform() == WSL else str(workspace)
     encoded = json.dumps({"hostPath": host_path}, separators=(",", ":")).encode("utf-8").hex()
-    return f"vscode-remote://dev-container+{encoded}/workspaces/{workspace.name}"
+    return f"{editor.remote_scheme}://dev-container+{encoded}/workspaces/{workspace.name}"
 
 
-def open_in_devcontainer(workspace_path: str) -> tuple[bool, str]:
-    """Open VS Code on the container. Returns (ok, message); the message on failure is the manual recipe."""
-    uri = devcontainer_uri(workspace_path)
+def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE) -> tuple[bool, str]:
+    """Open the editor on the container. Returns (ok, message); the message on failure is the manual recipe."""
+    uri = devcontainer_uri(workspace_path, editor)
 
-    if shutil.which("code") is None:
-        return False, _manual_instructions(uri, reason="'code' command not found")
+    if shutil.which(editor.command) is None:
+        return False, _manual_instructions(uri, reason=f"'{editor.command}' command not found")
 
     try:
-        result = subprocess.run(["code", "--folder-uri", uri], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([editor.command, "--folder-uri", uri], capture_output=True, text=True, timeout=30)
     except (subprocess.TimeoutExpired, OSError) as e:
         return False, _manual_instructions(uri, reason=str(e))
 
     if result.returncode != 0:
-        return False, _manual_instructions(uri, reason=result.stderr.strip() or "code exited with an error")
-    return True, "VS Code opened in the devcontainer."
+        return False, _manual_instructions(uri, reason=result.stderr.strip() or f"{editor.command} exited with an error")
+    return True, f"{editor.name} opened in the devcontainer."
 
 
 def _manual_instructions(uri: str, reason: str) -> str:
@@ -99,7 +121,7 @@ public static class CactusWin {
 """
 
 
-def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None) -> bool:
+def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None, editor: Editor = VSCODE) -> bool:
     """
     Close the VS Code window attached to this workspace's container, and only that one.
 
@@ -117,7 +139,8 @@ def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None) -> b
         f"Add-Type -TypeDefinition @'\n{_ENUM_WINDOWS_TYPE}\n'@\n"
         f"$name = {powershell_literal(Path(workspace_path).name)}\n"
         f"$hash = {powershell_literal(ws_hash or '')}\n"
-        "$codePids = @(Get-Process -Name 'Code', 'Code - Insiders' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })\n"
+        f"$codePids = @(Get-Process -Name {', '.join(powershell_literal(p) for p in editor.windows_processes)} "
+        "-ErrorAction SilentlyContinue | ForEach-Object { $_.Id })\n"
         "$windows = @([CactusWin]::List() | ForEach-Object {\n"
         "  $parts = $_ -split \"`t\", 3\n"
         "  if ($codePids -contains [int]$parts[0] -and $parts[2].Contains('Dev Container') -and $parts[2].Contains($name)) {\n"

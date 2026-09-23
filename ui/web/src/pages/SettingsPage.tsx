@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
-import type { ConfigResponse, EscalationLevel, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AuthMode, ConfigResponse, EscalationLevel, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
@@ -380,7 +380,7 @@ function ConfigForm({ config, data, org, set }: {
 
       <div style={s.card}>
         <h3 style={s.h3}>Escalation guard and permission requests</h3>
-        <Field label="escalation_guard" hint="The deny set added to every session's inline policy (a session can pick another under Advanced). The deployed role has its own level, chosen when the CloudFormation template is deployed.">
+        <Field label="escalation_guard" hint="The deny set added to every session's inline policy (a session can pick another under Advanced; raised to medium on its own when a profile's session policy and role both allow IAM escalation). The deployed role only ever denies sts:AssumeRole*.">
           <EscalationSlider
             value={sessionLevel(data.escalation_guard)}
             onChange={(v: EscalationLevel | null) => set(['escalation_guard'], v ?? '')}
@@ -398,10 +398,11 @@ function ConfigForm({ config, data, org, set }: {
             {text(['editor'], config.editor || '$VISUAL / $EDITOR / nano / vi')}
           </Field>
         </div>
-        <h4 style={s.h4}>Checks on a request (IAM Access Analyzer)</h4>
+        <h4 style={s.h4}>Checks on a request (AI review, IAM Access Analyzer)</h4>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Run only when <span style={s.mono}>analysis.auto</span> is true (below; off by default). Advice only: the request
-          is shown at once with "analysis in progress", and the findings and any suggested correction follow.
+          Run only when <span style={s.mono}>analysis.auto</span> is true (below; off by default). The AI review compares
+          the request with what the user asked in the chat; Access Analyzer checks the statements as set here. Advice
+          only: the request is shown at once with "analysis in progress", and the findings and any suggested correction follow.
           {!config.analysis.auto && <strong> Currently off: analysis.auto is false.</strong>}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
@@ -477,6 +478,33 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="bedrock.enabled" hint="Needs logging_account.profile.">{bool(['logging_account', 'bedrock', 'enabled'], la.bedrock.enabled)}</Field>
           <Field label="bedrock.model_id" hint="Model or inference profile id.">{text(['logging_account', 'bedrock', 'model_id'], la.bedrock.model_id, { mono: true })}</Field>
           <Field label="bedrock.max_tokens">{text(['logging_account', 'bedrock', 'max_tokens'], la.bedrock.max_tokens, { type: 'number' })}</Field>
+        </div>
+      </div>
+
+      <div style={s.card}>
+        <h3 style={s.h3}>Claude sign-in</h3>
+        <div style={s.hint}>
+          How Claude Code (and the analysis) reaches the model. <span style={s.mono}>login</span>: the claude.ai sign-in
+          (Pro, Max, Team, Enterprise) or a Claude Console account, made once in a container and shared by every
+          workspace. <span style={s.mono}>bedrock</span>: Amazon Bedrock in the account of a host profile, through
+          short-lived invoke-only credentials the host renews; nothing from ~/.aws is copied into the container.
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginTop: 12 }}>
+          <Field label="auth.mode">
+            <select style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
+              onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
+              {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </Field>
+          <Field label="auth.profile" hint="bedrock: host profile of the account that serves Bedrock (the cactus role must exist there).">
+            {text(['auth', 'profile'], config.auth.profile || 'none', { mono: true })}
+          </Field>
+          <Field label="auth.region" hint="bedrock: region of the Bedrock endpoint; empty = the profile's.">
+            {text(['auth', 'region'], config.auth.region || 'from profile')}
+          </Field>
+          <Field label="auth.model" hint="bedrock, optional: model or inference profile id (ANTHROPIC_MODEL).">
+            {text(['auth', 'model'], config.auth.model || "Claude Code's default", { mono: true })}
+          </Field>
         </div>
       </div>
 

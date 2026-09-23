@@ -428,7 +428,7 @@ class TestRunReport:
         layout, m = prepared
         seen = {}
 
-        def fake_run_analysis(prompt_text, prompt_file, image, token_file, login_file=None, runner=None):
+        def fake_run_analysis(prompt_text, prompt_file, image, token_file, login_file=None, runner=None, **kwargs):
             seen["prompt"] = prompt_text
             seen["image"] = image
             seen["login_file"] = login_file

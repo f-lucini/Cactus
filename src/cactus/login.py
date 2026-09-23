@@ -36,9 +36,10 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
+from .agents import CLAUDE_CODE
 from .host import windows_home
 
-CREDENTIALS_FILE = ".credentials.json"
+CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
 HOST_CLAUDE_DIR = ".claude"
 
 

@@ -203,6 +203,25 @@ region: null
 
 Everything has a default; the file is only needed to change one of them. CLI flags (`-p`, `--role`, `--region`, `--policy-file`, `--ask-access`, `--escalation-guard`, `--extension`, `--tool`) override or extend it for one session. The full annotated file is [examples/cactus.yaml](../examples/cactus.yaml). The rest is config-only to keep the CLI small — `editor` (the `e` permission edit, e.g. `vim`), `claude_cli`, and the `analysis` block (`auto`, `delay_minutes`, `level`). The Web UI's *Settings* page edits the same file (see [ui-installation.md](ui-installation.md)).
 
+### Claude sign-in: `auth`
+
+Claude Code needs a model. Pick one mode in the config (the Web UI's *Settings* → *Claude sign-in* edits it):
+
+| Mode | What you do | What reaches the container |
+|---|---|---|
+| `login` (default) | Sign in once with `/login` inside a container: a claude.ai **Pro, Max, Team or Enterprise** plan, or a **Claude Console** account | The OAuth token, copied by the host between `~/.cactus/claude-auth/` and each workspace's `~/.claude` (never mounted); every later session on any workspace is signed in |
+| `bedrock` | Enable the Anthropic models in the Bedrock console of one account, deploy the cactus role there (the default `PowerUserAccess` ceiling allows Bedrock), and set `auth: {mode: bedrock, profile: <host profile of that account>}`, optionally `region` and `model` | Short-lived credentials of the cactus role in that account, restricted to `bedrock:InvokeModel*` and reading inference profiles, renewed with the session and deleted at stop; a managed `managed-settings.json` that turns Bedrock on and reads them. **No host credential file is copied**: the host's SSO login stays on the host, and no claude.ai token is used or copied |
+
+```yaml
+auth:
+  mode: bedrock
+  profile: ai-platform       # host profile (SSO) of the account that serves Bedrock
+  region: us-east-1          # optional: default the profile's region
+  model: us.anthropic.claude-sonnet-4-6   # optional: ANTHROPIC_MODEL
+```
+
+With `bedrock`, the VS Code extension's login prompt is turned off (`claudeCode.disableLoginPrompt`), and the activity report and the AI review of permission requests use Bedrock too, with their own short-lived invoke-only credentials. The Bedrock profile is separate from the session's AWS profiles: `-p none` still gets Claude on Bedrock. Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key, an LLM gateway (see [PROMPT.md](../PROMPT.md), low priority).
+
 ## 6. First session
 
 ```bash

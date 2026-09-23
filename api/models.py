@@ -361,6 +361,8 @@ class ConfigResponse(BaseModel):
     # The organization's log archive account: Athena over the organizational
     # trail, and the optional Bedrock cross-check. Absent unless configured.
     logging_account: dict[str, Any] = {}
+    # How Claude Code signs in: {mode: login|bedrock, profile, region, model}.
+    auth: dict[str, Any] = {}
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

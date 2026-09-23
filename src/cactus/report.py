@@ -958,12 +958,20 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     if analyze:
         try:
             ensure_image(ANALYZER_IMAGE, rebuild_image)
-            auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
+            auth_env = None
+            if config.auth.bedrock:
+                from .agents import bedrock_analysis_env
+                auth, auth_env = f"Amazon Bedrock on profile {config.auth.profile}", bedrock_analysis_env(config)
+            else:
+                auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
             print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
             analysis = run_analysis(
                 prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
-                ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE,
+                ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE, auth_env=auth_env,
             )
+        except (ClientError, BotoCoreError) as e:
+            error = f"cannot get Bedrock credentials for the analysis: {e}"
+            print(f"Analysis failed: {error}")
         except AnalysisError as e:
             error = str(e)
             print(f"Analysis failed: {error}")

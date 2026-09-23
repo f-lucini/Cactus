@@ -9,6 +9,8 @@ from typing import Any, Optional
 
 import yaml
 
+from .agents import AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES
+
 
 BASE_DIR_NAME = ".cactus"
 DEFAULT_CONFIG_PATH = Path.home() / BASE_DIR_NAME / "cactus.yaml"
@@ -131,7 +133,7 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir",
+    "policy_validation", "logging_account", "orgs_dir", "auth",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -276,6 +278,28 @@ class LoggingAccountConfig:
 
 
 @dataclass
+class AuthConfig:
+    """
+    `auth:` - how Claude Code reaches its model, one mode per user (agents.py).
+
+    `login` (default): the claude.ai sign-in (Pro, Max, Team, Enterprise) or a
+    Claude Console account, made once with /login in a container. `bedrock`:
+    Amazon Bedrock in the account of the host `profile`, through short-lived
+    invoke-only credentials the host renews; `region` defaults to the
+    profile's, `model` (optional) pins ANTHROPIC_MODEL.
+    """
+
+    mode: str = AUTH_LOGIN
+    profile: Optional[str] = None
+    region: Optional[str] = None
+    model: Optional[str] = None
+
+    @property
+    def bedrock(self) -> bool:
+        return self.mode == AUTH_BEDROCK
+
+
+@dataclass
 class EscalationConfig:
     """
     `escalation_guard:` (Optional O2): the deny set carried by every session's
@@ -321,6 +345,7 @@ class Config:
     escalation_guard: EscalationConfig = field(default_factory=EscalationConfig)
     policy_validation: PolicyCheckConfig = field(default_factory=PolicyCheckConfig)
     logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -520,6 +545,9 @@ class Config:
 
         if "orgs_dir" in data:
             config.orgs_dir = _parse_orgs_dir(data["orgs_dir"])
+
+        if "auth" in data:
+            config.auth = _parse_auth(data["auth"])
 
         return config
 
@@ -810,6 +838,38 @@ def atomic_write_text(path: Path, content: str) -> None:
     temp.replace(path)
 
 
+# A Bedrock model id, inference profile id or ARN, optionally with the [1m] suffix.
+BEDROCK_AGENT_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:/_-]{1,255}(\[1m\])?$")
+
+
+def _parse_auth(value: Any) -> AuthConfig:
+    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, profile, region, model}."""
+    if value is None:
+        return AuthConfig()
+    if isinstance(value, str):
+        value = {"mode": value}
+    if not isinstance(value, dict):
+        raise ValueError(f"auth must be one of {', '.join(AUTH_MODES)} or a mapping with 'mode'")
+    unknown = sorted(set(value) - {"mode", "profile", "region", "model"})
+    if unknown:
+        raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
+    auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
+    if auth.mode not in AUTH_MODES:
+        raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
+    for key, pattern, what in (("profile", PROFILE_PATTERN, "a host profile name"),
+                               ("region", REGION_PATTERN, "an AWS region name"),
+                               ("model", BEDROCK_AGENT_MODEL_PATTERN, "a Bedrock model or inference profile id")):
+        if value.get(key) is not None:
+            if not isinstance(value[key], str) or not pattern.match(value[key]):
+                raise ValueError(f"auth.{key} must be {what}")
+            setattr(auth, key, value[key])
+    if auth.bedrock and not auth.profile:
+        raise ValueError("auth.mode bedrock needs auth.profile: the host profile of the account that serves Bedrock")
+    if not auth.bedrock and (auth.profile or auth.region or auth.model):
+        raise ValueError("auth.profile, auth.region and auth.model apply to auth.mode bedrock only")
+    return auth
+
+
 def _parse_orgs_dir(value: Any) -> Path:
     if value is None:
         return DEFAULT_ORGS_DIR
@@ -1074,6 +1134,7 @@ class Layout:
         sessions/<session-id>/bin/cactus-perm  the request command (ask_access), mounted read-only
         sessions/<session-id>/requests/        permission requests written by the container, mounted read-write
         sessions/<session-id>/responses/       answers written by the tool, mounted read-only
+        sessions/<session-id>/agent-auth/      Bedrock credentials of the agent (auth bedrock), mounted read-only
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
         sessions/<session-id>/evidence.json    report input (cactus report), host only
         sessions/<session-id>/report.md        analysis result, host only
@@ -1126,6 +1187,10 @@ class Layout:
 
     def responses_dir(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "responses"
+
+    def agent_auth_dir(self, session_id: str) -> Path:
+        """The agent's own model credentials (auth `bedrock`), mounted read-only."""
+        return self.session_dir(session_id) / "agent-auth"
 
     def permission_log(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "permission-requests.jsonl"
