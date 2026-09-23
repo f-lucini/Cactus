@@ -11,12 +11,13 @@
       "Resource": "arn:aws:iam::*:role/Cactus*"
     },
     {
-      "Sid": "RevokeSessionCredentials",
+      "Sid": "RevokeAndSimulateOnCactusRoles",
       "Effect": "Allow",
       "Action": [
         "iam:GetRolePolicy",
         "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy"
+        "iam:DeleteRolePolicy",
+        "iam:SimulatePrincipalPolicy"
       ],
       "Resource": "arn:aws:iam::*:role/Cactus*"
     },
@@ -25,6 +26,7 @@
       "Effect": "Allow",
       "Action": [
         "iam:GetPolicy",
+        "iam:GetPolicyVersion",
         "iam:ListPolicies",
         "access-analyzer:ValidatePolicy"
       ],

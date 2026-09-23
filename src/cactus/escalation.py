@@ -2,47 +2,48 @@
 Privilege-escalation guard (Optional O2).
 
 A session lasts at most one hour. These denies stop the agent from turning that
-hour into lasting or wider access, or into blindness for the account's detection
-controls. They exist in two places, chosen independently:
+hour into wider or lasting access. They focus on privilege escalation proper:
+turning off the account's security features (CloudTrail, Config, GuardDuty,
+Security Hub) is normally blocked organization-wide by SCPs, so only the two
+cheapest, most fundamental audit actions are kept here.
 
-- the CloudFormation role template (`iam/cactus-agent-role.yaml`), where the
-  full lists are attached to the role (10240-char limit) and cannot be lifted by
-  any session policy - permanent for that deployed role;
-- the inline session policy (`escalation_guard` in the config, or
-  `--escalation-guard` per session), where the SAME levels are applied as the
-  compact sets below: AssumeRole's inline policy is capped at 2048 characters
-  and it must also carry the user's inline statements and every `cactus-perm`
-  grant, so each level has a budget (LEVEL_BUDGETS) it never exceeds.
+Where they live:
+
+- the CloudFormation role template (`iam/cactus-agent-role.yaml`) carries ONLY
+  the role-assumption deny, always: it cannot be lifted by any session policy,
+  and nothing else is fixed on the role;
+- the inline session policy carries the levels below (`escalation_guard` in the
+  config, `--escalation-guard` per session). AssumeRole's inline policy is
+  capped at 2048 characters and must also carry the user's inline statements
+  and every `cactus-perm` grant, so each level has a budget (LEVEL_BUDGETS).
 
 A deny beats an allow, so nothing here can be granted back during the session.
 The levels are graded by whether an action is *ever* legitimately needed:
 
-- **low**: minting standalone credentials/identities (IAM users, access keys,
-  login profiles, service credentials, uploaded keys/certificates, MFA) and
-  stopping or deleting the audit trail (CloudTrail, GuardDuty detector). It does
-  **not** deny `iam:PassRole` or IAM policy edits: deploys legitimately use them.
-- **medium**: also the identity-escalation paths a build session does not need:
-  `iam:PassRole`, creating roles, rewriting trust/permission policies and
-  boundaries, group membership, and reconfiguring CloudTrail. Blocks IaC that
-  creates or passes roles.
+- **off**: only `sts:AssumeRole*` - the session cannot leave its policy behind.
+- **low**: identities or credentials that outlive the session (IAM users,
+  access keys, login profiles, service credentials, uploaded keys, new or
+  rewired SAML/OIDC providers), plus stopping or deleting a trail.
+- **medium**: also `iam:PassRole`, creating roles, rewriting identity policies
+  (attach/put/detach/delete, policy versions, trust policies, boundaries, group
+  membership) and Identity Center assignments. Blocks
+  IaC that creates or passes roles. Applied automatically when a session's
+  effective permissions include IAM escalation actions (see
+  `broad_iam_actions`).
 - **high**: also running code as an *existing* role without `iam:PassRole`
-  (Lambda code/config, Glue, SSM/ECS exec, CodeBuild, CloudFormation stack
-  updates, EC2 user data) and the detection-evasion knobs (CloudTrail selectors,
-  Config, Security Hub, GuardDuty filters/IP sets, EventBridge rules). This one
-  clearly gets in a builder's way.
+  (Lambda code/config, Glue, SSM/ECS exec, EC2 Instance Connect, CodeBuild,
+  CloudFormation stacks and stack sets, EC2 user data and launch templates,
+  SageMaker presigned URLs). This one clearly gets in a builder's way.
 
-To stay within budget each level is ONE statement, and actions are collapsed
-with IAM wildcards where every match is something the level means to deny
-(`iam:*AccessKey` is Create/Update/DeleteAccessKey; `iam:Put*` is every
-PutRolePolicy/PutUserPolicy/...PermissionsBoundary). A wildcard that also
-catches a read (`iam:*LoginProfile` includes GetLoginProfile) is accepted when
-the read is of no use to a build session. `sts:GetFederationToken` is not listed:
-it cannot be called with role credentials at all.
+Each level is ONE statement, collapsed with IAM wildcards where every match is
+meant to be denied (`iam:*AccessKey` is Create/Update/DeleteAccessKey,
+`iam:Put*` is every Put*Policy and Put*PermissionsBoundary). A wildcard that
+also catches a read (`iam:*LoginProfile` includes GetLoginProfile) is accepted
+when the read is of no use to a build session. `sts:GetFederationToken` is not
+listed: it cannot be called with role credentials at all.
 
-Sources: hackingthe.cloud IAM privilege-escalation and avoiding-detection notes,
-Rhino Security Labs' 21 methods, and Datadog's pathfinding.cloud. The lists favour
-actions with a concrete escalation or undetection payoff over blanket service
-denies, so the agent stays useful.
+Sources: hackingthe.cloud IAM privilege-escalation notes, Rhino Security Labs'
+21 methods, and Datadog's pathfinding.cloud.
 """
 
 import json
@@ -54,7 +55,11 @@ DENY_SID_PREFIX = "CactusDeny"
 
 # What each level may add to the 2048-character inline policy (compact JSON of
 # its statements), leaving the rest for the user's statements and the grants.
-LEVEL_BUDGETS = {"low": 256, "medium": 512, "high": 1024}
+LEVEL_BUDGETS = {"low": 256, "medium": 576, "high": 1024}
+
+
+# The session levels, weakest first.
+ESCALATION_LEVELS_ORDER = ("off", "low", "medium", "high")
 
 
 def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
@@ -69,19 +74,17 @@ ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
 ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
 
 # --- level low --------------------------------------------------------------
-# Minting standalone identities or credentials that outlive the session's hour,
-# and stopping or deleting the audit trail. Never legitimate for an ephemeral
-# build session.
+# Identities or credentials that outlive the session's hour, and the two audit
+# actions that matter most (the rest of the audit surface is left to SCPs).
 LOW_ACTIONS = ASSUME_ROLE_ACTIONS + [
     "iam:CreateUser",
     "iam:*AccessKey",            # Create/Update/DeleteAccessKey
     "iam:*LoginProfile",         # Create/Update/DeleteLoginProfile
     "iam:*Credential",           # Create/Update/Delete/ResetServiceSpecificCredential
     "iam:Upload*",               # UploadSSHPublicKey, UploadSigningCertificate, UploadServerCertificate
-    "iam:*MFADevice",            # Deactivate/Delete/Enable/Create/ResyncMFADevice
-    "cloudtrail:Stop*",          # StopLogging (and event data stores, imports)
-    "cloudtrail:Delete*",        # DeleteTrail (and event data stores, channels)
-    "guardduty:DeleteDetector",
+    "iam:*Provider*",            # create/update/rewire SAML and OIDC providers (their reads too)
+    "cloudtrail:StopLogging",
+    "cloudtrail:DeleteTrail",
 ]
 
 # --- level medium -----------------------------------------------------------
@@ -93,42 +96,36 @@ MEDIUM_ACTIONS = LOW_ACTIONS + [
     "iam:UpdateAssumeRolePolicy",
     "iam:Attach*",               # AttachRole/User/GroupPolicy
     "iam:Put*",                  # PutRole/User/GroupPolicy, Put*PermissionsBoundary
+    "iam:Detach*",               # DetachRole/User/GroupPolicy: dropping a deny is an escalation too
+    "iam:Delete*Policy",         # DeleteRole/User/GroupPolicy, DeletePolicy
+    "iam:Delete*Boundary",       # DeleteRole/UserPermissionsBoundary
     "iam:CreatePolicyVersion",
     "iam:SetDefaultPolicyVersion",
     "iam:AddUserToGroup",
-    "iam:Delete*PermissionsBoundary",
-    "iam:Detach*",               # DetachRole/User/GroupPolicy
-    "iam:Delete*Policy",         # DeleteRole/User/GroupPolicy, DeletePolicy
-    "cloudtrail:Update*",        # UpdateTrail (redirecting or narrowing the trail)
+    "sso:CreateAccountAssignment",
+    "sso:*ToPermissionSet",      # Attach*/Put*ToPermissionSet
+    "identitystore:CreateGroupMembership",
 ]
 
 # --- level high -------------------------------------------------------------
-# Running code as an existing role WITHOUT iam:PassRole, and the quieter
-# detection-evasion knobs. These overlap with legitimate build work.
+# Running code as an existing role WITHOUT iam:PassRole. These overlap with
+# legitimate build work.
 HIGH_ACTIONS = MEDIUM_ACTIONS + [
-    "lambda:CreateFunction",
     "lambda:UpdateFunction*",    # UpdateFunctionCode/Configuration
-    "glue:*DevEndpoint",
-    "glue:CreateJob",
+    "glue:UpdateDevEndpoint",
     "glue:UpdateJob",
     "ssm:SendCommand",
     "ssm:StartSession",
     "ecs:ExecuteCommand",
-    "codebuild:StartBuild*",     # StartBuild, StartBuildBatch
+    "ec2-instance-connect:Send*",  # SendSSHPublicKey, SendSerialConsoleSSHPublicKey
+    "codebuild:StartBuild*",     # StartBuild, StartBuildBatch (buildspec override)
     "codebuild:UpdateProject",
-    "cloudformation:*Stack",     # Create/Update/DeleteStack
+    "cloudformation:*Stack",     # Create/Update/DeleteStack with the stack's service role
+    "cloudformation:UpdateStackSet",
     "cloudformation:ExecuteChangeSet",
     "ec2:ModifyInstanceAttribute",  # user data
-    "cloudtrail:Put*",           # PutEventSelectors, PutInsightSelectors
-    "config:Stop*",              # StopConfigurationRecorder
-    "config:Delete*",            # DeleteConfigurationRecorder, DeleteDeliveryChannel
-    "securityhub:*Disable*",     # DisableSecurityHub, BatchDisableStandards
-    "guardduty:UpdateDetector",
-    "guardduty:*IPSet",
-    "guardduty:CreateFilter",
-    "events:RemoveTargets",
-    "events:DeleteRule",
-    "events:DisableRule",
+    "ec2:ModifyLaunchTemplate",  # default version with new user data
+    "sagemaker:CreatePresigned*",  # notebook / Studio URLs run as the execution role
 ]
 
 _LEVEL_STATEMENTS: dict[str, list[dict[str, Any]]] = {
@@ -164,3 +161,75 @@ def inline_deny_statements(level: str, enabled: bool) -> list[dict[str, Any]]:
 def reserved_sid(sid: Any) -> bool:
     """True for a Sid in the tool's own deny namespace (reserved from user policies)."""
     return isinstance(sid, str) and sid.startswith(DENY_SID_PREFIX)
+
+
+# --- effective IAM privileges ------------------------------------------------
+# What makes a session "broad" for the automatic medium guard: the actions that
+# turn IAM write access into any other permission. Granted by AdministratorAccess
+# and IAMFullAccess, not by PowerUserAccess or ReadOnlyAccess.
+ESCALATION_ACTIONS = (
+    "iam:PassRole", "iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy",
+    "iam:CreatePolicyVersion", "iam:UpdateAssumeRolePolicy",
+)
+
+
+def broad_iam_actions(documents: list[dict[str, Any]], actions: tuple[str, ...] = ESCALATION_ACTIONS) -> list[str]:
+    """
+    The `actions` that the policy documents, taken together, would allow.
+
+    A deliberately simple reading of IAM, erring towards "allowed": any Allow
+    statement whose Action matches (or whose NotAction does not) counts,
+    whatever its Resource and Condition; only a Deny on every resource with no
+    condition takes an action back. Good enough to tell AdministratorAccess
+    from PowerUserAccess, which is all it is used for.
+    """
+    allowed = []
+    for action in actions:
+        allow = deny = False
+        for statement in _statements(documents):
+            if _matches(statement, action):
+                if statement.get("Effect") == "Allow":
+                    allow = True
+                elif statement.get("Effect") == "Deny" and _unconditional_everywhere(statement):
+                    deny = True
+        if allow and not deny:
+            allowed.append(action)
+    return allowed
+
+
+def _statements(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    found = []
+    for document in documents:
+        statements = document.get("Statement", []) if isinstance(document, dict) else []
+        found += [statements] if isinstance(statements, dict) else [s for s in statements if isinstance(s, dict)]
+    return found
+
+
+def _as_list(value: Any) -> list[str]:
+    return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
+
+
+def _matches(statement: dict[str, Any], action: str) -> bool:
+    import fnmatch
+
+    def hit(patterns: list[str]) -> bool:
+        return any(fnmatch.fnmatchcase(action.lower(), p.lower()) for p in patterns)
+
+    if "Action" in statement:
+        return hit(_as_list(statement["Action"]))
+    if "NotAction" in statement:
+        return not hit(_as_list(statement["NotAction"]))
+    return False
+
+
+def _unconditional_everywhere(statement: dict[str, Any]) -> bool:
+    return "*" in _as_list(statement.get("Resource")) and not statement.get("Condition")
+
+
+def guard_level(deny_statements: list[dict[str, Any]]) -> str:
+    """`off`, `low`, `medium` or `high`: the level a set of the tool's deny statements stands for."""
+    for statement in deny_statements:
+        sid = str(statement.get("Sid", "")).removeprefix(DENY_SID_PREFIX).lower()
+        if sid in _LEVEL_STATEMENTS:
+            return sid
+    return "off"

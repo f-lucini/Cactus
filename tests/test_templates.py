@@ -163,13 +163,21 @@ class TestAgentRoleCeiling:
         resources = agent_role["Resources"]
         assert not [n for n, r in resources.items() if r["Type"] == "AWS::IAM::Policy"]
         denies = {n: r for n, r in resources.items() if r["Type"] == "AWS::IAM::ManagedPolicy"}
-        assert set(denies) == {"DenyPrivilegeEscalationPolicy", "DenyEscalationMediumPolicy", "DenyEscalationHighPolicy"}
+        assert set(denies) == {"DenyPrivilegeEscalationPolicy"}
         for resource in denies.values():
             properties = resource["Properties"]
             assert properties["Roles"] == [{"Ref": "CactusAgentRole"}]
             # One name per role, so several cactus roles fit in one account.
             assert "${RoleName}" in properties["ManagedPolicyName"]["Fn::Sub"]
             assert all(st["Effect"] == "Deny" for st in properties["PolicyDocument"]["Statement"])
+
+    def test_the_role_denies_only_role_assumption_and_always(self, agent_role):
+        """No escalation level on the role: the rest is per session, so PassRole stays possible."""
+        assert "EscalationGuardLevel" not in agent_role["Parameters"]
+        policy = agent_role["Resources"]["DenyPrivilegeEscalationPolicy"]
+        assert "Condition" not in policy
+        [statement] = policy["Properties"]["PolicyDocument"]["Statement"]
+        assert statement["Action"] == ["sts:AssumeRole*", "sts:GetFederationToken"]
 
 
 class TestAthenaAuditTemplate:

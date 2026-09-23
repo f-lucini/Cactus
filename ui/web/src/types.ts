@@ -31,6 +31,8 @@ export interface SessionSummary {
   end_time?: string | null;
   has_pending_permissions: boolean;
   error?: string | null;
+  /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
+  guard_raised?: Record<string, string[]>;
 }
 
 export interface PermissionStatement {
@@ -87,6 +89,8 @@ export interface SessionDetail {
   credentials_revoked: boolean;
   git_findings: string[];
   error?: string | null;
+  /** As in SessionSummary: profiles whose escalation guard was raised to medium at start. */
+  guard_raised?: Record<string, string[]>;
   /** The `cactus start` options recorded at start (absent for sessions older than the record). */
   start_options?: Partial<StartSessionOptions> | null;
 }

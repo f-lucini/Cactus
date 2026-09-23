@@ -3,7 +3,7 @@
 #
 #   NetworkTeam   the Network account           job-function/NetworkAdministrator
 #   PlatformTeam  the Shared Services account   PowerUserAccess (sessions start read-only)
-#   SecurityTeam  the Security account          SecurityAudit, escalation guard high
+#   SecurityTeam  the Security account          SecurityAudit, source identity required
 #
 # `accounts` narrows an OU to some of its accounts: the Infrastructure OU holds
 # both Network and Shared Services, and each team gets a role in its own only.
@@ -36,7 +36,6 @@ roles:
   - name: CactusSecurityAuditor
     policy: SecurityAudit
     permission_set: SecurityTeam
-    escalation_guard: high                  # read-only by nature: the strictest denies cost nothing
     require_source_identity: true
     ous: [ou-abcd-security]
     accounts: ["333333333333"]              # Security

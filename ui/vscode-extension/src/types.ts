@@ -17,6 +17,8 @@ export interface SessionSummary {
   end_time?: string | null;
   has_pending_permissions: boolean;
   error?: string | null;
+  /** profile -> IAM escalation actions: the escalation guard was raised to medium at start. */
+  guard_raised?: Record<string, string[]>;
 }
 
 export interface PermissionStatement {

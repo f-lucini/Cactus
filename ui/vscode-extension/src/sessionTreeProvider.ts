@@ -87,6 +87,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
           break;
       }
 
+      // Yellow triangle: broad IAM permissions, so the escalation guard was raised to medium
+      if (Object.keys(session.guard_raised || {}).length > 0) {
+        item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
+      }
+
       // Badge for pending permissions
       if (session.has_pending_permissions) {
         item.iconPath = new vscode.ThemeIcon('bell', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
@@ -112,6 +117,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
     md.appendMarkdown(`**Permissions:** ${describePermissions(session.permissions)}\n\n`);
     if (session.start_time) {
       md.appendMarkdown(`**Started:** ${new Date(session.start_time).toLocaleString()}\n\n`);
+    }
+    const raised = Object.keys(session.guard_raised || {});
+    if (raised.length > 0) {
+      md.appendMarkdown(`⚠️ **Escalation guard raised to medium** on ${raised.join(', ')}: broad IAM permissions, `
+        + `so iam:PassRole, role creation and policy rewrites are denied\n\n`);
     }
     if (session.has_pending_permissions) {
       md.appendMarkdown(`⚠️ **Has pending permission requests**`);

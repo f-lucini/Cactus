@@ -48,7 +48,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .escalation import inline_deny_statements
+from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
@@ -78,6 +78,7 @@ from .policies import (
     ResolvedPolicy,
     describe_inline,
     describe_managed,
+    effective_escalation_actions,
     expand_profiles,
     load_grants,
     load_inline_file,
@@ -127,6 +128,10 @@ class SessionMetadata:
     # The `cactus start` options this session was started with (see
     # `start_options`), so the same session can be started again later.
     start_options: Optional[dict[str, Any]] = None
+    # profile -> the IAM escalation actions its effective permissions allowed,
+    # for the profiles whose escalation guard was raised to medium at start
+    # (see Session._guard_broad_profiles). Shown as a warning by the UI.
+    guard_raised: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -491,6 +496,8 @@ class Session:
                     reason="saved for this workspace by an earlier approval ('always')",
                 ))
 
+        self._guard_broad_profiles()
+
         print("\nSession policies (the role's own policy in each account remains the ceiling):")
         for line in format_policy_table(self._states):
             print("  " + line)
@@ -739,14 +746,61 @@ class Session:
         self.metadata.session_policies[profile] = policy.to_dict()
         return state
 
-    def _confirm(self, question: str) -> bool:
+    def _guard_broad_profiles(self) -> None:
+        """
+        Raise the escalation guard to `medium` on the profiles whose effective
+        permissions - session policy AND role - include IAM escalation actions
+        (iam:PassRole, iam:CreateRole, policy rewrites): an AdministratorAccess
+        session on an AdministratorAccess role, typically.
+
+        On the terminal the user is asked (default yes); without one (the Web
+        UI, --yes) it is applied, and recorded in meta.json so the UI can show
+        it. A check that cannot run (no IAM permission on the host profile) is
+        reported and changes nothing: the guard is a safety net, not a gate.
+        """
+        if ESCALATION_LEVELS_ORDER.index(self.config.escalation_guard.session_level) >= \
+                ESCALATION_LEVELS_ORDER.index("medium"):
+            return
+        broad: dict[str, list[str]] = {}
+        for state in self._states:
+            try:
+                actions = effective_escalation_actions(self._iam_client(state), state.policy, state.params.role_arn)
+            except Exception as e:  # a safety net: never let the check stop a start
+                print(f"  [{state.name}] could not check the effective IAM permissions ({e!r}); "
+                      f"the escalation guard stays {self.config.escalation_guard.session_level}.")
+                continue
+            if actions:
+                broad[state.name] = actions
+        if not broad:
+            return
+        print("\nThese profiles can escalate their own privileges (allowed by both the session policy and the role):")
+        for profile, actions in broad.items():
+            print(f"  {profile}: {', '.join(actions)}")
+        if not self._confirm("Enable escalation guard medium on them (no iam:PassRole, no role creation, "
+                             "no policy rewrite)?", default=True):
+            print("Escalation guard left as configured.")
+            return
+        medium = inline_deny_statements("medium", enabled=True)
+        for state in self._states:
+            if state.name not in broad:
+                continue
+            try:
+                state.policy = replace(state.policy, deny_statements=medium).with_grants(state.policy.grants)
+            except PolicyError as e:
+                raise SessionError(f"profile {state.name!r}: escalation guard medium does not fit ({e})") from e
+            state.params.inline_policy = state.policy.inline_document
+            self.metadata.session_policies[state.name] = state.policy.to_dict()
+        self.metadata.guard_raised = broad
+        print(f"Escalation guard medium enabled on: {', '.join(broad)}")
+
+    def _confirm(self, question: str, default: bool = False) -> bool:
         if self.assume_yes:
             return True
         try:
-            answer = input(f"\n{question} [y/N] ")
+            answer = input(f"\n{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
         except EOFError:
             raise SessionError("no terminal to confirm the policies on; pass --yes to skip the prompt") from None
-        return answer.strip().lower() in ("y", "yes")
+        return answer in ("y", "yes") or (default and not answer)
 
     def _assume(self, state: ProfileState) -> None:
         """

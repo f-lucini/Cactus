@@ -39,7 +39,7 @@ class TestSetupFile:
         assert role.stack_name == "cactus-CactusDev"
         assert role.parameters() == {
             "RoleName": "CactusDev", "PermissionSetName": "Developers",
-            "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess", "EscalationGuardLevel": "low",
+            "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess",
             "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true",
         }
 
@@ -71,7 +71,6 @@ class TestSetupFile:
         ({"name": "bad name"}, "IAM role name"),
         ({"policy": "Not A Policy!"}, "policy"),
         ({"permission_set": "x" * 40}, "permission_set"),
-        ({"escalation_guard": "extreme"}, "escalation_guard"),
         ({"ous": []}, "ous"),
         ({"ous": ["ou-../../etc"]}, "ous"),
         ({"require_source_identity": "yes"}, "true or false"),
@@ -208,7 +207,7 @@ class TestDeploy:
         assert definition["Capabilities"] == ["CAPABILITY_NAMED_IAM"]
         params = {p["ParameterKey"]: p["ParameterValue"] for p in definition["Parameters"]}
         assert params["RolePolicyArn"] == "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"
-        assert params["RequireSourceIdentity"] == "true" and params["EscalationGuardLevel"] == "medium"
+        assert params["RequireSourceIdentity"] == "true" and "EscalationGuardLevel" not in params
         instances = [c[2] for c in mgmt.calls if c[0] == "create_stack_instances"]
         # One region only: the role is global, a second region would collide on its name.
         assert all(i["Regions"] == ["eu-west-1"] for i in instances)

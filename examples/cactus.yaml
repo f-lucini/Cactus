@@ -64,23 +64,23 @@ policies:
 # session; `cactus start --escalation-guard off|low|medium|high` (or the UI's
 # slider under Advanced) picks another one for a single session.
 #   off (default): only the always-on deny on sts:AssumeRole*.
-#   low: also deny minting standalone credentials/identities (users, access
-#     keys, login profiles, service credentials, uploaded keys, MFA) and stopping
-#     or deleting the audit trail (CloudTrail, GuardDuty detector). NOT
-#     iam:PassRole or IAM policy edits: deploys use those.
+#   low: also deny identities/credentials that outlive the session (users,
+#     access keys, login profiles, service credentials, uploaded keys, SAML/OIDC
+#     providers) and cloudtrail:StopLogging/DeleteTrail. NOT iam:PassRole or IAM
+#     policy edits: deploys use those.
 #   medium: also iam:PassRole, creating roles, IAM policy rewrites (attach/put/
 #     detach policy, policy versions, trust policy, permission boundaries, group
-#     membership) and reconfiguring CloudTrail. Blocks IaC that creates roles.
+#     membership) and Identity Center assignments. Blocks IaC that creates roles.
+#     Raised to automatically (the terminal asks) when a profile's session
+#     policy AND role both allow IAM escalation, e.g. AdministratorAccess.
 #   high: also running code as an existing role (Lambda, Glue, SSM/ECS exec,
-#     CodeBuild, CloudFormation stacks, EC2 user data) and the detection knobs
-#     (CloudTrail selectors, Config, Security Hub, GuardDuty filters, EventBridge).
+#     EC2 Instance Connect, CodeBuild, CloudFormation, EC2 user data).
+# Security features (Config, GuardDuty, Security Hub...) are left to your SCPs.
 # Each level is one compact statement with a fixed budget of the 2048-character
-# inline policy (low <= 256, medium <= 512, high <= 1024), so your inline file
+# inline policy (low <= 256, medium <= 576, high <= 1024), so your inline file
 # and the cactus-perm grants always have room. An explicit Deny beats an Allow,
 # so none of these can be granted back during the session.
-# The ROLE has its own, fuller level, chosen when the CloudFormation template is
-# deployed (parameter EscalationGuardLevel: low|medium|high); it is permanent for
-# that role and this file never changes it.
+# The ROLE always denies sts:AssumeRole* and nothing else.
 escalation_guard: "off"      # quoted: YAML would otherwise read a bare off as false (accepted, but explicit is clearer)
 
 # Preferred editor for the `e` (edit) answer to a cactus-perm request. null falls

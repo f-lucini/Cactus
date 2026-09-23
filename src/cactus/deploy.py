@@ -23,6 +23,7 @@ change anything. OUs removed from the file are reported, not undeployed.
 """
 
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +36,6 @@ from .config import (
     DEFAULT_ATHENA_DATABASE,
     DEFAULT_ATHENA_TABLE,
     DEFAULT_ATHENA_WORKGROUP,
-    ESCALATION_LEVELS,
     ORG_ID_PATTERN,
     ORG_NAME_PATTERN,
     POLICY_REF_PATTERN,
@@ -64,7 +64,7 @@ WORKGROUP_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,127}$")
 PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
-ROLE_KEYS = {"name", "policy", "permission_set", "escalation_guard", "require_source_identity",
+ROLE_KEYS = {"name", "policy", "permission_set", "require_source_identity",
              "bind_source_identity", "ous", "accounts", "profiles", "session_policy", "stack_name"}
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
@@ -89,7 +89,6 @@ class RoleSpec:
     policy_arn: str
     permission_set: str
     stack_name: str
-    escalation_guard: str = "low"
     require_source_identity: bool = False
     bind_source_identity: bool = True
     ous: list[str] = field(default_factory=list)
@@ -107,7 +106,6 @@ class RoleSpec:
             "RoleName": self.name,
             "PermissionSetName": self.permission_set,
             "RolePolicyArn": self.policy_arn,
-            "EscalationGuardLevel": self.escalation_guard,
             "RequireSourceIdentity": str(self.require_source_identity).lower(),
             "BindSourceIdentityToCaller": str(self.bind_source_identity).lower(),
         }
@@ -243,7 +241,7 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     where = f"roles[{index}]"
     if not isinstance(data, dict):
         raise SetupError(f"{where} must be a mapping")
-    _no_unknown(data, ROLE_KEYS, where)
+    _no_unknown(data, ROLE_KEYS | {"escalation_guard"}, where)
 
     name = data.get("name")
     if not isinstance(name, str) or not ROLE_NAME_PATTERN.match(name):
@@ -253,9 +251,10 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     permission_set = data.get("permission_set")
     if not isinstance(permission_set, str) or not PERMISSION_SET_PATTERN.match(permission_set):
         raise SetupError(f"{where}: permission_set must be the name of an IAM Identity Center permission set")
-    guard = data.get("escalation_guard", "low")
-    if guard not in ESCALATION_LEVELS:
-        raise SetupError(f"{where}: escalation_guard must be one of {', '.join(ESCALATION_LEVELS)}")
+    if "escalation_guard" in data:  # older setup files: the role no longer has a level
+        print(f"Warning: {where}: escalation_guard is no longer a role setting and is ignored. The role always "
+              f"denies sts:AssumeRole*; the other escalation denies are per session (escalation_guard in the "
+              f"client config, --escalation-guard).", file=sys.stderr)
     flags = {}
     for key, default in (("require_source_identity", False), ("bind_source_identity", True)):
         value = data.get(key, default)
@@ -299,7 +298,7 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         raise SetupError(f"role {name} is listed more than once: give each entry its own `stack_name:`")
 
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
-                    escalation_guard=guard, ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
+                    ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
                     profiles=list(dict.fromkeys(profiles)),
                     session_policy=session_policy, **flags)
 
@@ -359,7 +358,7 @@ def describe_plan(plan: SetupPlan) -> list[str]:
             where += f" (only accounts {', '.join(role.accounts)})"
         lines.append(f"  {role.stack_name}: role {role.name}")
         lines.append(f"      ceiling {_short(role.policy_arn)}, assumable from permission set {role.permission_set}, "
-                     f"escalation guard {role.escalation_guard}")
+                     f"denies sts:AssumeRole*")
         lines.append(f"      deployed to {where}")
     if plan.athena:
         a = plan.athena

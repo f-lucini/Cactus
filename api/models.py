@@ -257,6 +257,9 @@ class SessionSummary(BaseModel):
     end_time: Optional[str] = None
     has_pending_permissions: bool = False
     error: Optional[str] = None  # why the session failed to start or stop
+    # profile -> IAM escalation actions its effective permissions allowed, for
+    # the profiles whose escalation guard was raised to medium at start.
+    guard_raised: dict[str, list[str]] = {}
 
 
 class PermissionRequestInfo(BaseModel):
@@ -307,6 +310,7 @@ class SessionDetail(BaseModel):
     credentials_revoked: bool = False
     git_findings: list[str] = []
     error: Optional[str] = None
+    guard_raised: dict[str, list[str]] = {}  # as in SessionSummary
     # The `cactus start` options recorded at start (None for sessions older
     # than the record); what "start again" posts to /sessions/{id}/restart.
     start_options: Optional[dict[str, Any]] = None

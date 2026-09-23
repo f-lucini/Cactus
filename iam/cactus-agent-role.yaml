@@ -39,28 +39,6 @@ Parameters:
       without redeploying the role.
       Options: ReadOnlyAccess, PowerUserAccess (default), AdministratorAccess.
 
-  EscalationGuardLevel:
-    Type: String
-    Default: low
-    AllowedValues: [low, medium, high]
-    Description: |
-      How much of the known privilege-escalation and undetection surface the role
-      denies (matches the tool's escalation_guard levels; see src/cactus/escalation.py).
-      A role deny is PERMANENT: no session policy or cactus-perm grant can lift it,
-      so higher levels are a deliberate choice.
-      low (default): assuming other roles, minting standalone credentials/identities
-        (IAM users, keys, login profiles, MFA), and audit/detection tampering. It
-        does NOT deny iam:PassRole or IAM policy edits, so deploys still work and
-        the default session policy (ReadOnlyAccess) blocks them anyway.
-      medium: also iam:PassRole and rewriting identity/permission policies (create
-        role, attach/put policy, policy versions, trust policy, permission
-        boundaries, group membership). Choose this for broad sessions/roles; it
-        blocks IaC that creates or passes roles.
-      high: also the paths that run code as an existing role without iam:PassRole
-        (Lambda code/config, SSM/ECS exec, CodeBuild, Glue dev endpoints, CloudFormation
-        updates, EC2 user data) and detection-evasion knobs (GuardDuty suppression/IP
-        sets, EventBridge rule removal). This clearly gets in a builder's way.
-
   BindSourceIdentityToCaller:
     Type: String
     Default: 'true'
@@ -106,8 +84,6 @@ Parameters:
       with a character STS refuses - makes the session fail instead.
 
 Conditions:
-  GuardMediumOrHigh: !Or [!Equals [!Ref EscalationGuardLevel, medium], !Equals [!Ref EscalationGuardLevel, high]]
-  GuardHigh: !Equals [!Ref EscalationGuardLevel, high]
   SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
   SourceIdentityBound: !Equals [!Ref BindSourceIdentityToCaller, 'true']
 
@@ -190,9 +166,9 @@ Resources:
       # into an inline policy of this role (CactusRevokedSessions, see
       # src/cactus/revoke.py). So the users' permission set - not this role, which
       # needs no IAM permission at all - holds iam:PutRolePolicy on this role.
-      # With the boundary, and with the escalation denies below as managed
-      # policies (PutRolePolicy cannot replace them), that permission can only
-      # take access away from this role, never widen it.
+      # With the boundary, and with the deny below as a managed policy
+      # (PutRolePolicy cannot replace it), that permission can only take
+      # access away from this role, never widen it.
       PermissionsBoundary: !Ref RolePolicyArn
 
       Tags:
@@ -201,16 +177,15 @@ Resources:
         - Key: ManagedBy
           Value: cactus-tool
 
-  # EscalationGuardLevel low (default). The session lasts at most one hour; these
-  # denies stop the agent from turning that hour into lasting access or into a
-  # blind account, whatever RolePolicyArn is set to. A deny on the role is
-  # PERMANENT - no session policy or cactus-perm grant can lift it - so `low`
-  # holds only what an ephemeral build session never legitimately does. It does
-  # NOT deny iam:PassRole or IAM policy edits (deploys use those); those are at
-  # medium. The tool can also add a compact, budgeted form of these levels to a
-  # session's inline policy (config `escalation_guard`, `--escalation-guard`), so
-  # a role deployed without this template is still covered; this parameter is
-  # the role's own level and the tool never changes it.
+  # The one deny fixed on the role, whatever RolePolicyArn is: a session cannot
+  # hop to another role and leave its session policy behind. PowerUserAccess
+  # does not exclude STS, so without it any role trusting the account would be
+  # reachable. Everything else about privilege escalation is decided per
+  # session (the escalation_guard levels in src/cactus/escalation.py, added to
+  # the inline session policy), so a role deny never gets in the way of a
+  # session that legitimately needs iam:PassRole. A managed policy rather than
+  # an inline one: the users' iam:PutRolePolicy on this role (see above)
+  # cannot replace it.
   DenyPrivilegeEscalationPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -223,139 +198,8 @@ Resources:
           - Sid: DenyAssumeRole
             Effect: Deny
             Action:
-              - sts:AssumeRole
-              - sts:AssumeRoleWithSAML
-              - sts:AssumeRoleWithWebIdentity
+              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity, AssumeRoot
               - sts:GetFederationToken
-            Resource: '*'
-
-          # New standalone identities or keys that outlive the session.
-          - Sid: DenyIdentityMinting
-            Effect: Deny
-            Action:
-              - iam:CreateUser
-              - iam:CreateAccessKey
-              - iam:UpdateAccessKey
-              - iam:CreateLoginProfile
-              - iam:UpdateLoginProfile
-              - iam:CreateServiceSpecificCredential
-              - iam:UploadSSHPublicKey
-              - iam:UploadSigningCertificate
-              - iam:DeactivateMFADevice
-            Resource: '*'
-
-          - Sid: DenyAuditTampering
-            Effect: Deny
-            Action:
-              - cloudtrail:StopLogging
-              - cloudtrail:DeleteTrail
-              - cloudtrail:UpdateTrail
-              - cloudtrail:PutEventSelectors
-              - config:DeleteConfigurationRecorder
-              - config:StopConfigurationRecorder
-              - config:DeleteDeliveryChannel
-              - guardduty:DeleteDetector
-              - guardduty:UpdateDetector
-              - securityhub:DisableSecurityHub
-              - securityhub:BatchDisableStandards
-            Resource: '*'
-
-  # EscalationGuardLevel medium: the dual-use identity-escalation paths a build
-  # session does not need but that IaC might use, so they are opt-in, not default.
-  # NOTE: a role deny here is permanent; to let the agent pass roles or create
-  # roles for deploys, deploy at low instead. Created only for medium and high.
-  DenyEscalationMediumPolicy:
-    Type: AWS::IAM::ManagedPolicy
-    Condition: GuardMediumOrHigh
-    Properties:
-      ManagedPolicyName: !Sub '${RoleName}-DenyEscalationMedium'
-      Roles:
-        - !Ref CactusAgentRole
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          # Passing an existing role to a compute service runs code as that role.
-          - Sid: DenyPassRole
-            Effect: Deny
-            Action:
-              - iam:PassRole
-            Resource: '*'
-
-          # Rewriting identity/permission policy to grant more access.
-          - Sid: DenyPolicyRewrite
-            Effect: Deny
-            Action:
-              - iam:CreateRole
-              - iam:UpdateAssumeRolePolicy
-              - iam:AttachRolePolicy
-              - iam:AttachUserPolicy
-              - iam:AttachGroupPolicy
-              - iam:PutRolePolicy
-              - iam:PutUserPolicy
-              - iam:PutGroupPolicy
-              - iam:CreatePolicyVersion
-              - iam:SetDefaultPolicyVersion
-              - iam:AddUserToGroup
-              - iam:PutUserPermissionsBoundary
-              - iam:PutRolePermissionsBoundary
-              - iam:DeleteRolePermissionsBoundary
-              - iam:DeleteUserPermissionsBoundary
-              - iam:DeleteRolePolicy
-              - iam:DeleteUserPolicy
-              - iam:DetachRolePolicy
-              - iam:DetachUserPolicy
-            Resource: '*'
-
-  # EscalationGuardLevel high: running code as an existing role WITHOUT iam:PassRole,
-  # plus detection-evasion knobs. This can impede legitimate build work, so it is
-  # created only for high; grant a specific need back per session via cactus-perm.
-  DenyEscalationHighPolicy:
-    Type: AWS::IAM::ManagedPolicy
-    Condition: GuardHigh
-    Properties:
-      ManagedPolicyName: !Sub '${RoleName}-DenyEscalationHigh'
-      Roles:
-        - !Ref CactusAgentRole
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Sid: DenyCodeAsExistingRole
-            Effect: Deny
-            Action:
-              - lambda:UpdateFunctionCode
-              - lambda:UpdateFunctionConfiguration
-              - lambda:CreateFunction
-              - lambda:AddLayerVersionPermission
-              - glue:UpdateDevEndpoint
-              - glue:CreateDevEndpoint
-              - glue:UpdateJob
-              - glue:CreateJob
-              - ssm:SendCommand
-              - ssm:StartSession
-              - ecs:ExecuteCommand
-              - codebuild:StartBuild
-              - codebuild:StartBuildBatch
-              - codebuild:UpdateProject
-              - cloudformation:UpdateStack
-              - cloudformation:CreateStack
-              - ec2:ModifyInstanceAttribute
-              - datapipeline:CreatePipeline
-              - datapipeline:PutPipelineDefinition
-              - sagemaker:CreatePresignedNotebookInstanceUrl
-            Resource: '*'
-
-          - Sid: DenyUndetection
-            Effect: Deny
-            Action:
-              - guardduty:CreateIPSet
-              - guardduty:UpdateIPSet
-              - guardduty:CreateFilter
-              - guardduty:DeletePublishingDestination
-              - guardduty:UpdatePublishingDestination
-              - guardduty:StopMonitoringMembers
-              - events:RemoveTargets
-              - events:DeleteRule
-              - events:DisableRule
             Resource: '*'
 
 Outputs:

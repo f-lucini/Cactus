@@ -271,6 +271,7 @@ function SessionCard({
           {baseName(session.workspace)}
           <span style={{ ...s.muted, fontWeight: 400 }}>{session.status}</span>
           {session.has_pending_permissions && <span style={s.badge}>⚠️ permission request</span>}
+          <GuardRaisedBadge guardRaised={session.guard_raised} />
         </div>
         {isActive && (
           <Button small kind="danger" onClick={(e) => { e.stopPropagation(); onStop(); }}>
@@ -393,6 +394,22 @@ function SessionDetailView({
         </>
       )}
 
+      {detail.guard_raised && Object.keys(detail.guard_raised).length > 0 && (
+        <>
+          <h4 style={s.h4}>⚠️ Escalation guard raised to medium</h4>
+          <p style={{ fontSize: 13 }}>
+            These profiles could escalate their own privileges (the session policy and the role both allow the
+            actions below), so the session denies <code>iam:PassRole</code>, role creation and IAM policy rewrites
+            on them.
+          </p>
+          <ul style={{ fontSize: 13, marginLeft: 20 }}>
+            {Object.entries(detail.guard_raised).map(([profile, actions]) => (
+              <li key={profile}><span style={s.mono}>{profile}</span>: {actions.join(', ')}</li>
+            ))}
+          </ul>
+        </>
+      )}
+
       {detail.git_findings.length > 0 && (
         <>
           <h4 style={s.h4}>Git findings</h4>
@@ -405,6 +422,16 @@ function SessionDetailView({
       )}
     </div>
   );
+}
+
+/** The yellow triangle: the escalation guard was raised to medium at start because the permissions were broad. */
+function GuardRaisedBadge({ guardRaised }: { guardRaised?: Record<string, string[]> }) {
+  const profiles = Object.keys(guardRaised || {});
+  if (profiles.length === 0) return null;
+  const title = `Escalation guard raised to medium on ${profiles.join(', ')}: their effective permissions allow `
+    + `${Array.from(new Set(Object.values(guardRaised || {}).flat())).join(', ')}. `
+    + 'iam:PassRole, role creation and IAM policy rewrites are denied in this session.';
+  return <span style={s.badge} title={title}>⚠️ guard: medium</span>;
 }
 
 /** profile=Policy per profile, as the session was started; nothing means no AWS access. */

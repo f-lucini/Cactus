@@ -76,6 +76,7 @@ Four identities are involved. None of them needs more than listed here.
   |---|---|
   | `sts:AssumeRole`, `sts:SetSourceIdentity` on `role/Cactus*` | Start a session, with the user's name stamped on it as source identity |
   | `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on `role/Cactus*` | Take a permission back or revoke a session (Web UI or VS Code): **the host**, with your own credentials, denies the older credentials in the cactus role's `CactusRevokedSessions` inline policy, and each later start deletes the entries that have expired (the whole policy once empty). The container and the cactus role never get these permissions. Safe to grant: the cactus role's permissions boundary is its own ceiling and its denies are managed policies, so an inline policy written with them can only take access away. Leave them out and revocation still narrows the new credentials, but the old ones stay valid until they expire (the UI says so) |
+  | `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | At start, tell whether a session could escalate its own privileges (session policy and role both allowing `iam:PassRole` & co.), to raise its escalation guard to `medium` ([SECURITY.md](SECURITY.md#escalation-guard)). Without them the check is skipped with a message |
   | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolve policy names and short forms (`readonly`); lint permission requests. Not needed if you only use policy ARNs and turn `policy_validation` off |
   | `cloudtrail:LookupEvents` | The activity report without Athena |
 
@@ -98,7 +99,6 @@ Four identities are involved. None of them needs more than listed here.
 | `roles[].permission_set` | yes | The Identity Center permission set allowed to assume it |
 | `roles[].ous` | organization | OU ids (`ou-…`) or the root (`r-…`) |
 | `roles[].accounts` | no | Only these accounts of the OUs (12-digit ids, quoted): a foundation account such as Network inside a shared Infrastructure OU |
-| `roles[].escalation_guard` | no | `low` (default), `medium`, `high`: the role's permanent denies ([SECURITY.md](SECURITY.md#escalation-guard)) |
 | `roles[].require_source_identity` | no | `true` refuses sessions that do not stamp the user's name (default `false`) |
 | `roles[].bind_source_identity` | no | `false` only if callers are not Identity Center sessions (default `true`) |
 | `roles[].profiles` | no | Client side: host profile globs that reach these accounts; they get this role in the client settings |
@@ -121,7 +121,7 @@ The client settings are an ordinary [organization file](AUDIT.md#settings-per-or
 |---|---|---|---|
 | dev | `CactusDevPowerUser` | `PowerUserAccess` | `PowerUserAccess` |
 | preprod | `CactusPreprodReadOnly` | `ReadOnlyAccess` | `ReadOnlyAccess` |
-| prod | `CactusProdViewOnly` | `job-function/ViewOnlyAccess`, guard `medium`, source identity required | `job-function/ViewOnlyAccess` |
+| prod | `CactusProdViewOnly` | `job-function/ViewOnlyAccess`, source identity required | `job-function/ViewOnlyAccess` |
 
 ```yaml
 target: organization
@@ -151,7 +151,7 @@ The diagram at the top of this section is this example: the organization trail l
 |---|---|---|---|---|
 | NetworkTeam | `CactusNetworkAdmin` | `job-function/NetworkAdministrator` | the Network account (Infrastructure OU) | `job-function/NetworkAdministrator` |
 | PlatformTeam | `CactusPlatformEngineer` | `PowerUserAccess` | the Shared Services account (Infrastructure OU) | `ReadOnlyAccess` (more through `cactus-perm`) |
-| SecurityTeam | `CactusSecurityAuditor` | `SecurityAudit`, guard `high`, source identity required | the Security account (Security OU) | `SecurityAudit` |
+| SecurityTeam | `CactusSecurityAuditor` | `SecurityAudit`, source identity required | the Security account (Security OU) | `SecurityAudit` |
 
 ![One role per team, in the foundation accounts where each team works](images/cactus-teams.png)
 
@@ -170,7 +170,6 @@ Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml) with t
 | `RoleName` | `CactusAgentRole` | Must match `role_name` in the tool config (or an entry in `roles` / `-r` for that account) |
 | `PermissionSetName` | `AdministratorAccess` | Only that permission set's SSO role may assume the role |
 | `RolePolicyArn` | `PowerUserAccess` | The role's own managed policy and its permissions boundary — the *ceiling*. Sessions are further restricted by their session policy |
-| `EscalationGuardLevel` | `low` | How much of the escalation/undetection surface the role denies, permanently: `low`/`medium`/`high` (see [SECURITY.md](SECURITY.md#escalation-guard)). Decided here, at deploy time; the tool config's `escalation_guard` only sets what a *session policy* adds on top |
 | `BindSourceIdentityToCaller` | `true` | Refuse a source identity that is not the caller's own user name |
 | `RequireSourceIdentity` | `false` | Refuse sessions that do not declare one |
 

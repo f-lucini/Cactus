@@ -41,7 +41,6 @@ roles:
   - name: CactusProdViewOnly
     policy: job-function/ViewOnlyAccess
     permission_set: Developers
-    escalation_guard: medium                # a role deny is permanent: fine where nothing is deployed
     require_source_identity: true           # no prod session without its user stamped on it
     ous: [ou-abcd-prod0000]
     profiles: ["prod-*"]

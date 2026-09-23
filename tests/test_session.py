@@ -309,6 +309,39 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
 
+    def test_broad_iam_privileges_raise_the_guard_to_medium(self, monkeypatch, quiet_host, layout, workspace):
+        """Admin session on an admin role: medium is applied without a terminal (UI, --yes) and recorded."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions",
+                            lambda iam, policy, role_arn: ["iam:PassRole", "iam:CreateRole"])
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
+            assert load_metadata(session.session_dir).guard_raised == {"default": ["iam:PassRole", "iam:CreateRole"]}
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000003")
+            session.stop()
+
+    def test_the_terminal_can_decline_the_medium_guard(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        replies = iter(["n", "y"])  # decline the guard, confirm the policy table
+        monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+        session = make_session(Config(), workspace, layout, assume_yes=False)
+        session.start()
+        try:
+            assert "iam:PassRole" not in session._states[0].params.inline_policy
+            assert load_metadata(session.session_dir).guard_raised == {}
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000004")
+            session.stop()
+
     def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):
         """With the guard not applied inline (default), nothing new is denied inline: deploys are not blocked."""
         sts, stubber = stubbed_sts()

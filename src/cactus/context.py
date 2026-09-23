@@ -60,9 +60,9 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "",
         selection,
         "- Effective permissions = the role's own policy in that account, intersected with the session policies "
-        "above, minus explicit denies (role assumption, standalone credential/identity minting, audit tampering, "
-        "and - at higher escalation-guard levels - iam:PassRole and IAM policy edits). An explicit deny cannot be "
-        "granted back.",
+        "above, minus explicit denies: role assumption always, plus the escalation guard shown in the Inline "
+        "column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and IAM "
+        "policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",
         "",

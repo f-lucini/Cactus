@@ -362,3 +362,44 @@ class TestGrantsFile:
 def test_describe_managed():
     assert describe_managed(RO) == "ReadOnlyAccess"
     assert describe_managed(f"arn:aws:iam::{ACCOUNT}:policy/X") == f"arn:aws:iam::{ACCOUNT}:policy/X"
+
+
+class TestEffectiveEscalationActions:
+    """Session policy AND role: both must allow an escalation action for it to count."""
+
+    ADMIN = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+
+    class Iam:
+        def __init__(self, documents, role_allows):
+            self.documents, self.role_allows, self.simulated = documents, role_allows, []
+
+        def get_policy(self, PolicyArn):
+            return {"Policy": {"DefaultVersionId": "v1"}}
+
+        def get_policy_version(self, PolicyArn, VersionId):
+            return {"PolicyVersion": {"Document": self.documents[PolicyArn]}}
+
+        def simulate_principal_policy(self, PolicySourceArn, ActionNames):
+            self.simulated.append(ActionNames)
+            return {"EvaluationResults": [
+                {"EvalActionName": a, "EvalDecision": "allowed" if a in self.role_allows else "implicitDeny"}
+                for a in ActionNames]}
+
+    def policy(self, arn):
+        from cactus.policies import compose_inline, ResolvedPolicy
+        document, _ = compose_inline()
+        return ResolvedPolicy(managed_arns=[arn], inline_document=document)
+
+    def test_admin_session_on_a_role_that_allows_passrole(self):
+        from cactus.policies import effective_escalation_actions
+        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+        iam = self.Iam({arn: self.ADMIN}, role_allows={"iam:PassRole"})
+        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == ["iam:PassRole"]
+
+    def test_a_read_only_session_is_never_simulated(self):
+        from cactus.policies import effective_escalation_actions
+        arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+        read_only = {"Statement": [{"Effect": "Allow", "Action": ["iam:Get*", "iam:List*", "s3:Get*"], "Resource": "*"}]}
+        iam = self.Iam({arn: read_only}, role_allows={"iam:PassRole"})
+        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == []
+        assert iam.simulated == []

@@ -357,6 +357,7 @@ class SessionManager:
                     end_time=managed.end_time,
                     has_pending_permissions=len(managed.pending_requests) > 0,
                     error=managed.error,
+                    guard_raised=managed.session.metadata.guard_raised if managed.session else {},
                 )
                 is_live = managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING)
                 (live if is_live else finished).append(summary)
@@ -375,6 +376,7 @@ class SessionManager:
                 start_time=meta.start_time,
                 end_time=meta.end_time,
                 has_pending_permissions=False,
+                guard_raised=meta.guard_raised,
             ))
 
         newest_first = lambda s: s.start_time or ""  # noqa: E731
@@ -454,6 +456,7 @@ class SessionManager:
             credentials_revoked=bool(managed.session and managed.session.credentials_revoked),
             git_findings=list(managed.session.metadata.git_findings) if managed.session else [],
             error=managed.error,
+            guard_raised=managed.session.metadata.guard_raised if managed.session else {},
             start_options=managed.session.metadata.start_options if managed.session else None,
         )
 
@@ -480,6 +483,7 @@ class SessionManager:
             end_time=meta.end_time,
             pending_permissions=[],
             git_findings=meta.git_findings,
+            guard_raised=meta.guard_raised,
             start_options=meta.start_options,
         )
 

@@ -19,7 +19,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import atomic_write
-from .escalation import ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, reserved_sid
+from .escalation import ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, broad_iam_actions, guard_level, reserved_sid
 
 
 # The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
@@ -383,13 +383,43 @@ def _has_allow(document: dict[str, Any]) -> bool:
 
 
 def describe_inline(policy: ResolvedPolicy) -> str:
-    """The inline column of the policy table: the file and the granted statements."""
+    """The inline column of the policy table: the file, the granted statements, the escalation guard."""
     parts = []
     if policy.inline_file:
         parts.append(policy.inline_file)
     if policy.grants:
         parts.append(f"{len(policy.grants)} granted statement(s)")
+    level = guard_level(policy.deny_statements)
+    if level != "off":
+        parts.append(f"escalation guard {level}")
     return " + ".join(parts) or "(deny sts:AssumeRole* only)"
+
+
+def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_arn: str) -> list[str]:
+    """
+    The IAM escalation actions (escalation.ESCALATION_ACTIONS) a session would
+    really have: allowed by its session policy AND by the role's own policy.
+
+    The session side is read from the documents (managed policies fetched with
+    iam:GetPolicy/GetPolicyVersion, plus the inline document); the role side is
+    asked of IAM's policy simulator (iam:SimulatePrincipalPolicy), which knows
+    the role's attached and inline policies and its boundary. Only the actions
+    the session side allows are simulated, so an ordinary read-only session
+    costs a couple of reads and no simulation. Host credentials only.
+
+    Raises:
+        ClientError / BotoCoreError: an IAM call failed.
+    """
+    documents = [json.loads(policy.inline_document)]
+    for arn in policy.managed_arns:
+        version = iam_client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+        document = iam_client.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"]["Document"]
+        documents.append(json.loads(document) if isinstance(document, str) else document)
+    wanted = broad_iam_actions(documents, ESCALATION_ACTIONS)
+    if not wanted:
+        return []
+    results = iam_client.simulate_principal_policy(PolicySourceArn=role_arn, ActionNames=wanted)["EvaluationResults"]
+    return [r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"]
 
 
 def describe_managed(arn: str) -> str:
