@@ -100,7 +100,8 @@ class StartSessionRequest(BaseModel):
     create_workspace: bool = Field(False, description="Create the workspace directory if missing (--yes)")
     config_path: Optional[str] = Field(None, description="--config: config file instead of the default")
     org: Optional[str] = Field(
-        None, description="--org: organization settings file laid over the config (default: the one selected in Settings)",
+        None, description="--org: organization settings file laid over the config. null: the one selected in "
+                          "Settings; \"\": none, the main config alone",
     )
     # Older clients: profile names only, the same as `permissions` without a policy
     profiles: Optional[list[str]] = Field(None, description="Deprecated: use permissions")
@@ -115,7 +116,12 @@ class StartSessionRequest(BaseModel):
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
 
-    @field_validator("region", "escalation_guard", "org")
+    @field_validator("org")
+    @classmethod
+    def validate_org(cls, v: Optional[str]) -> Optional[str]:
+        return None if v is None else v.strip()
+
+    @field_validator("region", "escalation_guard")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()
@@ -337,6 +343,7 @@ class ConfigResponse(BaseModel):
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []
+    default_profile: Optional[str] = None
     debug_renewal_seconds: Optional[int]
     policies: dict[str, Any]
     analysis: dict[str, Any]
@@ -346,8 +353,10 @@ class ConfigResponse(BaseModel):
     # The organization's log archive account: Athena over the organizational
     # trail, and the optional Bedrock cross-check. Absent unless configured.
     logging_account: dict[str, Any] = {}
-    # The organization settings file in use, and where such files live.
+    # The organization whose file this is (None: the main config), the one
+    # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None
+    active_org: Optional[str] = None
     orgs_dir: Optional[str] = None
     config_path: str
     config_exists: bool
@@ -391,17 +400,6 @@ class OrgListResponse(BaseModel):
 class OrgSelectRequest(BaseModel):
     """`name: null` forgets the selection and goes back to the base config alone."""
     name: Optional[str] = None
-
-
-class OrgFileResponse(BaseModel):
-    name: str
-    path: str
-    exists: bool
-    content: str
-
-
-class OrgFileRequest(BaseModel):
-    content: str
 
 
 class NotificationsResponse(BaseModel):

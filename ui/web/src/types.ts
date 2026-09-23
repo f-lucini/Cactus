@@ -104,6 +104,8 @@ export interface StartSessionOptions {
   launch_ide?: boolean;     // --no-ide when false
   create_workspace?: boolean;
   config_path?: string | null;
+  /** --org: the organization's settings laid over the config (default: the one selected in Settings). */
+  org?: string | null;
 }
 
 export interface SessionStarted {
@@ -197,8 +199,10 @@ export interface LoggingAccountConfig {
     output_location?: string | null;
     organization_id?: string | null;
     cloudtrail_bucket?: string | null;
+    cloudtrail_prefix?: string;
+    timeout_seconds?: number;
   };
-  bedrock: { enabled: boolean; model_id: string };
+  bedrock: { enabled: boolean; model_id: string; max_tokens?: number };
 }
 
 /** One organization settings file, as the settings window's switcher shows it. */
@@ -220,13 +224,6 @@ export interface OrgList {
   orgs_dir: string;
   active: string | null;
   orgs: OrgSummary[];
-}
-
-export interface OrgFile {
-  name: string;
-  path: string;
-  exists: boolean;
-  content: string;
 }
 
 /** Raised by a finished analysis, only when it found something worth interrupting for. */
@@ -258,6 +255,7 @@ export interface ConfigResponse {
   editor: string | null;
   extensions: string[];
   tools: string[];
+  default_profile: string | null;
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };
   analysis: {
@@ -274,8 +272,10 @@ export interface ConfigResponse {
   policy_validation: PolicyValidationConfig;
   /** The organization's log archive account; empty unless configured. */
   logging_account: LoggingAccountConfig;
-  /** The organization settings file in use, and where such files live. */
+  /** The organization whose file this is (null: the main config). */
   org: string | null;
+  /** The organization sessions use when none is named (null: the main config alone). */
+  active_org: string | null;
   orgs_dir: string | null;
   config_path: string;
   config_exists: boolean;
@@ -302,6 +302,7 @@ export interface ConfigResponse {
     role_escalation_levels: Array<'low' | 'medium' | 'high'>;
     common_policies: PolicyOption[];
     known_keys: string[];
+    orgs_dir: string;
   };
 }
 

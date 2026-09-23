@@ -13,6 +13,7 @@ export function shellQuote(value: string): string {
 export function cliCommand(options: Partial<StartSessionOptions>, createWorkspace = false): string {
   const parts = ['cactus start'];
   if (options.config_path) parts.push('-c', shellQuote(options.config_path));
+  if (options.org) parts.push('--org', shellQuote(options.org));
   if (options.no_aws) parts.push('--no-aws');
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
   for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));

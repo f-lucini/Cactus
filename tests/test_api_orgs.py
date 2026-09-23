@@ -76,7 +76,7 @@ class TestOrgs:
         assert body["active"] == "acme"
         assert [o["active"] for o in body["orgs"]] == [True]
         assert (home / "active-org").read_text().strip() == "acme"
-        assert client.get("/api/config").json()["org"] == "acme"
+        assert client.get("/api/config").json()["active_org"] == "acme"
 
     def test_the_selection_can_be_cleared(self, client, home):
         write_org(home, "acme", {})
@@ -93,41 +93,54 @@ class TestOrgs:
         refused before it is one. (`..` as a bare segment never reaches the
         server: the client normalises it out of the URL.)
         """
-        for bad in ("a b", "..%2f..%2fetc%2fpasswd", "%2e%2e", "-" * 200):
-            response = client.get(f"/api/config/orgs/{bad}/file")
+        for bad in ("a b", "../../etc/passwd", "..", "-" * 200):
+            response = client.get("/api/config/file", params={"org": bad})
             assert response.status_code in (400, 404), f"{bad!r} was accepted"
         assert not list((home / "orgs").iterdir())
 
     def test_a_traversing_name_cannot_write_outside_the_directory(self, client, home):
-        response = client.put("/api/config/orgs/%2e%2e%2fescaped/file", json={"content": "region: eu-west-1\n"})
+        response = client.put("/api/config/file", params={"org": "../escaped"}, json={"content": "region: eu-west-1\n"})
         assert response.status_code in (400, 404, 405)
         assert not (home / "escaped.yaml").exists()
         assert not (home / "orgs" / "escaped.yaml").exists()
 
     def test_reading_and_writing_an_org_file(self, client, home):
         content = "role_name: AcmeRole\nregion: eu-west-1\n"
-        body = client.put("/api/config/orgs/acme/file", json={"content": content}).json()
+        body = client.put("/api/config/file?org=acme", json={"content": content}).json()
         assert body["exists"] is True and body["content"] == content
         assert yaml.safe_load((home / "orgs" / "acme.yaml").read_text())["role_name"] == "AcmeRole"
-        assert client.get("/api/config/orgs/acme/file").json()["content"] == content
+        assert client.get("/api/config/file?org=acme").json()["content"] == content
+        assert not (home / "cactus.yaml").exists()  # the main config is untouched
+
+    def test_the_form_edits_an_org_file_laid_over_the_main_config(self, client, home):
+        """The same form edits either file; an org file may rely on the main config's values."""
+        (home / "cactus.yaml").write_text("logging_account:\n  profile: org-logging\nanalysis:\n  level: low\n")
+        body = client.put("/api/config?org=acme", json={"data": {"logging_account": {"athena": {"enabled": True}}}}).json()
+        assert body["org"] == "acme" and body["config_path"].endswith("acme.yaml")
+        assert body["file_data"] == {"logging_account": {"athena": {"enabled": True}}}
+        assert body["logging_account"]["profile"] == "org-logging" and body["logging_account"]["athena"]["enabled"]
+        assert body["analysis"]["level"] == "low"
+        response = client.put("/api/config?org=acme", json={"data": {"orgs_dir": "/elsewhere"}})
+        assert response.status_code == 400 and "main config" in response.json()["detail"]
 
     def test_a_file_that_does_not_exist_yet_reads_as_empty(self, client, home):
-        body = client.get("/api/config/orgs/acme/file").json()
+        body = client.get("/api/config/file?org=acme").json()
         assert body["exists"] is False and body["content"] == ""
+        assert client.get("/api/config?org=acme").json()["config_exists"] is False
 
     def test_invalid_yaml_is_refused_before_it_is_written(self, client, home):
-        response = client.put("/api/config/orgs/acme/file", json={"content": "role_name: [unclosed"})
+        response = client.put("/api/config/file?org=acme", json={"content": "role_name: [unclosed"})
         assert response.status_code == 400 and "not valid YAML" in response.json()["detail"]
         assert not (home / "orgs" / "acme.yaml").exists()
 
     def test_an_invalid_setting_is_refused_like_the_main_config(self, client, home):
-        response = client.put("/api/config/orgs/acme/file",
+        response = client.put("/api/config/file?org=acme",
                               json={"content": "logging_account:\n  athena:\n    enabled: true\n"})
         assert response.status_code == 400
         assert "needs logging_account.profile" in response.json()["detail"]
 
     def test_unknown_keys_are_refused(self, client, home):
-        response = client.put("/api/config/orgs/acme/file", json={"content": "rolename: X\n"})
+        response = client.put("/api/config/file?org=acme", json={"content": "rolename: X\n"})
         assert response.status_code == 400 and "unknown keys" in response.json()["detail"]
 
     def test_deleting_an_org_also_clears_it_if_it_was_selected(self, client, home):

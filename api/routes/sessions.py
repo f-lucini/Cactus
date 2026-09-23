@@ -77,7 +77,7 @@ def _start(request: StartSessionRequest) -> dict:
         no_aws = wants_no_aws(request.all_permissions, bool(request.no_aws))
         # The organization chosen in Settings applies here exactly as it does to
         # `cactus start` without --org, so the UI and the terminal start the same session.
-        org = request.org or read_active_org()
+        org = read_active_org() if request.org is None else (request.org or None)
         profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
         role_name, roles = parse_role_args(request.roles)
         config_path = Path(request.config_path) if request.config_path else None
@@ -101,7 +101,9 @@ def _start(request: StartSessionRequest) -> dict:
             policy_files=request.policy_files,
             roles=request.roles, region=request.region, ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
-            launch_ide=request.launch_ide, config_path=request.config_path, org=org,
+            launch_ide=request.launch_ide, config_path=request.config_path,
+            # "" is recorded as such, so Start again keeps "no organization".
+            org=org if org or request.org is None else "",
         )
         session_id = manager.start_session(
             workspace=str(workspace),

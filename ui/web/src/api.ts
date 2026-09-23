@@ -10,7 +10,6 @@ import type {
   DocPage,
   DocSummary,
   NotificationList,
-  OrgFile,
   OrgList,
   PathStat,
   PermissionAction,
@@ -143,29 +142,32 @@ export async function generateReport(
   });
 }
 
-// Config
-export async function getConfig(): Promise<ConfigResponse> {
-  return apiFetch('/config');
+// Config: the main file, or with `org` an organization's file laid over it.
+// The same routes read and write both, as a mapping (the form) or as text.
+export async function getConfig(org?: string | null): Promise<ConfigResponse> {
+  return apiFetch(`/config${query({ org: org || undefined })}`);
 }
 
-export async function saveConfig(data: Record<string, unknown>): Promise<ConfigResponse> {
-  return apiFetch('/config', { method: 'PUT', body: JSON.stringify({ data }) });
+export async function saveConfig(data: Record<string, unknown>, org?: string | null): Promise<ConfigResponse> {
+  return apiFetch(`/config${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ data }) });
 }
 
-export async function getConfigFile(): Promise<ConfigFile> {
-  return apiFetch('/config/file');
+export async function getConfigFile(org?: string | null): Promise<ConfigFile> {
+  return apiFetch(`/config/file${query({ org: org || undefined })}`);
 }
 
-export async function saveConfigFile(content: string): Promise<ConfigFile> {
-  return apiFetch('/config/file', { method: 'PUT', body: JSON.stringify({ content }) });
+/** Writes (or, for a new organization, creates) the file. */
+export async function saveConfigFile(content: string, org?: string | null): Promise<ConfigFile> {
+  return apiFetch(`/config/file${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ content }) });
 }
 
 export async function getAwsProfiles(): Promise<AwsProfile[]> {
   return apiFetch('/config/profiles');
 }
 
-// Organization settings: one file per organization, laid over the base config.
-// The selection is shared with the CLI through ~/.cactus/active-org.
+// Organization settings files: listed, deleted and selected here (their content
+// goes through the config routes above). The selection is shared with the CLI
+// through ~/.cactus/active-org.
 export async function getOrgs(): Promise<OrgList> {
   return apiFetch('/config/orgs');
 }
@@ -173,17 +175,6 @@ export async function getOrgs(): Promise<OrgList> {
 /** `name: null` goes back to the base config alone. */
 export async function selectOrg(name: string | null): Promise<OrgList> {
   return apiFetch('/config/orgs/active', { method: 'PUT', body: JSON.stringify({ name }) });
-}
-
-export async function getOrgFile(name: string): Promise<OrgFile> {
-  return apiFetch(`/config/orgs/${encodeURIComponent(name)}/file`);
-}
-
-export async function saveOrgFile(name: string, content: string): Promise<OrgFile> {
-  return apiFetch(`/config/orgs/${encodeURIComponent(name)}/file`, {
-    method: 'PUT',
-    body: JSON.stringify({ content }),
-  });
 }
 
 export async function deleteOrg(name: string): Promise<OrgList> {

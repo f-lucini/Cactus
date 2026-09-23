@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import yaml
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 import boto3
 from botocore.exceptions import BotoCoreError
@@ -42,6 +42,7 @@ from cactus.config import (
     Layout,
     list_orgs,
     org_config_path,
+    overlay,
     read_active_org,
     write_active_org,
 )
@@ -55,8 +56,6 @@ from ..models import (
     ConfigResponse,
     ConfigUpdateRequest,
     ErrorResponse,
-    OrgFileRequest,
-    OrgFileResponse,
     OrgListResponse,
     OrgSelectRequest,
     OrgSummary,
@@ -138,22 +137,31 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
-def _read_file_data() -> tuple[dict[str, Any], bool]:
+def _target(org: Optional[str]) -> Path:
+    """The file a request is about: the main config, or an organization's (name checked first)."""
+    return _checked_org_path(org) if org else DEFAULT_CONFIG_PATH
+
+
+def _read_file_data(path: Path) -> tuple[dict[str, Any], bool]:
     """The file's mapping and whether the file exists (an unreadable file is a 500)."""
-    if not DEFAULT_CONFIG_PATH.exists():
+    if not path.is_file() or path.is_symlink():
         return {}, False
     try:
-        with open(DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except (OSError, yaml.YAMLError) as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read config file: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
     if not isinstance(data, dict):
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="config file must be a YAML mapping")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"{path} must be a YAML mapping")
     return data, True
 
 
-def _validate_mapping(data: Any) -> dict[str, Any]:
-    """The same checks Config.load applies to the file, as a 400 instead of a warning + ValueError."""
+def _validate_mapping(data: Any, org: Optional[str] = None) -> dict[str, Any]:
+    """
+    The same checks Config.load applies to the file, as a 400 instead of a
+    warning + ValueError. An organization's file is checked laid over the main
+    config, since that is how it is used (it may rely on the base's values).
+    """
     if not isinstance(data, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="config must be a mapping")
     # Settings that no longer exist are dropped rather than refused, so a file
@@ -170,19 +178,22 @@ def _validate_mapping(data: Any) -> dict[str, Any]:
     unknown = sorted(set(data) - KNOWN_KEYS)
     if unknown:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown keys: {', '.join(unknown)}")
+    if org and "orgs_dir" in data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="orgs_dir belongs in the main config, not in an organization's file")
     try:
-        Config._from_dict(data)
+        Config._from_dict(overlay(_read_file_data(DEFAULT_CONFIG_PATH)[0], data) if org else data)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return data
 
 
-def _write_file(text: str) -> None:
+def _write_file(path: Path, text: str) -> None:
     try:
-        DEFAULT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write(DEFAULT_CONFIG_PATH, text, 0o600)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write(path, text, 0o600)
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write config file: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
 
 
 def _spec_to_dict(spec) -> dict[str, Any]:
@@ -193,16 +204,22 @@ def _spec_to_dict(spec) -> dict[str, Any]:
     }
 
 
+ORG_QUERY = Query(None, description="An organization's settings file instead of the main config")
+
+
 @router.get(
     "",
     response_model=ConfigResponse,
-    summary="Get current configuration",
-    description="The effective configuration (file plus defaults), the file's own mapping, and the defaults.",
+    summary="Get a configuration file and what it amounts to",
+    description="The effective configuration (for an organization: its file laid over the main config, plus "
+                "defaults), the file's own mapping, and the defaults.",
 )
-def get_config() -> ConfigResponse:
-    file_data, exists = _read_file_data()
+def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
+    path = _target(org)
+    file_data, exists = _read_file_data(path)
     try:
-        config = Config.load()
+        # A new organization (no file yet) amounts to the main config.
+        config = Config.load(org=org if exists else None)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"config file is invalid: {e}")
 
@@ -216,6 +233,7 @@ def get_config() -> ConfigResponse:
         editor=config.editor,
         extensions=config.extensions,
         tools=config.tools,
+        default_profile=config.default_profile,
         debug_renewal_seconds=config.debug_renewal_seconds,
         policies={
             "default": _spec_to_dict(config.policies.default) if config.policies.default else None,
@@ -248,15 +266,19 @@ def get_config() -> ConfigResponse:
                 "output_location": config.logging_account.athena.output_location,
                 "organization_id": config.logging_account.athena.organization_id,
                 "cloudtrail_bucket": config.logging_account.athena.cloudtrail_bucket,
+                "cloudtrail_prefix": config.logging_account.athena.cloudtrail_prefix,
+                "timeout_seconds": config.logging_account.athena.timeout_seconds,
             },
             "bedrock": {
                 "enabled": config.logging_account.bedrock.enabled,
                 "model_id": config.logging_account.bedrock.model_id,
+                "max_tokens": config.logging_account.bedrock.max_tokens,
             },
         },
-        org=read_active_org(),
+        org=org,
+        active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),
-        config_path=str(DEFAULT_CONFIG_PATH),
+        config_path=str(path),
         config_exists=exists,
         file_data=file_data,
         defaults=DEFAULTS,
@@ -266,51 +288,54 @@ def get_config() -> ConfigResponse:
 @router.put(
     "",
     response_model=ConfigResponse,
-    summary="Write the configuration file",
-    description="Replaces the config file with the given mapping, after validating it like the file is on load.",
+    summary="Write a configuration file from a mapping",
+    description="Replaces the file (the main config, or an organization's with ?org=) with the given mapping, "
+                "after validating it like the file is on load.",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid configuration"},
     },
 )
-def update_config(request: ConfigUpdateRequest) -> ConfigResponse:
-    data = _validate_mapping(request.data)
-    _write_file(yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True))
-    return get_config()
+def update_config(request: ConfigUpdateRequest, org: Optional[str] = ORG_QUERY) -> ConfigResponse:
+    data = _validate_mapping(request.data, org)
+    _write_file(_target(org), yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True))
+    return get_config(org)
 
 
 @router.get(
     "/file",
     response_model=ConfigFileResponse,
-    summary="Get the configuration file as text",
+    summary="Get a configuration file as text",
 )
-def get_config_file() -> ConfigFileResponse:
+def get_config_file(org: Optional[str] = ORG_QUERY) -> ConfigFileResponse:
+    path = _target(org)
     content = ""
-    exists = DEFAULT_CONFIG_PATH.exists()
+    exists = path.is_file() and not path.is_symlink()
     if exists:
         try:
-            content = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8")
         except OSError as e:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read config file: {e}")
-    return ConfigFileResponse(path=str(DEFAULT_CONFIG_PATH), exists=exists, content=content)
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
+    return ConfigFileResponse(path=str(path), exists=exists, content=content)
 
 
 @router.put(
     "/file",
     response_model=ConfigFileResponse,
-    summary="Write the configuration file as text",
-    description="The YAML is parsed and validated before it is written; comments and layout are kept as typed.",
+    summary="Write a configuration file as text",
+    description="The YAML is parsed and validated before it is written; comments and layout are kept as typed. "
+                "With ?org= it writes (or creates) that organization's file.",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid YAML or configuration"},
     },
 )
-def update_config_file(request: ConfigFileRequest) -> ConfigFileResponse:
+def update_config_file(request: ConfigFileRequest, org: Optional[str] = ORG_QUERY) -> ConfigFileResponse:
     try:
         data = yaml.safe_load(request.content) or {}
     except yaml.YAMLError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid YAML: {e}")
-    _validate_mapping(data)
-    _write_file(request.content if request.content.endswith("\n") else request.content + "\n")
-    return get_config_file()
+    _validate_mapping(data, org)
+    _write_file(_target(org), request.content if request.content.endswith("\n") else request.content + "\n")
+    return get_config_file(org)
 
 
 @router.post(
@@ -345,11 +370,12 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
 # --- organization settings --------------------------------------------------
 #
 # One YAML file per organization under `orgs_dir`, same schema as the main
-# config. Its top-level keys are laid over the base config, so the settings a
-# team shares stay in one place and each organization's file only says what
-# differs. The settings window lists them and switches between them; the
-# selection is remembered in ~/.cactus/active-org, the same file `cactus orgs
-# --use` writes, so the UI and the CLI never disagree about which one applies.
+# config, laid over it (config.overlay), so the settings a team shares stay in
+# one place and each organization's file only says what differs. The files are
+# read and written through the routes above with ?org=NAME; these routes list
+# them, delete one, and select the one sessions use when none is named. The
+# selection is kept in ~/.cactus/active-org, which `cactus start` and `cactus
+# report` read too, so the UI and the CLI never disagree about which applies.
 
 
 def _orgs_dir() -> Path:
@@ -410,46 +436,6 @@ def select_org(request: OrgSelectRequest) -> OrgListResponse:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                             detail=f"Cannot remember the selection: {e}")
     return get_orgs()
-
-
-@router.get(
-    "/orgs/{name}/file",
-    response_model=OrgFileResponse,
-    summary="Get an organization's settings file as text",
-    responses={400: {"model": ErrorResponse, "description": "Not a valid organization name"}},
-)
-def get_org_file(name: str) -> OrgFileResponse:
-    path = _checked_org_path(name)
-    content, exists = "", path.is_file() and not path.is_symlink()
-    if exists:
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError as e:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                                detail=f"Cannot read {path}: {e}")
-    return OrgFileResponse(name=name, path=str(path), exists=exists, content=content)
-
-
-@router.put(
-    "/orgs/{name}/file",
-    response_model=OrgFileResponse,
-    summary="Write an organization's settings file",
-    description="The YAML is parsed and validated exactly like the main config before it is written.",
-    responses={400: {"model": ErrorResponse, "description": "Invalid YAML or configuration"}},
-)
-def update_org_file(name: str, request: OrgFileRequest) -> OrgFileResponse:
-    path = _checked_org_path(name)
-    try:
-        data = yaml.safe_load(request.content) or {}
-    except yaml.YAMLError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid YAML: {e}")
-    _validate_mapping(data)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write(path, request.content if request.content.endswith("\n") else request.content + "\n", 0o600)
-    except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
-    return get_org_file(name)
 
 
 @router.delete(

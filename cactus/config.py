@@ -377,8 +377,8 @@ class Config:
 
         Args:
             org: name of a file under `orgs_dir` (without the .yaml suffix)
-                holding that organization's defaults. Its top-level keys replace
-                the base config's, so the shared settings can stay in one file.
+                holding that organization's defaults, laid over the base config
+                with `overlay`, so the shared settings can stay in one file.
             orgs_dir: where those files live; DEFAULT_ORGS_DIR unless the base
                 config's `orgs_dir` or this argument says otherwise.
 
@@ -394,7 +394,7 @@ class Config:
 
         base_dir = orgs_dir or _parse_orgs_dir(data.get("orgs_dir"))
         if org is not None:
-            data = {**data, **cls._read_file(org_config_path(org, base_dir))}
+            data = overlay(data, cls._read_file(org_config_path(org, base_dir)))
         data["orgs_dir"] = str(base_dir)
 
         for key, value in (cli_overrides or {}).items():
@@ -709,6 +709,23 @@ def _parse_policies(value: Any) -> PoliciesConfig:
             raise ValueError(f"{where}.match must be a profile glob or a list of globs")
         policies.rules.append(PolicyRule(match=match, spec=parse_policy_spec(rule, where)))
     return policies
+
+
+def overlay(base: dict[str, Any], org: dict[str, Any]) -> dict[str, Any]:
+    """
+    An organization's file laid over the base config: its values win, and a
+    section both files set as a mapping is merged key by key, so an org file
+    that sets only `analysis.auto` keeps the base's other analysis settings.
+    Lists, scalars and `roles` (whose order decides which glob matches first)
+    are replaced whole.
+    """
+    merged = dict(base)
+    for key, value in org.items():
+        if key != "roles" and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = overlay(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def org_config_path(org: str, orgs_dir: Optional[Path] = None) -> Path:

@@ -12,7 +12,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, EscalationLevel, StartSessionOptions } from '../types';
+import type { AwsProfile, ConfigResponse, EscalationLevel, OrgList, StartSessionOptions } from '../types';
 import { Button, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
@@ -37,6 +37,10 @@ interface NewSessionFormProps {
 
 export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabel }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
+  const [orgs, setOrgs] = useState<OrgList | null>(null);
+  // The organization whose settings apply ('' = the main config alone); starts
+  // as the one selected in Settings, like `cactus start` without --org.
+  const [org, setOrg] = useState<string | null>(initialOptions?.org ?? null);
   const [hostProfiles, setHostProfiles] = useState<AwsProfile[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
 
@@ -61,16 +65,24 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.getConfig().then((cfg) => {
+    api.getOrgs().then((list) => {
+      setOrgs(list);
+      setOrg((current) => current ?? list.active ?? '');
+    }).catch(() => setOrg((current) => current ?? ''));
+    api.getAwsProfiles().then(setHostProfiles).catch(() => setHostProfiles([]));
+    api.getRecentWorkspaces().then(setRecent).catch(() => setRecent([]));
+  }, []);
+
+  // What applies with the chosen configuration: the placeholders and defaults below.
+  useEffect(() => {
+    if (org === null) return;
+    api.getConfig(org || null).then((cfg) => {
       setConfig(cfg);
-      // Set askAccess from config if not explicitly set by initialOptions
       if (initialOptions?.ask_access === undefined) {
         setAskAccess(cfg.ask_access ? 'true' : 'false');
       }
     }).catch(() => setConfig(null));
-    api.getAwsProfiles().then(setHostProfiles).catch(() => setHostProfiles([]));
-    api.getRecentWorkspaces().then(setRecent).catch(() => setRecent([]));
-  }, [initialOptions?.ask_access]);
+  }, [org, initialOptions?.ask_access]);
 
   // Initialize entries from initialOptions.permissions
   useEffect(() => {
@@ -148,8 +160,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       tools,
       create_workspace: false,
       config_path: configPath.trim() || null,
+      // '' asks for the main config alone; null would mean "the one selected in Settings".
+      org: org ?? null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, extensions, tools, globalPolicyFile, configPath]);
+  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, extensions, tools, globalPolicyFile, configPath, org]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
 
@@ -203,6 +217,19 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           ))}
         </datalist>
       </Field>
+
+      {orgs && orgs.orgs.length > 0 && (
+        <Field label="Configuration (--org)" hint="The organization's settings are laid over the main config (profiles, role, logging account…). Change which one is preselected in Settings.">
+          <select style={s.input} value={org ?? ''} onChange={(e) => setOrg(e.target.value)}>
+            <option value="">Main config only</option>
+            {orgs.orgs.map((o) => (
+              <option key={o.name} value={o.name} disabled={!o.valid}>
+                {o.name}{o.name === orgs.active ? ' (selected in Settings)' : ''}{o.valid ? '' : ' · invalid'}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
 
       <Field
         label="AWS profiles and session policies (-p)"

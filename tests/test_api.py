@@ -338,6 +338,11 @@ class TestOriginAndHost:
         assert r.status_code == 202, r.text
         assert seen["config"].profiles == ["acme-dev"] and seen["options"]["org"] == "acme"
 
+        # "" is an explicit "no organization", kept for Start again.
+        r = client.post("/api/sessions", json={"workspace": str(ws), "config_path": str(cfg), "org": ""})
+        assert r.status_code == 202, r.text
+        assert seen["config"].profiles == ["base"] and seen["options"]["org"] == ""
+
     def test_restart_uses_the_recorded_options_or_reconstructs_them(self, client, monkeypatch, tmp_path, layout):
         from cactus.session import SessionMetadata, save_metadata
 

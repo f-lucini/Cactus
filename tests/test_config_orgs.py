@@ -28,6 +28,23 @@ class TestOrgFiles:
         assert config.role_name == "SharedRole"  # the base's
         assert config.org == "acme"
 
+    def test_sections_are_merged_key_by_key(self, tmp_path):
+        """An org that only turns the analysis on keeps the base's level; lists and roles are replaced whole."""
+        base = write(tmp_path / "cactus.yaml", {
+            "analysis": {"level": "low", "delay_minutes": 9},
+            "logging_account": {"profile": "log", "athena": {"database": "db1"}},
+            "roles": {"dev-*": "DevRole", "*": "Other"}, "profiles": ["a", "b"],
+        })
+        write(tmp_path / "orgs" / "acme.yaml", {
+            "analysis": {"auto": True}, "logging_account": {"athena": {"enabled": True}},
+            "roles": {"acme-*": "AcmeRole"}, "profiles": ["acme-dev"],
+        })
+        config = Config.load(config_path=base, org="acme", orgs_dir=tmp_path / "orgs")
+        assert config.analysis.auto is True and config.analysis.level == "low" and config.analysis.delay_minutes == 9
+        assert config.logging_account.profile == "log"
+        assert config.logging_account.athena.enabled and config.logging_account.athena.database == "db1"
+        assert config.roles == {"acme-*": "AcmeRole"} and config.profiles == ["acme-dev"]
+
     def test_cli_overrides_still_win_over_the_org_file(self, tmp_path):
         base = write(tmp_path / "cactus.yaml", {"region": "eu-west-1"})
         write(tmp_path / "orgs" / "acme.yaml", {"region": "us-east-1"})
