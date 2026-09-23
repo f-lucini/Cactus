@@ -244,6 +244,9 @@ class SessionSummary(BaseModel):
     status: SessionStatus
     profiles: list[str] = []
     accounts: list[str] = []
+    # One `profile=Policy[+Policy][+inline]` per profile: what the session was
+    # started with (grants approved later are not included); [] = no AWS access.
+    permissions: list[str] = []
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     has_pending_permissions: bool = False
@@ -267,6 +270,7 @@ class SessionDetail(BaseModel):
     workspace: Optional[str] = None
     status: SessionStatus
     profiles: list[ProfileInfo] = []
+    permissions: list[str] = []  # as in SessionSummary: profile=Policy per profile
     credentials: dict[str, CredentialInfo] = {}  # profile -> credential status
     start_time: Optional[str] = None
     end_time: Optional[str] = None

@@ -11,6 +11,8 @@ export interface SessionSummary {
   status: SessionStatus;
   profiles: string[];
   accounts: string[];
+  /** One `profile=Policy[+Policy][+inline]` per profile, as started; [] = no AWS access. */
+  permissions: string[];
   start_time?: string | null;
   end_time?: string | null;
   has_pending_permissions: boolean;
@@ -42,6 +44,7 @@ export interface SessionDetail {
   workspace?: string | null;
   status: SessionStatus;
   profiles: Array<{ name: string; account_id?: string | null; region?: string | null; role_arn?: string | null }>;
+  permissions: string[];
   credentials: Record<string, { status: CredentialStatus; expires_in_seconds?: number | null }>;
   start_time?: string | null;
   end_time?: string | null;

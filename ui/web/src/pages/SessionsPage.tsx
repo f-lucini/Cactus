@@ -3,7 +3,7 @@
  * them, and answer permission requests.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
@@ -171,7 +171,11 @@ export function SessionsPage() {
               {active.map((session) => (
                 <SessionCard key={session.session_id} session={session} selected={session.session_id === selectedId} onSelect={() => setSelectedId(session.session_id)} onStop={() => handleStop(session.session_id)} />
               ))}
-              {past.length > 0 && <h4 style={s.h4}>Recent</h4>}
+              {past.length > 0 && (
+                <h4 style={s.h4} title="The latest run of each workspace + permissions combination, up to 10">
+                  Recent <span style={{ ...s.muted, fontWeight: 400 }}>· latest run of each workspace + permissions</span>
+                </h4>
+              )}
               {past.map((session) => (
                 <SessionCard
                   key={session.session_id}
@@ -286,8 +290,9 @@ function SessionCard({
           </div>
         )}
       </div>
+      <PermissionChips permissions={session.permissions} />
       <div style={{ ...s.muted, marginTop: 4 }}>
-        {session.session_id} · {session.profiles.join(', ') || 'no profiles'} · {formatDate(session.start_time)}
+        {formatDate(session.start_time)} · {session.session_id}
       </div>
       {session.error && <div style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>{session.error}</div>}
     </div>
@@ -330,6 +335,7 @@ function SessionDetailView({
           <Row label="Status">
             <span style={{ color: STATUS_COLORS[detail.status] }}>{detail.status}</span>
           </Row>
+          <Row label="Permissions"><PermissionChips permissions={detail.permissions} /></Row>
           {detail.error && <Row label="Error"><span style={{ color: colors.danger }}>{detail.error}</span></Row>}
           {detail.start_time && <Row label="Started">{formatDate(detail.start_time)}</Row>}
           {detail.end_time && <Row label="Ended">{formatDate(detail.end_time)}</Row>}
@@ -388,6 +394,28 @@ function SessionDetailView({
             ))}
           </ul>
         </>
+      )}
+    </div>
+  );
+}
+
+/** profile=Policy per profile, as the session was started; nothing means no AWS access. */
+function PermissionChips({ permissions }: { permissions: string[] }) {
+  const chip: React.CSSProperties = { ...s.mono, padding: '1px 6px', borderRadius: 4, border: `1px solid ${colors.border}`, backgroundColor: colors.bg };
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+      {permissions.length === 0 ? (
+        <span style={{ ...chip, color: colors.muted }}>no AWS access</span>
+      ) : (
+        permissions.map((p) => {
+          const at = p.indexOf('=');
+          const [profile, policy] = at < 0 ? [p, ''] : [p.slice(0, at), p.slice(at + 1)];
+          return (
+            <span key={p} style={chip} title={p}>
+              <b>{profile}</b>{policy ? ` = ${policy.replace(/\+/g, ' + ')}` : ''}
+            </span>
+          );
+        })
       )}
     </div>
   );

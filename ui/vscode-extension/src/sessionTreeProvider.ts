@@ -57,7 +57,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
       );
 
       item.session = session;
-      item.description = session.session_id;
+      // The backend lists every live session, then the latest run of each
+      // workspace + permissions combination (up to 10): the permissions are
+      // what tells two runs on the same workspace apart.
+      item.description = describePermissions(session.permissions);
       item.tooltip = this.buildTooltip(session);
 
       // Status icon
@@ -106,7 +109,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
     if (session.workspace) {
       md.appendMarkdown(`**Workspace:** ${session.workspace}\n\n`);
     }
-    md.appendMarkdown(`**Profiles:** ${session.profiles.join(', ') || 'None'}\n\n`);
+    md.appendMarkdown(`**Permissions:** ${describePermissions(session.permissions)}\n\n`);
     if (session.start_time) {
       md.appendMarkdown(`**Started:** ${new Date(session.start_time).toLocaleString()}\n\n`);
     }
@@ -115,6 +118,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
     }
     return md;
   }
+}
+
+/** `dev=PowerUserAccess, prod=ReadOnlyAccess`, or "no AWS access". */
+export function describePermissions(permissions: string[] | undefined): string {
+  return permissions && permissions.length > 0 ? permissions.join(', ') : 'no AWS access';
 }
 
 export class SessionTreeItem extends vscode.TreeItem {

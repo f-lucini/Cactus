@@ -664,3 +664,39 @@ class TestSessionManager:
         for s in (sid, sid2):
             assert manager.get_session(s).status == SessionStatus.STOPPED
             assert not layout.active_file(self.session(manager, s).ws_hash).exists()
+
+
+class TestRecentSessions:
+    """The Recent list: each workspace + permissions combination once, its latest run, at most ten."""
+
+    @staticmethod
+    def record(layout, session_id, workspace, start, policies=None, options=None):
+        from cactus.session import SessionMetadata, save_metadata
+
+        meta = SessionMetadata(
+            session_id=session_id, start_time=start, end_time=start, workspace_path=workspace,
+            profiles=list(policies or {}), session_policies={
+                p: {"managed": [f"arn:aws:iam::aws:policy/{m}" for m in managed], "inline_file": None}
+                for p, managed in (policies or {}).items()},
+            start_options=options,
+        )
+        save_metadata(meta, layout.session_dir(session_id))
+
+    def test_only_the_latest_run_of_each_combination(self, client, layout):
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-b1", "/w/one", "2026-01-03T10:00", {"dev": ["ReadOnlyAccess"]})
+        self.record(layout, "cactus-c1", "/w/two", "2026-01-04T10:00", options={"no_aws": True})
+
+        sessions = client.get("/api/sessions").json()
+        assert [s["session_id"] for s in sessions] == ["cactus-c1", "cactus-b1", "cactus-a2"]
+        by_id = {s["session_id"]: s for s in sessions}
+        assert by_id["cactus-a2"]["permissions"] == ["dev=PowerUserAccess"]
+        assert by_id["cactus-b1"]["permissions"] == ["dev=ReadOnlyAccess"]
+        assert by_id["cactus-c1"]["permissions"] == []
+
+    def test_at_most_ten(self, client, layout):
+        for i in range(15):
+            self.record(layout, f"cactus-{i:02d}", f"/w/{i}", f"2026-01-01T10:{i:02d}", {"dev": ["ReadOnlyAccess"]})
+        sessions = client.get("/api/sessions").json()
+        assert len(sessions) == 10 and sessions[0]["session_id"] == "cactus-14"

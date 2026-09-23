@@ -10,7 +10,7 @@
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
 import { WebSocketClient } from './websocket';
-import { SessionTreeProvider, SessionTreeItem } from './sessionTreeProvider';
+import { SessionTreeProvider, SessionTreeItem, describePermissions } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
 import { ReportTreeProvider, ReportTreeItem } from './reportTreeProvider';
 import { answerRequest, showRequestDetails, type AnswerPreset, type PermissionRef } from './permissions';
@@ -227,6 +227,7 @@ export async function activate(context: vscode.ExtensionContext) {
         { label: 'Session ID', description: detail.session_id },
         { label: 'Status', description: detail.status + (detail.error ? ` — ${detail.error}` : '') },
         { label: 'Workspace', description: detail.workspace || 'Unknown' },
+        { label: 'Permissions', description: describePermissions(detail.permissions) },
       ];
       if (detail.start_time) {
         items.push({ label: 'Started', description: new Date(detail.start_time).toLocaleString() });

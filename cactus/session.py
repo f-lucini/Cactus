@@ -1134,6 +1134,27 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     return False
 
 
+def permission_summary(meta: SessionMetadata) -> list[str]:
+    """
+    What a session could do, one `profile=Policy[+Policy][+inline]` entry per
+    profile: the managed policies it was started with (AWS managed ones by
+    name) and whether an inline file was added. Grants approved mid-session are
+    not part of it. Falls back to the requested `-p` values for a session that
+    never got as far as resolving its policies; [] means no AWS access.
+    """
+    if meta.session_policies:
+        entries = []
+        for profile in meta.profiles or list(meta.session_policies):
+            policy = meta.session_policies.get(profile) or {}
+            parts = [describe_managed(arn) for arn in policy.get("managed") or []]
+            if policy.get("inline_file"):
+                parts.append("inline")
+            entries.append(f"{profile}={'+'.join(parts) or 'grants only'}")
+        return entries
+    options = meta.start_options or {}
+    return [] if options.get("no_aws") else list(options.get("permissions") or [])
+
+
 def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:
     """Most recent sessions first, for `cactus report` without an id."""
     if not layout.sessions.is_dir():

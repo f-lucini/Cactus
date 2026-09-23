@@ -36,6 +36,7 @@ from cactus.session import (
     SessionMetadata,
     load_metadata,
     list_sessions as core_list_sessions,
+    permission_summary,
 )
 
 from .models import (
@@ -58,6 +59,11 @@ def _now() -> str:
 def _unexpected_prompt(_prompt: str) -> str:
     """For requests the core rejects before asking: it must never ask."""
     raise RuntimeError("the core asked for an answer to a request it should have rejected")
+
+
+def _combination(summary: SessionSummary) -> tuple[str, tuple[str, ...]]:
+    """What makes two runs "the same" for the Recent list: the workspace and its permissions."""
+    return summary.workspace or "", tuple(sorted(summary.permissions))
 
 
 def _get_sso_token_expiry() -> Optional[float]:
@@ -301,45 +307,68 @@ class SessionManager:
                         },
                     ))
 
-    def list_sessions(self) -> list[SessionSummary]:
-        """List all sessions (active and historical)."""
-        result: list[SessionSummary] = []
+    # The Recent list shows each (workspace, permissions) combination once, the
+    # latest run of it, up to this many; the reports page still lists every session.
+    RECENT_LIMIT = 10
+    # How far back on disk to look for those combinations.
+    HISTORY_SCAN = 500
 
-        # Active sessions from memory
+    def list_sessions(self) -> list[SessionSummary]:
+        """
+        Every live session, then the most recent finished run of each
+        workspace + permissions combination (at most RECENT_LIMIT, newest
+        first). A combination that is live right now is not repeated below it.
+        """
+        live: list[SessionSummary] = []
+        finished: list[SessionSummary] = []
+
         with self._lock:
             for managed in self._sessions.values():
-                result.append(SessionSummary(
+                summary = SessionSummary(
                     session_id=managed.session_id,
                     workspace=managed.workspace,
                     status=managed.status,
                     profiles=self._get_profiles(managed),
                     accounts=self._get_accounts(managed),
+                    permissions=permission_summary(managed.session.metadata) if managed.session else [],
                     start_time=self._get_start_time(managed),
                     end_time=managed.end_time,
                     has_pending_permissions=len(managed.pending_requests) > 0,
                     error=managed.error,
-                ))
+                )
+                is_live = managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING)
+                (live if is_live else finished).append(summary)
 
-        active_ids = {s.session_id for s in result}
-
-        # Historical sessions from disk
-        for meta in core_list_sessions(self._layout):
-            if meta.session_id in active_ids:
+        known = {s.session_id for s in live + finished}
+        for meta in core_list_sessions(self._layout, limit=self.HISTORY_SCAN):
+            if meta.session_id in known:
                 continue
-            result.append(SessionSummary(
+            finished.append(SessionSummary(
                 session_id=meta.session_id,
                 workspace=meta.workspace_path,
                 status=SessionStatus.STOPPED,
                 profiles=meta.profiles,
                 accounts=meta.accounts,
+                permissions=permission_summary(meta),
                 start_time=meta.start_time,
                 end_time=meta.end_time,
                 has_pending_permissions=False,
             ))
 
-        # Sort by start time, newest first
-        result.sort(key=lambda s: s.start_time or "", reverse=True)
-        return result
+        newest_first = lambda s: s.start_time or ""  # noqa: E731
+        live.sort(key=newest_first, reverse=True)
+        finished.sort(key=newest_first, reverse=True)
+        seen = {_combination(s) for s in live}
+        recent: list[SessionSummary] = []
+        for summary in finished:
+            key = _combination(summary)
+            if key in seen:
+                continue
+            seen.add(key)
+            recent.append(summary)
+            if len(recent) == self.RECENT_LIMIT:
+                break
+        return live + recent
 
     def get_session(self, session_id: str) -> Optional[SessionDetail]:
         """Get detailed information about a session."""
@@ -392,6 +421,7 @@ class SessionManager:
             workspace=managed.workspace,
             status=managed.status,
             profiles=profiles,
+            permissions=permission_summary(managed.session.metadata) if managed.session else [],
             credentials=credentials,
             start_time=self._get_start_time(managed),
             end_time=managed.end_time,
@@ -418,6 +448,7 @@ class SessionManager:
             workspace=meta.workspace_path,
             status=SessionStatus.STOPPED,
             profiles=profiles,
+            permissions=permission_summary(meta),
             credentials={},
             start_time=meta.start_time,
             end_time=meta.end_time,
