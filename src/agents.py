@@ -16,7 +16,7 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
 - `bedrock`: Amazon Bedrock in an AWS account the user reaches with a host
   profile (`auth.profile`). No credential file is copied from the host: the host
   assumes the cactus role in that account with a session policy that allows
-  only invoking models, and hands the result to Claude Code the same way the
+  only invoking Claude models (and their first-use subscription, through Bedrock), and hands the result to Claude Code the same way the
   session's AWS profiles are handed to the agent - a credential file in a
   per-session directory, mounted read-only, renewed before it expires. Claude
   Code reads it through `awsCredentialExport` in its managed settings, so the
@@ -77,20 +77,33 @@ CLAUDE_CODE = Agent(
 AGENT_AUTH_MOUNT = "/run/cactus/agent-auth"
 BEDROCK_CREDENTIALS_FILE = "bedrock.json"
 
-# The session policy of the Bedrock credentials: invoking models and reading
-# inference profiles, nothing else (the IAM policy of the Claude Code on
-# Amazon Bedrock guide, marketplace subscription left out: enable the models
-# in the account once instead).
+# The session policy of the Bedrock credentials: invoking Claude models and
+# reading inference profiles, nothing else - the IAM policy of the Claude Code
+# on Amazon Bedrock guide, narrowed to Anthropic's models. The Marketplace
+# subscription a model needs the first time it is invoked in an account is
+# started by Bedrock itself, and only when the caller may subscribe: allowed
+# here, but only through Bedrock (aws:CalledViaLast), so the credentials cannot
+# subscribe to anything by calling Marketplace directly.
 BEDROCK_POLICY: dict[str, Any] = {
     "Version": "2012-10-17",
-    "Statement": [{
-        "Sid": "InvokeModels",
-        "Effect": "Allow",
-        "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream",
-                   "bedrock:ListInferenceProfiles", "bedrock:GetInferenceProfile"],
-        "Resource": ["arn:aws:bedrock:*:*:inference-profile/*", "arn:aws:bedrock:*:*:application-inference-profile/*",
-                     "arn:aws:bedrock:*:*:foundation-model/*"],
-    }],
+    "Statement": [
+        {
+            "Sid": "InvokeClaude",
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream",
+                       "bedrock:ListInferenceProfiles", "bedrock:GetInferenceProfile"],
+            "Resource": ["arn:aws:bedrock:*:*:inference-profile/*anthropic.claude*",
+                         "arn:aws:bedrock:*:*:application-inference-profile/*",
+                         "arn:aws:bedrock:*::foundation-model/anthropic.claude*"],
+        },
+        {
+            "Sid": "SubscribeThroughBedrock",
+            "Effect": "Allow",
+            "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+            "Resource": "*",
+            "Condition": {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}},
+        },
+    ],
 }
 
 

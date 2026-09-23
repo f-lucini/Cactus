@@ -210,7 +210,7 @@ Claude Code needs a model. Pick one mode in the config (the Web UI's *Settings* 
 | Mode | What you do | What reaches the container |
 |---|---|---|
 | `login` (default) | Sign in once with `/login` inside a container: a claude.ai **Pro, Max, Team or Enterprise** plan, or a **Claude Console** account | The OAuth token, copied by the host between `~/.cactus/claude-auth/` and each workspace's `~/.claude` (never mounted); every later session on any workspace is signed in |
-| `bedrock` | Enable the Anthropic models in the Bedrock console of one account, deploy the cactus role there (the default `PowerUserAccess` ceiling allows Bedrock), and set `auth: {mode: bedrock, profile: <host profile of that account>}`, optionally `region` and `model` | Short-lived credentials of the cactus role in that account, restricted to `bedrock:InvokeModel*` and reading inference profiles, renewed with the session and deleted at stop; a managed `managed-settings.json` that turns Bedrock on and reads them. **No host credential file is copied**: the host's SSO login stays on the host, and no claude.ai token is used or copied |
+| `bedrock` | Enable the Anthropic models in the Bedrock console of one account, deploy the cactus role there (the default `PowerUserAccess` ceiling allows Bedrock), and set `auth: {mode: bedrock, profile: <host profile of that account>}`, optionally `region` and `model` | Short-lived credentials of the cactus role in that account, restricted to invoking Claude models (plus their first-use Marketplace subscription, through Bedrock only), renewed with the session and deleted at stop; a managed `managed-settings.json` that turns Bedrock on and reads them. **No host credential file is copied**: the host's SSO login stays on the host, and no claude.ai token is used or copied |
 
 ```yaml
 auth:
@@ -224,31 +224,21 @@ With `bedrock`, the VS Code extension's login prompt is turned off (`claudeCode.
 
 #### Enable the models on Bedrock
 
-`cactus setup` prints these steps at the end rather than doing them: enabling a Claude model accepts its EULA for the account and sends a form about your company, which the tool should not do on your behalf.
+Bedrock's models are available by default in the commercial regions, so there is **nothing to enable, except one form**:
 
-- **Nova** (the report and the permission review): nothing to enable. Amazon's models are available by default in the commercial regions; the permission set of `auth.profile` only needs `bedrock:InvokeModel` on them, and no SCP may deny it.
-- **Claude** (Claude Code in the container), once:
-  1. **Anthropic's first-time-use form**, once per account, or once from the **management account** for the whole organization (member accounts inherit it; opt-in regions ask again). In the Bedrock console: *Model catalog* → an Anthropic model → *Submit use case details*. Or with the CLI, from a JSON file:
+- **Nova** (the report and the permission review): nothing to do. The permission set of `auth.profile` only needs `bedrock:InvokeModel` on the Nova models, and no SCP may deny it.
+- **Claude** (Claude Code in the container): the model's Marketplace subscription is started by Bedrock on the first call from a session — the session's credentials may subscribe, but only through Bedrock (`aws:CalledViaLast`) and only to Claude models. The account needs a valid payment method for Marketplace purchases.
+- **One step by hand, once: Anthropic's first-time-use form.** Once per account, or once from the **management account** for the whole organization (member accounts inherit it; opt-in regions ask again). `cactus setup` reminds you of it rather than sending it, because it describes your company. In the Bedrock console: *Model catalog* → an Anthropic model → *Submit use case details*. Or with the CLI:
 
-     ```bash
-     cat > form.json <<'JSON'
-     {"companyName": "Example Ltd", "companyWebsite": "https://example.com", "intendedUsers": "0",
-      "industryOption": "Technology", "otherIndustryOption": "", "useCases": "Coding assistant for our developers"}
-     JSON
-     aws bedrock put-use-case-for-model-access --form-data "$(base64 -w0 form.json)" --profile <management>
-     ```
+  ```bash
+  cat > form.json <<'JSON'
+  {"companyName": "Example Ltd", "companyWebsite": "https://example.com", "intendedUsers": "0",
+   "industryOption": "Technology", "otherIndustryOption": "", "useCases": "Coding assistant for our developers"}
+  JSON
+  aws bedrock put-use-case-for-model-access --form-data "$(base64 -w0 form.json)" --profile <management>
+  ```
 
-     `intendedUsers`: `0` internal, `1` external, `2` both.
-  2. **The model's Marketplace subscription**, in the Bedrock account. Bedrock starts it by itself on the first invocation, but only when the caller may `aws-marketplace:Subscribe` — the session's invoke-only credentials may not, so the first call from the container would fail. Invoke the model once in the console playground with your own role, or:
-
-     ```bash
-     aws bedrock list-foundation-models --by-provider anthropic --profile <bedrock>      # the model ids
-     aws bedrock list-foundation-model-agreement-offers --model-id <model id> --profile <bedrock>
-     aws bedrock create-foundation-model-agreement --model-id <model id> --offer-token <offerToken> --profile <bedrock>
-     aws bedrock get-foundation-model-availability --model-id <model id> --profile <bedrock>   # agreementAvailability: AVAILABLE
-     ```
-
-     Repeat for each Claude model Claude Code may use (the primary one, and the small/fast one for background tasks). The account also needs a valid payment method for Marketplace purchases.
+  `intendedUsers`: `0` internal, `1` external, `2` both.
 
 To keep an account on approved models only, deny `bedrock:InvokeModel` on the others with an SCP or IAM policy: denying `aws-marketplace:Subscribe` alone does not stop the automatic subscription.
 

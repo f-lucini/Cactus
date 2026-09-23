@@ -56,10 +56,13 @@ class TestContainer:
         assert not any(AGENT_AUTH_MOUNT in m or CLAUDE_CODE.managed_dir in m for m in config["mounts"])
         assert "settings" not in config["customizations"]["vscode"]
 
-    def test_the_bedrock_policy_only_invokes_models(self):
-        [statement] = BEDROCK_POLICY["Statement"]
-        assert all(a.startswith("bedrock:") for a in statement["Action"])
-        assert not [a for a in statement["Action"] if "*" in a]
+    def test_the_bedrock_policy_only_invokes_claude_and_subscribes_through_bedrock(self):
+        invoke, subscribe = BEDROCK_POLICY["Statement"]
+        assert all(a.startswith("bedrock:") for a in invoke["Action"])
+        assert not [a for a in invoke["Action"] if "*" in a]
+        assert all("anthropic.claude" in r for r in invoke["Resource"] if "application-inference-profile" not in r)
+        assert subscribe["Condition"] == {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}}
+        assert "aws-marketplace:Subscribe" in subscribe["Action"]
 
 
 class TestNovaAnalyses:
