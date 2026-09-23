@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AssumeCactusRoles",
+      "Effect": "Allow",
+      "Action": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+      "Resource": "arn:aws:iam::*:role/Cactus*"
+    },
+    {
+      "Sid": "RevokeSessionCredentials",
+      "Effect": "Allow",
+      "Action": ["iam:GetRolePolicy", "iam:PutRolePolicy"],
+      "Resource": "arn:aws:iam::*:role/Cactus*"
+    },
+    {
+      "Sid": "ResolvePolicyNamesAndCheckRequests",
+      "Effect": "Allow",
+      "Action": ["iam:GetPolicy", "iam:ListPolicies", "access-analyzer:ValidatePolicy"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ActivityReport",
+      "Effect": "Allow",
+      "Action": "cloudtrail:LookupEvents",
+      "Resource": "*"
+    }
+  ]
+}

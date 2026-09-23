@@ -1,0 +1,64 @@
+# One ceiling per environment, deployed from the management account.
+#
+#   dev      developers build:                 PowerUserAccess
+#   preprod  developers read everything:       ReadOnlyAccess
+#   prod     developers see the inventory,     job-function/ViewOnlyAccess
+#            not the data (no s3:GetObject, no secrets, no logs content)
+#
+# Everyone signs in with the same Identity Center permission set (Developers);
+# the OU an account sits in decides which role, and so which ceiling, a session
+# gets there. Sessions still start with a session policy on top (session_policy
+# below, or whatever the client config says), and ask for more with cactus-perm.
+#
+#   cactus setup examples/setup/environments.yaml --dry-run    # the plan, deploys nothing
+#   cactus setup examples/setup/environments.yaml              # asks before deploying
+#
+# Prerequisites: docs/SETUP.md (trusted access for StackSets, the Developers
+# permission set with the cactus user policy, the organizational trail).
+
+target: organization          # StackSets on OUs; accounts that join an OU later get its role too
+profile: org-management       # a host profile on the management account (or --profile)
+region: eu-west-1             # where the stack instances live (IAM itself is global)
+# call_as: DELEGATED_ADMIN    # when running from a delegated CloudFormation administrator
+
+roles:
+  - name: CactusDevPowerUser
+    policy: PowerUserAccess                 # the ceiling (the role's policy and permissions boundary)
+    permission_set: Developers              # who may assume it: AWSReservedSSO_Developers_*
+    ous: [ou-abcd-dev00000]
+    # Client side (optional): the host profiles that reach these accounts, and
+    # the policy their sessions get by default. Written to the org file below.
+    profiles: ["dev-*"]
+    session_policy: PowerUserAccess
+
+  - name: CactusPreprodReadOnly
+    policy: ReadOnlyAccess
+    permission_set: Developers
+    ous: [ou-abcd-preprod0]
+    profiles: ["preprod-*"]
+    session_policy: ReadOnlyAccess
+
+  - name: CactusProdViewOnly
+    policy: job-function/ViewOnlyAccess
+    permission_set: Developers
+    escalation_guard: medium                # a role deny is permanent: fine where nothing is deployed
+    require_source_identity: true           # no prod session without its user stamped on it
+    ous: [ou-abcd-prod0000]
+    profiles: ["prod-*"]
+    session_policy: job-function/ViewOnlyAccess
+
+# The Athena table over the organizational trail, in the log archive account:
+# the activity report then runs one query for every account instead of
+# CloudTrail LookupEvents in each. The trail and its bucket must exist already.
+athena:
+  profile: org-logging                      # a host profile on the log archive account
+  cloudtrail_bucket: my-org-cloudtrail-logs
+  organization_id: o-abcdefghij
+  # cloudtrail_prefix: ""                   # if the trail writes under a prefix
+  # kms_key_arn: arn:aws:kms:...            # if the trail is KMS-encrypted
+
+# Write the matching client settings to ~/.cactus/orgs/acme.yaml (never
+# overwritten once it exists): role per profile, session policies, logging
+# account. Select "acme" in the Web UI's Settings and start sessions.
+client:
+  org: acme

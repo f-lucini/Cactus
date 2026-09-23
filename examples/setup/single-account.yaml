@@ -1,0 +1,13 @@
+# One account, no organization: the role as a plain stack in the profile's
+# own account. What the Quick start deploys by hand, from a file.
+#
+#   cactus setup examples/setup/single-account.yaml --profile my-sandbox
+
+target: account
+profile: my-sandbox
+region: eu-west-1
+
+roles:
+  - name: CactusAgentRole                   # the default role_name: no client setting needed
+    policy: PowerUserAccess
+    permission_set: AdministratorAccess     # the permission set you sign in with

@@ -221,15 +221,17 @@ as far back as the bucket does. If the query fails, the report falls back to
 `LookupEvents` — turning Athena on can never leave you with less than before.
 
 The trail and its bucket are assumed to exist: they belong to the landing zone.
-Everything else is deployed by
+Everything else is deployed by `cactus setup` from the `athena:` section of a
+setup file (see [SETUP.md](SETUP.md#the-athena-table)):
 
 ```console
-$ cactus setup-athena            # add --dry-run to see the parameters first
+$ cactus setup examples/setup/environments.yaml --dry-run   # the plan and the client settings
+$ cactus setup examples/setup/environments.yaml
 ```
 
-which applies `iam/cactus-athena-audit.yaml` with the values above as its
-parameters, so the deployed names and the queried names cannot drift apart. It
-creates a Glue database, an external table with **partition projection** (no
+which applies `iam/cactus-athena-audit.yaml` with those values as its
+parameters and writes the same names into the organization file it creates, so
+the deployed names and the queried names cannot drift apart. It creates a Glue database, an external table with **partition projection** (no
 crawler, no `ALTER TABLE ADD PARTITION` as days pass), an Athena workgroup and
 a results bucket whose objects expire after a week. The table's `useridentity`
 struct includes `sourceIdentity`, which is what lets source 1 above work.

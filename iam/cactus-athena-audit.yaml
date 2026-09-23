@@ -12,8 +12,9 @@ Description: |
   the session touched, instead of calling CloudTrail LookupEvents per account -
   and it can look further back than LookupEvents' 90 days.
 
-  Deploy with: cactus setup-athena   (which fills the parameters from
-  logging_account.athena in the config, so the names cannot drift apart).
+  Deploy with: cactus setup <file>   (the `athena:` section of a setup file;
+  it also writes the same names into the client's organization settings, so
+  they cannot drift apart). See docs/SETUP.md.
 
 Parameters:
   CloudTrailBucket:

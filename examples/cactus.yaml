@@ -164,16 +164,17 @@ policy_validation:
 #   # further back than LookupEvents' 90 days. If the query fails the report
 #   # falls back to LookupEvents, so turning this on cannot make things worse.
 #   #
-#   # The trail and its bucket must already exist. `cactus setup-athena` deploys
-#   # the rest (iam/cactus-athena-audit.yaml): a Glue database, the table with
-#   # partition projection, an Athena workgroup and a results bucket. It takes
-#   # its parameters from these values, so the names cannot drift apart.
+#   # The trail and its bucket must already exist. `cactus setup` deploys the
+#   # rest (iam/cactus-athena-audit.yaml, the `athena:` section of a setup file):
+#   # a Glue database, the table with partition projection, an Athena workgroup
+#   # and a results bucket, and writes these values into the organization file
+#   # it creates, so the names cannot drift apart.
 #   athena:
 #     enabled: true
 #     database: cactus_cloudtrail_db
 #     table: cloudtrail_logs
 #     workgroup: cactus-audit
-#     # Only `cactus setup-athena` needs these, to build the table's S3 layout:
+#     # Informational (the setup file is what deploys the table's S3 layout):
 #     organization_id: o-abcdefghij
 #     cloudtrail_bucket: my-org-cloudtrail-logs
 #     # cloudtrail_prefix: ""       # if the trail writes under a prefix

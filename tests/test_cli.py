@@ -416,12 +416,6 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-p", "../evil"]) == 1
         assert "profiles" in capsys.readouterr().err
 
-    def test_setup_creates_base_dirs(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-        assert main(["setup"]) == 0
-        for name in ("sessions", "claude-auth", "workspaces"):
-            assert (tmp_path / ".cactus" / name).is_dir()
-
     def test_stop_dispatches(self, monkeypatch, tmp_path):
         seen = []
         monkeypatch.setattr(cli, "stop_workspace", lambda ws: seen.append(ws) or True)

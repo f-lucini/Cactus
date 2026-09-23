@@ -147,6 +147,28 @@ class TestAgentRoleTrustPolicy:
         assert agent_role["Resources"]["CactusAgentRole"]["Properties"]["MaxSessionDuration"] == 3600
 
 
+class TestAgentRoleCeiling:
+    """Users get iam:PutRolePolicy on the role to revoke sessions; that must never widen it."""
+
+    def test_the_role_policy_is_also_the_permissions_boundary(self, agent_role):
+        role = agent_role["Resources"]["CactusAgentRole"]["Properties"]
+        assert role["PermissionsBoundary"] == {"Ref": "RolePolicyArn"}
+        assert role["ManagedPolicyArns"] == [{"Ref": "RolePolicyArn"}]
+
+    def test_the_escalation_denies_cannot_be_overwritten_with_put_role_policy(self, agent_role):
+        """PutRolePolicy replaces an inline policy of the same name; a managed policy it cannot touch."""
+        resources = agent_role["Resources"]
+        assert not [n for n, r in resources.items() if r["Type"] == "AWS::IAM::Policy"]
+        denies = {n: r for n, r in resources.items() if r["Type"] == "AWS::IAM::ManagedPolicy"}
+        assert set(denies) == {"DenyPrivilegeEscalationPolicy", "DenyEscalationMediumPolicy", "DenyEscalationHighPolicy"}
+        for resource in denies.values():
+            properties = resource["Properties"]
+            assert properties["Roles"] == [{"Ref": "CactusAgentRole"}]
+            # One name per role, so several cactus roles fit in one account.
+            assert "${RoleName}" in properties["ManagedPolicyName"]["Fn::Sub"]
+            assert all(st["Effect"] == "Deny" for st in properties["PolicyDocument"]["Statement"])
+
+
 class TestAthenaAuditTemplate:
     def test_the_table_carries_source_identity(self):
         """

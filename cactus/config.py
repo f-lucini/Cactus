@@ -220,8 +220,8 @@ class AthenaConfig:
 
     The trail and its bucket are assumed to exist already (an organization
     trail delivering to the log archive account). The Glue database, table and
-    Athena workgroup can be created by `cactus setup-athena`, which deploys
-    iam/cactus-athena-audit.yaml with these names as its parameters.
+    Athena workgroup are deployed by `cactus setup` (iam/cactus-athena-audit.yaml),
+    which writes these names into the organization file it creates.
     """
 
     enabled: bool = False
@@ -230,7 +230,7 @@ class AthenaConfig:
     workgroup: str = DEFAULT_ATHENA_WORKGROUP
     # None uses the workgroup's own result location (what the template sets).
     output_location: Optional[str] = None
-    # Needed only by `cactus setup-athena`, to build the table's S3 layout.
+    # Informational: the setup file is what builds the table's S3 layout.
     organization_id: Optional[str] = None
     cloudtrail_bucket: Optional[str] = None
     cloudtrail_prefix: str = ""

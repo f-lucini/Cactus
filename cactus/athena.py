@@ -10,8 +10,8 @@ the log archive account: every account and region at once, as far back as the
 bucket goes, and with a real WHERE clause.
 
 The trail, its bucket and the account are assumed to exist already; the Glue
-database, table and Athena workgroup can be created by `cactus setup-athena`
-(iam/cactus-athena-audit.yaml).
+database, table and Athena workgroup are deployed by `cactus setup` (the
+`athena:` section of a setup file, iam/cactus-athena-audit.yaml).
 
 Everything interpolated into the SQL is checked against a strict pattern first
 (`_safe`), because some of it - the account ids, the access keys - is read from

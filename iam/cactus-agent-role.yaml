@@ -12,7 +12,8 @@ Description: |
   CloudTrail recorded. See cactus/identity.py.
 
   Deploy it once per account that sessions should reach; the role's own
-  policy is the ceiling for any session policy.
+  policy is the ceiling for any session policy. `cactus setup` deploys it for
+  you, as a stack or as a StackSet on organizational units (docs/SETUP.md).
 
 Parameters:
   RoleName:
@@ -181,6 +182,15 @@ Resources:
       ManagedPolicyArns:
         - !Ref RolePolicyArn
 
+      # The ceiling, enforced a second time: whatever inline policy is added to
+      # the role later cannot grant more than RolePolicyArn. cactus revokes a
+      # session's older credentials by writing a Deny into an inline policy on
+      # this role (CactusRevokedSessions, see cactus/revoke.py), so its users
+      # need iam:PutRolePolicy here; with the boundary that permission can only
+      # take access away, never add any. The escalation denies below are
+      # managed policies for the same reason: PutRolePolicy cannot replace them.
+      PermissionsBoundary: !Ref RolePolicyArn
+
       Tags:
         - Key: Purpose
           Value: cactus
@@ -197,10 +207,10 @@ Resources:
   # session's inline policy (config `escalation_guard`, `--escalation-guard`), so
   # a role deployed without this template is still covered; this parameter is
   # the role's own level and the tool never changes it.
-  DenyPrivilegeEscalation:
-    Type: AWS::IAM::Policy
+  DenyPrivilegeEscalationPolicy:
+    Type: AWS::IAM::ManagedPolicy
     Properties:
-      PolicyName: DenyPrivilegeEscalation
+      ManagedPolicyName: !Sub '${RoleName}-DenyPrivilegeEscalation'
       Roles:
         - !Ref CactusAgentRole
       PolicyDocument:
@@ -250,11 +260,11 @@ Resources:
   # session does not need but that IaC might use, so they are opt-in, not default.
   # NOTE: a role deny here is permanent; to let the agent pass roles or create
   # roles for deploys, deploy at low instead. Created only for medium and high.
-  DenyEscalationMedium:
-    Type: AWS::IAM::Policy
+  DenyEscalationMediumPolicy:
+    Type: AWS::IAM::ManagedPolicy
     Condition: GuardMediumOrHigh
     Properties:
-      PolicyName: DenyEscalationMedium
+      ManagedPolicyName: !Sub '${RoleName}-DenyEscalationMedium'
       Roles:
         - !Ref CactusAgentRole
       PolicyDocument:
@@ -295,11 +305,11 @@ Resources:
   # EscalationGuardLevel high: running code as an existing role WITHOUT iam:PassRole,
   # plus detection-evasion knobs. This can impede legitimate build work, so it is
   # created only for high; grant a specific need back per session via cactus-perm.
-  DenyEscalationHigh:
-    Type: AWS::IAM::Policy
+  DenyEscalationHighPolicy:
+    Type: AWS::IAM::ManagedPolicy
     Condition: GuardHigh
     Properties:
-      PolicyName: DenyEscalationHigh
+      ManagedPolicyName: !Sub '${RoleName}-DenyEscalationHigh'
       Roles:
         - !Ref CactusAgentRole
       PolicyDocument:
