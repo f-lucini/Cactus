@@ -23,7 +23,7 @@ host. The `claude-` prefix is kept because deployed roles require
 `sts:RoleSessionName` like `claude-*` in their trust policy.
 
 `cactus report` resolves the user from what AWS itself recorded
-(`cactus/identity.py`), in this order:
+(`src/cactus/identity.py`), in this order:
 
 1. **`sts:SourceIdentity`** — set on the AssumeRole request and stamped by STS
    on every event of the session. A session cannot set or change its own, and
@@ -170,7 +170,7 @@ event. Together with `RequireSourceIdentity` there is no fallback — a session
 exists only if it declares its user truthfully.
 
 The tool declares the caller's user name only when STS accepts it **unchanged**
-(`source_identity_for` in `cactus/session.py`). A name longer than 64
+(`source_identity_for` in `src/cactus/session.py`). A name longer than 64
 characters or with a character STS refuses would have to be rewritten, and a
 rewritten name is neither true nor matched by the condition above, so nothing is
 declared at all.

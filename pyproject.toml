@@ -54,9 +54,11 @@ Documentation = "https://github.com/yourusername/cactus#readme"
 Repository = "https://github.com/yourusername/cactus"
 Issues = "https://github.com/yourusername/cactus/issues"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["cactus*", "api*"]
+# src layout: the host tool lives in src/cactus (the package and the command are
+# still `cactus`); the optional API stays at the top level next to the UI.
+[tool.setuptools]
+package-dir = {"cactus" = "src/cactus", "api" = "api"}
+packages = ["cactus", "api", "api.routes"]
 
 [tool.setuptools.package-data]
 cactus = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*"]
@@ -64,6 +66,7 @@ api = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "."]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "--tb=short"

@@ -71,7 +71,7 @@ list); everything else falls back to the built-in defaults.
 
 For a tool that is not an Ubuntu package (a GitHub release binary, a pip or npm
 package), edit the image itself. The tools image is built once from
-[cactus/devcontainer-image/Dockerfile](../cactus/devcontainer-image/Dockerfile)
+[src/cactus/devcontainer-image/Dockerfile](../src/cactus/devcontainer-image/Dockerfile)
 and reused. It already carries the AWS CLI v2 and Terraform (both installed with
 their signatures/repos verified), and — with `claude_cli: true` — the Claude Code
 CLI. To add your own tool **persistently**, add it to that Dockerfile and rebuild

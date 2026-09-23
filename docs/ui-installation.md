@@ -392,7 +392,7 @@ Then reload the page.
 
 After modifying the source code, follow these steps to apply changes and test:
 
-### Python backend changes (cactus/, api/)
+### Python backend changes (src/cactus/, api/)
 
 1. **Reinstall the package** (if you added dependencies or changed entry points):
    ```bash

@@ -47,7 +47,7 @@ class DocPage(BaseModel):
 
 # Repository files a documentation link may open (read-only, as text): the
 # sources the docs point at, never the user's data, the virtualenv or node_modules.
-FILE_ROOTS = ("cactus", "api", "docs", "examples", "iam", "tests", "ui/web/src", "ui/vscode-extension/src")
+FILE_ROOTS = ("src", "api", "docs", "examples", "iam", "tests", "ui/web/src", "ui/vscode-extension/src")
 FILE_NAMES = ("README.md", "PROMPT.md", "pyproject.toml")
 FILE_SUFFIXES = (".py", ".md", ".yaml", ".yml", ".json", ".toml", ".ts", ".tsx", ".html", ".sh", "")
 MAX_FILE_BYTES = 512 * 1024

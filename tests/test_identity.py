@@ -1,4 +1,4 @@
-"""Who a session belonged to, resolved from what AWS recorded (cactus/identity.py)."""
+"""Who a session belonged to, resolved from what AWS recorded (src/cactus/identity.py)."""
 
 import json
 from datetime import datetime, timezone

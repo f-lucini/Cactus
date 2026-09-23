@@ -177,7 +177,7 @@ def generate_devcontainer_json(
         "CLAUDE_CONFIG_DIR": CLAUDE_HOME,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         # iam-policy-autopilot is in the tools image; it must not phone home
-        # from a session (see cactus/devcontainer-image/Dockerfile).
+        # from a session (see src/cactus/devcontainer-image/Dockerfile).
         "DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY": "true",
     }
     if claude_cli:

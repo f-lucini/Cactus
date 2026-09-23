@@ -19,7 +19,7 @@ DEFAULT_ORGS_DIR = Path.home() / BASE_DIR_NAME / "orgs"
 ORG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_ROLE_NAME = "CactusAgentRole"
 DEFAULT_SOURCE_PROFILE = "default"
-# The analysis sandbox image: built locally from cactus/sandbox/Dockerfile (a
+# The analysis sandbox image: built locally from src/cactus/sandbox/Dockerfile (a
 # slim Node base with only the pinned Claude CLI), never pulled by name, so it
 # is not a setting.
 ANALYZER_IMAGE = "cactus-analyzer"

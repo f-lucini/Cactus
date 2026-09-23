@@ -1,7 +1,7 @@
 # Tools image for the work devcontainer: the AWS CLI v2, Terraform and git (and,
 # with INCLUDE_CLAUDE_CLI=true, the Claude Code CLI; with EXTRA_APT_PACKAGES, the
 # config's `tools`) baked in at build time so the container starts with nothing
-# to download. Built once by `cactus` (see cactus/devcontainer.py,
+# to download. Built once by `cactus` (see src/cactus/devcontainer.py,
 # ensure_devcontainer_image) and reused by every session; the session's
 # credentials are added at run time as a read-only mount, never baked in.
 #
@@ -77,7 +77,7 @@ RUN set -eux; \
 
 # --- IAM Policy Autopilot (awslabs, Apache-2.0) ------------------------------
 # The tool the managed CLAUDE.md tells Claude to use for a least-privilege
-# baseline before asking for a permission (see cactus/context.py), so it has to
+# baseline before asking for a permission (see src/cactus/context.py), so it has to
 # be on PATH inside the container. The wheel ships one self-contained binary; the
 # virtualenv is only the vehicle that installs it, and `python3` stays available
 # in the image (the base image has none, and a missing python3 is a surprise in a

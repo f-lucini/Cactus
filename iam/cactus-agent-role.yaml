@@ -9,7 +9,7 @@ Description: |
   RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves
   nothing. WHO the session was for comes from sts:SourceIdentity when the trust
   policy below lets the caller set one, and otherwise from the AssumeRole event
-  CloudTrail recorded. See cactus/identity.py.
+  CloudTrail recorded. See src/cactus/identity.py.
 
   Deploy it once per account that sessions should reach; the role's own
   policy is the ceiling for any session policy. `cactus setup` deploys it for
@@ -45,7 +45,7 @@ Parameters:
     AllowedValues: [low, medium, high]
     Description: |
       How much of the known privilege-escalation and undetection surface the role
-      denies (matches the tool's escalation_guard levels; see cactus/escalation.py).
+      denies (matches the tool's escalation_guard levels; see src/cactus/escalation.py).
       A role deny is PERMANENT: no session policy or cactus-perm grant can lift it,
       so higher levels are a deliberate choice.
       low (default): assuming other roles, minting standalone credentials/identities
@@ -188,7 +188,7 @@ Resources:
       # Why it matters: cactus revokes a session's older credentials FROM THE
       # HOST, with the user's own Identity Center credentials, by writing a Deny
       # into an inline policy of this role (CactusRevokedSessions, see
-      # cactus/revoke.py). So the users' permission set - not this role, which
+      # src/cactus/revoke.py). So the users' permission set - not this role, which
       # needs no IAM permission at all - holds iam:PutRolePolicy on this role.
       # With the boundary, and with the escalation denies below as managed
       # policies (PutRolePolicy cannot replace them), that permission can only

@@ -416,10 +416,10 @@ class TestOriginAndHost:
         assert client.get("/api/documentation/nope").status_code == 404
 
         # Repository files the docs link to are readable as text; nothing else is
-        r = client.get("/api/documentation/file", params={"path": "cactus/escalation.py"})
+        r = client.get("/api/documentation/file", params={"path": "src/cactus/escalation.py"})
         assert r.status_code == 200 and "LEVEL_BUDGETS" in r.text and r.headers["content-type"].startswith("text/plain")
         assert client.get("/api/documentation/file", params={"path": "examples/cactus.yaml"}).status_code == 200
-        for bad in ("../etc/passwd", "cactus/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus"):
+        for bad in ("../etc/passwd", "src/cactus/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus"):
             assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
 
         # The images the pages embed, from docs/images only, served so an SVG cannot run anything
