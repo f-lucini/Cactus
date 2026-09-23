@@ -15,9 +15,12 @@ export function ListEditor({
   placeholder,
   pattern,
   hint,
+  emptyLabel = 'none',
 }: {
   fixed: string[];
   fixedTitle?: string;
+  /** Shown when there is nothing in the list. */
+  emptyLabel?: string;
   value: string[];
   onChange: (v: string[]) => void;
   placeholder: string;
@@ -58,7 +61,7 @@ export function ListEditor({
             </button>
           </span>
         ))}
-        {fixed.length === 0 && value.length === 0 && <span style={s.muted}>none</span>}
+        {fixed.length === 0 && value.length === 0 && <span style={s.muted}>{emptyLabel}</span>}
       </div>
       <div style={{ ...s.row, marginTop: 6 }}>
         <input

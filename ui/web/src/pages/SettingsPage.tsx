@@ -416,6 +416,7 @@ function ConfigForm({ config, data, org, set }: {
             value={asList(getPath(data, ['policy_validation', 'critical_actions']))}
             onChange={(v) => set(['policy_validation', 'critical_actions'], v)}
             placeholder={`e.g. ${config.policy_validation.critical_actions.slice(0, 2).join(', ')}`}
+            emptyLabel={`not set here: ${config.policy_validation.critical_actions.length} actions apply`}
             pattern={IAM_ACTION}
             hint="service:Action"
           />

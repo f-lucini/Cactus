@@ -15,6 +15,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
 import { NotificationBanner } from './components/NotificationBanner';
 import { useNotifications, useWebSocket } from './hooks';
+import { getSession, getSessions } from './api';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
 import type { PermissionRequestInfo, WSEvent } from './types';
 
@@ -59,12 +60,14 @@ export function App() {
     setTheme(resolveTheme(themeMode));
   }, [themeMode]);
 
-  // Check server health
+  // Check server health, and recount the requests waiting for an answer so the
+  // badge is right after a reload too (the events below only count changes).
   useEffect(() => {
     const checkHealth = async () => {
       try {
         const response = await fetch('/api/health');
         setServerStatus(response.ok ? 'online' : 'offline');
+        if (response.ok) setPendingCount(await countPending());
       } catch {
         setServerStatus('offline');
       }
@@ -160,6 +163,13 @@ export function App() {
       </main>
     </div>
   );
+}
+
+async function countPending(): Promise<number> {
+  const sessions = await getSessions();
+  const waiting = sessions.filter((x) => x.status === 'running' && x.has_pending_permissions);
+  const details = await Promise.all(waiting.map((x) => getSession(x.session_id).catch(() => null)));
+  return details.reduce((n, d) => n + (d ? d.pending_permissions.length : 0), 0);
 }
 
 const THEME_OPTIONS: { mode: 'light' | 'dark'; label: string; icon: ReactNode }[] = [
