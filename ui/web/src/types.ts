@@ -36,8 +36,10 @@ export interface SessionSummary {
 export interface PermissionStatement {
   Sid?: string;
   Effect: 'Allow' | 'Deny';
-  Action: string | string[];
-  Resource: string | string[];
+  Action?: string | string[];
+  NotAction?: string | string[];
+  Resource?: string | string[];
+  NotResource?: string | string[];
   Condition?: Record<string, unknown>;
 }
 
@@ -48,6 +50,10 @@ export interface PermissionRequestInfo {
   statements: PermissionStatement[];
   expected_calls: string[];
   warnings: string[];
+  /** Permissions granted earlier that the agent gives back with this request. */
+  remove: { id: string; scope: 'session' | 'workspace'; statements: PermissionStatement[] }[];
+  /** IAM Access Analyzer, when the analysis is enabled: the request is shown at once, the findings follow. */
+  analysis: { status: 'off' | 'running' | 'done'; lines?: string[]; fixed_statements?: PermissionStatement[] | null; clean?: boolean };
   received_at: string;
 }
 

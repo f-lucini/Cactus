@@ -7,7 +7,7 @@
  * plus the page.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { SessionsPage } from './pages/SessionsPage';
 import { PermissionsPage } from './pages/PermissionsPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -20,6 +20,11 @@ import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type Th
 import type { PermissionRequestInfo, WSEvent } from './types';
 
 type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
+
+// The API revision this build relies on (api/main.py API_REVISION). A server
+// started before an upgrade reports a lower one: the page asks for a restart
+// instead of failing on a field that server does not send.
+const REQUIRED_API_REVISION = 3;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
@@ -42,6 +47,7 @@ function pageFromHash(): Page {
 export function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
   const { permission, requestPermission, showNotification } = useNotifications();
@@ -67,7 +73,11 @@ export function App() {
       try {
         const response = await fetch('/api/health');
         setServerStatus(response.ok ? 'online' : 'offline');
-        if (response.ok) setPendingCount(await countPending());
+        if (response.ok) {
+          const health = await response.json();
+          setApiRevision(typeof health.api_revision === 'number' ? health.api_revision : 0);
+          setPendingCount(await countPending());
+        }
       } catch {
         setServerStatus('offline');
       }
@@ -153,13 +163,22 @@ export function App() {
       </aside>
 
       <main style={styles.main}>
+        {apiRevision !== null && apiRevision < REQUIRED_API_REVISION && (
+          <div style={styles.outdated}>
+            The Cactus API server is older than this Web UI (it was started before the last update).
+            Restart it — stop it from the VS Code extension or with <code>kill</code> on its pid, then run{' '}
+            <code>cactus-ui</code> again — and reload this page.
+          </div>
+        )}
         {/* Shows only when a finished analysis found something dangerous. */}
         <NotificationBanner onOpenReports={() => { window.location.hash = '#/reports'; }} />
-        {page === 'sessions' && <SessionsPage />}
-        {page === 'permissions' && <PermissionsPage />}
-        {page === 'reports' && <ReportsPage />}
-        {page === 'settings' && <SettingsPage />}
-        {page === 'docs' && <DocsPage />}
+        <ErrorBoundary key={page}>
+          {page === 'sessions' && <SessionsPage />}
+          {page === 'permissions' && <PermissionsPage />}
+          {page === 'reports' && <ReportsPage />}
+          {page === 'settings' && <SettingsPage />}
+          {page === 'docs' && <DocsPage />}
+        </ErrorBoundary>
       </main>
     </div>
   );
@@ -170,6 +189,27 @@ async function countPending(): Promise<number> {
   const waiting = sessions.filter((x) => x.status === 'running' && x.has_pending_permissions);
   const details = await Promise.all(waiting.map((x) => getSession(x.session_id).catch(() => null)));
   return details.reduce((n, d) => n + (d ? d.pending_permissions.length : 0), 0);
+}
+
+/** A page that fails shows why, instead of leaving an empty (black) window. */
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div style={styles.outdated}>
+        <strong>This page failed to render:</strong> {this.state.error.message}
+        <div style={{ marginTop: 6 }}>
+          If the API server was started before the last update, restart <code>cactus-ui</code> and reload.
+        </div>
+      </div>
+    );
+  }
 }
 
 const THEME_OPTIONS: { mode: 'light' | 'dark'; label: string; icon: ReactNode }[] = [
@@ -394,6 +434,7 @@ const styles: Record<string, CSSProperties> = {
   themeBtn: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 24, border: 'none', borderRadius: 6, backgroundColor: 'transparent', color: colors.muted, cursor: 'pointer' },
   themeBtnActive: { backgroundColor: colors.primaryBg, color: colors.primary },
 
+  outdated: { padding: 12, marginBottom: 16, borderRadius: 8, backgroundColor: colors.warningBg, color: colors.warning, border: `1px solid ${colors.warning}`, fontSize: 13 },
   main: { flex: 1, minWidth: 0, maxWidth: 1200, padding: '24px 28px', width: '100%' },
 };
 

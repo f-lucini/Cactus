@@ -15,6 +15,13 @@ export interface PermissionRef {
   request: PermissionRequestInfo;
 }
 
+export function describeStatement(s: PermissionStatement): string {
+  const list = (v?: string | string[]) => (v === undefined ? '' : (Array.isArray(v) ? v : [v]).join(', '));
+  const actions = s.Action !== undefined ? list(s.Action) : `everything except ${list(s.NotAction)}`;
+  const resources = s.Resource !== undefined ? list(s.Resource) : `everything except ${list(s.NotResource)}`;
+  return `${s.Effect === 'Deny' ? 'DENY ' : ''}${actions} → ${resources}`;
+}
+
 export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   const r = ref.request;
   const lines = [
@@ -35,7 +42,22 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   if (r.warnings.length > 0) {
     lines.push('## Warnings', '', ...r.warnings.map((w) => `- ⚠️ ${w}`), '');
   }
-  lines.push('## Statements', '', '```json', JSON.stringify(r.statements, null, 2), '```', '');
+  if (r.remove && r.remove.length > 0) {
+    lines.push('## Given back by the agent', '', 'Taken away when you approve; the credentials issued before are revoked.', '',
+      ...r.remove.map((g) => `- #${g.id} (${g.scope}): ${g.statements.map(describeStatement).join('; ')}`), '');
+  }
+  if (r.analysis?.status === 'running') {
+    lines.push('## IAM Access Analyzer', '', '⏳ Checking the statements… refresh the view for the findings.', '');
+  } else if (r.analysis?.status === 'done' && (r.analysis.lines?.length || r.analysis.fixed_statements)) {
+    lines.push('## IAM Access Analyzer', '', ...(r.analysis.lines || []).map((l) => `- ${l}`), '');
+    if (r.analysis.fixed_statements) {
+      lines.push('Suggested correction (use it with "Edit the statements first"):', '', '```json',
+        JSON.stringify(r.analysis.fixed_statements, null, 2), '```', '');
+    }
+  }
+  if (r.statements.length > 0) {
+    lines.push('## Statements', '', '```json', JSON.stringify(r.statements, null, 2), '```', '');
+  }
   const doc = await vscode.workspace.openTextDocument({ content: lines.join('\n'), language: 'markdown' });
   await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
 }
@@ -67,7 +89,9 @@ export async function answerRequest(api: ApiClient, ref: PermissionRef, preset?:
 
   let edited: PermissionStatement[] | undefined;
   if (action === 'edit') {
-    const doc = await vscode.workspace.openTextDocument({ content: JSON.stringify(r.statements, null, 2) + '\n', language: 'json' });
+    // Start from Access Analyzer's correction when it offered one.
+    const start = r.analysis?.fixed_statements || r.statements;
+    const doc = await vscode.workspace.openTextDocument({ content: JSON.stringify(start, null, 2) + '\n', language: 'json' });
     await vscode.window.showTextDocument(doc, { preview: false, viewColumn: vscode.ViewColumn.Beside });
     const choice = await vscode.window.showInformationMessage(
       `Edit the statements of request #${r.id} in the editor, then choose how to grant them (Allow statements only; the agent is told what changed).`,

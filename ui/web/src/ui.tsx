@@ -216,6 +216,14 @@ export function Modal({ title, onClose, children, width }: { title: string; onCl
   );
 }
 
+/** `actions → resources` for one statement (NotAction / NotResource spelled out). */
+export function describeStatement(st: { Effect?: string; Action?: string | string[]; NotAction?: string | string[]; Resource?: string | string[]; NotResource?: string | string[]; Condition?: unknown }): string {
+  const list = (v?: string | string[]) => (v === undefined ? '' : (Array.isArray(v) ? v : [v]).join(', '));
+  const actions = st.Action !== undefined ? list(st.Action) : `everything except ${list(st.NotAction)}`;
+  const resources = st.Resource !== undefined ? list(st.Resource) : `everything except ${list(st.NotResource)}`;
+  return `${st.Effect === 'Deny' ? 'DENY ' : ''}${actions} → ${resources}${st.Condition ? ' (with condition)' : ''}`;
+}
+
 export function formatDate(value?: string | null): string {
   if (!value) return '';
   const d = new Date(value);

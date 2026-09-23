@@ -30,6 +30,7 @@ from cactus.permissions import (
     pretty_statements,
 )
 from cactus.policies import PolicyError
+from cactus.policycheck import CheckOutcome
 from cactus.session import (
     Session,
     SessionError,
@@ -37,6 +38,7 @@ from cactus.session import (
     load_metadata,
     list_sessions as core_list_sessions,
     permission_summary,
+    without_statements,
 )
 
 from .models import (
@@ -116,6 +118,9 @@ class ManagedSession:
     pending_requests: dict[str, PermissionRequestInfo] = field(default_factory=dict)
     # The request file as it was read and shown: what the user answers to.
     incoming: dict[str, Incoming] = field(default_factory=dict)
+    # Access Analyzer's outcome per request, once it is ready: what the answer
+    # is logged with, so the checks never run a second time.
+    outcomes: dict[str, CheckOutcome] = field(default_factory=dict)
     # Requests being answered right now: the file is still there while the
     # role is re-assumed, and the poll must not pick it up as new.
     answering: set[str] = field(default_factory=set)
@@ -223,26 +228,17 @@ class SessionManager:
                 continue  # Already known
 
             try:
-                if item.error:
-                    raise RequestError(item.error)
-                request = parse_request(
-                    item.id, item.data,
-                    [s.name for s in session._states]
-                )
-                state = next(s for s in session._states if s.name == request.profile)
-                # Rejected by the core as well when the policy would grow too large.
-                state.policy.with_grants(state.policy.grants + request.statements)
+                request, state, removed, _candidate = session.prepare_request(item)
             except (RequestError, PolicyError):
-                # Malformed: nobody in API mode calls Session.handle_requests,
-                # so answer it here or `cactus-perm wait` hangs in the container.
-                # The core rejects, logs and responds without ever prompting.
+                # Cannot be read or applied as sent: nobody in API mode calls
+                # Session.handle_requests, so answer it here or `cactus-perm
+                # wait` hangs in the container. The core returns it to the
+                # agent (fix and send again) without ever prompting.
                 try:
                     session._handle_request(item, _unexpected_prompt)
                 except Exception:
                     pass
                 continue
-
-            warnings = check_request(request)
 
             info = PermissionRequestInfo(
                 id=request.id,
@@ -250,18 +246,43 @@ class SessionManager:
                 reason=request.reason,
                 statements=request.statements,
                 expected_calls=request.expected_calls,
-                warnings=warnings,
+                warnings=check_request(request),
+                remove=[{"id": g.id, "scope": g.scope, "statements": g.statements} for g in removed],
+                analysis={"status": "running" if session.checks_enabled and request.statements else "off"},
                 received_at=_now(),
             )
             managed.pending_requests[item.id] = info
             managed.incoming[item.id] = item
 
-            # Broadcast the new request
+            # Shown at once; the Access Analyzer findings follow when ready
+            # (the UI says the analysis is in progress meanwhile).
             self._broadcast(WSEvent(
                 type=WSEventType.PERMISSION_REQUEST,
                 session_id=managed.session_id,
                 data=info.model_dump(),
             ))
+            if info.analysis["status"] == "running":
+                threading.Thread(target=self._analyse_request, args=(managed, info, state, request.statements),
+                                 daemon=True).start()
+
+    def _analyse_request(self, managed: ManagedSession, info: PermissionRequestInfo, state: Any,
+                         statements: list[dict[str, Any]]) -> None:
+        """Access Analyzer on a pending request, off the poll: never delays showing it, never decides."""
+        try:
+            outcome = managed.session._check_policy(state, statements)
+        except Exception as e:  # advisory: a failed check is reported, the request stays answerable
+            outcome = CheckOutcome(errors=[f"the check could not run: {e}"])
+        with self._lock:
+            managed.outcomes[info.id] = outcome
+            if info.id in managed.pending_requests:
+                info.analysis = {
+                    "status": "done",
+                    "clean": outcome.clean,
+                    "lines": outcome.describe(),
+                    "fixed_statements": outcome.fixed_statements,
+                }
+        self._broadcast(WSEvent(type=WSEventType.PERMISSION_ANALYSIS, session_id=managed.session_id,
+                                data=info.model_dump()))
 
     def _check_credentials(self, managed: ManagedSession) -> None:
         """Warn once per credential that is about to expire, and check SSO expiration."""
@@ -667,8 +688,10 @@ class SessionManager:
             statements: Optional[list[dict[str, Any]]] = None
             if edited_statements is not None and action != "deny":
                 try:
+                    _request, _state, removed, _ = session.prepare_request(item)
                     statements = parse_statements(edited_statements, request_id)
-                    state.policy.with_grants(state.policy.grants + statements)
+                    base = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
+                    state.policy.with_grants(base + statements)
                 except (RequestError, PolicyError) as e:
                     raise SessionError(f"Invalid edited statements: {e}")
                 if statements == info.statements:
@@ -678,6 +701,9 @@ class SessionManager:
             # before the STS call, which runs without the manager lock.
             del managed.pending_requests[request_id]
             del managed.incoming[request_id]
+            # The findings the user saw (none if the check had not finished):
+            # passed to the core so it neither runs them again nor asks about a fix.
+            checks = managed.outcomes.pop(request_id, None) or CheckOutcome()
             managed.answering.add(request_id)
 
         answers = (["e"] if statements is not None else []) + [answer_key[action]]
@@ -694,7 +720,7 @@ class SessionManager:
 
         credentials_before = state.credentials
         try:
-            session._handle_request(item, prompt_input, open_editor)
+            session._handle_request(item, prompt_input, open_editor, checks=checks)
         except Exception as e:
             raise SessionError(f"Failed to apply permission: {e}")
         finally:

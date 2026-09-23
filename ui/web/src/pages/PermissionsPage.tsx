@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { GrantInfo, PermissionAction, PermissionRequestInfo, PermissionStatement, SessionDetail, WSEvent } from '../types';
-import { Button, baseName, colors, formatDate, s } from '../ui';
+import { Button, baseName, colors, describeStatement, formatDate, s } from '../ui';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 
 interface PendingPermission {
@@ -23,7 +23,7 @@ interface PendingPermission {
 
 const REFRESH_EVENTS = new Set([
   'permission_request', 'permission_responded', 'session_started', 'session_stopped',
-  'permissions_removed', 'credentials_revoked', 'credentials_renewed',
+  'permissions_removed', 'credentials_revoked', 'credentials_renewed', 'permission_analysis',
 ]);
 
 export function PermissionsPage() {
@@ -259,11 +259,6 @@ function GrantedList({ detail, busy, onRemove, onRemoveAll, onRevoke }: {
       )}
     </div>
   );
-}
-
-function describeStatement(st: PermissionStatement): string {
-  const list = (v: string | string[]) => (Array.isArray(v) ? v : [v]).join(', ');
-  return `${list(st.Action)} → ${list(st.Resource)}${st.Condition ? ' (with condition)' : ''}`;
 }
 
 const trashButton: CSSProperties = {

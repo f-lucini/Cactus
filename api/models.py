@@ -267,6 +267,10 @@ class PermissionRequestInfo(BaseModel):
     statements: list[dict[str, Any]]
     expected_calls: list[str] = []
     warnings: list[str] = []
+    # Permissions granted earlier that the agent gives back with this request.
+    remove: list[dict[str, Any]] = []
+    # IAM Access Analyzer: {"status": "off" | "running" | "done", "lines", "fixed_statements", "clean"}.
+    analysis: dict[str, Any] = {}
     received_at: str
 
 
@@ -420,6 +424,10 @@ class HealthResponse(BaseModel):
     version: str
     sessions_active: int = 0
     platform: str = Field("linux", description="sys.platform of the server: clients on another OS translate paths to it")
+    # Raised whenever the API adds something the Web UI and the extension rely
+    # on: a client newer than the server it talks to asks for a restart
+    # instead of failing on a missing field.
+    api_revision: int = 0
 
 
 class ErrorResponse(BaseModel):
@@ -437,6 +445,7 @@ class WSEventType(str, Enum):
     SESSION_ERROR = "session_error"
     PERMISSION_REQUEST = "permission_request"
     PERMISSION_RESPONDED = "permission_responded"
+    PERMISSION_ANALYSIS = "permission_analysis"
     CREDENTIALS_RENEWED = "credentials_renewed"
     CREDENTIALS_EXPIRING = "credentials_expiring"
     PERMISSIONS_REMOVED = "permissions_removed"

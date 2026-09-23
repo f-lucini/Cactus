@@ -662,9 +662,26 @@ class TestPermissionChecks:
     def start(self, monkeypatch, layout, workspace, analyzer, config=None, assume_role_responses=2):
         sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
         use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
-        session = make_session(config or perm_config(), workspace, layout)
+        config = config or perm_config()
+        config.analysis.auto = True  # the checks run only with the analysis enabled
+        session = make_session(config, workspace, layout)
         session.start()
         return session, stubber
+
+    def test_no_checks_unless_the_analysis_is_enabled(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """Off by default: analysis.auto is off, so Access Analyzer is never called."""
+        analyzer = FakeAccessAnalyzer([invalid_action_finding()])
+        sts, _ = stubbed_sts(assume_role_responses=1)
+        use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            assert not session.checks_enabled
+            drop_request(session, "905", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            assert analyzer.validated == [] and "IAM Access Analyzer:" not in capsys.readouterr().out
+        finally:
+            session.stop()
 
     def test_findings_are_shown_with_the_request(self, monkeypatch, quiet_host, layout, workspace, capsys):
         analyzer = FakeAccessAnalyzer([{
@@ -1174,7 +1191,7 @@ class TestPermissionRequests:
         try:
             (layout.requests_dir(session.session_id) / "req-400.json").write_text("{oops")
             drop_request(session, "401", {**REQUEST, "profile": "prod"})
-            drop_request(session, "402", {**REQUEST, "statements": [{"Effect": "Deny", "Action": "*", "Resource": "*"}]})
+            drop_request(session, "402", {**REQUEST, "statements": [{"Effect": "Allow", "Resource": "*"}]})
 
             def never(_prompt):
                 raise AssertionError("the user must not be asked")
@@ -1182,7 +1199,8 @@ class TestPermissionRequests:
             assert session.handle_requests(prompt_input=never) == 3
             assert "not valid JSON" in read_response(session, "400")["message"]
             assert "'profile' must be one of the session profiles: default" in read_response(session, "401")["message"]
-            assert "Effect must be Allow" in read_response(session, "402")["message"]
+            assert "exactly one of Action or NotAction" in read_response(session, "402")["message"]
+            assert all("send it again" in read_response(session, i)["message"] for i in ("400", "401", "402"))
             log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
             assert [e["status"] for e in log] == ["rejected"] * 3
             assert log[2]["raw"].startswith("{")
@@ -1351,6 +1369,46 @@ class TestRemovingPermissions:
             [warning] = session.remove_grants(["100"])
             assert "could not be revoked" in warning and "not allowed" in warning
             assert session.grants == []  # removed from the new credentials all the same
+        finally:
+            session.stop()
+
+    def test_the_agent_gives_back_an_earlier_grant_with_its_next_request(self, monkeypatch, quiet_host, layout, workspace):
+        """`remove` in a request: approved together with it, revoked like the user's own removal."""
+        session, stubber, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=4)
+        try:
+            drop_request(session, "100", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert "`100`" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+
+            wider = {**REQUEST, "remove": ["100", "999"], "statements": [
+                {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::bucket/reports/*"}]}
+            drop_request(session, "200", wider)
+            session.handle_requests(prompt_input=lambda _: "y")
+            answer = read_response(session, "200")
+            assert answer["status"] == "approved" and answer["removed"] == ["100"]
+            assert [g.id for g in session.grants] == ["200"]
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["Grant200", ASSUME_ROLE_DENY_SID]
+            assert iam.calls  # the credentials issued before were revoked
+            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert any("remove: no granted permission 999" in w for w in log[-1]["warnings"])
+
+            drop_request(session, "300", {"reason": "done with the reports", "remove": ["200"]})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert read_response(session, "300")["status"] == "approved" and session.grants == []
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_request_too_large_asks_to_send_it_again_and_suggests_remove(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            big = {**REQUEST, "statements": [
+                {"Effect": "Allow", "Action": [f"svc:Action{i:04d}" for i in range(200)], "Resource": "*"}]}
+            drop_request(session, "500", big)
+            session.handle_requests(prompt_input=answers())
+            answer = read_response(session, "500")
+            assert answer["status"] == "rejected" and '"remove"' in answer["message"] and "send it again" in answer["message"]
         finally:
             session.stop()
 

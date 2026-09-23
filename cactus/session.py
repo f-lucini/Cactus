@@ -336,6 +336,13 @@ class Grant:
         return asdict(self)
 
 
+def describe_grant(grant: "Grant") -> str:
+    """`#<id> (scope): actions on resources`, for a request that gives it back."""
+    from .permissions import statement_actions, statement_resources
+    parts = [f"{', '.join(statement_actions(st))} on {', '.join(statement_resources(st))}" for st in grant.statements]
+    return f"#{grant.id} ({'saved for the workspace' if grant.scope == 'workspace' else 'this session'}): {'; '.join(parts)}"
+
+
 def without_statements(statements: list[dict[str, Any]], removed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`statements` minus one occurrence of each statement in `removed`."""
     remaining = list(statements)
@@ -409,6 +416,9 @@ class Session:
         # revoked the session's AWS credentials altogether.
         self.grants: list[Grant] = []
         self.credentials_revoked = False
+        # One Access Analyzer client per profile, built on first use: the
+        # checks run on every request and must not pay for a new session each time.
+        self._analyzer_clients: dict[str, Any] = {}
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -841,7 +851,7 @@ class Session:
         """The CLAUDE.md the container loads as managed instructions; rewritten when a grant changes the table."""
         atomic_write(
             self.layout.context_dir(self.session_id) / CONTEXT_FILE,
-            render_context(self.session_id, self._states, self.config.default_profile),
+            render_context(self.session_id, self._states, self.config.default_profile, self.grants),
             0o600,  # the container user is mapped to the host user, like the credential files
         )
 
@@ -876,43 +886,77 @@ class Session:
             self._handle_request(incoming, prompt_input, open_editor)
         return handled
 
-    def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None) -> None:
+    def prepare_request(self, incoming: Incoming) -> tuple[Any, ProfileState, list[Grant], ResolvedPolicy]:
+        """
+        Read a request and work out what approving it would do: the profile,
+        the earlier grants it gives back, and the resulting session policy.
+
+        Raises:
+            RequestError: it cannot be read or applied as sent (the agent is
+                told what to fix and send again).
+            PolicyError: the resulting inline policy would not fit AssumeRole.
+        """
+        if incoming.error:
+            raise RequestError(incoming.error)
+        if self.credentials_revoked:
+            raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
+        request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
+        state = next(s for s in self._states if s.name == request.profile)
+        mine = {g.id: g for g in self.grants if g.profile == state.name}
+        removed = [mine[i] for i in request.remove if i in mine]
+        unknown = [i for i in request.remove if i not in mine]
+        if unknown:
+            request.notes.append(f"remove: no granted permission {', '.join(unknown)} on profile {state.name}; ignored")
+        remaining = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
+        try:
+            candidate = state.policy.with_grants(remaining + request.statements)
+        except PolicyError as e:
+            raise PolicyError(f"{e}. Send a smaller request (fewer or narrower statements), or give back "
+                              f"permissions you no longer need with \"remove\": [<request id>]") from e
+        return request, state, removed, candidate
+
+    def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None,
+                        checks: Optional[CheckOutcome] = None) -> None:
+        """
+        Show one request, ask, apply the answer.
+
+        `checks` is the Access Analyzer outcome when the caller already ran it
+        (the Web UI shows it next to the request as soon as it is ready); the
+        checks then do not run again and nothing but the answer is asked for.
+        """
         channel = self._channel
         # `e` opens the configured editor (config `editor`, e.g. vim), else the
         # $VISUAL/$EDITOR/nano/vi fallback; tests inject their own open_editor.
         if open_editor is None:
             open_editor = lambda path: run_editor(path, self.config.editor)
         try:
-            if incoming.error:
-                raise RequestError(incoming.error)
-            if self.credentials_revoked:
-                raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
-            request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
-            state = next(s for s in self._states if s.name == request.profile)
-            candidate = state.policy.with_grants(state.policy.grants + request.statements)
+            request, state, removed, candidate = self.prepare_request(incoming)
         except (RequestError, PolicyError) as e:
-            print(f"\nPermission request {incoming.id} rejected: {e}")
+            # Never a decision: only a request that cannot be read or applied as sent.
+            message = f"could not be applied as sent: {e}. Fix it and send it again."
+            print(f"\nPermission request {incoming.id} returned to the agent: {e}")
             channel.log(incoming.id, STATUS_REJECTED, str(e), extra={"raw": _clip_raw(incoming.data)})
-            channel.respond(incoming.id, STATUS_REJECTED, f"rejected by the host tool: {e}")
+            channel.respond(incoming.id, STATUS_REJECTED, message)
             return
 
         # What the agent asked stays on record as such; `request` may become
         # the user's edited version, and the log and the answer carry the diff.
         original = request
         warnings = original_warnings = check_request(request)
+        removing = [describe_grant(g) for g in removed]
+        rerun_checks = checks is None
 
-        # IAM Access Analyzer, before anything is shown for approval: it knows
-        # the IAM grammar and the service authorization reference, so it catches
-        # what the pattern-based warnings above cannot. Its automatic fix is
-        # offered first, so what the user approves is already corrected.
-        outcome = self._check_policy(state, request.statements)
+        # IAM Access Analyzer, before anything is shown for approval (only when
+        # the analysis is enabled). Its automatic fix is offered first, so what
+        # the user approves is already corrected.
+        outcome = checks if checks is not None else self._check_policy(state, request.statements)
         analyzer_fixed = False
-        if outcome.fixed_statements is not None:
+        if rerun_checks and outcome.fixed_statements is not None:
             print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
-                                 INLINE_POLICY_MAX_CHARS, outcome.describe()))
+                                 INLINE_POLICY_MAX_CHARS, outcome.describe(), removing))
             print("Proposed fix:\n" + (statements_diff(request.statements, outcome.fixed_statements) or "  (none)"))
             if ask_fix(prompt_input):
-                fixed = self._apply_analyzer_fix(state, request, outcome.fixed_statements)
+                fixed = self._apply_analyzer_fix(state, request, outcome.fixed_statements, removed)
                 if fixed is not None:
                     request, candidate = fixed
                     warnings = check_request(request)
@@ -921,9 +965,10 @@ class Session:
                     print("Access Analyzer's fix applied.")
 
         analyzer_lines = outcome.describe()
+        base = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
         while True:
             print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
-                                 INLINE_POLICY_MAX_CHARS, analyzer_lines))
+                                 INLINE_POLICY_MAX_CHARS, analyzer_lines, removing))
             answer = ask(prompt_input)
             if answer != "edit":
                 break
@@ -935,13 +980,13 @@ class Session:
                 print("No change.")
                 continue
             try:
-                candidate = state.policy.with_grants(state.policy.grants + outcome_edit.request.statements)
+                candidate = state.policy.with_grants(base + outcome_edit.request.statements)
             except PolicyError as e:
                 print(f"Edit not applied ({e}); the statements are unchanged.")
                 continue
             request = outcome_edit.request
             warnings = check_request(request)
-            analyzer_lines = self._check_policy(state, request.statements).describe()
+            analyzer_lines = self._check_policy(state, request.statements).describe() if rerun_checks else []
             print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
 
         # The statements may differ from the request for two reasons: the user
@@ -956,6 +1001,8 @@ class Session:
         # What Access Analyzer said about what is actually being granted, so the
         # report can show that the check ran and what it found.
         edit_record["policy_check"] = outcome.to_dict()
+        if removed:
+            edit_record["removed"] = [g.id for g in removed]
 
         if answer in ("deny", "no-terminal"):
             message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
@@ -964,6 +1011,7 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
+        cutoff = cutoff_now()
         previous = state.policy
         state.policy = candidate
         state.params.inline_policy = candidate.inline_document
@@ -980,7 +1028,23 @@ class Session:
             channel.respond(request.id, STATUS_REJECTED, message)
             return
 
-        if answer == "always":
+        # Permissions given back: gone from the new credentials; saved ones go
+        # from the workspace, and the credentials issued before are revoked.
+        removal_notes: list[str] = []
+        if removed:
+            saved = [st for g in removed if g.scope == "workspace" for st in g.statements]
+            if saved:
+                warning = self._unsave_grants(state.name, saved)
+                if warning:
+                    removal_notes.append(warning)
+            self.grants = [g for g in self.grants if g not in removed]
+            warning = self._revoke_older_credentials(state, cutoff)
+            if warning:
+                removal_notes.append(warning)
+            for note in removal_notes:
+                print(f"  Warning: {note}")
+
+        if answer == "always" and request.statements:
             path = self.layout.workspace_policy_file(self.ws_hash, state.name)
             try:
                 save_grant(path, request.statements)
@@ -988,10 +1052,11 @@ class Session:
             except (PolicyError, OSError) as e:  # granted for this session anyway
                 answer = "session"
                 print(f"Warning: could not save the grant to {path} ({e}); it applies to this session only.")
-        self.grants.append(Grant(
-            id=request.id, profile=state.name, statements=list(request.statements),
-            scope="workspace" if answer == "always" else "session", reason=request.reason, granted_at=_now(),
-        ))
+        if request.statements:
+            self.grants.append(Grant(
+                id=request.id, profile=state.name, statements=list(request.statements),
+                scope="workspace" if answer == "always" else "session", reason=request.reason, granted_at=_now(),
+            ))
         self.metadata.session_policies[state.name] = state.policy.to_dict()
         save_metadata(self.metadata, self.session_dir)
         self._write_context()
@@ -1003,21 +1068,25 @@ class Session:
             "The AWS CLI uses the new permission immediately; SDK-based tools and MCP servers pick it up when "
             "they refresh their cached credentials or after a restart."
         )
+        gave_back = (f" Taken back as you asked: {', '.join(g.id for g in removed)}." if removed else "")
         if edited:
             # The agent must plan with what was granted, not with what it asked for.
             message = (
                 f"approved WITH CHANGES for {scope} (profile {state.name}): the statements were changed by "
                 f"{changed_by} before being granted. The permission granted is the 'statements' field of this "
                 f"answer, not the request you sent; use only that. Diff, requested -> granted:\n{diff}\n{propagation}"
+                f"{gave_back}"
             )
         else:
-            message = f"approved for {scope} (profile {state.name}). {propagation}"
+            message = f"approved for {scope} (profile {state.name}). {propagation}{gave_back}"
         how = f", changed by {changed_by}" if edited else ""
         print(f"Request {request.id}: approved ({scope}{how}); new credentials written for {state.name}.")
         channel.log(request.id, STATUS_APPROVED, message, original, original_warnings, answer,
-                    extra={**edit_record, "inline_policy_chars": len(candidate.inline_document)})
+                    extra={**edit_record, "inline_policy_chars": len(candidate.inline_document),
+                           **({"removal_warnings": removal_notes} if removal_notes else {})})
         channel.respond(request.id, STATUS_APPROVED, message,
-                        extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {})})
+                        extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {}),
+                               **({"removed": [g.id for g in removed]} if removed else {})})
 
     # --- taking permissions back -------------------------------------------
 
@@ -1185,15 +1254,25 @@ class Session:
         run must not stop the user from answering the request.
         """
         config = self.config.policy_validation
-        if not config.validate and not config.check_access_not_granted:
+        if not self.checks_enabled or not statements:
             return CheckOutcome()
-        return run_checks(
-            statements, config,
-            client_factory=lambda: client_for_profile(state.name, state.region),
-        )
+        if state.name not in self._analyzer_clients:
+            self._analyzer_clients[state.name] = client_for_profile(state.name, state.region)
+        return run_checks(statements, config, client_factory=lambda: self._analyzer_clients[state.name])
+
+    @property
+    def checks_enabled(self) -> bool:
+        """
+        Access Analyzer checks on permission requests: only when the activity
+        analysis is enabled (analysis.auto, off by default), and one of the
+        checks is on in policy_validation.
+        """
+        config = self.config.policy_validation
+        return self.config.analysis.auto and (config.validate or config.check_access_not_granted)
 
     def _apply_analyzer_fix(
         self, state: ProfileState, request: Any, fixed_statements: list[dict[str, Any]],
+        removed: Optional[list[Grant]] = None,
     ) -> Optional[tuple[Any, Any]]:
         """
         The request with Access Analyzer's corrected statements, re-validated
@@ -1207,7 +1286,8 @@ class Session:
         """
         try:
             statements = parse_statements(fixed_statements, request.id)
-            candidate = state.policy.with_grants(state.policy.grants + statements)
+            base = without_statements(state.policy.grants, [st for g in removed or [] for st in g.statements])
+            candidate = state.policy.with_grants(base + statements)
         except (RequestError, PolicyError) as e:
             print(f"Access Analyzer's fix was not applied ({e}); the request is unchanged.")
             return None

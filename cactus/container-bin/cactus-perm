@@ -24,7 +24,10 @@ Request document:
   {"profile": "default",
    "reason": "why the task needs it",
    "statements": [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": "arn:aws:s3:::bucket/prefix/*"}],
-   "expected_calls": ["aws s3 cp ./out.json s3://bucket/prefix/out.json"]}
+   "expected_calls": ["aws s3 cp ./out.json s3://bucket/prefix/out.json"],
+   "remove": ["<id of a permission granted earlier that is no longer needed>"]}
+  "remove" is optional; a request may carry it alone, without "statements".
+  "rejected" means the request could not be applied as sent: fix it and send it again.
 EOF
   exit 2
 }

@@ -30,6 +30,9 @@ except ImportError:
     __version__ = "0.0.0"
 
 
+# See HealthResponse.api_revision; the Web UI requires the value it was built for.
+API_REVISION = 3
+
 # Static files directory (built Web UI)
 STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
 
@@ -97,6 +100,7 @@ async def health_check() -> HealthResponse:
         version=__version__,
         sessions_active=manager.get_active_count(),
         platform=sys.platform,
+        api_revision=API_REVISION,
     )
 
 

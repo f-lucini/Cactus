@@ -5,7 +5,7 @@
 
 import { useState } from 'react';
 import type { PermissionAction, PermissionRequestInfo, PermissionStatement } from '../types';
-import { Button, colors, s } from '../ui';
+import { Button, colors, describeStatement, s } from '../ui';
 
 export function PermissionRequestCard({
   request,
@@ -78,13 +78,45 @@ export function PermissionRequestCard({
         </div>
       )}
 
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 4 }}>
+      {request.remove.length > 0 && (
+        <div style={{ fontSize: 13, marginBottom: 10 }}>
+          <strong>Given back by the agent</strong>
+          <span style={s.muted}> · taken away when you approve, older credentials revoked</span>
+          <ul style={{ margin: '4px 0 0 20px' }}>
+            {request.remove.map((g) => (
+              <li key={g.id} style={s.mono}>#{g.id} ({g.scope === 'workspace' ? 'saved for the workspace' : 'this session'}): {g.statements.map(describeStatement).join('; ')}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {request.analysis.status === 'running' && (
+        <div style={{ ...s.muted, marginBottom: 10 }}>⏳ IAM Access Analyzer is checking the statements… its findings appear here in a moment.</div>
+      )}
+      {request.analysis.status === 'done' && (request.analysis.lines?.length || request.analysis.fixed_statements) ? (
+        <div style={{ fontSize: 13, marginBottom: 10, padding: 10, borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.bg }}>
+          <strong>IAM Access Analyzer</strong>
+          <ul style={{ margin: '4px 0 0 20px' }}>
+            {(request.analysis.lines || []).map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+          {request.analysis.fixed_statements && (
+            <div style={{ ...s.row, marginTop: 6 }}>
+              <span style={s.muted}>It suggests a corrected version of the statements.</span>
+              <Button small onClick={() => { setText(JSON.stringify(request.analysis.fixed_statements, null, 2)); setEditing(true); }}>
+                Use the suggestion
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {request.statements.length > 0 && <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 4 }}>
         <strong style={{ fontSize: 13 }}>Statements ({request.statements.length})</strong>
         <Button kind="link" small onClick={() => setEditing((v) => !v)}>
           {editing ? 'Cancel edit' : 'Edit before approving (e)'}
         </Button>
-      </div>
-      {editing ? (
+      </div>}
+      {request.statements.length === 0 ? null : editing ? (
         <textarea
           style={{ ...s.input, ...s.mono, minHeight: 160, resize: 'vertical' }}
           value={text}
@@ -94,7 +126,7 @@ export function PermissionRequestCard({
       ) : (
         <pre style={s.pre}>{JSON.stringify(request.statements, null, 2)}</pre>
       )}
-      {editing && <div style={s.hint}>Allow statements only, same limits as a request; the agent is told what you changed.</div>}
+      {editing && <div style={s.hint}>Same limits as a request (up to 10 statements); the agent is told what you changed.</div>}
 
       {error && <div style={{ ...s.error, marginTop: 8 }}>{error}</div>}
 

@@ -146,26 +146,44 @@ class TestParseRequest:
         [
             ("not an object", "must be a JSON object"),
             (request_data(profile="other"), "'profile' must be one of"),
-            (request_data(reason=""), "'reason' must be a non-empty"),
-            (request_data(reason="x" * 2001), "longer than"),
             (request_data(statements=[]), "non-empty list"),
             (request_data(statements=[statement()] * 11), "at most 10 statements"),
-            (request_data(statements=[{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]), "Effect must be Allow"),
-            (request_data(statements=[{"Effect": "Allow", "NotAction": "s3:*", "Resource": "*"}]), "NotAction not allowed"),
-            (request_data(statements=[{"Effect": "Allow", "Action": "s3:*", "NotResource": "*"}]), "NotResource not allowed"),
-            (request_data(statements=[statement("not an action")]), "not an IAM action"),
-            (request_data(statements=[statement(resource="s3://bucket")]), "not an ARN"),
-            (request_data(statements=[statement(resource="arn:aws:s3:*:bad account:x")]), "not an ARN"),
+            (request_data(statements=[{"Effect": "Maybe", "Action": "s3:*", "Resource": "*"}]), "Effect must be Allow or Deny"),
+            (request_data(statements=[{"Effect": "Allow", "Resource": "*"}]), "exactly one of Action or NotAction"),
+            (request_data(statements=[{"Effect": "Allow", "Action": "s3:*", "NotAction": "x:y", "Resource": "*"}]), "exactly one"),
             (request_data(statements=[statement(Condition={})]), "Condition must be a non-empty object"),
             (request_data(type="add-profile"), "only requests of type 'aws-policy'"),
-            (request_data(extra=1), "unknown fields: extra"),
-            (request_data(expected_calls=[1]), "'expected_calls' must be a list of strings"),
-            (request_data(expected_calls=["x" * 501]), "at most 20 expected calls"),
+            (request_data(remove=[{"x": 1}]), "'remove' must list"),
         ],
     )
-    def test_rejects(self, data, match):
+    def test_rejects_only_what_cannot_be_read_or_applied(self, data, match):
         with pytest.raises(RequestError, match=match):
             parse_request("1", data, ["default"])
+
+    @pytest.mark.parametrize(
+        "data,note",
+        [
+            (request_data(reason=""), "no reason given"),
+            (request_data(reason="x" * 2001), "reason was cut"),
+            (request_data(statements=[{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]), "is a Deny"),
+            (request_data(statements=[{"Effect": "Allow", "NotAction": "s3:*", "Resource": "*"}]), "grants everything EXCEPT"),
+            (request_data(statements=[{"Effect": "Allow", "Action": "s3:*", "NotResource": "*"}]), "grants everything EXCEPT"),
+            (request_data(statements=[statement("not an action")]), "does not look like an IAM action"),
+            (request_data(statements=[statement(resource="s3://bucket")]), "does not look like an ARN"),
+            (request_data(statements=[statement(Principal="*")]), "Principal dropped"),
+            (request_data(extra=1), "fields ignored: extra"),
+            (request_data(expected_calls=[1]), "expected_calls ignored"),
+            (request_data(expected_calls=["x" * 501]), "expected_calls cut"),
+        ],
+    )
+    def test_everything_else_reaches_the_user_as_a_warning(self, data, note):
+        """The user decides; the tool informs."""
+        request = parse_request("1", data, ["default"])
+        assert any(note in w for w in check_request(request)), check_request(request)
+
+    def test_remove_alone_is_a_request(self):
+        request = parse_request("1", {"reason": "done with it", "remove": ["123", 456]}, ["default"])
+        assert request.statements == [] and request.remove == ["123", "456"]
 
     def test_rejects_deep_nesting(self):
         deep = {"a": 1}
@@ -303,9 +321,8 @@ class TestEditStatements:
         [
             ("{not json", "not valid JSON"),
             ("[]", "non-empty list"),
-            (json.dumps([{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]), "Effect must be Allow"),
-            (json.dumps([{"Effect": "Allow", "NotAction": "s3:*", "Resource": "*"}]), "NotAction not allowed"),
-            (json.dumps([{"Effect": "Allow", "Action": "not an action", "Resource": "*"}]), "not an IAM action"),
+            (json.dumps([{"Effect": "Maybe", "Action": "s3:*", "Resource": "*"}]), "Effect must be Allow or Deny"),
+            (json.dumps([{"Effect": "Allow", "Resource": "*"}]), "exactly one of Action or NotAction"),
             (json.dumps([statement()] * 11), "at most 10 statements"),
             ("x" * (MAX_REQUEST_BYTES + 1), "larger than"),
         ],

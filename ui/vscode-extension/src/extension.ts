@@ -106,7 +106,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // Handle WebSocket events
   context.subscriptions.push(
     ws.onEvent((event) => {
-      if (event.type === 'permissions_removed' || event.type === 'credentials_revoked' || event.type === 'permission_responded') {
+      if (['permissions_removed', 'credentials_revoked', 'permission_responded', 'permission_analysis'].includes(event.type)) {
         void refreshAll();  // the grants listed under the requests changed
       }
       return handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, respond);

@@ -14,7 +14,8 @@ from .devcontainer import PERM_COMMAND
 from .policies import describe_inline, describe_managed
 
 
-def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None) -> str:
+def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
+                   grants: Optional[list[Any]] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -22,6 +23,8 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             container's AWS config, if any (`default_profile` in the config).
             None means every profile has to be named explicitly, which is what
             this file must say - a command with no profile finds no credentials.
+        grants: the permissions granted so far (session Grant objects), listed
+            with their ids so the agent can give back what it no longer needs.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -97,8 +100,14 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "`\"edited\": true`, the user changed the statements before granting them: the answer's `statements` "
         "are what the policy now contains (its `diff` shows what changed against your request); work with "
         "those, and if they are not enough for the task say so to the user instead of asking again. "
-        "`denied` or `rejected` is final for this session: do not repeat the request, split it into smaller "
-        "ones, or try another way.",
+        "`denied` is the user's decision and final for this session: do not repeat the request, split it into "
+        "smaller ones, or try another way. `rejected` is not a decision: the request could not be read or "
+        "applied as sent (for example the inline policy would be too large); fix what the message says and "
+        "send it again.",
+        "5. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
+        "with the ids of permissions granted earlier (listed below). When the user approves, they are taken "
+        "away and the credentials issued before are revoked. A request may carry only `remove` and no "
+        "`statements`. This is also how to make room when a request is rejected as too large.",
         "",
         "Rules for requests:",
         "",
@@ -109,9 +118,10 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "- Never request IAM or STS actions unless the task explicitly requires them.",
         "- `reason` must refer to the user's task, and `expected_calls` must list the commands or API calls "
         "you intend to run with the permission.",
-        "- The statements must be `Allow` statements with `Action` and `Resource` (optional `Condition`), "
-        "up to 10 per request.",
+        "- The statements should be `Allow` statements with `Action` and `Resource` (optional `Condition`), "
+        "up to 10 per request. Anything else is shown to the user as a warning.",
         "",
+    ] + _granted_lines(grants) + [
         "## Session policy size limits",
         "",
         "- The inline session policy (your granted statements plus the tool's denies) is passed to AWS STS as the "
@@ -172,3 +182,18 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         f"create IAM policies. Permissions are asked for with `{PERM_COMMAND}`, which the user answers.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _granted_lines(grants: Optional[list[Any]]) -> list[str]:
+    """The permissions granted so far, with the ids a `remove` names."""
+    from .permissions import statement_actions, statement_resources
+
+    lines = ["## Permissions granted so far", ""]
+    if not grants:
+        return lines + ["None beyond the session policies above.", ""]
+    for grant in grants:
+        what = "; ".join(f"{', '.join(statement_actions(st))} on {', '.join(statement_resources(st))}"
+                         for st in grant.statements)
+        scope = "saved for this workspace" if grant.scope == "workspace" else "this session"
+        lines.append(f"- `{grant.id}` (profile `{grant.profile}`, {scope}): {what}")
+    return lines + [""]

@@ -8,6 +8,7 @@
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
 import type { GrantInfo, PermissionRequestInfo, SessionDetail, SessionSummary } from './types';
+import { describeStatement } from './permissions';
 
 export interface PermissionItem {
   sessionId: string;
@@ -32,7 +33,11 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     const details = await Promise.all(
       sessions.filter((s) => s.status === 'running').map((s) => this.api.getSession(s.session_id).catch(() => null))
     );
-    this.running = details.filter((d): d is SessionDetail => d !== null);
+    // An API server started before an upgrade may not send the newer fields yet.
+    this.running = details.filter((d): d is SessionDetail => d !== null).map((d) => ({
+      ...d, granted_permissions: d.granted_permissions ?? [], pending_permissions: d.pending_permissions ?? [],
+      credentials_revoked: d.credentials_revoked ?? false, permissions: d.permissions ?? [],
+    }));
     this.permissions = this.running.flatMap((d) => d.pending_permissions.map((request) => ({ sessionId: d.session_id, request })));
     this._onDidChangeTreeData.fire(undefined);
   }
@@ -80,7 +85,9 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     const item = new PermissionTreeItem(`Request #${p.request.id}`, vscode.TreeItemCollapsibleState.None);
     item.sessionId = p.sessionId;
     item.request = p.request;
-    item.description = `${p.request.profile} - ${truncate(p.request.reason, 40)}`;
+    const analysing = p.request.analysis?.status === 'running' ? ' · analysing…' : '';
+    const giving = p.request.remove?.length ? ` · gives back ${p.request.remove.length}` : '';
+    item.description = `${p.request.profile} - ${truncate(p.request.reason, 40)}${giving}${analysing}`;
     item.tooltip = this.buildTooltip(p);
     item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
     item.contextValue = 'permissionRequest';
@@ -110,8 +117,8 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
       return [placeholder("Nothing beyond the session's policies", 'info')];
     }
     return d.granted_permissions.map((grant) => {
-      const actions = grant.statements.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
-      const item = new PermissionTreeItem(`${grant.profile}: ${truncate(actions.join(', '), 60)}`, vscode.TreeItemCollapsibleState.None);
+      const summary = grant.statements.map((s) => describeStatement(s).split(' → ')[0]).join(', ');
+      const item = new PermissionTreeItem(`${grant.profile}: ${truncate(summary, 60)}`, vscode.TreeItemCollapsibleState.None);
       item.sessionId = d.session_id;
       item.grant = grant;
       item.description = grant.scope === 'workspace' ? 'saved for the workspace' : 'this session';
@@ -135,9 +142,14 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     }
     md.appendMarkdown(`**Statements:** ${p.request.statements.length}\n\n`);
     p.request.statements.forEach((stmt, i) => {
-      const actions = Array.isArray(stmt.Action) ? stmt.Action.join(', ') : stmt.Action;
-      md.appendMarkdown(`${i + 1}. ${truncate(actions, 60)}\n`);
+      md.appendMarkdown(`${i + 1}. ${truncate(describeStatement(stmt), 80)}\n`);
     });
+    if (p.request.remove?.length) {
+      md.appendMarkdown(`\n**Gives back:** ${p.request.remove.map((g) => `#${g.id}`).join(', ')}\n`);
+    }
+    if (p.request.analysis?.status === 'running') {
+      md.appendMarkdown(`\n⏳ IAM Access Analyzer is checking the statements…\n`);
+    }
     if (p.request.warnings.length > 0) {
       md.appendMarkdown(`\n⚠️ **Warnings:**\n`);
       p.request.warnings.forEach((w) => md.appendMarkdown(`- ${w}\n`));
@@ -170,8 +182,7 @@ function grantTooltip(grant: GrantInfo): vscode.MarkdownString {
     md.appendMarkdown(`${grant.reason}\n\n`);
   }
   for (const s of grant.statements) {
-    const list = (v: string | string[]) => (Array.isArray(v) ? v : [v]).join(', ');
-    md.appendMarkdown(`- ${list(s.Action)} → ${list(s.Resource)}\n`);
+    md.appendMarkdown(`- ${describeStatement(s)}\n`);
   }
   return md;
 }

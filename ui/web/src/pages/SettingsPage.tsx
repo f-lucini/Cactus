@@ -399,6 +399,11 @@ function ConfigForm({ config, data, org, set }: {
           </Field>
         </div>
         <h4 style={s.h4}>Checks on a request (IAM Access Analyzer)</h4>
+        <div style={{ ...s.hint, marginBottom: 8 }}>
+          Run only when <span style={s.mono}>analysis.auto</span> is true (below; off by default). Advice only: the request
+          is shown at once with "analysis in progress", and the findings and any suggested correction follow.
+          {!config.analysis.auto && <strong> Currently off: analysis.auto is false.</strong>}
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
           <Field label="policy_validation.validate" hint="ValidatePolicy before you are asked (free, read-only).">
             {bool(['policy_validation', 'validate'], config.policy_validation.validate)}

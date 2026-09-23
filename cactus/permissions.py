@@ -58,11 +58,16 @@ SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
 
 STATUS_APPROVED = "approved"
 STATUS_DENIED = "denied"
-STATUS_REJECTED = "rejected"  # malformed, oversize, unknown profile, too large a policy: never reached the user
+STATUS_REJECTED = "rejected"  # could not be read or applied as sent (too large, unknown profile): send it again
 
 
 class RequestError(Exception):
-    """The request is malformed. It is rejected without asking the user."""
+    """
+    The request cannot be read or applied as sent: not a JSON object, an unknown
+    profile, a statement without Action or Resource. It goes back to the agent
+    to be fixed and sent again. Anything merely unusual is a warning for the
+    user instead: the user decides, the tool does not.
+    """
 
 
 class EditorError(Exception):
@@ -78,10 +83,16 @@ class PermissionRequest:
     reason: str
     statements: list[dict[str, Any]]
     expected_calls: list[str] = field(default_factory=list)
+    # Ids of permissions granted earlier (request ids, or `saved-<profile>`)
+    # the agent no longer needs: taken back when this request is approved.
+    remove: list[str] = field(default_factory=list)
+    # What was unusual in the request as sent: shown to the user as warnings.
+    notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "profile": self.profile, "reason": self.reason,
-                "statements": self.statements, "expected_calls": self.expected_calls}
+                "statements": self.statements, "expected_calls": self.expected_calls,
+                **({"remove": self.remove} if self.remove else {})}
 
 
 @dataclass
@@ -213,21 +224,26 @@ def read_log(log_file: Path) -> list[dict[str, Any]]:
 # --- validation -------------------------------------------------------------
 
 
+GRANT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,80}$")
+
+
 def parse_request(request_id: str, data: Any, profiles: list[str]) -> PermissionRequest:
     """
     Turn untrusted JSON into a PermissionRequest.
 
-    Raises:
-        RequestError: anything unexpected. Allow statements with Action and
-            Resource only: NotAction, NotResource, Principal and Deny are not
-            accepted, so what the user approves is exactly what is added.
+    Only what makes a request impossible to read or apply raises (see
+    RequestError). Everything else - a Deny or NotAction statement, a key a
+    session policy cannot hold, an action or ARN that does not look right, a
+    missing reason - is kept or dropped as described in `notes`, which the user
+    sees as warnings before deciding.
     """
     if not isinstance(data, dict):
         raise RequestError("the request must be a JSON object")
     _check_depth(data, 0)
-    unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type"})
+    notes: list[str] = []
+    unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type", "remove"})
     if unknown:
-        raise RequestError(f"unknown fields: {', '.join(unknown)}")
+        notes.append(f"fields ignored: {', '.join(unknown)}")
     if data.get("type", "aws-policy") != "aws-policy":
         raise RequestError("only requests of type 'aws-policy' are supported")
 
@@ -239,19 +255,30 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
 
     reason = data.get("reason")
     if not isinstance(reason, str) or not reason.strip():
-        raise RequestError("'reason' must be a non-empty string")
-    if len(reason) > MAX_REASON_CHARS:
-        raise RequestError(f"'reason' is longer than {MAX_REASON_CHARS} characters")
+        notes.append("no reason given")
+        reason = "(no reason given)"
+    elif len(reason) > MAX_REASON_CHARS:
+        notes.append(f"the reason was cut to {MAX_REASON_CHARS} characters")
+        reason = reason[:MAX_REASON_CHARS]
 
-    clean = parse_statements(data.get("statements"), request_id)
+    remove = data.get("remove") or []
+    if isinstance(remove, (str, int)):
+        remove = [remove]
+    if not isinstance(remove, list) or not all(isinstance(r, (str, int)) and GRANT_ID_PATTERN.match(str(r)) for r in remove):
+        raise RequestError("'remove' must list the ids of permissions granted earlier (request ids)")
+    remove = list(dict.fromkeys(str(r) for r in remove))
+
+    clean = parse_statements(data.get("statements"), request_id, notes, allow_empty=bool(remove))
 
     calls = data.get("expected_calls", [])
     if isinstance(calls, str):
         calls = [calls]
     if not isinstance(calls, list) or not all(isinstance(c, str) for c in calls):
-        raise RequestError("'expected_calls' must be a list of strings")
+        notes.append("expected_calls ignored: not a list of strings")
+        calls = []
     if len(calls) > MAX_EXPECTED_CALLS or any(len(c) > MAX_CALL_CHARS for c in calls):
-        raise RequestError(f"at most {MAX_EXPECTED_CALLS} expected calls of {MAX_CALL_CHARS} characters each")
+        notes.append(f"expected_calls cut to {MAX_EXPECTED_CALLS} of {MAX_CALL_CHARS} characters each")
+        calls = [c[:MAX_CALL_CHARS] for c in calls[:MAX_EXPECTED_CALLS]]
 
     return PermissionRequest(
         id=request_id,
@@ -259,54 +286,75 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         reason=clean_text(reason),
         statements=clean,
         expected_calls=[clean_text(c) for c in calls],
+        remove=remove,
+        notes=notes,
     )
 
 
-def parse_statements(statements: Any, request_id: str) -> list[dict[str, Any]]:
+def parse_statements(statements: Any, request_id: str, notes: Optional[list[str]] = None,
+                     allow_empty: bool = False) -> list[dict[str, Any]]:
     """
     The `statements` of a request, or the text the user edited them into:
-    the same rules either way, so what ends up in the policy is always an
-    Allow with Action and Resource, up to MAX_STATEMENTS, with stable Sids.
+    the same rules either way, up to MAX_STATEMENTS, with stable Sids. What is
+    unusual lands in `notes` (warnings for the user) rather than failing.
     """
+    notes = notes if notes is not None else []
+    if statements is None and allow_empty:
+        return []
     if isinstance(statements, dict):
         statements = [statements]
-    if not isinstance(statements, list) or not statements:
-        raise RequestError("'statements' must be a non-empty list of Allow statements")
+    if not isinstance(statements, list) or (not statements and not allow_empty):
+        raise RequestError("'statements' must be a non-empty list of statements (or use 'remove' alone)")
     if len(statements) > MAX_STATEMENTS:
         raise RequestError(f"at most {MAX_STATEMENTS} statements per request")
-    return [_parse_statement(s, i, request_id) for i, s in enumerate(statements)]
+    return [_parse_statement(s, i, request_id, notes) for i, s in enumerate(statements)]
 
 
-def _parse_statement(statement: Any, index: int, request_id: str) -> dict[str, Any]:
+def _parse_statement(statement: Any, index: int, request_id: str, notes: list[str]) -> dict[str, Any]:
     where = f"statements[{index}]"
     if not isinstance(statement, dict):
         raise RequestError(f"{where} must be an object")
-    unknown = sorted(set(statement) - {"Sid", "Effect", "Action", "Resource", "Condition"})
-    if unknown:
-        raise RequestError(f"{where}: {', '.join(unknown)} not allowed (only Effect, Action, Resource, Condition)")
-    if statement.get("Effect") != "Allow":
-        raise RequestError(f"{where}: Effect must be Allow")
-    actions = _string_list(statement.get("Action"), f"{where}.Action")
-    for action in actions:
-        if not ACTION_PATTERN.match(action):
-            raise RequestError(f"{where}.Action: {action!r} is not an IAM action (service:Name)")
-    resources = _string_list(statement.get("Resource"), f"{where}.Resource")
-    for resource in resources:
-        if not RESOURCE_PATTERN.match(resource):
-            raise RequestError(f"{where}.Resource: {resource!r} is not an ARN or *")
+    effect = statement.get("Effect")
+    if effect not in ("Allow", "Deny"):
+        raise RequestError(f"{where}: Effect must be Allow or Deny")
+    if effect == "Deny":
+        notes.append(f"{where} is a Deny: it only takes access away")
+    dropped = sorted(set(statement) - {"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"})
+    if dropped:
+        notes.append(f"{where}: {', '.join(dropped)} dropped (not valid in a session policy)")
     clean: dict[str, Any] = {
         # A stable, unique Sid ties the statement to the request in meta.json and the log.
         "Sid": f"Grant{request_id}" + (f"S{index}" if index else ""),
-        "Effect": "Allow",
-        "Action": actions,
-        "Resource": resources,
+        "Effect": effect,
     }
+    for positive, negative, pattern, what in (("Action", "NotAction", ACTION_PATTERN, "an IAM action (service:Name)"),
+                                              ("Resource", "NotResource", RESOURCE_PATTERN, "an ARN or *")):
+        key = positive if positive in statement else negative if negative in statement else None
+        if key is None or (positive in statement and negative in statement):
+            raise RequestError(f"{where} needs exactly one of {positive} or {negative}")
+        values = _string_list(statement[key], f"{where}.{key}")
+        if key == negative and effect == "Allow":
+            notes.append(f"{where}: Allow with {negative} grants everything EXCEPT what it lists")
+        odd = [v for v in values if not pattern.match(v)]
+        if odd:
+            notes.append(f"{where}.{key}: {', '.join(odd[:3])} does not look like {what}; AWS may refuse the policy")
+        clean[key] = values
     condition = statement.get("Condition")
     if condition is not None:
+        # Dropping a condition would widen the grant: never done silently.
         if not isinstance(condition, dict) or not condition:
             raise RequestError(f"{where}.Condition must be a non-empty object")
         clean["Condition"] = condition
     return clean
+
+
+def statement_actions(statement: dict[str, Any]) -> list[str]:
+    """Action or NotAction, whichever the statement has."""
+    return list(statement.get("Action") or statement.get("NotAction") or [])
+
+
+def statement_resources(statement: dict[str, Any]) -> list[str]:
+    return list(statement.get("Resource") or statement.get("NotResource") or [])
 
 
 def _string_list(value: Any, where: str) -> list[str]:
@@ -338,22 +386,25 @@ def clean_text(text: str) -> str:
 
 def check_request(request: PermissionRequest) -> list[str]:
     """Deterministic warnings for the user. They inform the decision, they never make it."""
-    warnings: list[str] = []
+    warnings: list[str] = list(request.notes)
     for i, statement in enumerate(request.statements):
+        if statement.get("Effect") == "Deny":
+            continue
         where = f"statement {i + 1}"
         has_condition = "Condition" in statement
-        if any(a == "*" or a.endswith(":*") for a in statement["Action"]):
+        actions, resources = statement_actions(statement), statement_resources(statement)
+        if any(a == "*" or a.endswith(":*") for a in actions):
             warnings.append(f"{where}: wildcard action" + ("" if has_condition else " without a condition"))
-        elif any("*" in a for a in statement["Action"]):
+        elif any("*" in a for a in actions):
             warnings.append(f"{where}: partial wildcard in an action")
-        if any(r == "*" for r in statement["Resource"]) and not has_condition:
+        if any(r == "*" for r in resources) and not has_condition:
             warnings.append(f"{where}: Resource * without a condition")
-        for action in statement["Action"]:
+        for action in actions:
             for pattern, why in SENSITIVE_ACTIONS:
                 if pattern.search(action):
                     warnings.append(f"{where}: {action}: {why}")
                     break
-    if not request.expected_calls:
+    if request.statements and not request.expected_calls:
         warnings.append("no expected_calls listed: the scope cannot be compared with what the agent intends to run")
     return warnings
 
@@ -362,7 +413,8 @@ def check_request(request: PermissionRequest) -> list[str]:
 
 
 def format_request(request: PermissionRequest, account_id: str, warnings: list[str], inline_chars: int,
-                   inline_max: int, analyzer_lines: Optional[list[str]] = None) -> str:
+                   inline_max: int, analyzer_lines: Optional[list[str]] = None,
+                   removing: Optional[list[str]] = None) -> str:
     """What the user sees before answering: the complete request, nothing summarised away."""
     bar = "=" * 60
     out = [
@@ -374,10 +426,14 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
         *(f"  {line}" for line in request.reason.splitlines()),
         "Expected calls:",
         *([f"  - {c}" for c in request.expected_calls] or ["  (none listed)"]),
-        "Statements to add to the inline session policy (within the role's ceiling):",
-        json.dumps(request.statements, indent=2, ensure_ascii=True),
-        f"Inline session policy after approval: {inline_chars}/{inline_max} characters.",
     ]
+    if removing:
+        out += ["Permissions granted earlier that the agent gives back (taken away, older credentials revoked):",
+                *(f"  - {line}" for line in removing)]
+    if request.statements:
+        out += ["Statements to add to the inline session policy (within the role's ceiling):",
+                json.dumps(request.statements, indent=2, ensure_ascii=True)]
+    out.append(f"Inline session policy after approval: {inline_chars}/{inline_max} characters.")
     if warnings:
         out += ["Warnings:", *(f"  ! {w}" for w in warnings)]
     if analyzer_lines:

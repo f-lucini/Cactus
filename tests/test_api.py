@@ -636,6 +636,44 @@ class TestSessionManager:
             manager.stop_session(sid)
         assert client.post(f"/api/sessions/{sid}/revoke-credentials").status_code == 404
 
+    def test_the_analysis_is_shown_when_ready_and_an_approval_stays_an_approval(self, monkeypatch, quiet_host, layout, workspace):
+        """
+        Regression: with a fixable finding, the core asked "apply the fix?" and
+        took the UI's approval as that answer, then denied the request for want
+        of another one. The findings now travel with the request, and the
+        answer is only ever the answer.
+        """
+        from cactus.config import Config
+        from tests.test_session import FakeAccessAnalyzer, invalid_action_finding, use_aws
+
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
+        sts, stubber = stubbed_sts(assume_role_responses=2)
+        use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
+        manager = SessionManager(layout=layout)
+        events = []
+        manager.add_event_callback(events.append)
+        config = perm_config()
+        config.analysis.auto = True
+        sid = manager.start_session(str(workspace), config=config, launch_ide=False)
+        assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.RUNNING)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "77", {**REQUEST, "statements": [{
+                "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"], "Resource": "arn:aws:s3:::bucket/reports/*"}]})
+            manager._poll_sessions()
+            assert events[-1].type == WSEventType.PERMISSION_REQUEST and events[-1].data["analysis"]["status"] == "running"
+            assert wait_for(lambda: manager.get_session(sid).pending_permissions[0].analysis.get("status") == "done")
+            analysis = manager.get_session(sid).pending_permissions[0].analysis
+            assert analysis["fixed_statements"][0]["Action"] == ["s3:PutObject"] and analysis["lines"]
+            assert any(e.type == WSEventType.PERMISSION_ANALYSIS for e in events)
+
+            assert manager.respond_to_permission(sid, "77", "approve")
+            assert read_response(session, "77")["status"] == "approved"
+            assert len(analyzer.validated) == 1  # not run again when answering
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
     def test_invalid_edit_keeps_the_request_pending(self, monkeypatch, quiet_host, layout, workspace):
         manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
         try:
@@ -643,7 +681,7 @@ class TestSessionManager:
             drop_request(session, "9", REQUEST)
             manager._poll_sessions()
             with pytest.raises(SessionError, match="Invalid edited statements"):
-                manager.respond_to_permission(sid, "9", "approve", edited_statements=[{"Effect": "Deny", "Action": "*", "Resource": "*"}])
+                manager.respond_to_permission(sid, "9", "approve", edited_statements=[{"Effect": "Allow", "Action": "*", "NotResource": "*", "Resource": "*"}])
             assert [r.id for r in manager.get_session(sid).pending_permissions] == ["9"]
             assert not (layout.responses_dir(sid) / "req-9.json").exists()
         finally:

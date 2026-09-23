@@ -72,12 +72,29 @@ export async function checkHealth(): Promise<{ status: string; version: string; 
 }
 
 // Sessions
+// Fields a server started before an upgrade does not send yet get their empty
+// value, so an older API degrades the page instead of breaking it.
+function normalizeRequest(r: PermissionRequestInfo): PermissionRequestInfo {
+  return { ...r, warnings: r.warnings ?? [], expected_calls: r.expected_calls ?? [], remove: r.remove ?? [], analysis: r.analysis ?? { status: 'off' } };
+}
+
 export async function getSessions(): Promise<SessionSummary[]> {
-  return apiFetch('/sessions');
+  const sessions = await apiFetch<SessionSummary[]>('/sessions');
+  return sessions.map((s) => ({ ...s, permissions: s.permissions ?? [], profiles: s.profiles ?? [] }));
 }
 
 export async function getSession(sessionId: string): Promise<SessionDetail> {
-  return apiFetch(`/sessions/${sessionId}`);
+  const d = await apiFetch<SessionDetail>(`/sessions/${sessionId}`);
+  return {
+    ...d,
+    permissions: d.permissions ?? [],
+    profiles: d.profiles ?? [],
+    credentials: d.credentials ?? {},
+    pending_permissions: (d.pending_permissions ?? []).map(normalizeRequest),
+    granted_permissions: d.granted_permissions ?? [],
+    credentials_revoked: d.credentials_revoked ?? false,
+    git_findings: d.git_findings ?? [],
+  };
 }
 
 export async function startSession(options: StartSessionOptions): Promise<SessionStarted> {

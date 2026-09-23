@@ -130,9 +130,13 @@ analysis:
 # reference, so it catches what the tool's own pattern-based warnings cannot:
 # an action that does not exist, an ARN that cannot match the action it is
 # paired with, a grant wider than it looks.
+#
+# Off by default: the checks run only when the analysis is enabled
+# (analysis.auto: true), and then as set below. They are advice: the request
+# is shown at once (the Web UI says the check is in progress, the terminal waits
+# a moment for it), and they never approve or deny anything.
 policy_validation:
-  # ValidatePolicy: free, read-only, run on every request. Its findings are
-  # printed with the request.
+  # ValidatePolicy: free, read-only. Its findings are shown with the request.
   validate: true
   # Where a finding can be fixed by deleting exactly what it points at, offer
   # the corrected statements before asking for the decision. A fix only ever

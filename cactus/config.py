@@ -198,6 +198,10 @@ class PolicyCheckConfig:
     `policy_validation:` - the IAM Access Analyzer checks run on a permission
     request before the user is asked to approve it (see policycheck.py).
 
+    The checks run only when the analysis is enabled (`analysis.auto`, off by
+    default); these switches then choose which. They are advice, never a
+    decision: the request reaches the user whatever they find.
+
     `validate` runs ValidatePolicy (free, read-only) and shows its findings
     next to the tool's own warnings; with `auto_fix` the fixable ones (a
     mistyped action, a redundant resource) are offered as a corrected set of
