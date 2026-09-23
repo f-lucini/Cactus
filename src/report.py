@@ -867,6 +867,28 @@ def _bullets(items: list[str]) -> list[str]:
     return [f"- {escape_md(item)}" for item in items]
 
 
+def _analyse_on_bedrock(prompt_text: str, config: Config) -> dict[str, Any]:
+    """
+    auth `bedrock`: the analysis on Amazon Nova Lite, one tool-less Converse
+    call with the sandbox's prompt and schema (bedrock.py).
+
+    Raises:
+        AnalysisError: the call failed or the answer is unusable.
+    """
+    from .bedrock import (REPORT_MAX_TOKENS, REPORT_MODEL, BedrockError, analyse_with_schema, auth_client,
+                          inference_profile)
+    from .analyzer import SCHEMA_FILE, SYSTEM_PROMPT_FILE, validate_analysis
+
+    try:
+        client, region = auth_client(config)
+        model = inference_profile(REPORT_MODEL, region)
+        print(f"Running the analysis on Amazon Bedrock ({model}, profile {config.auth.profile})...")
+        return analyse_with_schema(client, model, SYSTEM_PROMPT_FILE, SCHEMA_FILE, prompt_text,
+                                   validate_analysis, REPORT_MAX_TOKENS)
+    except (BedrockError, ClientError, BotoCoreError) as e:
+        raise AnalysisError(str(e)) from e
+
+
 def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = True, rebuild_image: bool = False) -> int:
     """The `report` command. Returns the process exit code."""
     if not re.fullmatch(r"cactus-[0-9a-f]{16}", session_id):
@@ -957,21 +979,16 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     analysis, error = None, None
     if analyze:
         try:
-            ensure_image(ANALYZER_IMAGE, rebuild_image)
-            auth_env = None
             if config.auth.bedrock:
-                from .agents import bedrock_analysis_env
-                auth, auth_env = f"Amazon Bedrock on profile {config.auth.profile}", bedrock_analysis_env(config)
+                analysis = _analyse_on_bedrock(prompt_text, config)
             else:
+                ensure_image(ANALYZER_IMAGE, rebuild_image)
                 auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
-            print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
-            analysis = run_analysis(
-                prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
-                ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE, auth_env=auth_env,
-            )
-        except (ClientError, BotoCoreError) as e:
-            error = f"cannot get Bedrock credentials for the analysis: {e}"
-            print(f"Analysis failed: {error}")
+                print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
+                analysis = run_analysis(
+                    prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
+                    ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE,
+                )
         except AnalysisError as e:
             error = str(e)
             print(f"Analysis failed: {error}")

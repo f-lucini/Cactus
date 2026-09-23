@@ -5,7 +5,6 @@ import json
 import pytest
 
 from cactus.agents import AGENT_AUTH_MOUNT, BEDROCK_POLICY, CLAUDE_CODE, managed_settings
-from cactus.analyzer import Auth, docker_run_command
 from cactus.config import Config
 from cactus.devcontainer import generate_devcontainer_json
 from cactus.session import load_metadata
@@ -63,13 +62,53 @@ class TestContainer:
         assert not [a for a in statement["Action"] if "*" in a]
 
 
-class TestSandbox:
-    def test_environment_goes_by_name_only(self, tmp_path):
-        auth = Auth(env={"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_SESSION_TOKEN": "very-secret"})
-        cmd = docker_run_command("img", tmp_path / "p.txt", auth, "SYS", "{}")
-        assert "AWS_SESSION_TOKEN" in cmd and "very-secret" not in " ".join(cmd)
-        assert auth.description == "Amazon Bedrock"
-        assert not any(".claude" in a and a.startswith(str(tmp_path)) for a in cmd)
+class TestNovaAnalyses:
+    """auth bedrock: the report and the review run on the cheapest Nova model that does the job."""
+
+    class Client:
+        def __init__(self, answer):
+            self.answer, self.calls = answer, []
+
+        def converse(self, **kwargs):
+            self.calls.append(kwargs)
+            text = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
+            return {"output": {"message": {"content": [{"text": "Here it is: " + text}]}}, "usage": {}}
+
+    REVIEW = {"risk": "low", "coherence": "coherent", "user_request": "list buckets", "summary": "fine",
+              "issues": [], "narrower_alternative": "", "deep_review": "", "prompt_injection": []}
+
+    def test_inference_profile_by_region(self):
+        from cactus.bedrock import REPORT_MODEL, REVIEW_MODEL, inference_profile
+        assert inference_profile(REVIEW_MODEL, "eu-west-1") == "eu.amazon.nova-micro-v1:0"
+        assert inference_profile(REPORT_MODEL, "us-east-1") == "us.amazon.nova-lite-v1:0"
+        assert inference_profile(REVIEW_MODEL, "ap-southeast-2").startswith("apac.")
+
+    def test_review_on_nova_micro_with_the_sandbox_prompt_and_schema(self):
+        from cactus.review import run_review_on_bedrock
+        client = self.Client(self.REVIEW)
+        assert run_review_on_bedrock({"request": {"reason": "x"}}, client, "eu-central-1") == self.REVIEW
+        [call] = client.calls
+        assert call["modelId"] == "eu.amazon.nova-micro-v1:0"
+        assert "toolConfig" not in call  # tool-less: it can only answer
+        system = call["system"][0]["text"]
+        assert "asking its user for an extra AWS permission" in system and '"coherence"' in system
+        assert "<evidence-" in call["messages"][0]["content"][0]["text"]
+
+    def test_an_answer_off_the_schema_is_refused(self):
+        from cactus.bedrock import BedrockError
+        from cactus.review import run_review_on_bedrock
+        with pytest.raises(BedrockError, match="not as asked"):
+            run_review_on_bedrock({}, self.Client({**self.REVIEW, "risk": "fine"}), "us-east-1")
+
+    def test_report_on_nova_lite(self, monkeypatch):
+        from cactus import bedrock, report
+        client = self.Client("{}")
+        monkeypatch.setattr(bedrock, "auth_client", lambda config: (client, "us-west-2"))
+        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai"}})
+        from cactus.analyzer import AnalysisError
+        with pytest.raises(AnalysisError, match="not as asked"):  # "{}" is not a report
+            report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config)
+        assert client.calls[0]["modelId"] == "us.amazon.nova-lite-v1:0"
 
 
 class TestSession:

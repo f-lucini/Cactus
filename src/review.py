@@ -14,9 +14,10 @@ the agent claims are necessary.
 
 Same sandbox as the report (analyzer.py): tool-less Claude CLI in a disposable
 container, the evidence wrapped in nonce delimiters, a JSON answer validated
-against `sandbox/review-schema.json`. Advisory only: it never answers for the
-user, and a review that fails or times out is reported and the user answers
-anyway.
+against `sandbox/review-schema.json`. With `auth: bedrock` the same prompt and
+schema go to Amazon Nova Micro instead, in one tool-less Converse call
+(bedrock.py). Advisory only: it never answers for the user, and a review that
+fails or times out is reported and the user answers anyway.
 """
 
 import json
@@ -77,6 +78,26 @@ def session_chat(claude_data_dir: Path, session_start: str) -> dict[str, Any]:
     return collect_chat(claude_data_dir, start, datetime.now(timezone.utc) + CHAT_MARGIN)
 
 
+def review_prompt(evidence: dict[str, Any]) -> str:
+    """The evidence, nonce-wrapped (any copy of the delimiters inside it is stripped)."""
+    prompt, _stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), make_nonce(),
+                                      intro="Review the permission request described by the evidence below.")
+    return prompt
+
+
+def run_review_on_bedrock(evidence: dict[str, Any], client: Any, region: str) -> dict[str, Any]:
+    """
+    The review on Amazon Nova Micro (auth `bedrock`).
+
+    Raises:
+        BedrockError: the call failed or the answer is not the object asked for.
+    """
+    from .bedrock import REVIEW_MAX_TOKENS, REVIEW_MODEL, analyse_with_schema, inference_profile
+
+    return analyse_with_schema(client, inference_profile(REVIEW_MODEL, region), REVIEW_PROMPT_FILE,
+                               REVIEW_SCHEMA_FILE, review_prompt(evidence), validate_review, REVIEW_MAX_TOKENS)
+
+
 def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file: Path,
                login_file: Optional[Path] = None, **kwargs: Any) -> dict[str, Any]:
     """
@@ -89,12 +110,9 @@ def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file:
     Raises:
         AnalysisError: the sandbox could not run, timed out or answered badly.
     """
-    nonce = make_nonce()
-    prompt, _stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), nonce,
-                                      intro="Review the permission request described by the evidence below.")
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
-        return run_analysis(prompt, work_dir / "prompt.txt", image, token_file, login_file,
+        return run_analysis(review_prompt(evidence), work_dir / "prompt.txt", image, token_file, login_file,
                             system_prompt_file=REVIEW_PROMPT_FILE, schema_file=REVIEW_SCHEMA_FILE,
                             validate=validate_review, timeout=REVIEW_TIMEOUT, **kwargs)
     finally:

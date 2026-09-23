@@ -220,7 +220,7 @@ auth:
   model: us.anthropic.claude-sonnet-4-6   # optional: ANTHROPIC_MODEL
 ```
 
-With `bedrock`, the VS Code extension's login prompt is turned off (`claudeCode.disableLoginPrompt`), and the activity report and the AI review of permission requests use Bedrock too, with their own short-lived invoke-only credentials. The Bedrock profile is separate from the session's AWS profiles: `-p none` still gets Claude on Bedrock. Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key, an LLM gateway (see [PROMPT.md](../PROMPT.md), low priority).
+With `bedrock`, the VS Code extension's login prompt is turned off (`claudeCode.disableLoginPrompt`), and the activity report runs on **Amazon Nova Lite** and the AI review of permission requests on **Amazon Nova Micro** — the cheapest models that do each job (Claude Code itself only runs on Claude models) — as one tool-less Converse call from the host on the same profile, with the same prompts, schemas and validation as the Claude sandbox. The permission set of that profile needs `bedrock:InvokeModel` on the Nova models (`amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0`, through their `us.`/`eu.`/`apac.` inference profiles) enabled in that account. The Bedrock profile is separate from the session's AWS profiles: `-p none` still gets Claude on Bedrock. Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key, an LLM gateway (see [PROMPT.md](../PROMPT.md), low priority).
 
 ## 6. First session
 

@@ -487,7 +487,7 @@ function ConfigForm({ config, data, org, set }: {
           How Claude Code (and the analysis) reaches the model. <span style={s.mono}>login</span>: the claude.ai sign-in
           (Pro, Max, Team, Enterprise) or a Claude Console account, made once in a container and shared by every
           workspace. <span style={s.mono}>bedrock</span>: Amazon Bedrock in the account of a host profile, through
-          short-lived invoke-only credentials the host renews; nothing from ~/.aws is copied into the container.
+          short-lived invoke-only credentials the host renews; nothing from ~/.aws is copied into the container. With bedrock the report and the AI review run on Amazon Nova (Lite, Micro).
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginTop: 12 }}>
           <Field label="auth.mode">

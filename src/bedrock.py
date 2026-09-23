@@ -1,5 +1,20 @@
 """
-A cheap second opinion on the evidence, through Bedrock in the logging account.
+Amazon Nova through Bedrock: the analyses when Claude signs in through Bedrock,
+and a cheap second opinion on the evidence in the logging account.
+
+With `auth: bedrock` the report and the AI review of permission requests do not
+run Claude: they run the cheapest Nova model that does each job, as one
+tool-less Converse call from the host on the `auth.profile` profile (no
+container: a Converse call without tools can do nothing but answer). The same
+prompts and JSON schemas as the Claude sandbox, the evidence wrapped in the
+same nonce, the answer validated by the same code:
+
+- the review of a permission request is a short, bounded judgement: Nova Micro,
+  the least expensive Nova text model (128k-token context);
+- the report reads a whole session's evidence, which can outgrow Micro's
+  context: Nova Lite (300k tokens), still among the cheapest models on Bedrock.
+
+The second opinion (below) predates this and is independent of `auth`.
 
 The main analysis runs Claude in a locked-down container (analyzer.py) and is
 what the report is built on. This is deliberately something else: a small,
@@ -21,9 +36,18 @@ and validated before anything is rendered.
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
-from .analyzer import make_nonce, wrap_evidence
+from .analyzer import AnalysisError, make_nonce, wrap_evidence
+
+# The analyses with `auth: bedrock` (see the module docstring). Nova text models
+# are served through cross-region inference profiles: the id gets the region's
+# geography as a prefix (`eu.amazon.nova-lite-v1:0`).
+REVIEW_MODEL = "amazon.nova-micro-v1:0"
+REPORT_MODEL = "amazon.nova-lite-v1:0"
+REVIEW_MAX_TOKENS = 1500
+REPORT_MAX_TOKENS = 5000  # the Nova v1 output limit
 
 
 SEVERITIES = ("none", "low", "medium", "high", "critical")
@@ -99,13 +123,12 @@ def build_prompt(evidence: dict[str, Any]) -> str:
     return prompt
 
 
-def parse_response(body: dict[str, Any], model_id: str) -> BedrockAssessment:
+def response_object(body: dict[str, Any]) -> dict[str, Any]:
     """
-    A Converse response -> a validated assessment.
+    The JSON object a Converse response carries.
 
     Raises:
-        BedrockError: the model answered with something that is not the object
-            it was asked for.
+        BedrockError: the model answered with something that is not a JSON object.
     """
     try:
         blocks = body["output"]["message"]["content"]
@@ -124,6 +147,18 @@ def parse_response(body: dict[str, Any], model_id: str) -> BedrockAssessment:
         raise BedrockError(f"the model's answer is not valid JSON: {e}") from e
     if not isinstance(data, dict):
         raise BedrockError("the model's answer is not a JSON object")
+    return data
+
+
+def parse_response(body: dict[str, Any], model_id: str) -> BedrockAssessment:
+    """
+    A Converse response -> a validated assessment.
+
+    Raises:
+        BedrockError: the model answered with something that is not the object
+            it was asked for.
+    """
+    data = response_object(body)
 
     severity = str(data.get("severity", "")).lower()
     if severity not in SEVERITIES:
@@ -162,6 +197,55 @@ def analyse(client: Any, evidence: dict[str, Any], model_id: str, max_tokens: in
     except Exception as e:
         raise BedrockError(f"Bedrock {model_id} failed: {e}") from e
     return parse_response(response, model_id)
+
+
+def inference_profile(model: str, region: str) -> str:
+    """The cross-region inference profile of a Nova model for a region: us., eu. or apac."""
+    geography = "eu" if region.startswith("eu-") else "apac" if region.startswith("ap-") else "us"
+    return f"{geography}.{model}"
+
+
+def auth_client(config: Any) -> tuple[Any, str]:
+    """
+    A `bedrock-runtime` client on `auth.profile` (the host's own credentials:
+    the analysis is the tool's operation, never the agent's), and its region.
+    """
+    import boto3
+
+    session = boto3.Session(profile_name=config.auth.profile, region_name=config.auth.region or config.region)
+    region = session.region_name or "us-east-1"
+    return session.client("bedrock-runtime", region_name=region), region
+
+
+def analyse_with_schema(client: Any, model_id: str, system_prompt_file: Path, schema_file: Path, prompt: str,
+                        validate: Callable[[Any], None], max_tokens: int) -> dict[str, Any]:
+    """
+    One tool-less Converse call with a sandbox prompt (`sandbox/*.md`) and its
+    schema, the answer validated like the Claude sandbox's.
+
+    Raises:
+        BedrockError: the call failed, or the answer is not the object asked for.
+    """
+    system = (system_prompt_file.read_text(encoding="utf-8")
+              + "\n\nAnswer with ONE JSON object that follows this JSON schema, and nothing else "
+                "(no prose, no code fences):\n" + schema_file.read_text(encoding="utf-8"))
+    if len(prompt) > MAX_PROMPT_CHARS:
+        prompt = prompt[:MAX_PROMPT_CHARS] + "\n... [evidence truncated for the Bedrock analysis]"
+    try:
+        response = client.converse(
+            modelId=model_id,
+            system=[{"text": system}],
+            messages=[{"role": "user", "content": [{"text": prompt}]}],
+            inferenceConfig={"maxTokens": max_tokens, "temperature": 0.0},
+        )
+    except Exception as e:
+        raise BedrockError(f"Bedrock {model_id} failed: {e}") from e
+    data = response_object(response)
+    try:
+        validate(data)
+    except AnalysisError as e:
+        raise BedrockError(f"{model_id} answered, but not as asked: {e}") from e
+    return data
 
 
 def client_for(config: Any) -> Any:

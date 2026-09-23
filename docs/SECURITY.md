@@ -167,6 +167,8 @@ The list is also saved in `meta.json`. Nothing is moved or deleted: a legitimate
 
 ## Activity report sandbox
 
+With `auth: bedrock` there is no Claude login to run the sandbox with, and the analyses run on Amazon Nova instead (Lite for the report, Micro for the review): one Converse call from the host on `auth.profile`, **without any tool configuration**, so the model can only answer. The evidence is nonce-wrapped the same way, the system prompt is the same file with its JSON schema appended, and the answer goes through the same validation before anything is shown.
+
 The same sandbox also runs the **AI review of permission requests** (only with `analysis.auto`): its own system prompt and schema ([src/sandbox/review-prompt.md](../src/sandbox/review-prompt.md)), the request plus the user's own messages from the session's transcript as nonce-delimited evidence, a 3-minute limit, and a per-request work directory (`sessions/<id>/review-<request id>/`) deleted after the run. The request and the agent's messages are agent-written, so the same prompt-injection rules apply: the model is told to report planted instructions and never to follow them, its output is schema-validated and control characters are stripped before it is printed.
 
 `cactus report` runs Claude CLI once, tool-less, in a disposable container: `docker run --rm --read-only`, tmpfs for `/tmp` and the home, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/memory/cpu limits, non-root user. The prompt file is mounted read-only; no host home, workspace, Docker socket or AWS files. Network is not restricted beyond that: the CLI needs the Anthropic API, and with tools disabled and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it makes no other connection.

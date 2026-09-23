@@ -49,7 +49,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import BEDROCK_CREDENTIALS_FILE, BEDROCK_POLICY, bedrock_analysis_env, managed_settings
+from .agents import BEDROCK_CREDENTIALS_FILE, BEDROCK_POLICY, managed_settings
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
@@ -558,7 +558,7 @@ class Session:
             self.layout.ensure_dirs(self.layout.context_dir(self.session_id))
             self._write_context()
             self._open_channel()
-            if self.checks_enabled:
+            if self.checks_enabled and not self.config.auth.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
             print(f"{PERM_COMMAND}: enabled (Claude gets {self.layout.context_dir(self.session_id) / CONTEXT_FILE}"
                   " and can ask for extra AWS permissions; you answer on this terminal)")
@@ -1434,7 +1434,8 @@ class Session:
         review can compare the request with the task the user actually gave.
         """
         from .analyzer import AnalysisError
-        from .review import build_evidence, run_review, session_chat
+        from .bedrock import BedrockError, auth_client
+        from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
 
         policy = {"account": state.account_id, "role": state.params.role_arn.rsplit("/", 1)[-1],
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
@@ -1443,11 +1444,11 @@ class Session:
             chat = session_chat(self.layout.claude_data_dir(self.ws_hash), self.metadata.start_time)
             evidence = build_evidence(request, warnings, policy, chat)
             print(f"AI review of request {request.id} running (up to a few minutes)...")
-            auth_env = bedrock_analysis_env(self.config) if self.config.auth.bedrock else None
+            if self.config.auth.bedrock:
+                return run_review_on_bedrock(evidence, *auth_client(self.config)), None
             return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
-                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE,
-                              auth_env=auth_env), None
-        except AnalysisError as e:
+                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE), None
+        except (AnalysisError, BedrockError) as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer
             return None, repr(e)

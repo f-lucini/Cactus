@@ -14,7 +14,7 @@ import shutil
 import stat
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -106,25 +106,16 @@ def _stop(proc: subprocess.Popen, container: Optional[str]) -> None:
 class Auth:
     """
     How the sandbox authenticates: a token in the environment (the token file),
-    a copy of the shared Claude login mounted as its config directory, or (auth
-    `bedrock`) the Bedrock switch and short-lived AWS credentials in the
-    environment (agents.bedrock_analysis_env).
+    or a copy of the shared Claude login mounted as its config directory.
     """
 
     env_var: Optional[str] = None
     token: Optional[str] = None
     login_dir: Optional[Path] = None  # host directory holding the copy, mounted read-write at LOGIN_MOUNT
-    env: dict[str, str] = field(default_factory=dict)
 
     @property
     def description(self) -> str:
-        if self.env:
-            return "Amazon Bedrock"
         return f"token file ({self.env_var})" if self.env_var else "shared Claude login"
-
-    def environment(self) -> dict[str, str]:
-        """The values passed to `docker run` by name (`-e NAME`), never on its command line."""
-        return {**({self.env_var: self.token} if self.env_var and self.token else {}), **self.env}
 
 
 def resolve_auth(token_file: Path, login_file: Optional[Path], work_dir: Path) -> Auth:
@@ -261,9 +252,9 @@ def docker_run_command(
         command += ["--name", name]
     if hasattr(os, "getuid"):
         command += ["--user", f"{os.getuid()}:{os.getgid()}"]
-    for name in auth.environment():
-        command += ["-e", name]
-    if auth.login_dir is not None:
+    if auth.env_var:
+        command += ["-e", auth.env_var]
+    else:
         command += ["-v", f"{auth.login_dir}:{LOGIN_MOUNT}"]
     if debug_dir is not None:
         command += ["-v", f"{debug_dir}:{DEBUG_MOUNT}"]
@@ -340,7 +331,6 @@ def run_analysis(
     schema_file: Path = SCHEMA_FILE,
     validate: Optional[Callable[[Any], None]] = None,
     timeout: int = RUN_TIMEOUT,
-    auth_env: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
@@ -351,13 +341,11 @@ def run_analysis(
         system_prompt_file, schema_file, validate: what is asked and how the
             answer is checked; the session report by default, the permission
             review (review.py) passes its own.
-        auth_env: authenticate with this environment instead of the token
-            file or the login (auth `bedrock`, see agents.py).
 
     Raises:
         AnalysisError: authentication, docker or output problems.
     """
-    auth = Auth(env=dict(auth_env)) if auth_env else resolve_auth(token_file, login_file, prompt_file.parent)
+    auth = resolve_auth(token_file, login_file, prompt_file.parent)
     debug_dir = prompt_file.parent / "analysis-debug"
     shutil.rmtree(debug_dir, ignore_errors=True)
     debug_dir.mkdir(parents=True)
@@ -372,7 +360,7 @@ def run_analysis(
             json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
             debug_dir=debug_dir, name=container,
         )
-        env = {**os.environ, **auth.environment()} if auth.environment() else None
+        env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
         result = runner(command, env, timeout)
         last_error = last_cli_error(debug_dir) if result.returncode != 0 else None
     finally:

@@ -134,7 +134,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ✅ **E6. Revocation** of grants and of the whole AWS session, old credentials included (was L2).
 - ✅ **E7. IAM Access Analyzer** checks on permission requests, with a suggested fix.
 - ✅ **E8. Sessions without AWS**; extra VS Code extensions and image tools.
-- ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a host profile, also for the analysis (was L8).
+- ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a host profile; on Bedrock the analyses run on the cheapest Nova models that do the job (was L8).
 - ✅ **E10. Host time zone in the container**; the package in `src/`; terminal banner; orientation file for coding agents (`AGENTS.md`).
 
 ### Low priority (future work, only on explicit request, one item at a time)

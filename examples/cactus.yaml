@@ -224,7 +224,9 @@ ask_access: true
 #     the cactus role there with an invoke-only session policy and mounts the
 #     credentials read-only (renewed like the others); Claude Code reads them
 #     through its managed settings. Nothing from ~/.aws is copied, and no
-#     claude.ai login is used or copied into the container.
+#     claude.ai login is used or copied into the container. The report and the
+#     AI review then run on Amazon Nova (Lite and Micro: the cheapest that do
+#     each job); Claude Code itself needs a Claude model.
 # Not supported yet: Vertex AI, Microsoft Foundry, API keys, LLM gateways.
 auth: login
 # auth:
