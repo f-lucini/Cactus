@@ -1,10 +1,9 @@
-# One role per team, in the foundation accounts where each team works,
+# One role per team, in the foundation account where each team works,
 # assumable only from that team's IAM Identity Center permission set.
 #
-#   NetworkAdmins  the Network account            job-function/NetworkAdministrator
-#   Platform       the Shared Services account    PowerUserAccess (sessions start read-only)
-#   SecurityTeam   Security Tooling + Log Archive SecurityAudit, escalation guard high
-#   Developers     the workload accounts          PowerUserAccess (sessions start read-only)
+#   NetworkTeam   the Network account           job-function/NetworkAdministrator
+#   PlatformTeam  the Shared Services account   PowerUserAccess (sessions start read-only)
+#   SecurityTeam  the Security account          SecurityAudit, escalation guard high
 #
 # `accounts` narrows an OU to some of its accounts: the Infrastructure OU holds
 # both Network and Shared Services, and each team gets a role in its own only.
@@ -20,7 +19,7 @@ region: eu-west-1
 roles:
   - name: CactusNetworkAdmin
     policy: job-function/NetworkAdministrator
-    permission_set: NetworkAdmins
+    permission_set: NetworkTeam
     ous: [ou-abcd-infra000]
     accounts: ["111111111111"]              # Network
     profiles: ["network"]
@@ -28,7 +27,7 @@ roles:
 
   - name: CactusPlatformEngineer
     policy: PowerUserAccess
-    permission_set: Platform
+    permission_set: PlatformTeam
     ous: [ou-abcd-infra000]
     accounts: ["222222222222"]              # Shared Services
     profiles: ["shared-services"]
@@ -39,21 +38,10 @@ roles:
     permission_set: SecurityTeam
     escalation_guard: high                  # read-only by nature: the strictest denies cost nothing
     require_source_identity: true
-    ous: [ou-abcd-security]                 # Security Tooling and Log Archive
-    profiles: ["security-tooling", "log-archive"]
+    ous: [ou-abcd-security]
+    accounts: ["333333333333"]              # Security
+    profiles: ["security"]
     session_policy: SecurityAudit
-
-  - name: CactusDeveloper
-    policy: PowerUserAccess
-    permission_set: Developers
-    ous: [ou-abcd-workload]
-    profiles: ["dev-*"]
-    session_policy: ReadOnlyAccess
-
-athena:
-  profile: log-archive
-  cloudtrail_bucket: my-org-cloudtrail-logs
-  organization_id: o-abcdefghij
 
 client:
   org: acme-teams

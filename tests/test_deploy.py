@@ -221,12 +221,14 @@ class TestDeploy:
     def test_accounts_narrow_an_ou_to_some_of_its_accounts(self):
         """A foundation account (Network) inside a shared OU (Infrastructure)."""
         plan = load_setup(EXAMPLES / "teams.yaml")
-        mgmt, logging = FakeCfn(), FakeCfn()
-        deploy.deploy(plan, factory({"org-management": mgmt, "log-archive": logging}), sleep=lambda _: None)
+        mgmt = FakeCfn()
+        deploy.deploy(plan, factory({"org-management": mgmt}), sleep=lambda _: None)
         targets = {c[1]: c[2]["DeploymentTargets"] for c in mgmt.calls if c[0] == "create_stack_instances"}
         assert targets["cactus-CactusNetworkAdmin"] == {"OrganizationalUnitIds": ["ou-abcd-infra000"],
                                                        "Accounts": ["111111111111"], "AccountFilterType": "INTERSECTION"}
-        assert targets["cactus-CactusSecurityAuditor"] == {"OrganizationalUnitIds": ["ou-abcd-security"]}
+        assert targets["cactus-CactusSecurityAuditor"]["Accounts"] == ["333333333333"]
+        minimal_targets = parse_setup(minimal()).roles[0]
+        assert minimal_targets.accounts == []  # no filter: every account of the OUs
         role = minimal()["roles"][0]
         with pytest.raises(SetupError, match="12-digit"):
             parse_setup(minimal(roles=[{**role, "accounts": ["12345"]}]))

@@ -126,59 +126,63 @@ def developer():
     return p
 
 
+def management(p, width, cfn_x=620):
+    """The management account: Organizations, and the StackSets cactus setup deploys."""
+    p.box(group("group_account", "#CD2264"), 170, 0, width, 130, "Management account")
+    org = p.icon("org", 430, 45, "AWS Organizations", at="left")
+    cfn = p.icon("cfn", cfn_x, 45, f"cactus setup{BR}CloudFormation StackSets", at="right")
+    p.edge(cfn, org, "StackSets")
+    return org
+
+
 def environments():
     """One role per environment OU; the OU decides the ceiling."""
-    p = Page("Environments", 1000, 610)
-    org = p.icon("org", 430, 20, f"AWS Organizations{BR}(management account)", at="left")
-    cfn = p.icon("cfn", 640, 20, f"cactus setup{BR}CloudFormation StackSets", at="right")
-    p.edge(cfn, org, "StackSets")
-    dev = p.icon("user", 80, 150, "Developer", at="right")
-    idc = p.icon("idc", 80, 300, f"IAM Identity Center{BR}permission set{BR}Developers")
+    p = Page("Environments", 1000, 640)
+    org = management(p, 930)
+    trail = p.icon("trail", 930, 45, f"CloudTrail{BR}organization trail", at="right")
+    dev = p.icon("user", 80, 170, "Developer", at="right")
+    idc = p.icon("idc", 80, 320, f"IAM Identity Center{BR}permission set Developers")
     p.edge(dev, idc)
     envs = [(260, "Prod", "CactusProdViewOnly", "ViewOnlyAccess"),
             (440, "PreProd", "CactusPreprodReadOnly", "ReadOnlyAccess"),
             (620, "Dev", "CactusDevPowerUser", "PowerUserAccess")]
     for cx, name, role_name, policy in envs:
-        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 230, 150, 360)
-        ou = p.icon("ou", cx, 130, name.upper(), at="right")
+        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 250, 150, 360)
+        ou = p.icon("ou", cx, 160, name.upper(), at="right")
         p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
-        p.icon("account", cx, 244, f"{name} account")
-        role = p.icon("role", cx, 380, f"{role_name}{BR}ceiling {policy}")
-        p.icon("policy", cx, 500, f"session policy")
-        p.edge(idc, role, "", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;", [(160, 328), (160, 355), (cx, 355)])
-    p.box(group("group_account", "#CD2264"), 770, 230, 200, 360, "Log archive account")
-    trail = p.icon("trail", 870, 310, f"CloudTrail{BR}organization trail", at="top")
-    athena = p.icon("athena", 870, 440, f"Athena{BR}cactus report")
-    p.edge(trail, athena)
+        p.icon("account", cx, 264, f"{name} account")
+        role = p.icon("role", cx, 400, f"{role_name}{BR}ceiling {policy}")
+        p.icon("policy", cx, 520, "session policy")
+        p.edge(idc, role, "", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;", [(160, 348), (160, 375), (cx, 375)])
+    p.box(group("group_account", "#CD2264"), 780, 250, 220, 360, "Log archive")
+    s3 = p.icon("s3", 930, 300, f"S3 bucket{BR}CloudTrail logs")
+    athena = p.icon("athena", 930, 460, f"Athena{BR}cactus report")
+    p.edge(trail, s3, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+    p.edge(athena, s3, "reads", "exitX=1;exitY=0.5;entryX=1;entryY=0.5;", [(985, 488), (985, 328)])
     return p
 
 
 def teams():
     """One role per team, in the foundation accounts where the team works."""
-    p = Page("Teams", 1060, 720)
-    org = p.icon("org", 480, 20, f"AWS Organizations{BR}(management account)", at="left")
-    cfn = p.icon("cfn", 700, 20, f"cactus setup{BR}CloudFormation StackSets", at="right")
-    p.edge(cfn, org, "StackSets")
-    ous = [(250, "INFRASTRUCTURE", [(170, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
-                                    (330, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
-           (570, "SECURITY", [(490, "Security Tooling", "CactusSecurityAuditor", "SecurityAudit"),
-                              (650, "Log Archive", "CactusSecurityAuditor", "SecurityAudit")]),
-           (880, "WORKLOADS", [(880, "Dev", "CactusDeveloper", "PowerUserAccess")])]
+    p = Page("Teams", 900, 700)
+    org = management(p, 640)
+    ous = [(340, "INFRASTRUCTURE", [(230, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
+                                    (450, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
+           (690, "SECURITY", [(690, "Security", "CactusSecurityAuditor", "SecurityAudit")])]
     roles = {}
     for ou_x, ou_name, accounts in ous:
-        ou = p.icon("ou", ou_x, 130, ou_name, at="right")
+        ou = p.icon("ou", ou_x, 160, ou_name, at="right")
         p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
         for cx, account, role_name, policy in accounts:
-            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 230, 150, 250)
-            p.icon("account", cx, 244, f"{account}{BR}account")
-            roles.setdefault(role_name, []).append(p.icon("role", cx, 410, f"{role_name}{BR}{policy}", at="top"))
-    team_row = [(170, "NetworkAdmins", "CactusNetworkAdmin"), (330, "Platform", "CactusPlatformEngineer"),
-                (570, "SecurityTeam", "CactusSecurityAuditor"), (880, "Developers", "CactusDeveloper")]
-    for cx, team, role_name in team_row:
-        t = p.icon("users", cx, 580, team)
-        for r in roles[role_name]:
-            p.edge(t, r, "", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
-    p.icon("idc", 30, 575, f"IAM Identity Center{BR}a permission set per team{BR}+ cactus user policy")
+            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 100, 250, 200, 280)
+            p.icon("account", cx, 264, f"{account}{BR}account")
+            roles[role_name] = p.icon("role", cx - 40, 440, f"{role_name}{BR}{policy}", at="top")
+            p.icon("policy", cx + 50, 444, "session policy")
+    for cx, team, role_name in [(190, "NetworkTeam", "CactusNetworkAdmin"), (410, "PlatformTeam", "CactusPlatformEngineer"),
+                                (650, "SecurityTeam", "CactusSecurityAuditor")]:
+        t = p.icon("users", cx, 600, team)
+        p.edge(t, roles[role_name], "", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
+    p.icon("idc", 50, 596, "IAM Identity Center")
     return p
 
 

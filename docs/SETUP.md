@@ -143,16 +143,15 @@ client:
   org: acme
 ```
 
-The diagram at the top of this section is this example.
+The diagram at the top of this section is this example: the organization trail lives in the management account and delivers to an S3 bucket in the log archive account, which Athena reads for `cactus report`.
 
-**By team, on the foundation accounts** — [examples/setup/teams.yaml](../examples/setup/teams.yaml): one role per team, only in the accounts where the team works, and only for its permission set. `accounts` narrows an OU to some of its accounts.
+**By team, on the foundation accounts** — [examples/setup/teams.yaml](../examples/setup/teams.yaml): one role per team, only in the account where the team works, and only for its permission set. `accounts` narrows an OU to some of its accounts.
 
 | Team (permission set) | Role | Ceiling | Where | Session policy by default |
 |---|---|---|---|---|
-| NetworkAdmins | `CactusNetworkAdmin` | `job-function/NetworkAdministrator` | the Network account (Infrastructure OU) | `job-function/NetworkAdministrator` |
-| Platform | `CactusPlatformEngineer` | `PowerUserAccess` | the Shared Services account (Infrastructure OU) | `ReadOnlyAccess` (more through `cactus-perm`) |
-| SecurityTeam | `CactusSecurityAuditor` | `SecurityAudit`, guard `high`, source identity required | Security Tooling and Log Archive (Security OU) | `SecurityAudit` |
-| Developers | `CactusDeveloper` | `PowerUserAccess` | the workload accounts | `ReadOnlyAccess` |
+| NetworkTeam | `CactusNetworkAdmin` | `job-function/NetworkAdministrator` | the Network account (Infrastructure OU) | `job-function/NetworkAdministrator` |
+| PlatformTeam | `CactusPlatformEngineer` | `PowerUserAccess` | the Shared Services account (Infrastructure OU) | `ReadOnlyAccess` (more through `cactus-perm`) |
+| SecurityTeam | `CactusSecurityAuditor` | `SecurityAudit`, guard `high`, source identity required | the Security account (Security OU) | `SecurityAudit` |
 
 ![One role per team, in the foundation accounts where each team works](images/cactus-teams.png)
 
