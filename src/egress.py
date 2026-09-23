@@ -1,0 +1,299 @@
+"""
+Egress control (Low priority L3): what a session can reach on the network.
+
+With `egress: allowlist` the work container is attached to an internal Docker
+network (`--internal`: no route out, no port published anywhere) and gets
+HTTPS_PROXY pointing at a proxy container on that network. The proxy
+(egress-proxy/proxy.py, standard library only) is the one container attached
+to an outbound network too, and lets through only CONNECT to host names on the
+session's allowlist. So the limit does not depend on the agent honouring
+HTTPS_PROXY: a tool that ignores it simply has no route.
+
+Why this shape, over the alternatives:
+- iptables in the work container needs NET_ADMIN and root at start, which the
+  container deliberately does not have (cap-drop, no-new-privileges);
+- iptables on the host is root-only and does not exist the same way on Docker
+  Desktop (macOS) as on Linux/WSL;
+- a proxy in a container is plain Docker on every platform, adds no host
+  listener, and can say *why* a connection was refused, in the session log.
+
+The allowlist is built here on the host: AWS endpoints (minus the host-name
+families anyone can own under amazonaws.com), the model's API for the sign-in
+mode, VS Code's download and marketplace hosts, optionally package registries,
+the hosts of `git.credentials`, and the user's `egress.allow`. Only the user's
+own entries may resolve to private addresses (a registry on the company
+network); built-in names must resolve to public ones.
+
+What it does not do: inspect TLS. An allowed service is still a way out -
+anyone can own an S3 bucket - so the allowlist narrows where data can go, it
+does not make exfiltration impossible. Pair it with a data perimeter in the
+session policy (aws:ResourceAccount) when that matters.
+
+`egress.analysis` puts the analysis sandbox behind a proxy of its own that
+allows only the model's API.
+"""
+
+import hashlib
+import json
+import os
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from . import devcontainer
+from .config import Config, restrict
+from .credentials import atomic_write
+
+PROXY_DIR = Path(__file__).resolve().parent / "egress-proxy"
+PROXY_IMAGE = "cactus-egress-proxy"
+PROXY_PORT = 3128
+PROXY_LABEL = "cactus.egress-proxy-sha256"
+CONFIG_MOUNT = "/etc/cactus-egress/egress.json"
+LOG_MOUNT = "/var/log/cactus-egress"
+CONFIG_FILE = "egress.json"
+LOG_FILE = "egress.jsonl"
+
+# AWS service endpoints, including the dual-stack ones.
+AWS_HOSTS = ("*.amazonaws.com", "*.api.aws")
+# Names under amazonaws.com that resolve to whoever owns the resource: EC2
+# instances, load balancers, API Gateway and AppSync endpoints. Refused even
+# though *.amazonaws.com is allowed. (S3 buckets cannot be told apart from
+# S3 itself by name, hence the note on data perimeters in the docs.)
+AWS_DENY = (
+    "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
+    "*.elb.amazonaws.com", "*.execute-api.*.amazonaws.com", "*.appsync-api.*.amazonaws.com",
+)
+# Claude Code with the claude.ai / Console login (auth: login). On Bedrock the
+# model is an AWS endpoint and none of these is needed.
+CLAUDE_HOSTS = ("api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai")
+# VS Code server and extensions, when the Dev Containers extension downloads
+# them inside the container.
+EDITOR_HOSTS = (
+    "update.code.visualstudio.com", "vscode.download.prss.microsoft.com", "*.vscode-cdn.net",
+    "marketplace.visualstudio.com", "*.gallery.vsassets.io", "*.gallerycdn.vsassets.io",
+    "*.vscode-unpkg.net", "vscode.blob.core.windows.net", "az764295.vo.msecnd.net",
+)
+# Package registries (egress.packages).
+PACKAGE_HOSTS = (
+    "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+    "registry.terraform.io", "releases.hashicorp.com",
+)
+
+MAX_LOG_ENTRIES = 5000
+MAX_FIELD = 253
+
+
+class EgressError(Exception):
+    """The proxy could not be set up; the session must not start without it."""
+
+
+@dataclass
+class EgressSetup:
+    """A running proxy: what the container's environment and the session record need."""
+
+    name: str
+    allow: list[str]
+    log_file: Path
+    url: str = ""
+
+    def __post_init__(self) -> None:
+        self.url = self.url or f"http://{self.name}:{PROXY_PORT}"
+
+    def env(self) -> dict[str, str]:
+        """Proxy variables for the container (both spellings: tools differ), and less background traffic."""
+        no_proxy = "localhost,127.0.0.1,::1"
+        return {
+            "HTTPS_PROXY": self.url, "https_proxy": self.url, "HTTP_PROXY": self.url, "http_proxy": self.url,
+            "NO_PROXY": no_proxy, "no_proxy": no_proxy,
+            # Claude Code's telemetry and error reporting, Terraform's version check:
+            # not worth an allowlist entry.
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CHECKPOINT_DISABLE": "1",
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"mode": "allowlist", "proxy": self.name, "allow": self.allow, "log": str(self.log_file)}
+
+
+def session_policy(config: Config) -> dict[str, Any]:
+    """The work container's allowlist, from the config."""
+    allow = list(AWS_HOSTS) + list(EDITOR_HOSTS)
+    if not config.auth.bedrock:
+        allow += CLAUDE_HOSTS
+    if config.egress.packages:
+        allow += PACKAGE_HOSTS
+    git_hosts = [h.split(":", 1)[0] for h in config.git.hosts]
+    user = list(dict.fromkeys(config.egress.allow + git_hosts))
+    return {
+        "allow": list(dict.fromkeys(allow + user)),
+        "deny": list(AWS_DENY),
+        # Only what the user named may resolve to a private address.
+        "allow_private": user,
+        "ports": [443],
+    }
+
+
+def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
+    """The analysis sandbox's allowlist (the model's API only), or None when `egress.analysis` is off."""
+    if not config.egress.analysis:
+        return None
+    return {"allow": list(CLAUDE_HOSTS), "deny": [], "allow_private": [], "ports": [443]}
+
+
+def proxy_name(key: str) -> str:
+    return f"cactus-egress-{key}"
+
+
+def outbound_network(key: str) -> str:
+    return f"cactus-egress-{key}-out"
+
+
+def proxy_digest() -> str:
+    """Hash of what the proxy image is built from, so a change rebuilds it."""
+    digest = hashlib.sha256()
+    for name in ("Dockerfile", "proxy.py"):
+        try:
+            digest.update((PROXY_DIR / name).read_bytes())
+        except OSError:
+            return ""
+    return digest.hexdigest()
+
+
+def ensure_image() -> None:
+    """Build the proxy image when it is missing or stale (a few seconds; the base image is pulled once)."""
+    digest = proxy_digest()
+    existing = devcontainer._docker("image", "inspect", "--format", f"{{{{index .Config.Labels \"{PROXY_LABEL}\"}}}}",
+                                    PROXY_IMAGE)
+    if existing.returncode == 0 and digest and existing.stdout.strip() == digest:
+        return
+    print(f"Building the egress proxy image {PROXY_IMAGE} from {PROXY_DIR}...")
+    result = devcontainer._docker("build", "--pull", "--label", f"{PROXY_LABEL}={digest}", "-t", PROXY_IMAGE,
+                                  str(PROXY_DIR), timeout=devcontainer.IMAGE_BUILD_TIMEOUT)
+    if result.returncode != 0:
+        raise EgressError(f"cannot build {PROXY_IMAGE}: {(result.stderr or result.stdout).strip()[-400:]}")
+
+
+def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directory: Path) -> EgressSetup:
+    """
+    Run the proxy on `internal_network` and connect it to an outbound network.
+
+    `directory` (host only) receives the allowlist (mounted read-only) and the
+    decision log (the only thing the proxy can write).
+
+    Raises:
+        EgressError: the image, the network or the container could not be set up.
+    """
+    ensure_image()
+    config_dir, log_dir = directory / "config", directory / "log"
+    for d in (directory, config_dir, log_dir):
+        d.mkdir(parents=True, exist_ok=True)
+        restrict(d)
+    atomic_write(config_dir / CONFIG_FILE, json.dumps(policy, indent=2), 0o600)
+    log_file = log_dir / LOG_FILE
+    log_file.touch(mode=0o600, exist_ok=True)
+
+    name, outbound = proxy_name(key), outbound_network(key)
+    devcontainer._docker("rm", "-f", name)  # left over by a session that crashed
+    if devcontainer._docker("network", "inspect", outbound).returncode != 0 and \
+            devcontainer._docker("network", "create", "--driver", "bridge", outbound).returncode != 0:
+        raise EgressError(f"cannot create the outbound network {outbound}")
+    command = [
+        "run", "-d", "--name", name, "--network", internal_network,
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+        "--pids-limit", "128", "--memory", "256m", "--cpus", "1",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+        "--label", f"cactus.egress={key}",
+        "-v", f"{config_dir / CONFIG_FILE}:{CONFIG_MOUNT}:ro",
+        "-v", f"{log_dir}:{LOG_MOUNT}",
+    ]
+    if hasattr(os, "getuid"):
+        command += ["--user", f"{os.getuid()}:{os.getgid()}"]  # owns the log directory
+    result = devcontainer._docker(*command, PROXY_IMAGE)
+    if result.returncode != 0:
+        raise EgressError(f"cannot start the egress proxy: {(result.stderr or result.stdout).strip()[-400:]}")
+    if devcontainer._docker("network", "connect", outbound, name).returncode != 0:
+        stop_proxy(key)
+        raise EgressError(f"cannot connect the egress proxy to {outbound}")
+    return EgressSetup(name=name, allow=list(policy["allow"]), log_file=log_file)
+
+
+def stop_proxy(key: str) -> None:
+    """Remove the proxy and its outbound network; best effort, safe when there is none."""
+    devcontainer._docker("rm", "-f", proxy_name(key))
+    devcontainer._docker("network", "rm", outbound_network(key))
+
+
+@contextmanager
+def sandbox_proxy(key: str, policy: dict[str, Any], directory: Path) -> Iterator[tuple[str, dict[str, str]]]:
+    """
+    An internal network and a proxy for one analysis run: yields (network,
+    environment) for `docker run`, removes both afterwards.
+
+    Raises:
+        EgressError: they could not be set up.
+    """
+    network = f"cactus-egress-{key}-in"
+    if devcontainer._docker("network", "create", "--internal", network).returncode != 0:
+        raise EgressError(f"cannot create the internal network {network}")
+    try:
+        setup = start_proxy(key, network, policy, directory)
+        env = setup.env()
+        env.pop("CHECKPOINT_DISABLE")
+        yield network, env
+    finally:
+        stop_proxy(key)
+        devcontainer._docker("network", "rm", network)
+
+
+# --- the decision log -------------------------------------------------------
+
+
+def read_log(path: Path, since: Optional[str] = None) -> list[dict[str, Any]]:
+    """
+    The proxy's decisions, oldest first, optionally only those at or after
+    `since` (ISO time). The host names were chosen by the agent: every field is
+    type-checked and clipped, and anything else is dropped.
+    """
+    if not path.is_file() or path.is_symlink():
+        return []
+    entries = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines[-MAX_LOG_ENTRIES:]:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        entry = {key: _text(record.get(key)) for key in ("time", "decision", "host", "reason")}
+        entry["port"] = record.get("port") if isinstance(record.get("port"), int) else 0
+        if since and entry["time"] < since:
+            continue
+        entries.append(entry)
+    return entries
+
+
+def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Refused hosts with counts and reasons, and the hosts reached, for the report and the monitor."""
+    denied: dict[str, dict[str, Any]] = {}
+    allowed: dict[str, int] = {}
+    for entry in entries:
+        host = entry["host"] or "(not a CONNECT request)"
+        if entry["decision"] == "denied":
+            item = denied.setdefault(host, {"host": host, "count": 0, "reason": entry["reason"]})
+            item["count"] += 1
+        elif entry["decision"] == "allowed":
+            allowed[host] = allowed.get(host, 0) + 1
+    return {
+        "denied": sorted(denied.values(), key=lambda d: -d["count"]),
+        "reached": [{"host": h, "count": n} for h, n in sorted(allowed.items(), key=lambda kv: -kv[1])],
+    }
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch if ch.isprintable() else "?" for ch in value)[:MAX_FIELD]

@@ -88,6 +88,9 @@ class StartSessionRequest(BaseModel):
     escalation_guard: Optional[str] = Field(
         None, description="--escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
     )
+    egress: Optional[str] = Field(
+        None, description="--egress open|allowlist: outbound network access of the container (default from config)",
+    )
     extensions: list[str] = Field(default_factory=list, description="--extension ID: extra VS Code extensions, added to the config's")
     tools: list[str] = Field(default_factory=list, description="--tool PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
     # Optional: clients send null for "not set" (and the recorded start options
@@ -121,7 +124,7 @@ class StartSessionRequest(BaseModel):
     def validate_org(cls, v: Optional[str]) -> Optional[str]:
         return None if v is None else v.strip()
 
-    @field_validator("region", "escalation_guard")
+    @field_validator("region", "escalation_guard", "egress")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()
@@ -365,6 +368,8 @@ class ConfigResponse(BaseModel):
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}
+    # Outbound network access: {mode: open|allowlist, allow, packages, analysis}.
+    egress: dict[str, Any] = {}
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

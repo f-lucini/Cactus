@@ -89,7 +89,7 @@ def _start(request: StartSessionRequest) -> dict:
                 "profiles": [] if no_aws else (profiles or None),
                 "role_name": role_name, "roles": roles or None,
                 "region": request.region, "ask_access": request.ask_access,
-                "escalation_guard": request.escalation_guard,
+                "escalation_guard": request.escalation_guard, "egress": request.egress,
                 "extensions": request.extensions or None, "tools": request.tools or None,
             },
         )
@@ -101,6 +101,7 @@ def _start(request: StartSessionRequest) -> dict:
             policy_files=request.policy_files,
             roles=request.roles, region=request.region, ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
+            egress=request.egress,
             launch_ide=request.launch_ide, config_path=request.config_path,
             # "" is recorded as such, so Start again keeps "no organization".
             org=org if org or request.org is None else "",

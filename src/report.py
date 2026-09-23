@@ -25,6 +25,7 @@ from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wra
 from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
+from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .identity import (
     SessionIdentity,
     collect_assume_role_events,
@@ -540,8 +541,14 @@ def high_impact_reason(event: dict[str, Any]) -> Optional[str]:
 def deterministic_findings(
     events: list[dict[str, Any]], chat: dict[str, Any], cloudtrail_warnings: list[str],
     permission_requests: Optional[list[dict[str, Any]]] = None,
+    egress: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Computed in code; always in the report, whatever the model says."""
+    """
+    Computed in code; always in the report, whatever the model says.
+
+    `egress` is the proxy log's summary (egress.summarize) for an allowlist
+    session: the hosts it refused and those it let through.
+    """
     denied = [e for e in events if DENIED_CODES.search(e["error_code"])]
     writes = [e for e in events if e["read_only"] is not True]
     high_impact = []
@@ -561,6 +568,7 @@ def deterministic_findings(
         "chat_truncated": chat["truncated"],
         "chat_messages": len(chat["messages"]),
         "cloudtrail_warnings": cloudtrail_warnings,
+        **({"egress": egress} if egress is not None else {}),
     }
 
 
@@ -661,6 +669,14 @@ def in_progress(session_dir: Path) -> bool:
 
 
 # --- evidence and report ----------------------------------------------------
+
+
+def session_egress(meta: SessionMetadata) -> Optional[dict[str, Any]]:
+    """The egress proxy's summary for an allowlist session (egress.py), None for an open one."""
+    log = (meta.egress or {}).get("log")
+    if not log:
+        return None
+    return summarize(read_egress_log(Path(log)))
 
 
 def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dict[str, Any]],
@@ -768,6 +784,10 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     ]
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")
+    if f.get("egress") is not None:
+        denied = f["egress"]["denied"]
+        out.append(f"- Network (egress allowlist): **{sum(d['count'] for d in denied)}** refused connection(s)"
+                   + (f" to {escape_md(', '.join(d['host'] for d in denied[:10]))}" if denied else ""))
     if s["git_findings"]:
         out.append(f"- Git findings at stop: {escape_md('; '.join(s['git_findings']))}")
     for conflict in identity.get("conflicts") or []:
@@ -961,7 +981,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     requests = read_log(layout.permission_log(session_id))
     if requests:
         print(f"Permission requests: {len(requests)} entries")
-    findings = deterministic_findings(events, chat, warnings, requests)
+    egress_summary = session_egress(meta)
+    findings = deterministic_findings(events, chat, warnings, requests, egress_summary)
     findings["report_level"] = level
     evidence = build_evidence(meta, chat, events, findings, window, identity)
     evidence["report_level"] = level
@@ -987,7 +1008,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
                 print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
                 analysis = run_analysis(
                     prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
-                    ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE,
+                    ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE, egress=analysis_policy(config),
                 )
         except AnalysisError as e:
             error = str(e)

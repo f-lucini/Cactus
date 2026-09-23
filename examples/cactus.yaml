@@ -235,6 +235,23 @@ auth: login
 #   region: us-east-1             # default: the profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
 
+# Outbound network access of the work container. See docs/egress.md.
+#   mode: open (default) is Docker's default: anything is reachable. allowlist
+#     puts the container on an internal network whose only way out is the
+#     session's proxy, which lets through HTTPS (CONNECT) to AWS endpoints, the
+#     model's API, VS Code's downloads and marketplace, the hosts of
+#     git.credentials and `allow`. Per session: cactus start --egress allowlist.
+#   allow: extra host names (example.com, or *.example.com for every name below
+#     it). Only these may resolve to private addresses (a company registry).
+#   packages: allowlist mode also reaches PyPI, npm and the Terraform registry.
+#   analysis: put the analysis sandbox behind a proxy that reaches only the
+#     model's API.
+egress:
+  mode: open
+  allow: []
+  packages: true
+  analysis: false
+
 # Git inside the container. Git there reads only a config file cactus writes
 # (read-only): the host's ~/.gitconfig and VS Code's forwarding of your host git
 # credentials are not used. See docs/git.md.

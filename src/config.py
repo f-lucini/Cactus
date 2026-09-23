@@ -133,6 +133,16 @@ GIT_REMOTE_PATTERN = re.compile(r"^[A-Za-z0-9*?._\[\]!-][A-Za-z0-9*?._/\[\]!-]{0
 GIT_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9._@+-]{1,128}$")
 MAX_GIT_CREDENTIALS = 10
 
+# `egress:` (L3): what the work container can reach on the network. `open` is
+# Docker's default (anything); `allowlist` puts the container on an internal
+# network whose only way out is the session's egress proxy (egress.py).
+EGRESS_OPEN = "open"
+EGRESS_ALLOWLIST = "allowlist"
+EGRESS_MODES = (EGRESS_OPEN, EGRESS_ALLOWLIST)
+# An allowlist entry: a host name, or *.domain for every name below it.
+EGRESS_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$")
+MAX_EGRESS_HOSTS = 100
+
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
 MAX_EXTENSIONS = 30
 MAX_TOOLS = 30
@@ -146,7 +156,7 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir", "auth", "git",
+    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -354,6 +364,28 @@ class GitConfig:
 
 
 @dataclass
+class EgressConfig:
+    """
+    `egress:` (Low priority L3) - outbound network access of the work container.
+
+    `open` (default): Docker's default, anything is reachable. `allowlist`: only
+    through the session's proxy, to the built-in groups (AWS, the model's API,
+    VS Code, and with `packages` PyPI, npm and the Terraform registry), the
+    hosts of `git.credentials`, and `allow`. `analysis` confines the analysis
+    sandbox to the model's API the same way.
+    """
+
+    mode: str = EGRESS_OPEN
+    allow: list[str] = field(default_factory=list)
+    packages: bool = True
+    analysis: bool = False
+
+    @property
+    def allowlist(self) -> bool:
+        return self.mode == EGRESS_ALLOWLIST
+
+
+@dataclass
 class EscalationConfig:
     """
     `escalation_guard:` (Optional O2): the deny set carried by every session's
@@ -401,6 +433,7 @@ class Config:
     logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     git: GitConfig = field(default_factory=GitConfig)
+    egress: EgressConfig = field(default_factory=EgressConfig)
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -486,6 +519,8 @@ class Config:
                 continue
             if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
+            if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
+                value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key in ("extensions", "tools") and isinstance(value, list):
                 existing = data.get(key) or []
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
@@ -606,6 +641,9 @@ class Config:
 
         if "git" in data:
             config.git = _parse_git(data["git"])
+
+        if "egress" in data:
+            config.egress = _parse_egress(data["egress"])
 
         return config
 
@@ -998,6 +1036,41 @@ def _parse_git(value: Any) -> GitConfig:
     return git
 
 
+def _parse_egress(value: Any) -> EgressConfig:
+    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, packages, analysis}."""
+    if value is None:
+        return EgressConfig()
+    if isinstance(value, str):
+        value = {"mode": value}
+    if not isinstance(value, dict):
+        raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
+    unknown = sorted(set(value) - {"mode", "allow", "packages", "analysis"})
+    if unknown:
+        raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
+    egress = EgressConfig()
+    mode = value.get("mode", EGRESS_OPEN)
+    if mode not in EGRESS_MODES:
+        raise ValueError(f"egress.mode must be one of {', '.join(EGRESS_MODES)}")
+    egress.mode = mode
+    allow = value.get("allow") or []
+    if isinstance(allow, str):
+        allow = [allow]
+    if not isinstance(allow, list) or not all(isinstance(h, str) for h in allow):
+        raise ValueError("egress.allow must be a list of host names (example.com, *.example.com)")
+    for host in allow:
+        if not EGRESS_HOST_PATTERN.match(host.lower()):
+            raise ValueError(f"egress.allow: {host!r} is not a host name or *.domain (no scheme, port or path)")
+    if len(allow) > MAX_EGRESS_HOSTS:
+        raise ValueError(f"egress.allow: at most {MAX_EGRESS_HOSTS} hosts")
+    egress.allow = list(dict.fromkeys(h.lower() for h in allow))
+    for key in ("packages", "analysis"):
+        if key in value:
+            if not isinstance(value[key], bool):
+                raise ValueError(f"egress.{key} must be true or false")
+            setattr(egress, key, value[key])
+    return egress
+
+
 def _parse_orgs_dir(value: Any) -> Path:
     if value is None:
         return DEFAULT_ORGS_DIR
@@ -1264,6 +1337,7 @@ class Layout:
         sessions/<session-id>/responses/       answers written by the tool, mounted read-only
         sessions/<session-id>/agent-auth/      Bedrock credentials of the agent (auth bedrock), mounted read-only
         sessions/<session-id>/git/             git config and tokens for the container (git:), mounted read-only
+        sessions/<session-id>/egress/          egress proxy allowlist and log (egress: allowlist), proxy only
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
         sessions/<session-id>/evidence.json    report input (cactus report), host only
         sessions/<session-id>/report.md        analysis result, host only
@@ -1320,6 +1394,10 @@ class Layout:
     def agent_auth_dir(self, session_id: str) -> Path:
         """The agent's own model credentials (auth `bedrock`), mounted read-only."""
         return self.session_dir(session_id) / "agent-auth"
+
+    def egress_dir(self, session_id: str) -> Path:
+        """The egress proxy's allowlist and decision log (egress.py); never mounted into the work container."""
+        return self.session_dir(session_id) / "egress"
 
     def git_dir(self, session_id: str) -> Path:
         """The container's git config and tokens, mounted read-only; tokens deleted at stop (gitaccess.py)."""

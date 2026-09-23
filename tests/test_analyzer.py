@@ -242,6 +242,25 @@ class TestDockerCommand:
         assert (tmp_path / "prompt.txt").read_text() == "PROMPT"
         assert timeout > 60
 
+    def test_egress_analysis_runs_behind_a_proxy_of_its_own(self, tmp_path, fake_docker):
+        from cactus.config import Config, EgressConfig
+        from cactus.egress import analysis_policy
+
+        token = tmp_path / "tok"
+        token.write_text("sk-ant-api03-k")
+        os.chmod(token, 0o600)
+        envelope = {"is_error": False, "structured_output": GOOD}
+        runner = FakeRunner([ok(json.dumps(envelope))])
+        policy = analysis_policy(Config(egress=EgressConfig(analysis=True)))
+        assert run_analysis("P", tmp_path / "p.txt", "img", token, runner=runner, egress=policy, model="haiku") == GOOD
+        command = runner.calls[0][0]
+        network = command[command.index("--network") + 1]
+        assert network in fake_docker.internal or ["network", "rm", network] in fake_docker.calls
+        assert any(a.startswith("HTTPS_PROXY=http://cactus-egress-analysis-") for a in command)
+        assert command[command.index("--model") + 1] == "haiku"
+        assert ["network", "rm", network] in fake_docker.calls  # removed after the run
+        assert not (tmp_path / "analysis-egress").exists()
+
     def test_run_analysis_with_the_shared_login(self, tmp_path):
         """No token file: the sessions' login is copied in, a refreshed token is copied back, the copy is deleted."""
         login = tmp_path / "claude-auth" / ".credentials.json"

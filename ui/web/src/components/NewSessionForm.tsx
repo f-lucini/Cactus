@@ -12,7 +12,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, EscalationLevel, OrgList, StartSessionOptions } from '../types';
+import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, OrgList, StartSessionOptions } from '../types';
 import { Button, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
@@ -54,6 +54,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     initialOptions?.ask_access === false ? 'false' : 'true'
   );
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
+  const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
   const [globalPolicyFile, setGlobalPolicyFile] = useState('');
@@ -156,6 +157,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       region: region.trim() || null,
       ask_access: askAccess === 'true',
       escalation_guard: escalation,
+      egress: egress || null,
       extensions,
       tools,
       create_workspace: false,
@@ -163,7 +165,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       // '' asks for the main config alone; null would mean "the one selected in Settings".
       org: org ?? null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, extensions, tools, globalPolicyFile, configPath, org]);
+  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, extensions, tools, globalPolicyFile, configPath, org]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
 
@@ -255,7 +257,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       </Button>
       {showAdvanced && (
         <div style={{ marginTop: 8, paddingLeft: 12, borderLeft: `2px solid ${colors.border}` }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
             <Field label="IAM role, every profile (--role)">
               <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
             </Field>
@@ -266,6 +268,13 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
                 <option value="true">On: managed CLAUDE.md + cactus-perm</option>
                 <option value="false">Off</option>
+              </select>
+            </Field>
+            <Field label="Network (--egress)">
+              <select style={s.input} value={egress} onChange={(e) => setEgress(e.target.value as EgressMode | '')}>
+                <option value="">From config ({config?.egress?.mode || 'open'})</option>
+                <option value="open">Open</option>
+                <option value="allowlist">Allowlist: AWS, model, VS Code, registries</option>
               </select>
             </Field>
           </div>

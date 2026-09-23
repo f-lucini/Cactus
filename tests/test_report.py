@@ -424,6 +424,21 @@ class TestRunReport:
         assert "**Analysis failed**: skipped" in report
         assert not (session_dir / "analysis-prompt.txt").exists()
 
+    def test_egress_refusals_are_a_deterministic_finding(self, prepared, tmp_path):
+        layout, m = prepared
+        log = tmp_path / "egress.jsonl"
+        log.write_text("".join(json.dumps({"time": "2026-01-01T00:00:00+00:00", "decision": "denied", "host": h,
+                                           "port": 443, "reason": "not on this session's allowlist"}) + "\n"
+                               for h in ("paste.example", "paste.example", "evil.example")))
+        m.egress = {"mode": "allowlist", "log": str(log)}
+        save_metadata(m, layout.session_dir(m.session_id))
+        run_report(m.session_id, Config(), layout, analyze=False)
+        evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
+        assert evidence["findings"]["egress"]["denied"][0] == {"host": "paste.example", "count": 2,
+                                                               "reason": "not on this session's allowlist"}
+        assert "**3** refused connection(s) to paste.example, evil.example" in \
+            (layout.session_dir(m.session_id) / "report.md").read_text()
+
     def test_with_fake_sandbox(self, prepared, monkeypatch, tmp_path):
         layout, m = prepared
         seen = {}

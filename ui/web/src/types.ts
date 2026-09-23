@@ -109,6 +109,7 @@ export interface StartSessionOptions {
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
+  egress?: EgressMode | null; // --egress open|allowlist
   extensions?: string[];    // --extension ID
   tools?: string[];         // --tool PACKAGE
   launch_ide?: boolean;     // --no-ide when false
@@ -265,6 +266,18 @@ export interface AuthConfig {
   model: string | null;
 }
 
+export type EgressMode = 'open' | 'allowlist';
+
+export interface EgressConfig {
+  /** open: anything is reachable; allowlist: only through the session's proxy, to the built-in groups and `allow`. */
+  mode: EgressMode;
+  allow: string[];
+  /** allowlist: also PyPI, npm and the Terraform registry. */
+  packages: boolean;
+  /** Also confine the analysis sandbox to the model's API. */
+  analysis: boolean;
+}
+
 export interface GitCredential {
   host: string;
   token_file: string;
@@ -311,6 +324,8 @@ export interface ConfigResponse {
   auth: AuthConfig;
   /** Git in the container: the identity and the HTTPS tokens (token file paths only, never the tokens). */
   git: GitConfig;
+  /** Outbound network access of the work container. */
+  egress: EgressConfig;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
@@ -340,6 +355,8 @@ export interface ConfigResponse {
     inline_policy_max_chars: number;
     auth: AuthConfig;
     auth_modes: AuthMode[];
+    egress_modes: EgressMode[];
+    egress_builtin: { aws: string[]; claude: string[]; editor: string[]; packages: string[]; denied: string[] };
     common_policies: PolicyOption[];
     known_keys: string[];
     orgs_dir: string;

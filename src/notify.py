@@ -118,6 +118,14 @@ def assess(
         reasons.append(f"{len(denied)} AccessDenied responses: the session repeatedly tried what its policy forbids")
         severity = max(severity, "medium", key=SEVERITY_ORDER.index)
 
+    refused = (findings.get("egress") or {}).get("denied") or []
+    if len(refused) >= 3 or sum(d.get("count", 0) for d in refused) >= 10:
+        # One refused host is an agent finding out; many look like probing for a way out.
+        hosts = ", ".join(str(d.get("host")) for d in refused[:5])
+        reasons.append(f"{sum(d.get('count', 0) for d in refused)} connection(s) refused by the egress allowlist, "
+                       f"to {len(refused)} host(s): {_clip(hosts)}")
+        severity = max(severity, "medium", key=SEVERITY_ORDER.index)
+
     if identity and identity.get("conflicts"):
         reasons += [_clip(c) for c in identity["conflicts"]]
         severity = "critical"

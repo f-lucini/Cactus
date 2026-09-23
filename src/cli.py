@@ -12,6 +12,7 @@ from .config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
+    EGRESS_MODES,
     NO_AWS_TOKENS,
     SESSION_ESCALATION_LEVELS,
     Config,
@@ -28,7 +29,7 @@ COMMANDS = ("start", "setup", "stop", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
-    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org",
+    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org", "--egress",
 )
 HELP_OPTIONS = ("--help", "-h")
 
@@ -149,6 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
              "always-on sts:AssumeRole* deny); each level is a compact set that leaves room for grants",
     )
     start.add_argument(
+        "--egress", choices=EGRESS_MODES, metavar="open|allowlist", default=None,
+        help="outbound network access of the container (default from config: open). allowlist: only through the "
+             "session's proxy, to AWS, the model's API, VS Code, package registries and egress.allow",
+    )
+    start.add_argument(
         "--extension", "-e", action="append", metavar="ID",
         help="extra VS Code extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
     )
@@ -229,7 +235,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "profiles": [] if no_aws else (profiles or None),
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
-            "extensions": args.extension or None, "tools": args.tool or None,
+            "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
         },
     )
     if permissions or args.policy_file:
@@ -238,7 +244,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
-        extensions=args.extension, tools=args.tool, launch_ide=not args.no_ide,
+        extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
         config_path=str(args.config) if args.config else None, org=org,
     )
     session = Session(

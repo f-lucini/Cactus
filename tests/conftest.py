@@ -75,6 +75,8 @@ def fake_docker(monkeypatch):
         def __init__(self):
             self.calls: list[list[str]] = []
             self.networks: set[str] = set()
+            self.internal: set[str] = set()  # created with --internal
+            self.started: list[str] = []  # names given to `docker run -d`
             self.containers: dict[str, str] = {}  # label path -> container id
             self.available = True
 
@@ -95,14 +97,23 @@ def fake_docker(monkeypatch):
             if cmd == "network":
                 sub, name = args[1], args[-1]
                 if sub == "inspect":
-                    return self._result(0 if name in self.networks else 1)
+                    found = name in self.networks
+                    return self._result(0 if found else 1, f"{str(name in self.internal).lower()}\n" if found else "")
                 if sub == "create":
                     self.networks.add(name)
+                    if "--internal" in args:
+                        self.internal.add(name)
                     return self._result(0)
                 if sub == "rm":
                     ok = name in self.networks
                     self.networks.discard(name)
+                    self.internal.discard(name)
                     return self._result(0 if ok else 1)
+                if sub == "connect":
+                    return self._result(0 if args[2] in self.networks else 1)
+            if cmd == "run":
+                self.started.append(args[args.index("--name") + 1])
+                return self._result(0, "f00d\n")
             if cmd == "ps":
                 label = next(a for a in args if a.startswith("label=")).split("=", 2)[2]
                 cid = self.containers.get(label, "")

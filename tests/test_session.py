@@ -964,6 +964,48 @@ class TestWithoutAws:
         assert not (workspace / ".devcontainer").exists()
 
 
+class TestEgressAllowlist:
+    """`egress: allowlist`: an internal network, the proxy as its only way out, fail closed."""
+
+    def start(self, quiet_host, workspace, tmp_path, monkeypatch, **egress):
+        from cactus.config import EgressConfig
+
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        config = Config(profiles=[], egress=EgressConfig(mode="allowlist", **egress))
+        session = make_session(config, workspace, Layout(tmp_path / ".cactus"))
+        session.start()
+        return session
+
+    def test_the_container_gets_an_internal_network_and_the_proxy(self, quiet_host, workspace, tmp_path, monkeypatch):
+        session = self.start(quiet_host, workspace, tmp_path, monkeypatch, allow=["registry.corp.example"])
+        network = network_name(session.ws_hash)
+        assert network in quiet_host.internal and f"cactus-egress-{session.ws_hash}" in quiet_host.started
+        devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+        assert f"--network={network}" in devcontainer["runArgs"]
+        assert devcontainer["containerEnv"]["HTTPS_PROXY"] == f"http://cactus-egress-{session.ws_hash}:3128"
+        assert "registry.corp.example" in session.metadata.egress["allow"]
+        session.stop()
+        assert ["rm", "-f", f"cactus-egress-{session.ws_hash}"] in quiet_host.calls
+
+    def test_no_internal_network_means_no_session(self, quiet_host, workspace, tmp_path, monkeypatch):
+        from cactus.config import EgressConfig
+
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        quiet_host.available = False  # Docker unreachable
+        session = make_session(Config(profiles=[], egress=EgressConfig(mode="allowlist")), workspace,
+                               Layout(tmp_path / ".cactus"))
+        with pytest.raises(SessionError, match="internal network"):
+            session.start()
+        assert not (workspace / ".devcontainer").exists()
+
+    def test_an_open_session_keeps_an_open_network(self, quiet_host, workspace, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        session = make_session(Config(profiles=[]), workspace, Layout(tmp_path / ".cactus"))
+        session.start()
+        assert network_name(session.ws_hash) not in quiet_host.internal and quiet_host.started == []
+        assert "HTTPS_PROXY" not in json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())["containerEnv"]
+
+
 def _no_aws_calls(*args, **kwargs):
     raise AssertionError("a session started with no AWS access must not create a boto3 session")
 

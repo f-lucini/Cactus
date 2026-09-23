@@ -107,6 +107,7 @@ def generate_devcontainer_json(
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
     bedrock: bool = False,
+    proxy_env: Optional[dict[str, str]] = None,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -125,6 +126,8 @@ def generate_devcontainer_json(
         bedrock: the agent signs in to Amazon Bedrock (auth `bedrock`): the
             session's managed settings and its Bedrock credential file are
             mounted, and the extension's login prompt is turned off.
+        proxy_env: the egress proxy's variables (egress: allowlist); the
+            network is then an internal one whose only way out is that proxy.
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never needs.
@@ -206,6 +209,8 @@ def generate_devcontainer_json(
         # The host's local time instead of UTC, so timestamps in the container
         # (shell, git, logs) match the host's clock.
         container_env["TZ"] = timezone
+    if proxy_env:
+        container_env.update(proxy_env)
     if claude_cli:
         # The CLI was baked into the image; it must not download a newer copy of
         # itself at run time (rebuild the tools image to update).
@@ -259,6 +264,7 @@ def write_devcontainer_json(
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
     bedrock: bool = False,
+    proxy_env: Optional[dict[str, str]] = None,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -280,7 +286,7 @@ def write_devcontainer_json(
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions, tools,
-        aws_credentials, bedrock,
+        aws_credentials, bedrock, proxy_env,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -335,11 +341,22 @@ def network_name(ws_hash: str) -> str:
     return f"cactus-{ws_hash}"
 
 
-def ensure_network(name: str) -> bool:
-    """Create the per-workspace network if needed. False means Docker is unreachable."""
-    if _docker("network", "inspect", name).returncode == 0:
-        return True
-    return _docker("network", "create", "--driver", "bridge", name).returncode == 0
+def ensure_network(name: str, internal: bool = False) -> bool:
+    """
+    Create the per-workspace network if needed. False means Docker is
+    unreachable, or a network of the other kind is still in use.
+
+    `internal` networks have no route out (egress: allowlist). A network left
+    by an earlier session with the other setting is recreated: reusing an open
+    network for an allowlist session would silently lift the limit.
+    """
+    found = _docker("network", "inspect", "--format", "{{.Internal}}", name)
+    if found.returncode == 0:
+        if found.stdout.strip().lower() == str(internal).lower():
+            return True
+        if _docker("network", "rm", name).returncode != 0:
+            return False
+    return _docker("network", "create", "--driver", "bridge", *(["--internal"] if internal else []), name).returncode == 0
 
 
 def remove_network(name: str) -> bool:

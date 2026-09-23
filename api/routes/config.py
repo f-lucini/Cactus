@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 import boto3
 from botocore.exceptions import BotoCoreError
 
+from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
 from cactus.config import (
     ANALYSIS_LEVELS,
     BASE_DIR_NAME,
@@ -32,6 +33,8 @@ from cactus.config import (
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
+    EGRESS_MODES,
+    EGRESS_OPEN,
     GIT_IDENTITY_HOST,
     KNOWN_KEYS,
     LEGACY_KEYS,
@@ -134,6 +137,11 @@ DEFAULTS: dict[str, Any] = {
     "auth": {"mode": AUTH_LOGIN, "profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
     "git": {"identity": GIT_IDENTITY_HOST, "credentials": []},
+    "egress": {"mode": EGRESS_OPEN, "allow": [], "packages": True, "analysis": False},
+    "egress_modes": list(EGRESS_MODES),
+    # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
+    "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
+                       "packages": list(PACKAGE_HOSTS), "denied": list(AWS_DENY)},
     "common_policies": COMMON_POLICIES,
     "known_keys": sorted(KNOWN_KEYS),
 }
@@ -287,6 +295,8 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "credentials": [{"host": c.host, "token_file": str(c.token_file), "username": c.username,
                              "remotes": c.remotes} for c in config.git.credentials],
         },
+        egress={"mode": config.egress.mode, "allow": config.egress.allow, "packages": config.egress.packages,
+                "analysis": config.egress.analysis},
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),

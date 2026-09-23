@@ -6,6 +6,7 @@ evidence goes in through a read-only mounted prompt file; a JSON object comes
 back and is validated here before anything is rendered.
 """
 
+import contextlib
 import functools
 import json
 import os
@@ -226,7 +227,8 @@ def wrap_evidence(evidence_text: str, nonce: str, intro: str = SESSION_INTRO) ->
 
 def docker_run_command(
     image: str, prompt_file: Path, auth: Auth, system_prompt: str, schema: str, debug_dir: Optional[Path] = None,
-    name: Optional[str] = None,
+    name: Optional[str] = None, network: Optional[str] = None, env: Optional[dict[str, str]] = None,
+    model: Optional[str] = None,
 ) -> list[str]:
     """
     The `docker run` invocation. A token is passed through the environment
@@ -235,7 +237,9 @@ def docker_run_command(
     must be written back). The container runs as the host user, who owns the
     mounted directories. With `debug_dir`, the CLI's debug log lands there:
     the only place an API error is visible when the CLI keeps retrying it
-    (a revoked login) until the timeout.
+    (a revoked login) until the timeout. `network` and `env` put the run
+    behind an egress proxy (egress.analysis); `model` picks a cheaper model
+    than the CLI's default (the monitor's quick checks).
     """
     command = [
         "docker", "run", "--rm",
@@ -250,6 +254,10 @@ def docker_run_command(
     ]
     if name:
         command += ["--name", name]
+    if network:
+        command += ["--network", network]
+    for key, value in (env or {}).items():  # proxy settings: not secrets
+        command += ["-e", f"{key}={value}"]
     if hasattr(os, "getuid"):
         command += ["--user", f"{os.getuid()}:{os.getgid()}"]
     if auth.env_var:
@@ -271,6 +279,7 @@ def docker_run_command(
         "--tools", "",
         "--system-prompt", system_prompt,
         "--json-schema", schema,
+        *(["--model", model] if model else []),
         *(["--debug"] if debug_dir is not None else []),
     ]
 
@@ -331,6 +340,8 @@ def run_analysis(
     schema_file: Path = SCHEMA_FILE,
     validate: Optional[Callable[[Any], None]] = None,
     timeout: int = RUN_TIMEOUT,
+    egress: Optional[dict[str, Any]] = None,
+    model: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
@@ -341,6 +352,10 @@ def run_analysis(
         system_prompt_file, schema_file, validate: what is asked and how the
             answer is checked; the session report by default, the permission
             review (review.py) passes its own.
+        egress: an allowlist for the sandbox (egress.analysis_policy): the run
+            then goes through a proxy of its own that lets through only the
+            model's API.
+        model: the CLI's --model (default: the CLI's own).
 
     Raises:
         AnalysisError: authentication, docker or output problems.
@@ -355,13 +370,14 @@ def run_analysis(
         runner = functools.partial(_run, abort_if=lambda: auth_failure(debug_dir), container=container)
     try:
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
-        command = docker_run_command(
-            image, prompt_file, auth, system_prompt_file.read_text(encoding="utf-8"),
-            json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
-            debug_dir=debug_dir, name=container,
-        )
-        env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
-        result = runner(command, env, timeout)
+        with _network(egress, container, prompt_file.parent) as (network, proxy_env):
+            command = docker_run_command(
+                image, prompt_file, auth, system_prompt_file.read_text(encoding="utf-8"),
+                json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
+                debug_dir=debug_dir, name=container, network=network, env=proxy_env, model=model,
+            )
+            env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
+            result = runner(command, env, timeout)
         last_error = last_cli_error(debug_dir) if result.returncode != 0 else None
     finally:
         finish_auth(auth, login_file)
@@ -372,6 +388,23 @@ def run_analysis(
             detail += f"\nLast error in the CLI log: {last_error}"
         raise AnalysisError(f"analyzer exited with {result.returncode}: {detail}{failure_hint(last_error)}")
     return parse_output(result.stdout, validate or validate_analysis)
+
+
+@contextlib.contextmanager
+def _network(egress: Optional[dict[str, Any]], key: str, work_dir: Path):
+    """(network, proxy environment) for the run: Docker's default without `egress`, else a proxy of its own."""
+    if not egress:
+        yield None, None
+        return
+    from .egress import EgressError, sandbox_proxy
+
+    try:
+        with sandbox_proxy(key.removeprefix("cactus-"), egress, work_dir / "analysis-egress") as pair:
+            yield pair
+    except EgressError as e:
+        raise AnalysisError(f"egress.analysis: {e}") from e
+    finally:
+        shutil.rmtree(work_dir / "analysis-egress", ignore_errors=True)
 
 
 def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) -> dict[str, Any]:

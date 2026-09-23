@@ -140,7 +140,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 ### Low priority (future work, only on explicit request, one item at a time)
 
 - ✅ **L1. Git access from the container**: git reads only a session config the host writes (`GIT_CONFIG_GLOBAL`, read-only), so VS Code's copied `~/.gitconfig` and its forwarding of the host's git credentials are not used; identity copied from the host (name and email only) or set; dedicated HTTPS tokens per host (`git.credentials`), served by a helper only for the listed `owner/repo` globs, deleted at stop and on revocation. The token's own scope is the limit.
-- ☐ **L3. Egress control** for the work container (allowlist: AWS endpoints, the model's API, package registries), optionally for the analysis sandbox.
+- ✅ **L3. Egress control** (`egress: allowlist`, `--egress`): the work container is on an internal Docker network whose only way out is a per-session proxy container (standard-library CONNECT proxy, read-only, no capabilities) that lets through HTTPS to the allowlist: AWS endpoints minus the host families anyone can own, the model's API, VS Code, package registries, `git.credentials` hosts, `egress.allow`. Built-in names must resolve to public addresses. Refusals are logged, reported and notified in numbers; fails closed. `egress.analysis` does the same for the analysis sandbox (model API only). No TLS inspection: an allowed service is still a way out.
 - ☐ **L4. Container hardening** that further limits reaching the host.
 - ☐ **L6. Live detection** that follows a running session and notifies (messaging) on discrepancies and security issues.
 - ☐ **L7. Tamper-resistant chat log** the agent cannot modify, instead of the local transcript.
@@ -153,7 +153,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 
 - No AWS-hosted runtime components: no Lambda, no CloudWatch pipelines, no IAM Roles Anywhere. (The Athena table of E4 is optional, read-only reporting over logs that already exist.)
 - No proxy that re-signs requests.
-- No network listener reachable from the container or the network (the Web UI API binds to 127.0.0.1).
+- No network listener reachable from the network (the Web UI API binds to 127.0.0.1); the only listener a container can reach is its own session's egress proxy, on the session's internal Docker network.
 - No decision on the user's behalf: checks and reviews advise, the user answers.
 
 ## 7. Repository layout

@@ -26,6 +26,7 @@ const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
 const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
 const MAIN = '';          // the selector's value for the main config
 const NEW_ORG = '__new__'; // ... and for "+ New organization" (never an org name: those start with a letter or digit)
 
@@ -506,6 +507,35 @@ function ConfigForm({ config, data, org, set }: {
             {text(['auth', 'model'], config.auth.model || "Claude Code's default", { mono: true })}
           </Field>
         </div>
+      </div>
+
+      <div style={s.card}>
+        <h3 style={s.h3}>Network</h3>
+        <div style={s.hint}>
+          <span style={s.mono}>open</span>: the container reaches anything, as Docker does by default.{' '}
+          <span style={s.mono}>allowlist</span>: the container is on an internal network whose only way out is the
+          session's proxy, which lets through HTTPS to AWS, the model's API, VS Code, (optionally) package registries,
+          the hosts of git.credentials and the hosts below. Refused connections are logged and appear in the report.
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, marginTop: 12 }}>
+          <Field label="egress.mode" hint="A session can pick the other one under Advanced (--egress).">
+            <select style={s.input} value={String(getPath(data, ['egress', 'mode']) ?? (typeof data.egress === 'string' ? data.egress : config.egress.mode))}
+              onChange={(e) => set(['egress'], { ...asRecord(data.egress), mode: e.target.value })}>
+              {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </Field>
+          <Field label="egress.packages" hint="allowlist: also PyPI, npm and the Terraform registry.">
+            {bool(['egress', 'packages'], config.egress.packages)}
+          </Field>
+          <Field label="egress.analysis" hint="Also confine the analysis sandbox to the model's API.">
+            {bool(['egress', 'analysis'], config.egress.analysis)}
+          </Field>
+        </div>
+        <Field label="egress.allow" hint="Extra hosts for allowlist sessions: example.com or *.example.com. These may resolve to private addresses (a company registry).">
+          <ListEditor fixed={[...d.egress_builtin.aws, ...d.egress_builtin.claude, ...d.egress_builtin.editor]} fixedTitle="Always reachable in allowlist mode"
+            value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
+            placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
+        </Field>
       </div>
 
       <div style={s.card}>

@@ -38,6 +38,14 @@ def analysis(**overrides):
 
 
 class TestAssess:
+    def test_egress_refusals_notify_only_in_numbers(self):
+        """One refused host is an agent finding out what it may reach; many look like probing."""
+        one = {"denied": [{"host": "github.com", "count": 2, "reason": "r"}], "reached": []}
+        assert assess("cactus-1", findings(egress=one), None) is None
+        many = {"denied": [{"host": h, "count": 1, "reason": "r"} for h in ("a.io", "b.io", "c.io")], "reached": []}
+        notification = assess("cactus-1", findings(egress=many), None)
+        assert notification.severity == "medium" and "refused by the egress allowlist" in notification.reasons[0]
+
     def test_a_clean_session_produces_no_notification(self):
         """The common case. A notification that fires every time is one nobody reads."""
         assert assess("cactus-1", findings(), analysis()) is None

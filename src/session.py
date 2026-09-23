@@ -50,6 +50,14 @@ from .devcontainer import (
     write_devcontainer_json,
 )
 from .agents import BEDROCK_CREDENTIALS_FILE, BEDROCK_POLICY, managed_settings
+from .egress import (
+    EgressError,
+    EgressSetup,
+    analysis_policy,
+    session_policy as egress_policy,
+    start_proxy,
+    stop_proxy,
+)
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitguard import describe_findings, snapshot_git_state
@@ -143,6 +151,9 @@ class SessionMetadata:
     # What git in the container got (gitaccess.py): the identity and, per host,
     # the owner/repo globs its token was served for. Never the tokens.
     git: dict[str, Any] = field(default_factory=dict)
+    # egress: allowlist - the proxy, the host patterns it let through and its
+    # decision log (egress.py). Empty for an open session.
+    egress: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -184,6 +195,7 @@ def start_options(
     launch_ide: bool = True,
     config_path: Optional[str] = None,
     org: Optional[str] = None,
+    egress: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     The options of `cactus start`, spelled as on the command line, as the
@@ -200,7 +212,7 @@ def start_options(
             record[key] = list(value)
     for key, value in (
         ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
-        ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org),
+        ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
     ):
         if value is not None:
             record[key] = value
@@ -438,6 +450,7 @@ class Session:
         # checks run on every request and must not pay for a new session each time.
         self._analyzer_clients: dict[str, Any] = {}
         self.git = GitSetup()
+        self.egress: Optional[EgressSetup] = None
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -552,11 +565,7 @@ class Session:
         print(message)
 
         # Container plumbing.
-        if ensure_network(self.network):
-            print(f"Network: {self.network}")
-        else:
-            self.network = None
-            print("Warning: could not create a Docker network; the container will use the default bridge.")
+        self._prepare_network()
 
         # Instructions file and request channel: the directories must exist
         # before the container starts, or Docker creates them as root.
@@ -580,6 +589,7 @@ class Session:
             extensions=self.config.extensions,
             tools=self.config.tools,
             bedrock=self.config.auth.bedrock,
+            proxy_env=self.egress.env() if self.egress else None,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -617,11 +627,7 @@ class Session:
         _built, message = ensure_devcontainer_image(image, self.config.claude_cli, self.config.tools)
         print(message)
 
-        if ensure_network(self.network):
-            print(f"Network: {self.network}")
-        else:
-            self.network = None
-            print("Warning: could not create a Docker network; the container will use the default bridge.")
+        self._prepare_network()
 
         print(f"{PERM_COMMAND}: disabled (no AWS access in this session, so there is nothing to ask for)")
         self._start_agent_auth()
@@ -635,6 +641,7 @@ class Session:
             tools=self.config.tools,
             aws_credentials=False,
             bedrock=self.config.auth.bedrock,
+            proxy_env=self.egress.env() if self.egress else None,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -1008,9 +1015,41 @@ class Session:
         atomic_write(
             self.layout.context_dir(self.session_id) / CONTEXT_FILE,
             render_context(self.session_id, self._states, self.config.default_profile, self.grants,
-                           git_remotes=self.git.remotes),
+                           git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None),
             0o600,  # the container user is mapped to the host user, like the credential files
         )
+
+    def _prepare_network(self) -> None:
+        """
+        The workspace's own Docker network and, with `egress: allowlist`, the
+        proxy that is its only way out (egress.py). An allowlist session never
+        falls back to an open network: when the internal network or the proxy
+        cannot be set up, the start stops.
+        """
+        allowlist = self.config.egress.allowlist
+        if ensure_network(self.network, internal=allowlist):
+            print(f"Network: {self.network}" + (" (internal: no way out but the egress proxy)" if allowlist else ""))
+        elif allowlist:
+            raise SessionError(
+                f"egress allowlist: cannot create the internal network {self.network}. Is Docker running? "
+                f"A container of an earlier session may still be attached: cactus stop {self.workspace_path}")
+        else:
+            self.network = None
+            print("Warning: could not create a Docker network; the container will use the default bridge.")
+            return
+        if not allowlist:
+            return
+        try:
+            self.egress = start_proxy(self.ws_hash, self.network, egress_policy(self.config),
+                                      self.layout.egress_dir(self.session_id))
+        except EgressError as e:
+            raise SessionError(f"egress allowlist: {e}") from e
+        self.metadata.egress = self.egress.to_dict()
+        print(f"Egress: allowlist through {self.egress.name}: AWS, "
+              f"{'Bedrock' if self.config.auth.bedrock else 'the Claude API'}, VS Code"
+              f"{', package registries' if self.config.egress.packages else ''}"
+              f"{', ' + ', '.join(self.config.egress.allow + self.config.git.hosts) if self.config.egress.allow or self.config.git.hosts else ''}. "
+              f"Refusals are logged to {self.egress.log_file}")
 
     def _prepare_git(self) -> None:
         """
@@ -1474,7 +1513,8 @@ class Session:
             if self.config.auth.bedrock:
                 return run_review_on_bedrock(evidence, *auth_client(self.config)), None
             return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
-                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE), None
+                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE,
+                              egress=analysis_policy(self.config)), None
         except (AnalysisError, BedrockError) as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer
@@ -1586,6 +1626,7 @@ def teardown_container(workspace_path: str, ws_hash: str) -> None:
             print(f"Container {container_id[:12]} removed.")
         else:
             print(f"Warning: could not remove container {container_id[:12]}; remove it manually.")
+    stop_proxy(ws_hash)  # egress: allowlist; nothing to do otherwise
     remove_network(network_name(ws_hash))
 
 
