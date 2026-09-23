@@ -939,7 +939,8 @@ class Session:
         atomic_write(self.layout.context_dir(self.session_id) / MANAGED_SETTINGS_FILE,
                      managed_settings(state.region, auth.model), 0o600)
         print(f"Claude Code on Amazon Bedrock: {state.params.role_arn} in {state.region} "
-              f"(invoke-only credentials, renewed with the session)")
+              f"(invoke-only credentials, renewed with the session). First time in this account? The Claude "
+              f"models must be enabled once by hand: docs/SETUP.md, \"Enable the models on Bedrock\".")
 
     def _renew_credentials(self) -> Optional[datetime]:
         """

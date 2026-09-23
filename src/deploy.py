@@ -391,6 +391,28 @@ def client_settings(plan: SetupPlan) -> dict[str, Any]:
     return data
 
 
+# Printed at the end of `cactus setup`: enabling the Claude models on Bedrock is
+# left to the user on purpose. It accepts the models' EULA for the account and
+# sends a form about the company, neither of which the tool should do for them.
+BEDROCK_MODEL_STEPS = """\
+Claude on Amazon Bedrock (only with `auth: bedrock` in the client config) - once, by hand:
+  Nova, used for the report and the permission review, needs nothing: Amazon's models are
+  enabled by default; the permission set of auth.profile only needs bedrock:InvokeModel on them.
+  Claude, used by Claude Code in the container, needs two one-time steps (they accept the
+  model's EULA for the account, so the tool does not do them for you):
+  1. Anthropic's first-time-use form, once per account or once from the management account
+     for the whole organization: Bedrock console > Model catalog > an Anthropic model >
+     submit use case details, or
+       aws bedrock put-use-case-for-model-access --form-data "$(base64 -w0 form.json)" --profile <management>
+  2. The model's Marketplace subscription, in the Bedrock account, as someone allowed
+     aws-marketplace:Subscribe (the session's credentials are not): invoke the model once in the
+     console playground, or
+       aws bedrock list-foundation-model-agreement-offers --model-id <anthropic model id> --profile <bedrock>
+       aws bedrock create-foundation-model-agreement --model-id <anthropic model id> --offer-token <token> --profile <bedrock>
+     then `aws bedrock get-foundation-model-availability --model-id <anthropic model id>` shows AVAILABLE.
+  Details: docs/SETUP.md, "Enable the models on Bedrock"."""
+
+
 def client_settings_text(plan: SetupPlan) -> str:
     """`client_settings` as the YAML of an organization file."""
     return ("# Written by `cactus setup` to match what it deployed. Select this organization in the Web UI's\n"
