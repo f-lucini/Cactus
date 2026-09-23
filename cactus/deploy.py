@@ -65,7 +65,8 @@ PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
 ROLE_KEYS = {"name", "policy", "permission_set", "escalation_guard", "require_source_identity",
-             "bind_source_identity", "ous", "profiles", "session_policy", "stack_name"}
+             "bind_source_identity", "ous", "accounts", "profiles", "session_policy", "stack_name"}
+ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
                "kms_key_arn", "database", "table", "workgroup"}
 CLIENT_KEYS = {"org"}
@@ -92,6 +93,9 @@ class RoleSpec:
     require_source_identity: bool = False
     bind_source_identity: bool = True
     ous: list[str] = field(default_factory=list)
+    # Only these accounts of the OUs (a foundation account such as Network in
+    # an Infrastructure OU); empty = every account of the OUs.
+    accounts: list[str] = field(default_factory=list)
     # Client side: the host profiles that reach the accounts with this role,
     # and the session policy they get by default (both optional).
     profiles: list[str] = field(default_factory=list)
@@ -267,6 +271,14 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
             raise SetupError(f"{where}: ous must list organizational unit ids (ou-...) or the root id (r-...)")
     elif ous:
         raise SetupError(f"{where}: ous applies to target: organization only")
+    accounts = data.get("accounts") or []
+    if isinstance(accounts, (str, int)):
+        accounts = [accounts]
+    accounts = [str(a) for a in accounts] if isinstance(accounts, list) else accounts
+    if not isinstance(accounts, list) or not all(ACCOUNT_ID_PATTERN.match(a) for a in accounts):
+        raise SetupError(f"{where}: accounts must be 12-digit account ids (quote them in YAML)")
+    if accounts and target != "organization":
+        raise SetupError(f"{where}: accounts applies to target: organization only")
 
     profiles = data.get("profiles") or []
     if isinstance(profiles, str):
@@ -287,7 +299,8 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         raise SetupError(f"role {name} is listed more than once: give each entry its own `stack_name:`")
 
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
-                    escalation_guard=guard, ous=list(dict.fromkeys(ous)), profiles=list(dict.fromkeys(profiles)),
+                    escalation_guard=guard, ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
+                    profiles=list(dict.fromkeys(profiles)),
                     session_policy=session_policy, **flags)
 
 
@@ -342,6 +355,8 @@ def describe_plan(plan: SetupPlan) -> list[str]:
     lines = [f"Profile {plan.profile}, region {plan.region}: {how}", ""]
     for role in plan.roles:
         where = ", ".join(role.ous) if plan.target == "organization" else "this account"
+        if role.accounts:
+            where += f" (only accounts {', '.join(role.accounts)})"
         lines.append(f"  {role.stack_name}: role {role.name}")
         lines.append(f"      ceiling {_short(role.policy_arn)}, assumable from permission set {role.permission_set}, "
                      f"escalation guard {role.escalation_guard}")
@@ -542,9 +557,13 @@ def deploy_stack_set(cfn: Any, role: RoleSpec, template: str, plan: SetupPlan,
         else:
             print(f"{role.stack_name}: creating the StackSet...")
             cfn.create_stack_set(**definition, Description=f"cactus role {role.name} (iam/cactus-agent-role.yaml)")
-        print(f"{role.stack_name}: deploying to {', '.join(role.ous)} in {plan.region}...")
+        targets: dict[str, Any] = {"OrganizationalUnitIds": role.ous}
+        if role.accounts:  # only these accounts of the OUs
+            targets.update(Accounts=role.accounts, AccountFilterType="INTERSECTION")
+        print(f"{role.stack_name}: deploying to {', '.join(role.ous)}"
+              f"{' (accounts ' + ', '.join(role.accounts) + ')' if role.accounts else ''} in {plan.region}...")
         operation = cfn.create_stack_instances(
-            **common, DeploymentTargets={"OrganizationalUnitIds": role.ous}, Regions=[plan.region],
+            **common, DeploymentTargets=targets, Regions=[plan.region],
             OperationPreferences=preferences,
         )["OperationId"]
     except ClientError as e:

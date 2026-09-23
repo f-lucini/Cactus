@@ -148,7 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "Athena table over the organizational trail in the log archive account; and the matching "
                     "client settings as an organization file. Running it again applies the file's changes.",
         epilog="Examples: examples/setup/environments.yaml (dev/preprod/prod), examples/setup/teams.yaml (one role "
-               "per team), examples/setup/single-account.yaml. See docs/SETUP.md.",
+               "per team), examples/setup/developer.yaml. See docs/SETUP.md.",
     )
     setup.add_argument("file", type=Path, help="the setup file (YAML)")
     setup.add_argument("--profile", help="host profile that deploys (overrides the file's `profile`)")

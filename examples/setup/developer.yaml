@@ -1,0 +1,14 @@
+# One developer, one account, one role: what the Quick start deploys by hand,
+# from a file. The role is a plain stack in the profile's own account.
+#
+#   cactus setup examples/setup/developer.yaml --profile my-sandbox --dry-run
+#   cactus setup examples/setup/developer.yaml --profile my-sandbox
+
+target: account
+profile: my-sandbox
+region: eu-west-1
+
+roles:
+  - name: CactusAgentRole                   # the default role_name: no client setting needed
+    policy: PowerUserAccess                 # the ceiling; sessions get ReadOnlyAccess unless told otherwise
+    permission_set: AdministratorAccess     # the permission set you sign in with (aws sts get-caller-identity)

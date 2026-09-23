@@ -1,13 +1,14 @@
-# One role per team, each with the ceiling of its job function, assumable only
-# from that team's Identity Center permission set.
+# One role per team, in the foundation accounts where each team works,
+# assumable only from that team's IAM Identity Center permission set.
 #
-#   Developers     build in dev and test                   PowerUserAccess
-#   NetworkAdmins  run the network account and the VPCs     job-function/NetworkAdministrator
-#   DBAs           operate databases in dev and prod        job-function/DatabaseAdministrator
-#   SecurityTeam   audit everything, change nothing         SecurityAudit
+#   NetworkAdmins  the Network account            job-function/NetworkAdministrator
+#   Platform       the Shared Services account    PowerUserAccess (sessions start read-only)
+#   SecurityTeam   Security Tooling + Log Archive SecurityAudit, escalation guard high
+#   Developers     the workload accounts          PowerUserAccess (sessions start read-only)
 #
-# A role only exists where its team works, so a developer's permission set
-# reaching a prod account still finds no cactus role to assume there.
+# `accounts` narrows an OU to some of its accounts: the Infrastructure OU holds
+# both Network and Shared Services, and each team gets a role in its own only.
+# A team's permission set reaching another account finds no cactus role there.
 #
 #   cactus setup examples/setup/teams.yaml --dry-run
 #   cactus setup examples/setup/teams.yaml
@@ -17,38 +18,40 @@ profile: org-management
 region: eu-west-1
 
 roles:
-  - name: CactusDeveloper
-    policy: PowerUserAccess
-    permission_set: Developers
-    ous: [ou-abcd-dev00000, ou-abcd-test0000]
-    profiles: ["dev-*", "test-*"]
-    session_policy: ReadOnlyAccess          # start read-only; ask for more with cactus-perm
-
   - name: CactusNetworkAdmin
     policy: job-function/NetworkAdministrator
     permission_set: NetworkAdmins
     ous: [ou-abcd-infra000]
-    profiles: ["net-*"]
+    accounts: ["111111111111"]              # Network
+    profiles: ["network"]
     session_policy: job-function/NetworkAdministrator
 
-  - name: CactusDatabaseAdmin
-    policy: job-function/DatabaseAdministrator
-    permission_set: DBAs
-    escalation_guard: medium
-    ous: [ou-abcd-dev00000, ou-abcd-prod0000]
-    profiles: ["dba-*"]
-    session_policy: ReadOnlyAccess
+  - name: CactusPlatformEngineer
+    policy: PowerUserAccess
+    permission_set: Platform
+    ous: [ou-abcd-infra000]
+    accounts: ["222222222222"]              # Shared Services
+    profiles: ["shared-services"]
+    session_policy: ReadOnlyAccess          # more through cactus-perm, approved by you
 
   - name: CactusSecurityAuditor
     policy: SecurityAudit
     permission_set: SecurityTeam
     escalation_guard: high                  # read-only by nature: the strictest denies cost nothing
-    ous: [r-abcd]                           # the root: every account in the organization
-    profiles: ["sec-*"]
+    require_source_identity: true
+    ous: [ou-abcd-security]                 # Security Tooling and Log Archive
+    profiles: ["security-tooling", "log-archive"]
     session_policy: SecurityAudit
 
+  - name: CactusDeveloper
+    policy: PowerUserAccess
+    permission_set: Developers
+    ous: [ou-abcd-workload]
+    profiles: ["dev-*"]
+    session_policy: ReadOnlyAccess
+
 athena:
-  profile: org-logging
+  profile: log-archive
   cloudtrail_bucket: my-org-cloudtrail-logs
   organization_id: o-abcdefghij
 

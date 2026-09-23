@@ -1,223 +1,192 @@
-"""Generate docs/images/cactus-architecture.{svg,drawio} from one model: python3 docs/images/generate_architecture.py docs/images/cactus-architecture"""
+"""
+The architecture diagrams, as one draw.io file with a page per example, drawn
+with the official AWS icons of draw.io's aws4 library:
+
+    python3 docs/images/generate_architecture.py docs/images/cactus-architecture.drawio
+
+The PNGs next to it (cactus-developer, cactus-environments, cactus-teams) are
+exported from that file, one per page: in draw.io, File > Export as > PNG; or
+headless, with the draw.io viewer (viewer.diagrams.net/js/viewer-static.min.js)
+rendering each page in a browser and a screenshot of it at 2x.
+"""
+
 import html
 import sys
 
-OUT = sys.argv[1]
-W, H = 1240, 880
-FONT = "Helvetica, Arial, sans-serif"
+TEXT = "#232F3E"
 
-C = {  # stroke, fill
-    "host": ("#232F3E", "#F2F4F7"),
-    "mgmt": ("#E7157B", "#FDE7F2"),
-    "idc": ("#DD344C", "#FCE8EB"),
-    "role": ("#DD344C", "#FFFFFF"),
-    "deny": ("#B0084D", "#FBE3EC"),
-    "sess": ("#7AA116", "#EEF6E1"),
-    "log": ("#8C4FFF", "#F1EAFF"),
-    "store": ("#7AA116", "#FFFFFF"),
-    "ou": ("#E7157B", "#FFFFFF"),
-    "note": ("#5F6B7A", "#FFFFFF"),
+
+def resource(shape, color):
+    """A resource icon (role, policy, account, OU...)."""
+    return (f"sketch=0;outlineConnect=0;fontColor={TEXT};gradientColor=none;fillColor={color};strokeColor=none;"
+            "dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;"
+            f"aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.{shape};")
+
+
+def service(icon, color):
+    """A service icon (the square AWS product icons)."""
+    return (f"sketch=0;outlineConnect=0;fontColor={TEXT};gradientColor=none;fillColor={color};strokeColor=#ffffff;"
+            "dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;"
+            f"aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.{icon};")
+
+
+def group(icon, color, dashed=False):
+    return (f"points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=1;"
+            f"container=0;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.{icon};"
+            f"strokeColor={color};fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor={color};"
+            f"dashed={1 if dashed else 0};")
+
+
+ICONS = {
+    "org": (service("organizations", "#E7157B"), 56),
+    "cfn": (service("cloudformation", "#E7157B"), 56),
+    "trail": (service("cloudtrail", "#E7157B"), 56),
+    "athena": (service("athena", "#8C4FFF"), 56),
+    "s3": (service("s3", "#7AA116"), 56),
+    "idc": (service("single_sign_on", "#DD344C"), 56),
+    "ou": (resource("organizations_organizational_unit2", "#E7157B"), 48),
+    "account": (resource("organizations_account", "#E7157B"), 48),
+    "role": (resource("role", "#DD344C"), 48),
+    "policy": (resource("policy", "#7AA116"), 40),
+    "user": (resource("user", "#232F3D"), 44),
+    "users": (resource("users", "#232F3D"), 44),
+    "laptop": (resource("client", "#232F3D"), 48),
 }
-
-boxes = []   # (id, x, y, w, h, lines, kind, opts)
-zones = []   # (id, x, y, w, h, title, kind)
-edges = []   # (id, points, label, label_xy, dashed)
+EDGE = "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#545B64;fontSize=11;fontColor=#545B64;"
 
 
-def box(i, x, y, w, h, lines, kind, bold_first=True, size=12):
-    boxes.append((i, x, y, w, h, lines, kind, {"bold": bold_first, "size": size}))
+class Page:
+    def __init__(self, name, width, height):
+        self.name, self.width, self.height = name, width, height
+        self.cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
+        self.n = 0
+
+    def _id(self):
+        self.n += 1
+        return f"c{self.n}"
+
+    LABEL = {
+        "bottom": "",
+        "top": "verticalLabelPosition=top;verticalAlign=bottom;",
+        "left": "labelPosition=left;verticalLabelPosition=middle;align=right;verticalAlign=middle;spacingRight=6;",
+        "right": "labelPosition=right;verticalLabelPosition=middle;align=left;verticalAlign=middle;spacingLeft=6;",
+    }
+
+    def icon(self, kind, cx, y, label, at="bottom"):
+        """An icon centred on cx, its top at y, the label on side `at`."""
+        style, size = ICONS[kind]
+        i = self._id()
+        self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{style}{self.LABEL[at]}" vertex="1" parent="1">'
+                          f'<mxGeometry x="{cx - size / 2}" y="{y}" width="{size}" height="{size}" as="geometry"/></mxCell>')
+        return i
+
+    def box(self, style, x, y, w, h, label=""):
+        i = self._id()
+        self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{style}" vertex="1" parent="1">'
+                          f'<mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>')
+        return i
+
+    def edge(self, source, target, label="", style="", points=()):
+        i = self._id()
+        waypoints = "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in points)
+        self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{EDGE}{style}" edge="1" parent="1" '
+                          f'source="{source}" target="{target}"><mxGeometry relative="1" as="geometry">'
+                          f'<Array as="points">{waypoints}</Array></mxGeometry></mxCell>')
+        return i
+
+    def xml(self):
+        return (f'<diagram id="{self.name.lower()}" name="{self.name}"><mxGraphModel dx="{self.width}" dy="{self.height}" '
+                f'grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" '
+                f'pageWidth="{self.width}" pageHeight="{self.height}" math="0" shadow="0"><root>'
+                + "".join(self.cells) + "</root></mxGraphModel></diagram>")
 
 
-def zone(i, x, y, w, h, title, kind):
-    zones.append((i, x, y, w, h, title, kind))
+BR = "<br>"
 
 
-def edge(i, points, label=None, at=None, dashed=False):
-    edges.append((i, points, label, at, dashed))
+def developer():
+    """One developer, one account, one role."""
+    p = Page("Developer", 940, 400)
+    user = p.icon("user", 120, 40, "Developer", at="left")
+    laptop = p.icon("laptop", 120, 190, f"cactus{BR}+ dev container{BR}(Claude Code)")
+    idc = p.icon("idc", 330, 184, f"IAM Identity Center{BR}permission set{BR}AdministratorAccess")
+    p.box(group("group_account", "#CD2264"), 450, 20, 470, 360, "AWS account")
+    p.icon("cfn", 560, 50, f"cactus setup{BR}(stack)", at="right")
+    p.icon("trail", 800, 50, "CloudTrail", at="right")
+    sso = p.icon("role", 530, 188, f"AWSReservedSSO_{BR}AdministratorAccess", at="top")
+    role = p.icon("role", 710, 188, f"CactusAgentRole{BR}ceiling PowerUserAccess", at="top")
+    policy = p.icon("policy", 860, 192, f"session policy{BR}ReadOnlyAccess")
+    p.edge(user, laptop)
+    p.edge(user, idc, "sign in", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;")
+    p.edge(idc, sso)
+    p.edge(sso, role, "AssumeRole")
+    p.edge(role, policy, "", "dashed=1;endArrow=none;")
+    p.edge(role, laptop, "1-hour credentials", "exitX=0.5;exitY=1;entryX=1;entryY=0.5;",
+           [(710, 330), (240, 330), (240, 214)])
+    return p
 
 
-# --- model ------------------------------------------------------------------
-zone("z-host", 20, 60, 240, 560, "Your machine", "host")
-box("user", 40, 92, 200, 48, ["Developer", "Identity Center user"], "host")
-box("cactus", 40, 170, 200, 70, ["cactus", "CLI · Web UI · VS Code", "setup · start · report"], "host")
-box("container", 40, 285, 200, 96, ["Dev container", "Claude Code · AWS CLI", "~/.aws read-only", "1-hour credentials"], "host")
-box("perm", 40, 410, 200, 64, ["cactus-perm", "you approve, take back", "or revoke"], "host")
-box("orgfile", 40, 505, 200, 64, ["~/.cactus/orgs/acme.yaml", "role per profile, policies,", "logging account"], "host")
-
-box("mgmt", 290, 60, 300, 110, ["Management account", "CloudFormation StackSets", "service-managed, one per role", "auto-deploys to new accounts"], "mgmt")
-box("idc", 620, 60, 300, 110, ["IAM Identity Center", "permission set Developers", "+ cactus user policy", "(assume Cactus*, revoke)"], "idc")
-
-zone("z-org", 290, 200, 630, 420, "AWS Organization", "ou")
-ous = [
-    ("dev", "OU dev", "dev-*", "CactusDevPowerUser", "PowerUserAccess", "guard low", "PowerUserAccess"),
-    ("pre", "OU preprod", "preprod-*", "CactusPreprodReadOnly", "ReadOnlyAccess", "guard low", "ReadOnlyAccess"),
-    ("prod", "OU prod", "prod-*", "CactusProdViewOnly", "ViewOnlyAccess", "guard medium", "ViewOnlyAccess"),
-]
-for n, (key, ou, accounts, role, ceiling, guard, session) in enumerate(ous):
-    x = 305 + n * 205
-    zone(f"z-{key}", x, 235, 190, 370, f"{ou} · {accounts}", "ou")
-    box(f"sso-{key}", x + 12, 275, 166, 48, ["AWSReservedSSO_", "Developers_*"], "idc", bold_first=False, size=11)
-    box(f"role-{key}", x + 12, 370, 166, 66, [role, f"ceiling {ceiling}", "(policy + boundary)"], "role", size=11)
-    box(f"deny-{key}", x + 12, 448, 166, 36, [f"denies · {guard}"], "deny", bold_first=False, size=11)
-    box(f"sess-{key}", x + 12, 496, 166, 48, ["∩ session policy", session], "sess", bold_first=False, size=11)
-    box(f"eff-{key}", x + 12, 556, 166, 34, ["= what the session can do"], "note", bold_first=False, size=10)
-    edge(f"e-assume-{key}", [(x + 95, 323), (x + 95, 370)], "AssumeRole", (x + 101, 350))
-
-zone("z-log", 950, 200, 270, 420, "Log archive account", "log")
-box("trail", 965, 240, 240, 56, ["Organization trail", "S3 bucket (landing zone)"], "store")
-box("athena", 965, 340, 240, 70, ["Athena", "cactus_cloudtrail_db.cloudtrail_logs", "workgroup cactus-audit"], "log", size=11)
-box("bedrock", 965, 440, 240, 50, ["Bedrock (optional)", "cheap second opinion"], "log", size=11)
-
-# ① setup: StackSets from the management account
-edge("e1", [(240, 190), (266, 190), (266, 115), (290, 115)], "1", (266, 150))
-# ② the StackSets create the roles in the OUs
-edge("e2", [(440, 170), (440, 235)], "2", (440, 202))
-# ③ sign-in through Identity Center, permission set assigned to the accounts
-edge("e3a", [(140, 92), (140, 45), (770, 45), (770, 60)], "3", (455, 45))
-edge("e3b", [(770, 170), (770, 235)], "3", (770, 202))
-# ④ start: AssumeRole from the SSO role into the OU's role
-edge("e4", [(240, 215), (275, 215), (275, 299), (317, 299)], "4", (275, 257))
-# ⑤ the container gets the session's credentials
-edge("e5a", [(140, 240), (140, 285)], "5", (140, 262))
-edge("e5b", [(140, 381), (140, 410)])
-# ⑥ activity: organization trail -> Athena; report queries it; setup deploys the table
-edge("e6a", [(920, 420), (935, 420), (935, 268), (965, 268)], "6", (935, 344), dashed=True)
-edge("e6b", [(1085, 296), (1085, 340)])
-edge("e6c", [(1085, 410), (1085, 440)])
-edge("e6e", [(140, 620), (140, 645), (1085, 645), (1085, 620)], "1 · 6", (612, 645))
-
-STEPS = [
-    ("1", "cactus setup environments.yaml deploys one StackSet per role from the management account,",
-          "the Athena table into the log archive account, and writes the client settings (acme.yaml)."),
-    ("2", "Each OU gets its role: the ceiling policy (also the permissions boundary) and the escalation",
-          "denies as managed policies, trusting only the Developers permission set, sessions claude-*."),
-    ("3", "Users sign in with IAM Identity Center; their permission set carries the cactus user policy."),
-    ("4", "cactus start assumes the OU's role from your SSO role: session claude-<id>, your source identity,",
-          "and the session policy for that profile (-p, or the rules in acme.yaml)."),
-    ("5", "The container gets 1-hour credentials, renewed by the host. cactus-perm asks for more; you",
-          "approve, take a grant back, or revoke the AWS session (older credentials are denied on the role)."),
-    ("6", "CloudTrail records everything in the organization trail; cactus report queries it with Athena",
-          "(one query for every account), optionally cross-checked by Bedrock."),
-]
-LEGEND_Y = 668
+def environments():
+    """One role per environment OU; the OU decides the ceiling."""
+    p = Page("Environments", 1000, 610)
+    org = p.icon("org", 430, 20, f"AWS Organizations{BR}(management account)", at="left")
+    cfn = p.icon("cfn", 640, 20, f"cactus setup{BR}CloudFormation StackSets", at="right")
+    p.edge(cfn, org, "StackSets")
+    dev = p.icon("user", 80, 150, "Developer", at="right")
+    idc = p.icon("idc", 80, 300, f"IAM Identity Center{BR}permission set{BR}Developers")
+    p.edge(dev, idc)
+    envs = [(260, "Prod", "CactusProdViewOnly", "ViewOnlyAccess"),
+            (440, "PreProd", "CactusPreprodReadOnly", "ReadOnlyAccess"),
+            (620, "Dev", "CactusDevPowerUser", "PowerUserAccess")]
+    for cx, name, role_name, policy in envs:
+        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 230, 150, 360)
+        ou = p.icon("ou", cx, 130, name.upper(), at="right")
+        p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        p.icon("account", cx, 244, f"{name} account")
+        role = p.icon("role", cx, 380, f"{role_name}{BR}ceiling {policy}")
+        p.icon("policy", cx, 500, f"session policy")
+        p.edge(idc, role, "", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;", [(160, 328), (160, 355), (cx, 355)])
+    p.box(group("group_account", "#CD2264"), 770, 230, 200, 360, "Log archive account")
+    trail = p.icon("trail", 870, 310, f"CloudTrail{BR}organization trail", at="top")
+    athena = p.icon("athena", 870, 440, f"Athena{BR}cactus report")
+    p.edge(trail, athena)
+    return p
 
 
-# --- SVG --------------------------------------------------------------------
-def esc(t):
-    return html.escape(t, quote=True)
+def teams():
+    """One role per team, in the foundation accounts where the team works."""
+    p = Page("Teams", 1060, 720)
+    org = p.icon("org", 480, 20, f"AWS Organizations{BR}(management account)", at="left")
+    cfn = p.icon("cfn", 700, 20, f"cactus setup{BR}CloudFormation StackSets", at="right")
+    p.edge(cfn, org, "StackSets")
+    ous = [(250, "INFRASTRUCTURE", [(170, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
+                                    (330, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
+           (570, "SECURITY", [(490, "Security Tooling", "CactusSecurityAuditor", "SecurityAudit"),
+                              (650, "Log Archive", "CactusSecurityAuditor", "SecurityAudit")]),
+           (880, "WORKLOADS", [(880, "Dev", "CactusDeveloper", "PowerUserAccess")])]
+    roles = {}
+    for ou_x, ou_name, accounts in ous:
+        ou = p.icon("ou", ou_x, 130, ou_name, at="right")
+        p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        for cx, account, role_name, policy in accounts:
+            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 230, 150, 250)
+            p.icon("account", cx, 244, f"{account}{BR}account")
+            roles.setdefault(role_name, []).append(p.icon("role", cx, 410, f"{role_name}{BR}{policy}", at="top"))
+    team_row = [(170, "NetworkAdmins", "CactusNetworkAdmin"), (330, "Platform", "CactusPlatformEngineer"),
+                (570, "SecurityTeam", "CactusSecurityAuditor"), (880, "Developers", "CactusDeveloper")]
+    for cx, team, role_name in team_row:
+        t = p.icon("users", cx, 580, team)
+        for r in roles[role_name]:
+            p.edge(t, r, "", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
+    p.icon("idc", 30, 575, f"IAM Identity Center{BR}a permission set per team{BR}+ cactus user policy")
+    return p
 
 
-def svg():
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-           f'font-family="{FONT}">',
-           '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-           'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3B4552"/></marker></defs>',
-           f'<rect width="{W}" height="{H}" fill="#FFFFFF"/>',
-           f'<text x="20" y="32" font-size="18" font-weight="700" fill="#232F3E">Cactus on AWS Organizations: '
-           f'what cactus setup deploys, and how a session uses it</text>']
-    for _i, x, y, w, h, title, kind in zones:
-        stroke, fill = C[kind]
-        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill if kind != "ou" else "none"}" '
-                   f'stroke="{stroke}" stroke-width="1.5" stroke-dasharray="7 5"/>')
-        out.append(f'<text x="{x + 10}" y="{y + 20}" font-size="12" font-weight="700" fill="{stroke}">{esc(title)}</text>')
-    for _i, x, y, w, h, lines, kind, o in boxes:
-        stroke, fill = C[kind]
-        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
-        size = o["size"]
-        lh = size + 3
-        top = y + h / 2 - (len(lines) - 1) * lh / 2 + size * 0.35
-        for n, line in enumerate(lines):
-            weight = "700" if (n == 0 and o["bold"]) else "400"
-            out.append(f'<text x="{x + w / 2}" y="{top + n * lh:.1f}" font-size="{size}" font-weight="{weight}" '
-                       f'text-anchor="middle" fill="#232F3E">{esc(line)}</text>')
-    for _i, points, label, at, dashed in edges:
-        d = " ".join(f"{px},{py}" for px, py in points)
-        dash = ' stroke-dasharray="5 4"' if dashed else ""
-        out.append(f'<polyline points="{d}" fill="none" stroke="#3B4552" stroke-width="1.6"{dash} marker-end="url(#arrow)"/>')
-        if label:
-            lx, ly = at
-            if label.isdigit() or "·" in label:
-                r = 10 if label.isdigit() else 18
-                out.append(f'<rect x="{lx - r}" y="{ly - 10}" width="{2 * r}" height="20" rx="10" fill="#232F3E"/>')
-                out.append(f'<text x="{lx}" y="{ly + 4}" font-size="11" font-weight="700" text-anchor="middle" fill="#FFFFFF">{esc(label)}</text>')
-            else:
-                out.append(f'<text x="{lx}" y="{ly + 4}" font-size="10" fill="#5F6B7A">{esc(label)}</text>')
-    # legend
-    y = LEGEND_Y
-    out.append(f'<rect x="20" y="{y - 6}" width="{W - 40}" height="{H - y - 10}" rx="8" fill="#F7F8FA" stroke="#D5DBE1"/>')
-    y += 16
-    for num, *lines in STEPS:
-        out.append(f'<circle cx="42" cy="{y - 4}" r="9" fill="#232F3E"/>')
-        out.append(f'<text x="42" y="{y}" font-size="11" font-weight="700" text-anchor="middle" fill="#FFFFFF">{num}</text>')
-        for line in lines:
-            out.append(f'<text x="60" y="{y}" font-size="12" fill="#232F3E">{esc(line)}</text>')
-            y += 16
-        y += 2
-    fx = 860
-    out.append(f'<rect x="{fx}" y="{LEGEND_Y + 8}" width="340" height="96" rx="6" fill="#FFFFFF" stroke="#7AA116"/>')
-    for n, (t, bold) in enumerate([("Effective permissions", True),
-                                   ("role ceiling ∩ session policy", False),
-                                   ("− role denies (escalation guard)", False),
-                                   ("− deny sts:AssumeRole* (always, inline)", False),
-                                   ("− revoked older credentials", False)]):
-        out.append(f'<text x="{fx + 14}" y="{LEGEND_Y + 28 + n * 16}" font-size="12" font-weight="{700 if bold else 400}" '
-                   f'fill="#232F3E">{esc(t)}</text>')
-    out.append("</svg>")
-    return "\n".join(out)
+def main(out):
+    pages = [developer(), environments(), teams()]
+    with open(out, "w", encoding="utf-8") as f:
+        f.write('<mxfile host="cactus">' + "".join(p.xml() for p in pages) + "</mxfile>\n")
 
 
-# --- draw.io ------------------------------------------------------------------
-def drawio():
-    cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
-
-    def cell(i, value, style, x, y, w, h):
-        cells.append(f'<mxCell id="{i}" value="{esc(value)}" style="{style}" vertex="1" parent="1">'
-                     f'<mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>')
-
-    cell("title", "<b>Cactus on AWS Organizations: what cactus setup deploys, and how a session uses it</b>",
-         "text;html=1;align=left;verticalAlign=middle;fontSize=18;fontColor=#232F3E;", 20, 14, 900, 30)
-    for i, x, y, w, h, title, kind in zones:
-        stroke, fill = C[kind]
-        cell(i, f"<b>{esc(title)}</b>", f"rounded=1;arcSize=3;whiteSpace=wrap;html=1;dashed=1;dashPattern=7 5;"
-             f"fillColor={'none' if kind == 'ou' else fill};strokeColor={stroke};strokeWidth=1.5;align=left;"
-             f"verticalAlign=top;spacingLeft=8;spacingTop=2;fontSize=12;fontColor={stroke};", x, y, w, h)
-    for i, x, y, w, h, lines, kind, o in boxes:
-        stroke, fill = C[kind]
-        parts = [esc(l) for l in lines]
-        if o["bold"]:
-            parts[0] = f"<b>{parts[0]}</b>"
-        cell(i, "<br>".join(parts), f"rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={stroke};"
-             f"strokeWidth=1.5;fontSize={o['size']};fontColor=#232F3E;", x, y, w, h)
-    for i, points, label, at, dashed in edges:
-        (sx, sy), (tx, ty) = points[0], points[-1]
-        mids = "".join(f'<mxPoint x="{px}" y="{py}"/>' for px, py in points[1:-1])
-        style = ("endArrow=block;endFill=1;html=1;rounded=0;strokeColor=#3B4552;strokeWidth=1.6;"
-                 + ("dashed=1;" if dashed else "") + "edgeStyle=none;")
-        cells.append(f'<mxCell id="{i}" style="{style}" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
-                     f'<mxPoint x="{sx}" y="{sy}" as="sourcePoint"/><mxPoint x="{tx}" y="{ty}" as="targetPoint"/>'
-                     f'<Array as="points">{mids}</Array></mxGeometry></mxCell>')
-        if label:
-            lx, ly = at
-            if label.isdigit() or "·" in label:
-                r = 10 if label.isdigit() else 18
-                cell(f"{i}-n", f"<b>{esc(label)}</b>", "rounded=1;arcSize=50;html=1;fillColor=#232F3E;strokeColor=none;"
-                     "fontColor=#FFFFFF;fontSize=11;", lx - r, ly - 10, 2 * r, 20)
-            else:
-                cell(f"{i}-l", esc(label), "text;html=1;align=left;fontSize=10;fontColor=#5F6B7A;", lx, ly - 8, 80, 16)
-    legend = "<br>".join(f"<b>{n}</b>&nbsp; " + " ".join(esc(l) for l in lines) for n, *lines in STEPS)
-    cell("legend", legend, "rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#F7F8FA;strokeColor=#D5DBE1;align=left;"
-         "verticalAlign=top;spacingLeft=10;spacingTop=6;fontSize=12;fontColor=#232F3E;", 20, LEGEND_Y - 6, 820, H - LEGEND_Y - 4)
-    cell("formula", "<b>Effective permissions</b><br>role ceiling ∩ session policy<br>− role denies (escalation guard)"
-         "<br>− deny sts:AssumeRole* (always, inline)<br>− revoked older credentials",
-         "rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7AA116;align=left;spacingLeft=12;"
-         "fontSize=12;fontColor=#232F3E;", 860, LEGEND_Y + 8, 340, 96)
-    model = (f'<mxGraphModel dx="1240" dy="880" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" '
-             f'fold="1" page="1" pageScale="1" pageWidth="{W}" pageHeight="{H}" math="0" shadow="0"><root>'
-             + "".join(cells) + "</root></mxGraphModel>")
-    return ('<mxfile host="cactus" type="device"><diagram id="cactus-architecture" name="Architecture">'
-            + model + "</diagram></mxfile>\n")
-
-
-open(f"{OUT}.svg", "w").write(svg() + "\n")
-open(f"{OUT}.drawio", "w").write(drawio())
-print("ok")
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -11,7 +11,9 @@ Run **Claude Code (VS Code extension)** inside a devcontainer with AWS credentia
 
 Everything runs locally. The only thing deployed in AWS is the IAM role that Claude assumes, one per account (plus, optionally, an Athena table over the organization trail for the reports), and `cactus setup` deploys it from one file:
 
-![What cactus setup deploys, and how a session uses it](docs/images/cactus-architecture.svg)
+![A developer with one role in one account](docs/images/cactus-developer.png)
+
+For an organization, see the examples by environment and by team in [docs/SETUP.md](docs/SETUP.md#examples).
 
 ## Quick start
 
@@ -20,7 +22,7 @@ pip install --user -e .
 
 # Once: the role Claude assumes, in one account or on your organization's OUs
 aws sso login
-cactus setup examples/setup/single-account.yaml --profile <your profile>   # set permission_set to yours first; or environments.yaml / teams.yaml
+cactus setup examples/setup/developer.yaml --profile <your profile>   # set permission_set to yours first; or environments.yaml / teams.yaml
 
 # Every session
 cactus ~/my-project        # shows the policy table, writes .devcontainer/devcontainer.json, opens VS Code

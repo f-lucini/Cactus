@@ -423,8 +423,8 @@ class TestOriginAndHost:
             assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
 
         # The images the pages embed, from docs/images only, served so an SVG cannot run anything
-        r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-architecture.svg"})
-        assert r.status_code == 200 and r.headers["content-type"] == "image/svg+xml"
+        r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-teams.png"})
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert "default-src 'none'" in r.headers["content-security-policy"]
         for bad in ("docs/images/../../README.md", "docs/SETUP.md", "api/assets/cactus.png", "docs/images/nope.svg"):
             assert client.get("/api/documentation/image", params={"path": bad}).status_code == 404, bad

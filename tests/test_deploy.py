@@ -29,7 +29,7 @@ def error(code, message="nope"):
 
 
 class TestSetupFile:
-    @pytest.mark.parametrize("name", ["environments.yaml", "teams.yaml", "single-account.yaml"])
+    @pytest.mark.parametrize("name", ["environments.yaml", "teams.yaml", "developer.yaml"])
     def test_the_shipped_examples_are_valid(self, name):
         plan = load_setup(EXAMPLES / name)
         assert plan.roles and describe_plan(plan)
@@ -120,7 +120,7 @@ class TestClientSettings:
         Config._from_dict(settings)
 
     def test_one_role_everywhere_is_just_role_name(self):
-        assert client_settings(load_setup(EXAMPLES / "single-account.yaml")) == {"role_name": "CactusAgentRole"}
+        assert client_settings(load_setup(EXAMPLES / "developer.yaml")) == {"role_name": "CactusAgentRole"}
 
     def test_the_org_file_is_written_once_and_never_overwritten(self, tmp_path):
         plan = load_setup(EXAMPLES / "environments.yaml")
@@ -218,6 +218,19 @@ class TestDeploy:
         assert athena[1] == "cactus-athena-audit"
         assert "ou-abcd-old00000" in capsys.readouterr().out  # left alone, but said
 
+    def test_accounts_narrow_an_ou_to_some_of_its_accounts(self):
+        """A foundation account (Network) inside a shared OU (Infrastructure)."""
+        plan = load_setup(EXAMPLES / "teams.yaml")
+        mgmt, logging = FakeCfn(), FakeCfn()
+        deploy.deploy(plan, factory({"org-management": mgmt, "log-archive": logging}), sleep=lambda _: None)
+        targets = {c[1]: c[2]["DeploymentTargets"] for c in mgmt.calls if c[0] == "create_stack_instances"}
+        assert targets["cactus-CactusNetworkAdmin"] == {"OrganizationalUnitIds": ["ou-abcd-infra000"],
+                                                       "Accounts": ["111111111111"], "AccountFilterType": "INTERSECTION"}
+        assert targets["cactus-CactusSecurityAuditor"] == {"OrganizationalUnitIds": ["ou-abcd-security"]}
+        role = minimal()["roles"][0]
+        with pytest.raises(SetupError, match="12-digit"):
+            parse_setup(minimal(roles=[{**role, "accounts": ["12345"]}]))
+
     def test_an_existing_stack_set_is_updated_then_extended(self):
         plan = parse_setup(minimal())
         mgmt = FakeCfn(stack_sets={"cactus-CactusDev": ["ou-abcd-dev00000"]})
@@ -239,7 +252,7 @@ class TestDeploy:
             deploy.deploy(plan, factory({"mgmt": mgmt}), sleep=lambda _: None)
 
     def test_account_target_creates_or_updates_plain_stacks(self, capsys):
-        plan = load_setup(EXAMPLES / "single-account.yaml")
+        plan = load_setup(EXAMPLES / "developer.yaml")
         cfn = FakeCfn()
         deploy.deploy(plan, factory({"my-sandbox": cfn}), sleep=lambda _: None)
         [(_, name, request)] = cfn.calls
@@ -257,7 +270,7 @@ class TestCli:
         assert cli.main(["setup", str(EXAMPLES / "teams.yaml"), "--dry-run"]) == 0
         out = capsys.readouterr().out
         assert "cactus-CactusNetworkAdmin" in out and "job-function/NetworkAdministrator" in out
-        assert "net-*: CactusNetworkAdmin" in out and "nothing was deployed" in out
+        assert "network: CactusNetworkAdmin" in out and "nothing was deployed" in out
 
     def test_an_invalid_file_is_an_error_before_any_aws_call(self, tmp_path, capsys):
         bad = tmp_path / "setup.yaml"
@@ -268,4 +281,4 @@ class TestCli:
     def test_declining_the_plan_deploys_nothing(self, monkeypatch):
         monkeypatch.setattr(deploy, "deploy", lambda *a, **k: pytest.fail("declined"))
         monkeypatch.setattr("builtins.input", lambda _: "n")
-        assert cli.main(["setup", str(EXAMPLES / "single-account.yaml")]) == 1
+        assert cli.main(["setup", str(EXAMPLES / "developer.yaml")]) == 1
