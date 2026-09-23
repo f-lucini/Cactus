@@ -264,6 +264,21 @@ class PermissionRequestInfo(BaseModel):
     received_at: str
 
 
+class GrantInfo(BaseModel):
+    """A permission granted on top of the session's policies, which the user can take back."""
+    id: str
+    profile: str
+    statements: list[dict[str, Any]]
+    scope: str = Field(..., description='"session", or "workspace" when it is also saved for later sessions here')
+    reason: str = ""
+    granted_at: Optional[str] = None
+
+
+class RevocationResult(BaseModel):
+    """What removing permissions or revoking credentials did; warnings are never swallowed."""
+    warnings: list[str] = []
+
+
 class SessionDetail(BaseModel):
     """Full session details."""
     session_id: str
@@ -275,6 +290,11 @@ class SessionDetail(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     pending_permissions: list[PermissionRequestInfo] = []
+    # Granted on top of the session's policies (saved for the workspace, or
+    # approved in this session); empty for a finished session.
+    granted_permissions: list[GrantInfo] = []
+    # The user revoked the session's AWS credentials; the container keeps running.
+    credentials_revoked: bool = False
     git_findings: list[str] = []
     error: Optional[str] = None
     # The `cactus start` options recorded at start (None for sessions older
@@ -421,6 +441,8 @@ class WSEventType(str, Enum):
     PERMISSION_RESPONDED = "permission_responded"
     CREDENTIALS_RENEWED = "credentials_renewed"
     CREDENTIALS_EXPIRING = "credentials_expiring"
+    PERMISSIONS_REMOVED = "permissions_removed"
+    CREDENTIALS_REVOKED = "credentials_revoked"
     SSO_EXPIRING = "sso_expiring"
 
 

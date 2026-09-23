@@ -20,6 +20,7 @@ import type {
   ReportContent,
   ReportLevel,
   ReportSummary,
+  RevocationResult,
   SessionDetail,
   SessionStarted,
   SessionSummary,
@@ -108,6 +109,20 @@ export async function respondToPermission(
     method: 'POST',
     body: JSON.stringify({ action, edited_statements: editedStatements }),
   });
+}
+
+// Granted permissions: taking them back re-assumes the role without them and
+// revokes the credentials issued before; the container keeps running.
+export async function removeGrant(sessionId: string, grantId: string): Promise<RevocationResult> {
+  return apiFetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+}
+
+export async function removeAllGrants(sessionId: string): Promise<RevocationResult> {
+  return apiFetch(`/sessions/${sessionId}/grants`, { method: 'DELETE' });
+}
+
+export async function revokeCredentials(sessionId: string): Promise<RevocationResult> {
+  return apiFetch(`/sessions/${sessionId}/revoke-credentials`, { method: 'POST' });
 }
 
 // Reports

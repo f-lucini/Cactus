@@ -588,6 +588,42 @@ class TestSessionManager:
         finally:
             manager.stop_session(sid)
 
+    def test_granted_permissions_are_listed_and_can_be_taken_back(self, monkeypatch, quiet_host, layout, workspace, client):
+        from cactus.session import Session as CoreSession
+        from tests.test_session import FakeIam
+
+        iam = FakeIam()
+        monkeypatch.setattr(CoreSession, "_iam_client", lambda self, state: iam)
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        monkeypatch.setattr(sm_module, "_manager", manager)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "100", REQUEST)
+            manager._poll_sessions()
+            assert manager.respond_to_permission(sid, "100", "approve")
+
+            detail = client.get(f"/api/sessions/{sid}").json()
+            assert [g["id"] for g in detail["granted_permissions"]] == ["100"]
+            assert detail["granted_permissions"][0]["scope"] == "session"
+            assert detail["credentials_revoked"] is False
+
+            assert client.delete(f"/api/sessions/{sid}/grants/nope").status_code == 400
+            r = client.delete(f"/api/sessions/{sid}/grants/100")
+            assert r.status_code == 200 and r.json() == {"warnings": []}
+            assert client.get(f"/api/sessions/{sid}").json()["granted_permissions"] == []
+            assert "Grant100" not in session._states[0].params.inline_policy
+            assert events[-1].type == WSEventType.PERMISSIONS_REMOVED
+            stubber.assert_no_pending_responses()
+
+            r = client.post(f"/api/sessions/{sid}/revoke-credentials")
+            assert r.status_code == 200 and client.get(f"/api/sessions/{sid}").json()["credentials_revoked"] is True
+            assert not (session.aws_dir / "default.json").exists()
+            assert manager.get_session(sid).status == SessionStatus.RUNNING  # the container keeps going
+            assert client.delete(f"/api/sessions/{sid}/grants").status_code == 400
+        finally:
+            manager.stop_session(sid)
+        assert client.post(f"/api/sessions/{sid}/revoke-credentials").status_code == 404
+
     def test_invalid_edit_keeps_the_request_pending(self, monkeypatch, quiet_host, layout, workspace):
         manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
         try:

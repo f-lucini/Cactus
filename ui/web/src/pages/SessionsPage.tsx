@@ -336,6 +336,14 @@ function SessionDetailView({
             <span style={{ color: STATUS_COLORS[detail.status] }}>{detail.status}</span>
           </Row>
           <Row label="Permissions"><PermissionChips permissions={detail.permissions} /></Row>
+          {detail.granted_permissions.length > 0 && (
+            <Row label="Granted">
+              <a href="#/permissions">{detail.granted_permissions.length} additional permission(s)</a>
+            </Row>
+          )}
+          {detail.credentials_revoked && (
+            <Row label="AWS"><span style={{ color: colors.danger }}>credentials revoked (container still running)</span></Row>
+          )}
           {detail.error && <Row label="Error"><span style={{ color: colors.danger }}>{detail.error}</span></Row>}
           {detail.start_time && <Row label="Started">{formatDate(detail.start_time)}</Row>}
           {detail.end_time && <Row label="Ended">{formatDate(detail.end_time)}</Row>}

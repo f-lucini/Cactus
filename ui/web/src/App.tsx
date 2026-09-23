@@ -132,9 +132,9 @@ export function App() {
 
         <nav style={styles.nav}>
           {NAV.map((item) => (
-            <NavLink key={item.to} to={item.to} current={page} icon={item.icon}>
+            <NavLink key={item.to} to={item.to} current={page} icon={item.icon}
+              badge={item.to === 'permissions' && pendingCount > 0 ? pendingCount : undefined}>
               {item.label}
-              {item.to === 'permissions' && pendingCount > 0 && <span style={styles.badge}>{pendingCount}</span>}
             </NavLink>
           ))}
         </nav>
@@ -191,12 +191,16 @@ function ThemeSwitch({ current, onChange }: { current: 'light' | 'dark'; onChang
   );
 }
 
-function NavLink({ to, current, icon, children }: { to: Page; current: Page; icon: ReactNode; children: ReactNode }) {
+function NavLink({ to, current, icon, badge, children }: { to: Page; current: Page; icon: ReactNode; badge?: number; children: ReactNode }) {
   const isActive = current === to;
   return (
     <a href={`#/${to}`} style={{ ...styles.navLink, ...(isActive ? styles.navLinkActive : {}) }}>
       {icon}
-      <span style={{ flex: 1 }}>{children}</span>
+      <span style={styles.navLabel}>
+        {children}
+        {/* A little space after the label, centred on its line. */}
+        {badge !== undefined && <span style={styles.badge}>{badge}</span>}
+      </span>
     </a>
   );
 }
@@ -365,7 +369,8 @@ const styles: Record<string, CSSProperties> = {
   nav: { display: 'flex', flexDirection: 'column', gap: 2 },
   navLink: { padding: '9px 10px', borderRadius: 8, textDecoration: 'none', color: colors.muted, fontSize: 14, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 10 },
   navLinkActive: { backgroundColor: colors.primaryBg, color: colors.primary },
-  badge: { backgroundColor: colors.warning, color: colors.onWarning, padding: '1px 7px', borderRadius: 10, fontSize: 11, fontWeight: 700 },
+  navLabel: { flex: 1, display: 'inline-flex', alignItems: 'center' },
+  badge: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginLeft: 10, minWidth: 18, height: 18, padding: '0 6px', borderRadius: 9, backgroundColor: colors.warning, color: colors.onWarning, fontSize: 11, fontWeight: 700, lineHeight: 1 },
 
   sidebarFooter: { marginTop: 'auto', padding: '10px 8px 0', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' },
   link: { color: colors.muted, textDecoration: 'none' },

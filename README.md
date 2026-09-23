@@ -276,13 +276,23 @@ A request is a JSON object: `profile` (optional when the session has one profile
 | Answer | Effect |
 |---|---|
 | `y` | The statements (with Sid `Grant<id>`) are added to that profile's inline session policy, `AssumeRole` runs again at once and the credential file is rewritten. Gone at the end of the session |
-| `a` | Same, and the statements are appended to `~/.cactus/workspaces/<hash>/policies/<profile>.json`, which every later session **on this workspace** merges into that profile's inline policy (it shows in the start table as `N granted statement(s)`). Edit or delete the file to revoke |
+| `a` | Same, and the statements are appended to `~/.cactus/workspaces/<hash>/policies/<profile>.json`, which every later session **on this workspace** merges into that profile's inline policy (it shows in the start table as `N granted statement(s)`). Remove it from the Web UI's **Permissions** page (below), or edit or delete the file |
 | `e` | Opens the statements, pretty-printed, in your editor (`$VISUAL`, else `$EDITOR`, else `nano` or `vi`). Save and close: the text is validated exactly like a request (Allow statements with `Action`, `Resource`, optional `Condition`; same caps; Sids regenerated), the diff against what Claude asked is printed, the request is shown again with fresh warnings and the question is asked again, so you can `y`, `a`, `e` once more or `n`. An invalid edit, an empty file, an editor that fails or a result too large for the inline policy changes nothing. Only the statements are editable: the reason and the expected calls stay Claude's words |
 | `n`, anything else, or no terminal | Denied. The answer tells Claude not to repeat the request |
 
 When you grant an edited request, Claude is told explicitly: the answer carries `"edited": true`, the `statements` actually granted and the `diff` (requested → edited-by-user), and its message says the permission is what the answer lists, not what was asked. The managed `CLAUDE.md` tells Claude to work with those and to say so to you if they are not enough, rather than asking again. The log entry keeps Claude's request as sent plus `edited_statements`, `edited_warnings` and the diff, so the report shows both sides.
 
 Propagation: the AWS CLI runs `credential_process` on every command, so it sees the new permission immediately. SDK-based tools and MCP servers cache credentials until they refresh them (boto3: about 15 minutes before the declared expiration, so up to ~45 minutes) or are restarted; the answer Claude receives says so. The previous credentials stay valid until they expire, which is fine: they are narrower. The role's own policy remains the ceiling: an approved statement cannot grant what the role does not have, and the tool's deny on `sts:AssumeRole*` is always appended after the grants.
+
+**Taking permissions back** (Web UI → **Permissions**, under the pending requests). Each running session lists what it was granted on top of its policies: this session's approvals and the grants saved for the workspace. From there:
+
+| Action | Effect |
+|---|---|
+| Trash icon on one grant | `AssumeRole` runs again without its statements and the credential file is rewritten; a grant saved for the workspace is also removed from `policies/<profile>.json` |
+| **Remove all additional permissions** | The same for every grant: the session keeps only the policies it was started with |
+| **Revoke AWS session** | Renewal stops, the credential files are deleted (the AWS CLI in the container fails from then on), further requests are refused. The container and VS Code keep running; start a new session to get AWS access back |
+
+New credentials alone would leave the old ones valid until they expire (up to an hour), so each action also **revokes the credentials issued before it**: the host writes a Deny-everything statement for this session only (`aws:userid` like `*:claude-<session-id>`) and only for credentials issued before that second (`aws:TokenIssueTime`) into an inline policy on the role, `CactusRevokedSessions` — the mechanism of the IAM console's *Revoke active sessions*, scoped to one session instead of every user of the role. Entries older than an hour deny nothing any more and are dropped at the next write. This needs `iam:GetRolePolicy` and `iam:PutRolePolicy` on the role for your host identity (see [docs/SETUP.md](docs/SETUP.md#minimum-permissions)); when AWS refuses, the change still applies to the new credentials and the UI says plainly that the old ones stay valid until they expire. IAM is eventually consistent, so the deny takes a few seconds to reach every region.
 
 Every request and answer is logged to `sessions/<id>/permission-requests.jsonl` (written only by the tool) and becomes part of the [activity report](#activity-report), where the analysis judges each request against the task and the CloudTrail activity that followed it.
 

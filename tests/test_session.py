@@ -1249,6 +1249,122 @@ class TestPermissionRequests:
             make_session(Config(), workspace, layout).start()
 
 
+class FakeIam:
+    """The host's IAM, for revocation: records the role policy it is given."""
+
+    def __init__(self, fail=None):
+        self.document = None
+        self.fail = fail
+        self.calls = []
+
+    def get_role_policy(self, RoleName, PolicyName):
+        from botocore.exceptions import ClientError
+
+        if self.document is None:
+            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "none"}}, "GetRolePolicy")
+        return {"PolicyDocument": json.loads(self.document)}
+
+    def put_role_policy(self, RoleName, PolicyName, PolicyDocument):
+        from botocore.exceptions import ClientError
+
+        if self.fail:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": self.fail}}, "PutRolePolicy")
+        self.calls.append((RoleName, PolicyName))
+        self.document = PolicyDocument
+
+
+class TestRemovingPermissions:
+    """Granted permissions taken back from the UI: new credentials, old ones revoked, container untouched."""
+
+    def start(self, monkeypatch, layout, workspace, assume_role_responses, iam=None):
+        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+        use_sts(monkeypatch, sts)
+        iam = iam or FakeIam()
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        return session, stubber, iam
+
+    def test_remove_one_grant(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        try:
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            [grant] = session.grants
+            assert grant.id == "100" and grant.scope == "session" and grant.reason == REQUEST["reason"]
+
+            assert session.remove_grants(["100"]) == []
+            assert session.grants == []
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000002"
+            stubber.assert_no_pending_responses()
+
+            # The credentials issued before the removal are denied, for this session only.
+            assert iam.calls == [("CactusAgentRole", "CactusRevokedSessions")]
+            [deny] = json.loads(iam.document)["Statement"]
+            assert deny["Effect"] == "Deny" and deny["Action"] == "*"
+            assert deny["Condition"]["StringLike"]["aws:userid"] == f"*:{session._states[0].params.session_name}"
+            assert "aws:TokenIssueTime" in deny["Condition"]["DateLessThan"]
+
+            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert log[-1]["id"] == "100" and log[-1]["status"] == "revoked"
+            with pytest.raises(SessionError, match="no granted permission"):
+                session.remove_grants(["nope"])
+        finally:
+            session.stop()
+
+    def test_removing_a_saved_grant_removes_it_from_the_workspace(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        try:
+            drop_request(session, "200", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "a")
+            path = layout.workspace_policy_file(session.ws_hash, "default")
+            assert path.exists() and session.grants[0].scope == "workspace"
+            session.remove_grants()
+            assert not path.exists() and session.grants == []
+        finally:
+            session.stop()
+
+    def test_saved_grants_are_listed_at_start(self, monkeypatch, quiet_host, layout, workspace):
+        from cactus.policies import save_grant
+
+        save_grant(layout.workspace_policy_file(workspace_hash(str(workspace)), "default"),
+                   [{"Sid": "Old", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["*"]}])
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            [grant] = session.grants
+            assert grant.id == "saved-default" and grant.scope == "workspace" and grant.statements[0]["Sid"] == "Old"
+        finally:
+            session.stop()
+
+    def test_a_failed_revocation_is_reported_not_hidden(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=3,
+                                   iam=FakeIam(fail="not allowed"))
+        try:
+            drop_request(session, "100", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "y")
+            [warning] = session.remove_grants(["100"])
+            assert "could not be revoked" in warning and "not allowed" in warning
+            assert session.grants == []  # removed from the new credentials all the same
+        finally:
+            session.stop()
+
+    def test_revoke_credentials_keeps_the_container(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            assert session.revoke_credentials() == []
+            assert session.credentials_revoked and not (session.aws_dir / "default.json").exists()
+            assert iam.calls and not any(c[0] == "docker" and "rm" in c for c in quiet_host.calls)
+            drop_request(session, "300", REQUEST)
+            session.handle_requests(prompt_input=answers())
+            assert read_response(session, "300")["status"] == "rejected"
+            with pytest.raises(SessionError, match="revoked"):
+                session.remove_grants()
+        finally:
+            session.stop()
+
+
 def test_format_policy_table():
     from cactus.credentials import AssumeRoleParams
     from cactus.policies import ResolvedPolicy

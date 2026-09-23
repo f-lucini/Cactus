@@ -42,6 +42,7 @@ from cactus.session import (
 from .models import (
     CredentialInfo,
     CredentialStatus,
+    GrantInfo,
     PermissionRequestInfo,
     ProfileInfo,
     SessionDetail,
@@ -426,6 +427,10 @@ class SessionManager:
             start_time=self._get_start_time(managed),
             end_time=managed.end_time,
             pending_permissions=list(managed.pending_requests.values()),
+            granted_permissions=[
+                GrantInfo(**g.to_dict()) for g in managed.session.grants
+            ] if managed.session and managed.status == SessionStatus.RUNNING else [],
+            credentials_revoked=bool(managed.session and managed.session.credentials_revoked),
             git_findings=list(managed.session.metadata.git_findings) if managed.session else [],
             error=managed.error,
             start_options=managed.session.metadata.start_options if managed.session else None,
@@ -715,6 +720,48 @@ class SessionManager:
             ))
 
         return True
+
+    def remove_grants(self, session_id: str, grant_ids: Optional[list[str]] = None) -> Optional[list[str]]:
+        """
+        Take granted permissions back (those in `grant_ids`, or all) from a
+        running session; see Session.remove_grants. Returns the warnings, or
+        None when the session is not running here.
+
+        Raises:
+            SessionError: unknown grant, credentials revoked, or AssumeRole failed.
+        """
+        session = self._running_session(session_id)
+        if session is None:
+            return None
+        # STS and IAM calls: outside the manager lock, like a permission answer.
+        warnings = session.remove_grants(grant_ids)
+        self._broadcast(WSEvent(
+            type=WSEventType.PERMISSIONS_REMOVED, session_id=session_id,
+            data={"grant_ids": grant_ids, "warnings": warnings},
+        ))
+        return warnings
+
+    def revoke_credentials(self, session_id: str) -> Optional[list[str]]:
+        """
+        Revoke a running session's AWS credentials, leaving its container up;
+        see Session.revoke_credentials. Returns the warnings, or None when the
+        session is not running here.
+        """
+        session = self._running_session(session_id)
+        if session is None:
+            return None
+        warnings = session.revoke_credentials()
+        self._broadcast(WSEvent(
+            type=WSEventType.CREDENTIALS_REVOKED, session_id=session_id, data={"warnings": warnings},
+        ))
+        return warnings
+
+    def _running_session(self, session_id: str) -> Optional[Session]:
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if not managed or managed.status != SessionStatus.RUNNING or managed.session is None:
+                return None
+            return managed.session
 
     def get_active_count(self) -> int:
         """Get the number of active sessions."""

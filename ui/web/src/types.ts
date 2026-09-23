@@ -51,6 +51,21 @@ export interface PermissionRequestInfo {
   received_at: string;
 }
 
+/** A permission granted on top of the session's policies; the user can take it back. */
+export interface GrantInfo {
+  id: string;
+  profile: string;
+  statements: PermissionStatement[];
+  /** "workspace" when it is also saved for later sessions on this workspace. */
+  scope: 'session' | 'workspace';
+  reason: string;
+  granted_at?: string | null;
+}
+
+export interface RevocationResult {
+  warnings: string[];
+}
+
 export interface SessionDetail {
   session_id: string;
   workspace?: string | null;
@@ -61,6 +76,9 @@ export interface SessionDetail {
   start_time?: string | null;
   end_time?: string | null;
   pending_permissions: PermissionRequestInfo[];
+  granted_permissions: GrantInfo[];
+  /** The user revoked the session's AWS credentials; the container keeps running. */
+  credentials_revoked: boolean;
   git_findings: string[];
   error?: string | null;
   /** The `cactus start` options recorded at start (absent for sessions older than the record). */

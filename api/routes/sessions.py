@@ -6,6 +6,7 @@ STS calls, Docker teardown and thread joins behind them never block the
 event loop that serves the WebSocket and every other request.
 """
 
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
@@ -18,6 +19,7 @@ from cactus.session import SessionError, SessionMetadata, load_metadata, start_o
 
 from ..models import (
     ErrorResponse,
+    RevocationResult,
     PermissionRequestInfo,
     PermissionResponseRequest,
     RestartSessionRequest,
@@ -275,3 +277,64 @@ def respond_to_permission(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+
+
+# Grant ids are request ids (digits) or `saved-<profile>`; profiles may carry '.' and '@'.
+GRANT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,80}$")
+
+
+def _remove(session_id: str, grant_ids: Optional[list[str]]) -> RevocationResult:
+    try:
+        warnings = get_session_manager().remove_grants(session_id, grant_ids)
+    except SessionError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if warnings is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} is not running")
+    return RevocationResult(warnings=warnings)
+
+
+@router.delete(
+    "/{session_id}/grants/{grant_id}",
+    response_model=RevocationResult,
+    summary="Take one granted permission back",
+    description="Re-assumes the role without the grant's statements, rewrites the credential file, removes the "
+                "grant from the workspace's saved ones if it was saved there, and revokes the credentials issued "
+                "before (a Deny on the role for this session's older tokens). The container keeps running.",
+    responses={
+        400: {"model": ErrorResponse, "description": "Unknown grant, or the change could not be applied"},
+        404: {"model": ErrorResponse, "description": "Session not running"},
+    },
+)
+def remove_grant(session_id: str, grant_id: str) -> RevocationResult:
+    session_id = _validate_session_id(session_id)
+    if not GRANT_ID_PATTERN.match(grant_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid grant id")
+    return _remove(session_id, [grant_id])
+
+
+@router.delete(
+    "/{session_id}/grants",
+    response_model=RevocationResult,
+    summary="Take every granted permission back",
+    description="The same as removing each grant, for all of them: the session is left with the policies it "
+                "was started with.",
+    responses={404: {"model": ErrorResponse, "description": "Session not running"}},
+)
+def remove_all_grants(session_id: str) -> RevocationResult:
+    return _remove(_validate_session_id(session_id), None)
+
+
+@router.post(
+    "/{session_id}/revoke-credentials",
+    response_model=RevocationResult,
+    summary="Revoke the session's AWS credentials, keep the container",
+    description="Stops renewal, deletes the credential files, refuses further permission requests and revokes "
+                "every credential the session was issued. The container and VS Code keep running.",
+    responses={404: {"model": ErrorResponse, "description": "Session not running"}},
+)
+def revoke_credentials(session_id: str) -> RevocationResult:
+    session_id = _validate_session_id(session_id)
+    warnings = get_session_manager().revoke_credentials(session_id)
+    if warnings is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} is not running")
+    return RevocationResult(warnings=warnings)

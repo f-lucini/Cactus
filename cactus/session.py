@@ -70,6 +70,7 @@ from .permissions import (
     statements_diff,
 )
 from .policycheck import CheckOutcome, client_for_profile, run_checks
+from .revoke import RevokeError, cutoff_now, revoke_older_credentials
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -315,6 +316,35 @@ class ProfileState:
     source_identity_refused: bool = False
 
 
+@dataclass
+class Grant:
+    """
+    Statements added to one profile's session policy through a permission
+    request: what the Web UI lists as granted, and can take back.
+    """
+
+    id: str
+    profile: str
+    statements: list[dict[str, Any]]
+    # "session": this session only. "workspace": also saved in the workspace's
+    # policies/<profile>.json, so every later session here gets it too.
+    scope: str
+    reason: str = ""
+    granted_at: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def without_statements(statements: list[dict[str, Any]], removed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`statements` minus one occurrence of each statement in `removed`."""
+    remaining = list(statements)
+    for statement in removed:
+        if statement in remaining:
+            remaining.remove(statement)
+    return remaining
+
+
 def format_policy_table(states: list[ProfileState]) -> list[str]:
     """profile -> account -> role -> managed policies -> inline file, for the confirmation prompt."""
     rows = [("Profile", "Account", "Role", "Session policies (managed)", "Inline")]
@@ -374,6 +404,11 @@ class Session:
         self._lock = threading.Lock()
         self._stopped = False
         self._login_warned = False
+        # Permissions granted on top of the configured policies (the workspace's
+        # saved ones, then this session's approvals), and whether the user has
+        # revoked the session's AWS credentials altogether.
+        self.grants: list[Grant] = []
+        self.credentials_revoked = False
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -440,6 +475,11 @@ class Session:
         # Identity and policy per profile. Still no credentials issued.
         for profile in profiles:
             self._states.append(self._prepare_profile(profile, specs[profile], grants[profile]))
+            if grants[profile]:
+                self.grants.append(Grant(
+                    id=f"saved-{profile}", profile=profile, statements=list(grants[profile]), scope="workspace",
+                    reason="saved for this workspace by an earlier approval ('always')",
+                ))
 
         print("\nSession policies (the role's own policy in each account remains the ceiling):")
         for line in format_policy_table(self._states):
@@ -844,6 +884,8 @@ class Session:
         try:
             if incoming.error:
                 raise RequestError(incoming.error)
+            if self.credentials_revoked:
+                raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
             request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
             state = next(s for s in self._states if s.name == request.profile)
             candidate = state.policy.with_grants(state.policy.grants + request.statements)
@@ -945,6 +987,10 @@ class Session:
             except (PolicyError, OSError) as e:  # granted for this session anyway
                 answer = "session"
                 print(f"Warning: could not save the grant to {path} ({e}); it applies to this session only.")
+        self.grants.append(Grant(
+            id=request.id, profile=state.name, statements=list(request.statements),
+            scope="workspace" if answer == "always" else "session", reason=request.reason, granted_at=_now(),
+        ))
         self.metadata.session_policies[state.name] = state.policy.to_dict()
         save_metadata(self.metadata, self.session_dir)
         self._write_context()
@@ -971,6 +1017,135 @@ class Session:
                     extra={**edit_record, "inline_policy_chars": len(candidate.inline_document)})
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {})})
+
+    # --- taking permissions back -------------------------------------------
+
+    def remove_grants(self, grant_ids: Optional[list[str]] = None) -> list[str]:
+        """
+        Take granted permissions away mid-session: those in `grant_ids`, or all
+        of them. The container keeps running.
+
+        For each profile concerned the role is re-assumed without the removed
+        statements and the credential file rewritten; a grant saved for the
+        workspace is also removed from its file, so later sessions do not get
+        it back. The credentials issued before that moment are then revoked
+        (revoke.py), so a copy of them cannot keep the permission either.
+
+        Returns:
+            Warnings for the user: a revocation that failed (those credentials
+            stay valid until they expire), a workspace file that could not be
+            updated.
+
+        Raises:
+            SessionError: an unknown grant, credentials already revoked, or the
+                AssumeRole with the reduced policy failed (nothing changed for
+                that profile, nor for the ones after it).
+        """
+        if self.credentials_revoked:
+            raise SessionError("this session's AWS credentials were revoked; there is nothing left to remove")
+        wanted = None if grant_ids is None else set(grant_ids)
+        unknown = (wanted or set()) - {g.id for g in self.grants}
+        if unknown:
+            raise SessionError(f"no granted permission {', '.join(sorted(unknown))} in this session")
+        chosen = [g for g in self.grants if wanted is None or g.id in wanted]
+
+        warnings: list[str] = []
+        for profile in dict.fromkeys(g.profile for g in chosen):
+            state = next(s for s in self._states if s.name == profile)
+            mine = [g for g in chosen if g.profile == profile]
+            removed = [st for g in mine for st in g.statements]
+            cutoff = cutoff_now()
+            previous = state.policy
+            state.policy = previous.with_grants(without_statements(previous.grants, removed))
+            state.params.inline_policy = state.policy.inline_document
+            try:
+                with self._lock:
+                    self._assume(state)
+                    self._write_credentials()
+            except (ClientError, BotoCoreError) as e:
+                state.policy = previous
+                state.params.inline_policy = previous.inline_document
+                raise SessionError(f"AssumeRole without the removed permissions failed for {profile} ({e}); "
+                                   f"the session keeps them") from e
+
+            saved = [st for g in mine if g.scope == "workspace" for st in g.statements]
+            if saved:
+                warning = self._unsave_grants(profile, saved)
+                if warning:
+                    warnings.append(warning)
+            self.grants = [g for g in self.grants if g not in mine]
+            self.metadata.session_policies[profile] = state.policy.to_dict()
+            warning = self._revoke_older_credentials(state, cutoff)
+            if warning:
+                warnings.append(warning)
+            revoked = "" if warning else " and the previous credentials revoked"
+            print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written{revoked}.")
+            if self._channel:
+                for grant in mine:
+                    self._channel.log(grant.id, "revoked", f"permission removed by the user ({grant.scope})",
+                                      extra={"statements": grant.statements, "revocation_failed": bool(warning)})
+
+        save_metadata(self.metadata, self.session_dir)
+        if self.config.ask_access:
+            self._write_context()
+        return warnings
+
+    def revoke_credentials(self) -> list[str]:
+        """
+        End the session's AWS access and leave the container running: renewal
+        stops, the credential files are deleted (the AWS CLI in the container
+        fails from then on), permission requests are refused, and every
+        credential issued so far is revoked in AWS.
+
+        Returns:
+            Warnings: profiles whose credentials could not be revoked in AWS
+            (they stay valid until they expire, at most one hour).
+        """
+        if self.credentials_revoked:
+            return []
+        cutoff = cutoff_now()
+        self.credentials_revoked = True
+        if self._rotator:
+            self._rotator.stop()
+        with self._lock:
+            for state in self._states:
+                try:
+                    (self.aws_dir / f"{state.name}.json").unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"Warning: cannot delete the credential file of {state.name}: {e}")
+        warnings = [w for w in (self._revoke_older_credentials(s, cutoff) for s in self._states) if w]
+        print("AWS credentials revoked; the container keeps running without AWS access.")
+        if self._channel:
+            self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
+                              extra={"revocation_failed": [w for w in warnings]})
+        return warnings
+
+    def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
+        """Deny this session's credentials issued before `cutoff`; a warning when that fails."""
+        role_name = state.params.role_arn.rsplit("/", 1)[-1]
+        try:
+            revoke_older_credentials(self._iam_client(state), role_name, state.params.session_name, cutoff)
+        except (RevokeError, ClientError, BotoCoreError) as e:
+            return (f"[{state.name}] the credentials issued before {cutoff.isoformat()} could not be revoked in AWS "
+                    f"and stay valid until they expire (at most one hour): {e}")
+        return None
+
+    def _iam_client(self, state: ProfileState) -> Any:
+        """IAM on the host profile (the user's own identity, not the session's)."""
+        return boto3.Session(profile_name=state.name, region_name=self.config.region).client("iam")
+
+    def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:
+        """Remove statements from the workspace's saved grants; a warning when the file cannot be updated."""
+        path = self.layout.workspace_policy_file(self.ws_hash, profile)
+        try:
+            remaining = without_statements(load_grants(path), statements)
+            if remaining:
+                atomic_write(path, json.dumps({"Version": "2012-10-17", "Statement": remaining}, indent=2) + "\n", 0o600)
+            else:
+                path.unlink(missing_ok=True)
+        except (PolicyError, OSError) as e:
+            return f"[{profile}] could not update {path} ({e}); later sessions on this workspace still get the permission"
+        return None
 
     def _check_policy(self, state: ProfileState, statements: list[dict[str, Any]]) -> CheckOutcome:
         """
