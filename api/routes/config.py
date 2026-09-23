@@ -28,6 +28,7 @@ from cactus.config import (
     DEFAULT_CHECK_ACCESS_NOT_GRANTED,
     DEFAULT_CONFIG_PATH,
     DEFAULT_CRITICAL_ACTIONS,
+    DEFAULT_MONITOR_MINUTES,
     DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_ESCALATION,
@@ -111,6 +112,7 @@ DEFAULTS: dict[str, Any] = {
         "delay_minutes": DEFAULT_ANALYSIS_DELAY_MINUTES,
         "level": DEFAULT_ANALYSIS_LEVEL,
         "notify": DEFAULT_ANALYSIS_NOTIFY,
+        "monitor_minutes": DEFAULT_MONITOR_MINUTES,
     },
     "policy_validation": {
         "validate": True,
@@ -257,6 +259,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "delay_minutes": config.analysis.delay_minutes,
             "level": config.analysis.level,
             "notify": config.analysis.notify,
+            "monitor_minutes": config.analysis.monitor_minutes,
         },
         escalation_guard={"level": config.escalation_guard.session_level},
         policy_validation={

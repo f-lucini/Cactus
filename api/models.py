@@ -464,6 +464,8 @@ class WSEventType(str, Enum):
     PERMISSIONS_REMOVED = "permissions_removed"
     CREDENTIALS_REVOKED = "credentials_revoked"
     SSO_EXPIRING = "sso_expiring"
+    # The live monitor found an anomaly in a running session (monitor.py).
+    MONITOR_ALERT = "monitor_alert"
 
 
 class WSEvent(BaseModel):

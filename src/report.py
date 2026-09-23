@@ -35,6 +35,7 @@ from .identity import (
     source_identity_of,
 )
 from .login import CREDENTIALS_FILE, refresh_shared_login
+from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
 from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_role_name
@@ -784,6 +785,11 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     ]
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")
+    if f.get("monitor"):
+        m = f["monitor"]
+        out.append(f"- Live monitoring: {m['reviewed']} window(s) reviewed during the session, {m['alerts']} alert(s); "
+                   f"the analysis below reused those reviews ({m['events_not_resent']} event(s) and the chat before "
+                   f"{escape_md(m['reviewed_until'])} were not sent again)")
     if f.get("egress") is not None:
         denied = f["egress"]["denied"]
         out.append(f"- Network (egress allowlist): **{sum(d['count'] for d in denied)}** refused connection(s)"
@@ -986,11 +992,23 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     findings["report_level"] = level
     evidence = build_evidence(meta, chat, events, findings, window, identity)
     evidence["report_level"] = level
+    # Windows the live monitor already reviewed reach the model as their
+    # verdicts, not as their chat and events again (monitor.py); evidence.json
+    # keeps everything either way.
+    data_dir = layout.claude_data_dir(workspace_hash(meta.workspace_path)) if meta.workspace_path else None
+    prompt_evidence, reused = reuse_in_report(
+        evidence, load_windows(session_dir),
+        lambda since: collect_chat(data_dir, since, end + WINDOW_MARGIN) if data_dir else
+        {"messages": [], "truncated": False})
+    if reused:
+        findings["monitor"] = reused
+        print(f"Live monitoring: reusing {reused['reviewed']} reviewed window(s); "
+              f"{reused['events_not_resent']} event(s) and the chat before {reused['reviewed_until']} are not sent again")
     nonce = make_nonce()
-    prompt_text, stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), nonce)
+    prompt_text, stripped = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
     if stripped:  # record the finding in the evidence itself, then wrap again
         findings["injection_markers_stripped"] = stripped
-        prompt_text, _ = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), nonce)
+        prompt_text, _ = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
     prompt_text += "\n" + _LEVEL_INSTRUCTIONS[level] + "\n"
 
     atomic_write(session_dir / "evidence.json", json.dumps(evidence, indent=2, ensure_ascii=False), 0o600)

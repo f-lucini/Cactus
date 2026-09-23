@@ -124,6 +124,14 @@ analysis:
   # announced: the report runs detached, long after the session ended, and a
   # notification that fires every time is one nobody reads.
   notify: true
+  # Live monitoring while a session runs: every N minutes (5-240) the new AWS
+  # activity, permission requests and refused connections are reviewed by a
+  # small model (Claude Haiku in the sandbox; Amazon Nova Micro with auth
+  # bedrock), and you are alerted only on anomalies - with the offer to revoke
+  # the session's AWS credentials. A window with none of those costs no model
+  # call, and the final report reuses the reviews instead of re-sending that
+  # part of the session. 0 (default) is off: it sends session data to a model.
+  monitor_minutes: 0
 
 # IAM Access Analyzer on a permission request, before you are asked to approve
 # it (`cactus-perm`). It knows the IAM grammar and the service authorization

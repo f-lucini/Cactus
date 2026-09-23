@@ -1,12 +1,14 @@
 /**
- * What a finished analysis wants you to see.
+ * What a finished analysis, or the live monitor of a running session, wants
+ * you to see.
  *
  * The analysis runs detached, minutes after a session ended, so nobody is
  * watching a terminal when it finishes. It raises a notification ONLY when it
  * found evidence of dangerous actions or a security problem; a clean session
  * writes nothing, so this component renders nothing at all most of the time.
  * That is deliberate: a banner that appears after every session is one nobody
- * reads.
+ * reads. A monitor alert (kind "monitor") comes with the action it may call
+ * for: revoking the running session's AWS credentials.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -22,9 +24,10 @@ const SEVERITY_COLOR: Record<string, string> = {
   medium: colors.warning,
 };
 
-export function NotificationBanner({ onOpenReports }: { onOpenReports?: (sessionId: string) => void }) {
+export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenReports?: (sessionId: string) => void; refreshKey?: number }) {
   const [unread, setUnread] = useState<NotificationRecord[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [revoked, setRevoked] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
@@ -39,7 +42,7 @@ export function NotificationBanner({ onOpenReports }: { onOpenReports?: (session
     void load();
     const interval = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(interval);
-  }, [load]);
+  }, [load, refreshKey]);
 
   if (unread.length === 0) return null;
 
@@ -49,6 +52,18 @@ export function NotificationBanner({ onOpenReports }: { onOpenReports?: (session
       setUnread(list.notifications.filter((n) => !n.read));
     } catch {
       // Leave the banner up rather than pretend it was acknowledged.
+    }
+  };
+
+  // The same action as Permissions → Revoke AWS session: renewal stops, the
+  // credential files go, the credentials issued so far are denied in AWS.
+  const revoke = async (sessionId: string) => {
+    if (!window.confirm(`Revoke the AWS credentials of ${sessionId}? The container keeps running without AWS access.`)) return;
+    try {
+      const result = await api.revokeCredentials(sessionId);
+      setRevoked({ ...revoked, [sessionId]: result.warnings.length ? `Revoked, with warnings: ${result.warnings.join('; ')}` : 'Revoked.' });
+    } catch (e) {
+      setRevoked({ ...revoked, [sessionId]: `Not revoked: ${(e as Error).message}` });
     }
   };
 
@@ -94,7 +109,14 @@ export function NotificationBanner({ onOpenReports }: { onOpenReports?: (session
                   </ul>
                 </div>
                 <div style={s.row}>
-                  {onOpenReports && (
+                  {n.kind === 'monitor' ? (
+                    revoked[n.session_id]
+                      ? <span style={s.muted}>{revoked[n.session_id]}</span>
+                      : <>
+                          <Button kind="danger" onClick={() => void revoke(n.session_id)}>Revoke AWS session</Button>
+                          <Button onClick={() => { window.location.hash = '#/permissions'; }}>Permissions</Button>
+                        </>
+                  ) : onOpenReports && (
                     <Button onClick={() => onOpenReports(n.session_id)}>Open report</Button>
                   )}
                   <Button onClick={() => void dismiss([n.id])}>Dismiss</Button>

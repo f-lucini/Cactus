@@ -247,6 +247,8 @@ export interface NotificationRecord {
   report_path: string | null;
   workspace: string | null;
   time: string;
+  /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button). */
+  kind?: 'report' | 'monitor';
   read: boolean;
 }
 
@@ -313,6 +315,8 @@ export interface ConfigResponse {
     level: ReportLevel;
     /** Raise a notification when the finished analysis found something dangerous. */
     notify: boolean;
+    /** Live monitoring: review the new activity every N minutes while a session runs; 0 is off. */
+    monitor_minutes: number;
   };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };

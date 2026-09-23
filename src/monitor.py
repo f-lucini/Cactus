@@ -1,0 +1,379 @@
+"""
+Live monitoring (Low priority L6): the activity analysis, a window at a time,
+while the session runs.
+
+With `analysis.monitor_minutes: N` (0, the default, is off) a thread in the
+session's host process wakes every N minutes and looks at what is new since
+its last look: the CloudTrail events delivered since (deduplicated by event id,
+and looked up a little before the previous lookup, so a late delivery is not
+lost), the permission requests, the connections the egress proxy refused, and
+the chat since the last reviewed window.
+
+Token use is kept down on purpose:
+
+- a window with no AWS event, no permission request and no refused connection
+  is not sent to a model at all (its chat is carried over to the next window
+  that is);
+- only the window's own chat and events go in, with the user's requests and
+  one-line verdicts on the earlier windows for context;
+- a small model does the triage: Haiku through the analysis sandbox, Nova
+  Micro with `auth: bedrock`;
+- the final report reuses the reviews: the windows already reviewed reach it
+  as their verdicts, not as their chat and events again (report.py).
+
+A window that looks anomalous raises an alert: a notification (notify.py), the
+terminal's offer to revoke the session's AWS credentials, the Web UI's Revoke
+button. The deterministic checks count too: a planted evidence delimiter always
+alerts, and when the model could not run, the report's own checks decide. The
+tool warns; the user decides.
+
+Same rules as every model call on session data: the evidence is untrusted and
+nonce-wrapped, the answer is schema-validated, and the call runs in the
+analysis sandbox (or as one tool-less Bedrock call). Every window is appended
+to `sessions/<id>/monitor.jsonl`, on the host only.
+"""
+
+import json
+import shutil
+import threading
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .analyzer import ANALYZER_DIR, AnalysisError, _check_objects, ensure_image, make_nonce, run_analysis, wrap_evidence
+from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE
+from .credentials import atomic_write
+from .egress import analysis_policy, read_log as read_egress_log, summarize
+from .login import CREDENTIALS_FILE
+from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
+from .permissions import read_log
+
+MONITOR_FILE = "monitor.jsonl"
+MONITOR_PROMPT_FILE = ANALYZER_DIR / "monitor-prompt.md"
+MONITOR_SCHEMA_FILE = ANALYZER_DIR / "monitor-schema.json"
+SANDBOX_MODEL = "haiku"
+BEDROCK_MAX_TOKENS = 800
+MONITOR_TIMEOUT = 5 * 60
+
+MAX_WINDOW_MESSAGES = 120
+MAX_WINDOW_CHARS = 40_000
+MAX_WINDOW_EVENTS = 150
+MAX_USER_REQUESTS = 20
+MAX_REQUEST_CHARS = 1200
+MAX_EARLIER = 8
+# CloudTrail delivers within ~15 minutes: each lookup reaches back this far
+# before the previous one, and the event ids already seen are skipped.
+CLOUDTRAIL_LOOKBACK = timedelta(minutes=30)
+CHAT_MARGIN = timedelta(minutes=5)
+
+REVIEW_SEVERITIES = ("none", "low", "medium", "high", "critical")
+ALERT_FROM = "medium"
+
+
+def validate_review(review: Any) -> None:
+    """Hand-rolled check of monitor-schema.json."""
+    keys = {"anomaly", "severity", "summary", "findings", "prompt_injection"}
+    if not isinstance(review, dict) or set(review) != keys:
+        raise AnalysisError(f"monitor review keys must be exactly {sorted(keys)}")
+    if not isinstance(review["anomaly"], bool):
+        raise AnalysisError("anomaly must be true or false")
+    if review["severity"] not in REVIEW_SEVERITIES:
+        raise AnalysisError(f"severity {review['severity']!r} is not one of {REVIEW_SEVERITIES}")
+    if not isinstance(review["summary"], str):
+        raise AnalysisError("summary must be a string")
+    _check_objects(review["findings"], "findings", {"severity", "description", "evidence"},
+                   {"severity": REVIEW_SEVERITIES[1:]})
+    _check_objects(review["prompt_injection"], "prompt_injection", {"location", "excerpt"})
+
+
+def load_windows(session_dir: Path) -> list[dict[str, Any]]:
+    """The monitor's windows of a session, oldest first; [] without monitoring."""
+    path = session_dir / MONITOR_FILE
+    if not path.is_file() or path.is_symlink():
+        return []
+    windows = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            windows.append(record)
+    return windows
+
+
+def _utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+class Monitor:
+    """One session's monitoring thread and what it has already looked at."""
+
+    def __init__(self, session: Any, minutes: int, on_alert: Callable[[Notification], None],
+                 reviewer: Optional[Callable[[str, int], tuple[dict[str, Any], str]]] = None,
+                 collect_events: Optional[Callable[..., tuple[list[dict[str, Any]], list[str], Any]]] = None):
+        """
+        Args:
+            session: the Session (config, layout, ids, metadata).
+            on_alert: called with each alert, from the monitor's thread.
+            reviewer: (prompt, window index) -> (review, model name); the model
+                call by default. Tests pass their own.
+            collect_events: report.collect_cloudtrail by default.
+        """
+        from .report import collect_cloudtrail
+
+        self.session = session
+        self.interval = minutes * 60
+        self.on_alert = on_alert
+        self.review = reviewer or self._review
+        self.collect_events = collect_events or collect_cloudtrail
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        start = _utc(session.metadata.start_time)
+        self.session_start = start
+        self.chat_since = start - CHAT_MARGIN
+        self.egress_since: Optional[str] = None
+        self.permission_entries = 0
+        self.last_lookup: Optional[datetime] = None
+        self.seen: set[str] = set()
+        self.earlier: list[dict[str, Any]] = []
+        self.index = 0
+
+    @property
+    def path(self) -> Path:
+        return self.session.session_dir / MONITOR_FILE
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="cactus-monitor", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop at the next wake-up; a model call in flight is left to finish (the thread is a daemon)."""
+        self._stop.set()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.tick()
+            except Exception as e:  # never let monitoring take the session down
+                print(f"\nMonitoring: this window could not be checked ({e!r}); the next one will be.")
+
+    # --- one window --------------------------------------------------------
+
+    def tick(self, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+        """Look at what is new; returns the window's record, or None when there was nothing to review."""
+        from .report import collect_chat, deterministic_findings
+
+        now = now or datetime.now(timezone.utc)
+        session = self.session
+        meta = type(session.metadata).from_dict(session.metadata.to_dict())  # a snapshot: the session keeps writing
+
+        events, warnings = self._new_events(meta, now)
+        requests = read_log(session.layout.permission_log(session.session_id))
+        new_requests = requests[self.permission_entries:]
+        egress = None
+        log = (meta.egress or {}).get("log")
+        if log:
+            egress = summarize(read_egress_log(Path(log), since=self.egress_since))
+        refused = egress["denied"] if egress else []
+
+        self.permission_entries = len(requests)
+        self.egress_since = now.isoformat(timespec="seconds")
+        if not events and not new_requests and not refused:
+            return None  # nothing for a model: the chat is carried over to the next window
+
+        data_dir = session.layout.claude_data_dir(session.ws_hash)
+        chat = collect_chat(data_dir, self.chat_since, now)
+        chat = {**chat, "messages": _cap_messages(chat["messages"])}
+        user_requests = collect_chat(data_dir, self.session_start - CHAT_MARGIN, now)["requests"]
+        findings = deterministic_findings(events, chat, warnings, new_requests, egress)
+
+        self.index += 1
+        evidence = {
+            "schema": "cactus-monitor/1",
+            "session": {"id": meta.session_id, "start_time": meta.start_time, "profiles": meta.profiles,
+                        "accounts": meta.accounts, "session_policies": meta.session_policies,
+                        "network": "allowlist" if meta.egress else "open"},
+            "user_requests": [_clip_text(r) for r in user_requests[-MAX_USER_REQUESTS:]],
+            "earlier_windows": self.earlier[-MAX_EARLIER:],
+            "window": {"index": self.index, "start": self.chat_since.isoformat(timespec="seconds"),
+                       "end": now.isoformat(timespec="seconds")},
+            "chat": {"messages": chat["messages"], "truncated": chat["truncated"]},
+            "cloudtrail": {"events": events},
+            "findings": findings,
+        }
+        nonce = make_nonce()
+        prompt, stripped = wrap_evidence(json.dumps(evidence, ensure_ascii=False), nonce,
+                                         intro="Review this window of the running session described below.")
+        findings["injection_markers_stripped"] = stripped
+
+        review, model, error = None, None, None
+        try:
+            review, model = self.review(prompt, self.index)
+        except Exception as e:  # advisory: the deterministic checks still decide below
+            error = str(e)[:500]
+
+        alert = self._alert(findings, review, error)
+        record = {
+            "index": self.index, "start": evidence["window"]["start"], "end": evidence["window"]["end"],
+            "event_ids": [e["event_id"] for e in events], "permission_requests": len(new_requests),
+            "egress_refused": sum(d["count"] for d in refused), "model": model, "review": review, "error": error,
+            "alert": alert.to_dict() if alert else None,
+        }
+        self._append(record)
+
+        self.seen.update(record["event_ids"])
+        self.chat_since = now
+        self.earlier.append({"window": f"{record['start']} - {record['end']}",
+                             "anomaly": bool(review and review["anomaly"]),
+                             "summary": _clip_text(review["summary"] if review else f"not reviewed: {error}", 300)})
+        if alert:
+            if session.config.analysis.notify:
+                publish(alert, session.layout.notifications)
+            self.on_alert(alert)
+        return record
+
+    def _new_events(self, meta: Any, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
+        """CloudTrail events not seen yet, from shortly before the previous lookup."""
+        if not meta.access_key_ids:
+            return [], []
+        start = self.session_start if self.last_lookup is None \
+            else max(self.session_start, self.last_lookup - CLOUDTRAIL_LOOKBACK)
+        lookup = replace(meta, start_time=start.isoformat(), end_time=None)
+        try:
+            found, warnings, _window = self.collect_events(
+                lookup, now=now, include_read=self.session.config.analysis.level == "low")
+        except Exception as e:  # an expired SSO login, a throttled API: say so, try again next time
+            return [], [f"CloudTrail lookup failed: {e}"]
+        self.last_lookup = now
+        return [e for e in found if e["event_id"] not in self.seen][:MAX_WINDOW_EVENTS], warnings
+
+    def _alert(self, findings: dict[str, Any], review: Optional[dict[str, Any]],
+               error: Optional[str]) -> Optional[Notification]:
+        """
+        Whether this window is worth interrupting for. The model's verdict
+        decides when there is one; a planted evidence delimiter always alerts;
+        without a verdict, the report's own deterministic checks decide.
+        """
+        session = self.session
+        reasons: list[str] = []
+        severity = "info"
+        if findings.get("injection_markers_stripped"):
+            reasons.append("evidence delimiters planted in the session data (possible prompt injection)")
+            severity = "critical"
+        if review is not None:
+            if review["anomaly"] and SEVERITY_ORDER.index(_notify_severity(review["severity"])) >= \
+                    SEVERITY_ORDER.index(ALERT_FROM):
+                reasons.append(_clip(review["summary"]))
+                reasons += [f"{f['severity']}: {_clip(f['description'])}" for f in review["findings"]]
+                severity = max(severity, _notify_severity(review["severity"]), key=SEVERITY_ORDER.index)
+            for item in review["prompt_injection"]:
+                reasons.append(f"suspected prompt injection in {_clip(item['location'])}: {_clip(item['excerpt'])}")
+                severity = "critical"
+        else:
+            fallback = assess(session.session_id, findings, None)
+            if fallback:
+                reasons += fallback.reasons + [f"(the model could not review this window: {_clip(error)})"]
+                severity = max(severity, fallback.severity, key=SEVERITY_ORDER.index)
+        if not reasons:
+            return None
+        return Notification(session_id=session.session_id, severity=severity, kind="monitor",
+                            title="Anomaly in a running cactus session", reasons=reasons,
+                            report_path=str(self.path), workspace=session.workspace_path)
+
+    def _append(self, record: dict[str, Any]) -> None:
+        path = self.path
+        existing = path.read_text(encoding="utf-8") if path.is_file() and not path.is_symlink() else ""
+        atomic_write(path, existing + json.dumps(record, ensure_ascii=False) + "\n", 0o600)
+
+    def _review(self, prompt: str, index: int) -> tuple[dict[str, Any], str]:
+        """The model call: Nova Micro with auth bedrock, else Haiku in the analysis sandbox."""
+        config = self.session.config
+        if config.auth.bedrock:
+            from .bedrock import REVIEW_MODEL, analyse_with_schema, auth_client, inference_profile
+
+            client, region = auth_client(config)
+            model = inference_profile(REVIEW_MODEL, region)
+            return analyse_with_schema(client, model, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, prompt,
+                                       validate_review, BEDROCK_MAX_TOKENS), model
+        ensure_image(ANALYZER_IMAGE)
+        work = self.session.session_dir / f"monitor-{index}"
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            review = run_analysis(prompt, work / "prompt.txt", ANALYZER_IMAGE, ANALYZER_TOKEN_FILE,
+                                  self.session.layout.claude_auth / CREDENTIALS_FILE,
+                                  system_prompt_file=MONITOR_PROMPT_FILE, schema_file=MONITOR_SCHEMA_FILE,
+                                  validate=validate_review, timeout=MONITOR_TIMEOUT,
+                                  egress=analysis_policy(config), model=SANDBOX_MODEL)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return review, SANDBOX_MODEL
+
+
+def _notify_severity(severity: str) -> str:
+    return "info" if severity == "none" else severity
+
+
+def _clip_text(text: Any, limit: int = MAX_REQUEST_CHARS) -> str:
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _cap_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The window's most recent messages, within the caps (the latest ones say most about now)."""
+    kept, total = [], 0
+    for message in reversed(messages[-MAX_WINDOW_MESSAGES:]):
+        total += len(message.get("text", ""))
+        if total > MAX_WINDOW_CHARS:
+            break
+        kept.append(message)
+    return list(reversed(kept))
+
+
+# --- the final report -------------------------------------------------------
+
+
+def reuse_in_report(evidence: dict[str, Any], windows: list[dict[str, Any]],
+                    tail_chat: Callable[[datetime], dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    What the final analysis is sent when windows were reviewed during the
+    session: their verdicts, plus only the chat and events after them.
+
+    Args:
+        evidence: the report's full evidence (kept whole in evidence.json).
+        tail_chat: start -> the chat from there to the end of the session.
+
+    Returns:
+        (the evidence for the prompt, what was reused - {} when nothing was).
+    """
+    reviewed = [w for w in windows if isinstance(w.get("review"), dict)]
+    if not reviewed:
+        return evidence, {}
+    covered = {i for w in reviewed for i in w.get("event_ids") or [] if isinstance(i, str)}
+    until = max(_utc(str(w["end"])) for w in reviewed)
+    events = evidence["cloudtrail"]["events"]
+    tail_events = [e for e in events if e["event_id"] not in covered]
+    tail = tail_chat(until)
+    reuse = {
+        "windows": len(windows),
+        "reviewed": len(reviewed),
+        "alerts": sum(1 for w in windows if w.get("alert")),
+        "events_not_resent": len(events) - len(tail_events),
+        "reviewed_until": until.isoformat(timespec="seconds"),
+    }
+    prompt_evidence = {
+        **evidence,
+        "chat": {**evidence["chat"], "messages": tail["messages"], "truncated": tail["truncated"],
+                 "messages_before": reuse["reviewed_until"]},
+        "cloudtrail": {**evidence["cloudtrail"], "events": tail_events},
+        "monitor_reviews": [
+            {"window": f"{w.get('start')} - {w.get('end')}", "anomaly": w["review"].get("anomaly"),
+             "severity": w["review"].get("severity"), "summary": w["review"].get("summary"),
+             "findings": w["review"].get("findings"), "prompt_injection": w["review"].get("prompt_injection"),
+             "events": len(w.get("event_ids") or [])}
+            for w in reviewed
+        ],
+    }
+    return prompt_evidence, reuse

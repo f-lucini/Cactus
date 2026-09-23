@@ -464,6 +464,27 @@ class TestRunReport:
         assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
 
+    def test_windows_reviewed_live_are_reused_not_resent(self, prepared, monkeypatch):
+        layout, m = prepared
+        session_dir = layout.session_dir(m.session_id)
+        review = {"anomaly": False, "severity": "none", "summary": "Bucket listing, as asked.", "findings": [],
+                  "prompt_injection": []}
+        (session_dir / "monitor.jsonl").write_text(json.dumps({
+            "index": 1, "start": m.start_time, "end": m.end_time, "event_ids": ["eu-west-1"], "review": review,
+            "alert": None}) + "\n")
+        seen = {}
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild: None)
+        monkeypatch.setattr(report_module, "run_analysis",
+                            lambda prompt_text, *a, **k: seen.setdefault("prompt", prompt_text) and None)
+        run_report(m.session_id, Config(), layout)
+        prompt = seen["prompt"]
+        assert "Bucket listing, as asked." in prompt and '"monitor_reviews"' in prompt
+        assert '"event_id": "us-east-1"' in prompt and '"event_id": "eu-west-1"' not in prompt
+        evidence = json.loads((session_dir / "evidence.json").read_text())
+        assert len(evidence["cloudtrail"]["events"]) == 2  # the record keeps everything
+        assert evidence["findings"]["monitor"]["events_not_resent"] == 1
+        assert "Live monitoring: 1 window(s) reviewed" in (session_dir / "report.md").read_text()
+
     def test_analysis_failure_still_writes_report(self, prepared, monkeypatch):
         layout, m = prepared
         from cactus.analyzer import AnalysisError

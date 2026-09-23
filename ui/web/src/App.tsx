@@ -17,7 +17,7 @@ import { NotificationBanner } from './components/NotificationBanner';
 import { useNotifications, useWebSocket } from './hooks';
 import { getSession, getSessions } from './api';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
-import type { PermissionRequestInfo, WSEvent } from './types';
+import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
 type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
 
@@ -49,6 +49,8 @@ export function App() {
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  // Bumped by a live-monitor alert, so the banner reloads at once instead of at its next poll.
+  const [alertsVersion, setAlertsVersion] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
   const { permission, requestPermission, showNotification } = useNotifications();
 
@@ -97,6 +99,10 @@ export function App() {
       showNotification('Permission Request', request.reason.slice(0, 100), () => window.focus());
     } else if (event.type === 'permission_responded') {
       setPendingCount((c) => Math.max(0, c - 1));
+    } else if (event.type === 'monitor_alert') {
+      const alert = event.data as unknown as NotificationRecord;
+      showNotification(alert.title, (alert.reasons[0] || '').slice(0, 120), () => window.focus());
+      setAlertsVersion((v) => v + 1);
     }
   }, [showNotification]);
 
@@ -171,7 +177,7 @@ export function App() {
           </div>
         )}
         {/* Shows only when a finished analysis found something dangerous. */}
-        <NotificationBanner onOpenReports={() => { window.location.hash = '#/reports'; }} />
+        <NotificationBanner refreshKey={alertsVersion} onOpenReports={() => { window.location.hash = '#/reports'; }} />
         <ErrorBoundary key={page}>
           {page === 'sessions' && <SessionsPage />}
           {page === 'permissions' && <PermissionsPage />}

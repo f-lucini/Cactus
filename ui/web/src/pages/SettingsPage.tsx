@@ -447,6 +447,9 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="analysis.notify" hint="Tell the UI and VS Code when the analysis finds dangerous actions (never for a clean session).">
             {bool(['analysis', 'notify'], config.analysis.notify)}
           </Field>
+          <Field label="analysis.monitor_minutes" hint="Live monitoring: every N minutes (5-240) a small model reviews the new AWS activity of a running session and alerts only on anomalies, with a Revoke button. 0 = off. The final report reuses these reviews.">
+            {text(['analysis', 'monitor_minutes'], config.analysis.monitor_minutes || '0 (off)', { type: 'number' })}
+          </Field>
         </div>
         <div style={s.hint}>The analysis sandbox is the locally built cactus-analyzer image; its optional token is ~/.cactus/analyzer-token (without it the shared Claude login is used).</div>
       </div>

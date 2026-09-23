@@ -50,6 +50,9 @@ class Notification:
     report_path: Optional[str] = None
     workspace: Optional[str] = None
     time: str = ""
+    # "report": a finished analysis; "monitor": a window of a running session
+    # (monitor.py), which the UI pairs with a Revoke button.
+    kind: str = "report"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +64,7 @@ class Notification:
             "report_path": self.report_path,
             "workspace": self.workspace,
             "time": self.time or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "kind": self.kind,
             "read": False,
         }
 

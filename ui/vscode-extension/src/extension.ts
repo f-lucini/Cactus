@@ -513,10 +513,23 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
       ? vscode.window.showErrorMessage
       : vscode.window.showWarningMessage;
     const detail = notification.reasons[0] ?? '';
-    const actions = notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
+    // A live-monitor alert is about a running session: the action it may call
+    // for is revoking that session's AWS credentials (the container keeps running).
+    const monitor = notification.kind === 'monitor';
+    const actions = monitor ? ['Revoke AWS session', 'Dismiss']
+      : notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
     void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
       if (choice === 'Open report' && notification.report_path) {
         await openReportFile(notification.report_path);
+      } else if (choice === 'Revoke AWS session') {
+        try {
+          const result = await api.revokeCredentials(notification.session_id);
+          vscode.window.showInformationMessage(result.warnings.length
+            ? `AWS credentials revoked, with warnings: ${result.warnings.join('; ')}`
+            : `AWS credentials of ${notification.session_id} revoked.`);
+        } catch (e) {
+          vscode.window.showErrorMessage(`Could not revoke (a session started from a terminal is revoked there): ${(e as Error).message}`);
+        }
       }
     });
   }

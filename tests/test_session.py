@@ -964,6 +964,22 @@ class TestWithoutAws:
         assert not (workspace / ".devcontainer").exists()
 
 
+class TestMonitorWiring:
+    def test_monitor_minutes_starts_and_stops_the_monitor(self, quiet_host, workspace, tmp_path, monkeypatch):
+        from cactus.config import AnalysisConfig
+        from cactus.monitor import Monitor
+
+        started = []
+        monkeypatch.setattr(Monitor, "start", lambda self: started.append(self))
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        session = make_session(Config(profiles=[], analysis=AnalysisConfig(monitor_minutes=15)), workspace,
+                               Layout(tmp_path / ".cactus"))
+        session.start()
+        assert started == [session.monitor] and session.monitor.interval == 900
+        session.stop()
+        assert session.monitor._stop.is_set()
+
+
 class TestEgressAllowlist:
     """`egress: allowlist`: an internal network, the proxy as its only way out, fail closed."""
 
@@ -1551,6 +1567,23 @@ class TestRemovingPermissions:
         try:
             assert ("delete", "CactusAgentRole", "CactusRevokedSessions") in iam.calls and iam.document is None
             assert "CactusRevokedSessions on CactusAgentRole: deleted" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("answer, revoked", [("y", True), ("", False)])
+    def test_a_monitor_alert_offers_to_revoke_on_the_terminal(self, monkeypatch, quiet_host, layout, workspace,
+                                                              capsys, answer, revoked):
+        from cactus.notify import Notification
+
+        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session.assume_yes = False
+        try:
+            session._alerts.put(Notification(session_id=session.session_id, severity="high", kind="monitor",
+                                             title="Anomaly in a running cactus session", reasons=["DeleteTable"]))
+            assert session.handle_alerts(prompt_input=lambda _question: answer) == 1
+            assert session.credentials_revoked is revoked
+            assert "DeleteTable" in capsys.readouterr().out
+            assert session.handle_alerts(prompt_input=lambda _question: pytest.fail("asked twice")) == 0
         finally:
             session.stop()
 

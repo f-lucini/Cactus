@@ -42,6 +42,12 @@ ANALYSIS_LEVELS = ("critical", "medium", "low")
 # When the analysis runs, tell the UI and the VS Code extension about it only if
 # it found something worth interrupting for (see notify.py). Silence otherwise.
 DEFAULT_ANALYSIS_NOTIFY = True
+# Live monitoring (L6): every N minutes while the session runs, the new AWS
+# activity is triaged by a small model (monitor.py). 0 is off, the default: it
+# sends session data to a model, like the report.
+DEFAULT_MONITOR_MINUTES = 0
+MIN_MONITOR_MINUTES = 5
+MAX_MONITOR_MINUTES = 240
 
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
@@ -215,6 +221,8 @@ class AnalysisConfig:
     # Raise a UI / VS Code notification when the finished analysis found
     # dangerous actions or security problems. Nothing is sent for a clean run.
     notify: bool = DEFAULT_ANALYSIS_NOTIFY
+    # L6: review the new activity every N minutes while the session runs; 0 = off.
+    monitor_minutes: int = DEFAULT_MONITOR_MINUTES
 
 
 @dataclass
@@ -1237,7 +1245,7 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
     for key in sorted(set(value) & set(REMOVED_ANALYSIS_KEYS)):
         print(f"Warning: `analysis.{key}` is no longer a setting ({REMOVED_ANALYSIS_KEYS[key]}); ignoring it",
               file=sys.stderr)
-    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "delay_minutes", "level", "notify"})
+    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "delay_minutes", "level", "notify", "monitor_minutes"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
@@ -1260,6 +1268,14 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         if not isinstance(value["notify"], bool):
             raise ValueError("analysis.notify must be true or false")
         analysis.notify = value["notify"]
+    if value.get("monitor_minutes") is not None:
+        minutes = value["monitor_minutes"]
+        if minutes is False:
+            minutes = 0
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or \
+                not (minutes == 0 or MIN_MONITOR_MINUTES <= minutes <= MAX_MONITOR_MINUTES):
+            raise ValueError(f"analysis.monitor_minutes must be 0 (off) or {MIN_MONITOR_MINUTES}-{MAX_MONITOR_MINUTES}")
+        analysis.monitor_minutes = minutes
     return analysis
 
 

@@ -2,6 +2,7 @@
 
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -61,6 +62,8 @@ from .egress import (
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitguard import describe_findings, snapshot_git_state
+from .monitor import Monitor
+from .notify import Notification, desktop_hint
 from .launcher import close_vscode_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
 from .permissions import (
@@ -451,6 +454,10 @@ class Session:
         self._analyzer_clients: dict[str, Any] = {}
         self.git = GitSetup()
         self.egress: Optional[EgressSetup] = None
+        # Live monitoring (analysis.monitor_minutes): its thread, and the alerts
+        # it raised that the terminal or the UI has not shown yet.
+        self.monitor: Optional[Monitor] = None
+        self._alerts: "queue.SimpleQueue[Notification]" = queue.SimpleQueue()
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -602,6 +609,7 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
 
         self._start_rotation()
+        self._start_monitor()
 
         print("\n" + "=" * 60 + f"\nSESSION {self.session_id} STARTED\n" + "=" * 60)
         if self.launch_ide:
@@ -653,6 +661,7 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
         if self._agent_state:
             self._start_rotation()
+        self._start_monitor()
 
         print("\n" + "=" * 60 + f"\nSESSION {self.session_id} STARTED (no AWS access)\n" + "=" * 60)
         if self.launch_ide:
@@ -670,6 +679,7 @@ class Session:
             while True:
                 if self._channel:
                     self.handle_requests()
+                self.handle_alerts()
                 self._sync_login()
                 time.sleep(1)
         except KeyboardInterrupt:
@@ -686,6 +696,8 @@ class Session:
         self._stopped = True
         print("\nStopping session...")
 
+        if self.monitor:
+            self.monitor.stop()  # the final report covers what it did not get to
         if self._rotator:
             self._rotator.stop()
         self._sync_login()  # a refresh in the last second must reach the shared copy
@@ -1018,6 +1030,47 @@ class Session:
                            git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None),
             0o600,  # the container user is mapped to the host user, like the credential files
         )
+
+    # --- live monitoring ---------------------------------------------------
+
+    def _start_monitor(self) -> None:
+        """analysis.monitor_minutes: triage the new activity every N minutes (monitor.py)."""
+        minutes = self.config.analysis.monitor_minutes
+        if not minutes:
+            return
+        self.monitor = Monitor(self, minutes, self._alerts.put)
+        self.monitor.start()
+        model = "Amazon Nova Micro" if self.config.auth.bedrock else "Claude Haiku in the analysis sandbox"
+        print(f"Live monitoring: every {minutes} min, windows with AWS activity, permission requests or refused "
+              f"connections are checked by {model}; you are alerted only on anomalies.")
+
+    def drain_alerts(self) -> list[Notification]:
+        """The monitor's alerts not shown yet (the terminal and the UI each take them from here)."""
+        alerts = []
+        while True:
+            try:
+                alerts.append(self._alerts.get_nowait())
+            except queue.Empty:
+                return alerts
+
+    def handle_alerts(self, prompt_input=input) -> int:
+        """
+        The terminal's side of an alert: show it, and offer to revoke the
+        session's AWS credentials (the container keeps running). Never
+        decides for the user: no terminal, or --yes, means only the message.
+        """
+        alerts = self.drain_alerts()
+        for alert in alerts:
+            print(desktop_hint(alert))
+        if alerts and self._states and not self.credentials_revoked and not self.assume_yes:
+            try:
+                answer = prompt_input("Revoke this session's AWS credentials now? The container keeps running. [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() in ("y", "yes"):
+                for warning in self.revoke_credentials():
+                    print(f"  Warning: {warning}")
+        return len(alerts)
 
     def _prepare_network(self) -> None:
         """

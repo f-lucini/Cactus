@@ -573,6 +573,11 @@ class SessionManager:
             # answered through the API, the Claude login is kept in sync here.
             while not managed._stop_event.is_set():
                 session._sync_login()
+                # The live monitor's alerts: the UI offers the revocation the
+                # terminal would ask about (Session.handle_alerts).
+                for alert in session.drain_alerts():
+                    self._broadcast(WSEvent(type=WSEventType.MONITOR_ALERT, session_id=managed.session_id,
+                                            data=alert.to_dict()))
                 managed._stop_event.wait(timeout=1.0)
 
         except Exception as e:
