@@ -36,64 +36,10 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
+from .host import windows_home
+
 CREDENTIALS_FILE = ".credentials.json"
 HOST_CLAUDE_DIR = ".claude"
-
-
-def _get_windows_home_from_wsl() -> Optional[Path]:
-    """Get the Windows user home directory when running inside WSL."""
-    # Check if we're in WSL
-    try:
-        with open("/proc/version", "r") as f:
-            if "microsoft" not in f.read().lower():
-                return None
-    except (OSError, IOError):
-        return None
-    
-    # Try to get Windows username from environment or wslpath
-    win_userprofile = os.environ.get("USERPROFILE", "").strip()
-    if win_userprofile:
-        # Convert Windows path to WSL path
-        try:
-            import subprocess
-            result = subprocess.run(
-                ["wslpath", "-u", win_userprofile],
-                capture_output=True, text=True, timeout=5
-            )
-            if result.returncode == 0:
-                return Path(result.stdout.strip())
-        except (subprocess.SubprocessError, FileNotFoundError, OSError):
-            pass
-    
-    # Fallback: try common mount points with wslvar
-    try:
-        import subprocess
-        result = subprocess.run(
-            ["wslvar", "USERPROFILE"],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode == 0:
-            win_path = result.stdout.strip()
-            result2 = subprocess.run(
-                ["wslpath", "-u", win_path],
-                capture_output=True, text=True, timeout=5
-            )
-            if result2.returncode == 0:
-                return Path(result2.stdout.strip())
-    except (subprocess.SubprocessError, FileNotFoundError, OSError):
-        pass
-    
-    # Last fallback: try to find Windows home in /mnt/c/Users/
-    mnt_users = Path("/mnt/c/Users")
-    if mnt_users.is_dir():
-        # Look for a user directory that has .claude
-        for user_dir in mnt_users.iterdir():
-            if user_dir.is_dir() and not user_dir.name.startswith(("Default", "Public", "All Users")):
-                claude_dir = user_dir / HOST_CLAUDE_DIR
-                if claude_dir.is_dir():
-                    return user_dir
-    
-    return None
 
 
 def host_login_paths() -> list[Path]:
@@ -111,8 +57,8 @@ def host_login_paths() -> list[Path]:
         paths.append(Path(config_dir).expanduser() / CREDENTIALS_FILE)
     paths.append(Path.home() / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
     
-    # When running in WSL, also check Windows host credentials
-    win_home = _get_windows_home_from_wsl()
+    # On WSL, also the login of Claude Code on the Windows side
+    win_home = windows_home()
     if win_home:
         paths.append(win_home / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
     

@@ -9,38 +9,12 @@ the editor runs on Windows.
 
 import base64
 import json
-import os
-import platform
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
-
-def detect_platform() -> str:
-    """'wsl', 'linux', 'macos' or 'other'."""
-    system = platform.system().lower()
-    if system == "linux":
-        if "microsoft" in platform.release().lower() or "microsoft" in _proc_version():
-            return "wsl"
-        return "linux"
-    if system == "darwin":
-        return "macos"
-    return "other"
-
-
-def _proc_version() -> str:
-    try:
-        with open("/proc/version", "r", encoding="utf-8", errors="replace") as f:
-            return f.read().lower()
-    except OSError:
-        return ""
-
-
-def wsl_path_to_unc(wsl_path: str) -> str:
-    """/home/user/project -> \\\\wsl.localhost\\<distro>\\home\\user\\project"""
-    distro = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
-    return f"\\\\wsl.localhost\\{distro}" + wsl_path.replace("/", "\\")
+from .host import WSL, detect_platform, wsl_path_to_unc
 
 
 def devcontainer_uri(workspace_path: str) -> str:
@@ -51,7 +25,7 @@ def devcontainer_uri(workspace_path: str) -> str:
     itself, and a configFile entry breaks path conversion on WSL.
     """
     workspace = Path(workspace_path)
-    host_path = wsl_path_to_unc(str(workspace)) if detect_platform() == "wsl" else str(workspace)
+    host_path = wsl_path_to_unc(str(workspace)) if detect_platform() == WSL else str(workspace)
     encoded = json.dumps({"hostPath": host_path}, separators=(",", ":")).encode("utf-8").hex()
     return f"vscode-remote://dev-container+{encoded}/workspaces/{workspace.name}"
 
@@ -136,7 +110,7 @@ def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None) -> b
     directory name are told apart. Elsewhere VS Code just shows a
     "disconnected" dialog.
     """
-    if detect_platform() != "wsl":
+    if detect_platform() != WSL:
         return False
 
     script = (

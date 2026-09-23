@@ -1,0 +1,116 @@
+"""
+What the tool needs to know about the machine it runs on.
+
+Everything platform-specific lives here, so adding a platform means adding a
+branch in this module rather than hunting through the others. Supported today:
+Linux and WSL (Docker Engine inside WSL, VS Code on Windows). macOS with
+Docker Desktop follows the Linux paths; anything Windows-side is WSL-only.
+"""
+
+import os
+import platform
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+# `detect_platform()` values.
+LINUX, WSL, MACOS, OTHER = "linux", "wsl", "macos", "other"
+
+
+def detect_platform() -> str:
+    """'wsl', 'linux', 'macos' or 'other'."""
+    system = platform.system().lower()
+    if system == "linux":
+        if "microsoft" in platform.release().lower() or "microsoft" in _proc_version():
+            return WSL
+        return LINUX
+    if system == "darwin":
+        return MACOS
+    return OTHER
+
+
+def _proc_version() -> str:
+    try:
+        with open("/proc/version", "r", encoding="utf-8", errors="replace") as f:
+            return f.read().lower()
+    except OSError:
+        return ""
+
+
+# --- WSL ----------------------------------------------------------------------
+
+
+def wsl_path_to_unc(wsl_path: str) -> str:
+    """/home/user/project -> \\\\wsl.localhost\\<distro>\\home\\user\\project"""
+    distro = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
+    return f"\\\\wsl.localhost\\{distro}" + wsl_path.replace("/", "\\")
+
+
+def windows_home() -> Optional[Path]:
+    """
+    The Windows user's home, seen from WSL (e.g. /mnt/c/Users/me), or None
+    outside WSL or when it cannot be found. Read-only uses only: the tool looks
+    for a Claude login there, it never writes to it.
+    """
+    if detect_platform() != WSL:
+        return None
+    profile = os.environ.get("USERPROFILE", "").strip() or _run(["wslvar", "USERPROFILE"])
+    if profile:
+        converted = _run(["wslpath", "-u", profile])
+        if converted:
+            return Path(converted)
+    # Last resort: the one Windows user with a Claude login. Several candidates
+    # mean several people on this machine, and guessing would be wrong.
+    users = Path("/mnt/c/Users")
+    try:
+        found = [d for d in users.iterdir() if d.is_dir() and not d.is_symlink()
+                 and not d.name.startswith(("Default", "Public", "All Users")) and (d / ".claude").is_dir()]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+def _run(command: list[str]) -> str:
+    """stdout of a short helper command, or "" when it is missing or fails."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+# --- time zone ------------------------------------------------------------------
+
+
+def host_timezone() -> Optional[str]:
+    """
+    The host's IANA time zone (e.g. Europe/Rome), so the container shows the
+    same local time as the host - containers otherwise run on UTC. None when it
+    cannot be told, and the container stays on UTC.
+
+    Checked in order: $TZ, /etc/timezone (Debian/Ubuntu, WSL), then the
+    /etc/localtime symlink, which points into a zoneinfo directory on Linux and
+    macOS alike.
+    """
+    candidates = [os.environ.get("TZ", "").lstrip(":")]
+    try:
+        candidates.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+    except OSError:
+        pass
+    try:
+        target = os.readlink("/etc/localtime")
+        if "zoneinfo/" in target:
+            candidates.append(target.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    for name in candidates:
+        if _is_zone_name(name):
+            return name
+    return None
+
+
+def _is_zone_name(name: str) -> bool:
+    """An IANA zone name (Area/City, or UTC): nothing that could smuggle a path or an option."""
+    if not name or len(name) > 64 or name.startswith(("/", ".")) or ".." in name:
+        return False
+    return all(c.isalnum() or c in "/_+-" for c in name)

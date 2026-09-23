@@ -38,6 +38,7 @@ Set in the generated `devcontainer.json` ([src/cactus/devcontainer.py](../src/ca
 | `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
 | An empty read-only file over `/tmp/.X11-unix/X0` and `~/.gnupg/S.gpg-agent` | Blocks the host sockets VS Code forwards on its own — see [Sockets VS Code forwards from the host](#sockets-vs-code-forwards-from-the-host) |
 | `DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true` | The IAM policy generator in the image sends no usage telemetry from a session |
+| `TZ=<host time zone>` | Not a protection: the container shows the host's local time (shell, git, logs) instead of UTC. Read from `$TZ`, `/etc/timezone` or the `/etc/localtime` link on the host ([src/cactus/host.py](../src/cactus/host.py)); omitted when it cannot be told |
 
 ## Sockets VS Code forwards from the host
 

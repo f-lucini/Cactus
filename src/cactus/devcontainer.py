@@ -14,7 +14,7 @@ from typing import Optional
 
 from .config import BASE_DIR_NAME, BUILTIN_EXTENSIONS
 from .credentials import AWS_MOUNT
-from .launcher import detect_platform, wsl_path_to_unc
+from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
 
 
 CLAUDE_HOME = "/home/vscode/.claude"
@@ -180,6 +180,11 @@ def generate_devcontainer_json(
         # from a session (see src/cactus/devcontainer-image/Dockerfile).
         "DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY": "true",
     }
+    timezone = host_timezone()
+    if timezone:
+        # The host's local time instead of UTC, so timestamps in the container
+        # (shell, git, logs) match the host's clock.
+        container_env["TZ"] = timezone
     if claude_cli:
         # The CLI was baked into the image; it must not download a newer copy of
         # itself at run time (rebuild the tools image to update).
@@ -324,7 +329,7 @@ def find_container_by_workspace(workspace_path: str) -> Optional[str]:
     on WSL that is the Windows UNC path rather than the Linux one. Both are tried.
     """
     candidates = [workspace_path]
-    if detect_platform() == "wsl":
+    if detect_platform() == WSL:
         candidates.append(wsl_path_to_unc(workspace_path))
 
     for candidate in candidates:

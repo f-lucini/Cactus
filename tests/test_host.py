@@ -1,0 +1,42 @@
+"""The machine the tool runs on: platform, WSL helpers, time zone (src/cactus/host.py)."""
+
+from pathlib import Path
+
+from cactus import devcontainer, host
+from cactus.devcontainer import generate_devcontainer_json
+
+
+class TestHostTimezone:
+    def test_tz_variable_wins(self, monkeypatch):
+        monkeypatch.setenv("TZ", ":Europe/Rome")
+        assert host.host_timezone() == "Europe/Rome"
+
+    def test_localtime_symlink(self, monkeypatch):
+        monkeypatch.delenv("TZ", raising=False)
+        monkeypatch.setattr(host.Path, "read_text", lambda self, encoding=None: (_ for _ in ()).throw(OSError()))
+        monkeypatch.setattr(host.os, "readlink", lambda path: "/var/db/timezone/zoneinfo/America/New_York")
+        assert host.host_timezone() == "America/New_York"
+
+    def test_anything_else_is_ignored(self, monkeypatch):
+        monkeypatch.setenv("TZ", "../../etc/passwd")
+        monkeypatch.setattr(host.Path, "read_text", lambda self, encoding=None: "-rf /")
+        monkeypatch.setattr(host.os, "readlink", lambda path: (_ for _ in ()).throw(OSError()))
+        assert host.host_timezone() is None
+
+    def test_container_gets_the_host_zone(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(devcontainer, "host_timezone", lambda: "Europe/Rome")
+        assert generate_devcontainer_json(tmp_path, "h", "s")["containerEnv"]["TZ"] == "Europe/Rome"
+        monkeypatch.setattr(devcontainer, "host_timezone", lambda: None)
+        assert "TZ" not in generate_devcontainer_json(tmp_path, "h", "s")["containerEnv"]
+
+
+class TestWindowsHome:
+    def test_none_outside_wsl(self, monkeypatch):
+        monkeypatch.setattr(host, "detect_platform", lambda: host.LINUX)
+        assert host.windows_home() is None
+
+    def test_userprofile_converted_with_wslpath(self, monkeypatch):
+        monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
+        monkeypatch.setenv("USERPROFILE", "C:\\Users\\me")
+        monkeypatch.setattr(host, "_run", lambda cmd: "/mnt/c/Users/me" if cmd[0] == "wslpath" else "")
+        assert host.windows_home() == Path("/mnt/c/Users/me")

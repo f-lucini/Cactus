@@ -5,7 +5,7 @@ import json
 import subprocess
 from unittest.mock import patch
 
-from cactus import launcher
+from cactus import host, launcher
 from cactus.launcher import (
     close_vscode_window,
     detect_platform,
@@ -25,7 +25,7 @@ def decode_uri(uri: str) -> tuple[dict, str]:
 class TestDetectPlatform:
     def test_linux(self):
         with patch("platform.system", return_value="Linux"), patch("platform.release", return_value="6.1.0-generic"), \
-                patch.object(launcher, "_proc_version", return_value="linux version 6.1.0"):
+                patch.object(host, "_proc_version", return_value="linux version 6.1.0"):
             assert detect_platform() == "linux"
 
     def test_wsl_from_release(self):
@@ -35,7 +35,7 @@ class TestDetectPlatform:
 
     def test_wsl_from_proc_version(self):
         with patch("platform.system", return_value="Linux"), patch("platform.release", return_value="6.6.0"), \
-                patch.object(launcher, "_proc_version", return_value="... microsoft ..."):
+                patch.object(host, "_proc_version", return_value="... microsoft ..."):
             assert detect_platform() == "wsl"
 
     def test_macos_and_other(self):
