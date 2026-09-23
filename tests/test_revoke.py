@@ -30,3 +30,47 @@ def test_expired_entries_are_dropped_and_this_session_replaced():
     merged = merged_statements([old, recent, mine, foreign], "claude-me", NOW, now=NOW)
     assert [s["Sid"] for s in merged] == ["Revokeclaudeother", "SomeoneElse", "Revokeclaudeme"]
     assert merged[-1]["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2026-09-23T12:00:00Z"
+
+
+class Iam:
+    """A role's inline policies, in memory."""
+
+    def __init__(self, statements=None):
+        import json
+        self.json = json
+        self.document = None if statements is None else json.dumps({"Version": "2012-10-17", "Statement": statements})
+        self.deleted = False
+
+    def get_role_policy(self, RoleName, PolicyName):
+        from botocore.exceptions import ClientError
+        if self.document is None:
+            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "none"}}, "GetRolePolicy")
+        return {"PolicyDocument": self.json.loads(self.document)}
+
+    def put_role_policy(self, RoleName, PolicyName, PolicyDocument):
+        self.document = PolicyDocument
+
+    def delete_role_policy(self, RoleName, PolicyName):
+        self.document, self.deleted = None, True
+
+
+class TestPrune:
+    """Each session start tidies what earlier revocations left on the role."""
+
+    def test_no_policy_is_nothing_to_do(self):
+        from cactus.revoke import prune_expired
+        assert prune_expired(Iam(), "CactusRole", now=NOW) == "absent"
+
+    def test_expired_entries_go_and_the_rest_stays(self):
+        import json
+        from cactus.revoke import prune_expired
+        iam = Iam([revoke_statement("claude-old", NOW - timedelta(hours=2)),
+                   revoke_statement("claude-recent", NOW - timedelta(minutes=30))])
+        assert prune_expired(iam, "CactusRole", now=NOW) == "pruned"
+        assert [s["Sid"] for s in json.loads(iam.document)["Statement"]] == ["Revokeclauderecent"]
+        assert prune_expired(iam, "CactusRole", now=NOW) == "unchanged"
+
+    def test_the_policy_is_deleted_once_nothing_can_match(self):
+        from cactus.revoke import prune_expired
+        iam = Iam([revoke_statement("claude-old", NOW - timedelta(hours=2))])
+        assert prune_expired(iam, "CactusRole", now=NOW) == "deleted" and iam.deleted

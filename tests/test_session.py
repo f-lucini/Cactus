@@ -1272,6 +1272,10 @@ class FakeIam:
         self.calls.append((RoleName, PolicyName))
         self.document = PolicyDocument
 
+    def delete_role_policy(self, RoleName, PolicyName):
+        self.calls.append(("delete", RoleName, PolicyName))
+        self.document = None
+
 
 class TestRemovingPermissions:
     """Granted permissions taken back from the UI: new credentials, old ones revoked, container untouched."""
@@ -1347,6 +1351,20 @@ class TestRemovingPermissions:
             [warning] = session.remove_grants(["100"])
             assert "could not be revoked" in warning and "not allowed" in warning
             assert session.grants == []  # removed from the new credentials all the same
+        finally:
+            session.stop()
+
+    def test_a_start_tidies_what_earlier_revocations_left(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        from datetime import datetime, timedelta, timezone
+        from cactus.revoke import revoke_statement
+
+        iam = FakeIam()
+        old = revoke_statement("claude-gone", datetime.now(timezone.utc) - timedelta(hours=3))
+        iam.document = json.dumps({"Version": "2012-10-17", "Statement": [old]})
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1, iam=iam)
+        try:
+            assert ("delete", "CactusAgentRole", "CactusRevokedSessions") in iam.calls and iam.document is None
+            assert "CactusRevokedSessions on CactusAgentRole: deleted" in capsys.readouterr().out
         finally:
             session.stop()
 

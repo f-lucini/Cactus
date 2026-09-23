@@ -1,10 +1,13 @@
 /**
- * TreeView provider for permission requests.
+ * TreeView provider for the Permissions view: the requests waiting for an
+ * answer, then, per running session, what it was granted on top of its
+ * policies. A grant can be taken back (trash icon) and a session's AWS access
+ * revoked (on the session row); the Web UI adds "remove all" and the details.
  */
 
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
-import type { PermissionRequestInfo, SessionSummary } from './types';
+import type { GrantInfo, PermissionRequestInfo, SessionDetail, SessionSummary } from './types';
 
 export interface PermissionItem {
   sessionId: string;
@@ -16,6 +19,7 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   private permissions: PermissionItem[] = [];
+  private running: SessionDetail[] = [];
 
   constructor(private api: ApiClient) {}
 
@@ -23,27 +27,13 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     this._onDidChangeTreeData.fire(undefined);
   }
 
+  /** One detail per running session gives both its pending requests and its grants. */
   async loadPermissions(sessions: SessionSummary[]): Promise<void> {
-    this.permissions = [];
-    
-    for (const session of sessions) {
-      if (session.status !== 'running' || !session.has_pending_permissions) {
-        continue;
-      }
-      
-      try {
-        const requests = await this.api.getPermissions(session.session_id);
-        for (const request of requests) {
-          this.permissions.push({
-            sessionId: session.session_id,
-            request,
-          });
-        }
-      } catch {
-        // Ignore errors for individual sessions
-      }
-    }
-
+    const details = await Promise.all(
+      sessions.filter((s) => s.status === 'running').map((s) => this.api.getSession(s.session_id).catch(() => null))
+    );
+    this.running = details.filter((d): d is SessionDetail => d !== null);
+    this.permissions = this.running.flatMap((d) => d.pending_permissions.map((request) => ({ sessionId: d.session_id, request })));
     this._onDidChangeTreeData.fire(undefined);
   }
 
@@ -55,14 +45,13 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
   }
 
   removePermission(sessionId: string, requestId: string): void {
-    this.permissions = this.permissions.filter(
-      (p) => !(p.sessionId === sessionId && p.request.id === requestId)
-    );
+    this.permissions = this.permissions.filter((p) => !(p.sessionId === sessionId && p.request.id === requestId));
     this._onDidChangeTreeData.fire(undefined);
   }
 
   removeSession(sessionId: string): void {
     this.permissions = this.permissions.filter((p) => p.sessionId !== sessionId);
+    this.running = this.running.filter((d) => d.session_id !== sessionId);
     this._onDidChangeTreeData.fire(undefined);
   }
 
@@ -75,37 +64,60 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
   }
 
   async getChildren(element?: PermissionTreeItem): Promise<PermissionTreeItem[]> {
+    if (element?.session) {
+      return this.grantItems(element.session);
+    }
     if (element) {
-      return []; // No children
+      return [];
     }
+    const pending = this.permissions.length > 0
+      ? this.permissions.map((p) => this.requestItem(p))
+      : [placeholder('No pending requests', 'check')];
+    return [...pending, ...this.running.map((d) => this.sessionItem(d))];
+  }
 
-    if (this.permissions.length === 0) {
-      const item = new PermissionTreeItem(
-        'No pending requests',
-        vscode.TreeItemCollapsibleState.None
-      );
-      item.iconPath = new vscode.ThemeIcon('check');
-      return [item];
+  private requestItem(p: PermissionItem): PermissionTreeItem {
+    const item = new PermissionTreeItem(`Request #${p.request.id}`, vscode.TreeItemCollapsibleState.None);
+    item.sessionId = p.sessionId;
+    item.request = p.request;
+    item.description = `${p.request.profile} - ${truncate(p.request.reason, 40)}`;
+    item.tooltip = this.buildTooltip(p);
+    item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
+    item.contextValue = 'permissionRequest';
+    item.command = { command: 'cactus.answerPermission', title: 'Answer', arguments: [item] };
+    return item;
+  }
+
+  private sessionItem(d: SessionDetail): PermissionTreeItem {
+    const name = d.workspace?.split(/[\\/]/).pop() || d.session_id;
+    const item = new PermissionTreeItem(`Granted · ${name}`, vscode.TreeItemCollapsibleState.Expanded);
+    item.session = d;
+    item.sessionId = d.session_id;
+    const count = d.granted_permissions.length;
+    item.description = d.credentials_revoked ? 'AWS access revoked' : count ? `${count} granted` : 'nothing granted';
+    item.tooltip = `${d.session_id}\n${(d.permissions || []).join(', ') || 'no AWS access'}`;
+    item.iconPath = new vscode.ThemeIcon(d.credentials_revoked ? 'circle-slash' : 'key');
+    // Revocation is offered only where there is AWS access left to revoke.
+    item.contextValue = d.credentials_revoked || d.profiles.length === 0 ? 'grantedSessionClosed' : 'grantedSession';
+    return item;
+  }
+
+  private grantItems(d: SessionDetail): PermissionTreeItem[] {
+    if (d.credentials_revoked) {
+      return [placeholder('The container runs without AWS access', 'info')];
     }
-
-    return this.permissions.map((p) => {
-      const item = new PermissionTreeItem(
-        `Request #${p.request.id}`,
-        vscode.TreeItemCollapsibleState.None
-      );
-
-      item.sessionId = p.sessionId;
-      item.request = p.request;
-      item.description = `${p.request.profile} - ${truncate(p.request.reason, 40)}`;
-      item.tooltip = this.buildTooltip(p);
-      item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
-      item.contextValue = 'permissionRequest';
-      item.command = {
-        command: 'cactus.answerPermission',
-        title: 'Answer',
-        arguments: [item],
-      };
-
+    if (d.granted_permissions.length === 0) {
+      return [placeholder("Nothing beyond the session's policies", 'info')];
+    }
+    return d.granted_permissions.map((grant) => {
+      const actions = grant.statements.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
+      const item = new PermissionTreeItem(`${grant.profile}: ${truncate(actions.join(', '), 60)}`, vscode.TreeItemCollapsibleState.None);
+      item.sessionId = d.session_id;
+      item.grant = grant;
+      item.description = grant.scope === 'workspace' ? 'saved for the workspace' : 'this session';
+      item.tooltip = grantTooltip(grant);
+      item.iconPath = new vscode.ThemeIcon('pass');
+      item.contextValue = 'grant';
       return item;
     });
   }
@@ -116,28 +128,20 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     md.appendMarkdown(`**Session:** ${p.sessionId}\n\n`);
     md.appendMarkdown(`**Profile:** ${p.request.profile}\n\n`);
     md.appendMarkdown(`**Reason:**\n${p.request.reason}\n\n`);
-    
     if (p.request.expected_calls.length > 0) {
       md.appendMarkdown(`**Expected Calls:**\n`);
-      p.request.expected_calls.forEach((call) => {
-        md.appendMarkdown(`- ${call}\n`);
-      });
+      p.request.expected_calls.forEach((call) => md.appendMarkdown(`- ${call}\n`));
       md.appendMarkdown('\n');
     }
-
     md.appendMarkdown(`**Statements:** ${p.request.statements.length}\n\n`);
     p.request.statements.forEach((stmt, i) => {
       const actions = Array.isArray(stmt.Action) ? stmt.Action.join(', ') : stmt.Action;
       md.appendMarkdown(`${i + 1}. ${truncate(actions, 60)}\n`);
     });
-
     if (p.request.warnings.length > 0) {
       md.appendMarkdown(`\n⚠️ **Warnings:**\n`);
-      p.request.warnings.forEach((w) => {
-        md.appendMarkdown(`- ${w}\n`);
-      });
+      p.request.warnings.forEach((w) => md.appendMarkdown(`- ${w}\n`));
     }
-
     return md;
   }
 }
@@ -145,18 +149,33 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
 export class PermissionTreeItem extends vscode.TreeItem {
   sessionId?: string;
   request?: PermissionRequestInfo;
+  session?: SessionDetail;
+  grant?: GrantInfo;
 
-  constructor(
-    label: string,
-    collapsibleState: vscode.TreeItemCollapsibleState
-  ) {
+  constructor(label: string, collapsibleState: vscode.TreeItemCollapsibleState) {
     super(label, collapsibleState);
   }
 }
 
-function truncate(text: string, maxLength: number): string {
-  if (text.length <= maxLength) {
-    return text;
+function placeholder(label: string, icon: string): PermissionTreeItem {
+  const item = new PermissionTreeItem(label, vscode.TreeItemCollapsibleState.None);
+  item.iconPath = new vscode.ThemeIcon(icon);
+  return item;
+}
+
+function grantTooltip(grant: GrantInfo): vscode.MarkdownString {
+  const md = new vscode.MarkdownString();
+  md.appendMarkdown(`**${grant.id.startsWith('saved-') ? 'Saved for this workspace' : `Request #${grant.id}`}** (${grant.profile})\n\n`);
+  if (grant.reason) {
+    md.appendMarkdown(`${grant.reason}\n\n`);
   }
-  return text.slice(0, maxLength - 3) + '...';
+  for (const s of grant.statements) {
+    const list = (v: string | string[]) => (Array.isArray(v) ? v : [v]).join(', ');
+    md.appendMarkdown(`- ${list(s.Action)} → ${list(s.Resource)}\n`);
+  }
+  return md;
+}
+
+function truncate(text: string, maxLength: number): string {
+  return text.length <= maxLength ? text : text.slice(0, maxLength - 3) + '...';
 }

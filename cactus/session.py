@@ -70,7 +70,7 @@ from .permissions import (
     statements_diff,
 )
 from .policycheck import CheckOutcome, client_for_profile, run_checks
-from .revoke import RevokeError, cutoff_now, revoke_older_credentials
+from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, prune_expired, revoke_older_credentials
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -491,6 +491,7 @@ class Session:
             raise SessionError("aborted by the user")
 
         for state in self._states:
+            self._prune_revocations(state)
             print(f"Assuming {state.params.role_arn} as {state.params.session_name}")
             try:
                 self._assume(state)
@@ -1130,8 +1131,35 @@ class Session:
                     f"and stay valid until they expire (at most one hour): {e}")
         return None
 
+    def _prune_revocations(self, state: ProfileState) -> None:
+        """
+        Tidy the role's CactusRevokedSessions before using it: the entries left
+        by earlier revocations deny nothing once their credentials have expired
+        (an hour at most), and the policy goes when none is left. Best effort,
+        on the host with the user's own credentials: a start never fails
+        because of it, and a user without the IAM permissions (who could not
+        have revoked anything either) is not told about it.
+        """
+        role_name = state.params.role_arn.rsplit("/", 1)[-1]
+        try:
+            outcome = prune_expired(self._iam_client(state), role_name)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
+                print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
+            return
+        except Exception as e:  # never let housekeeping stop a session from starting
+            print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
+            return
+        if outcome in ("pruned", "deleted"):
+            what = "deleted (nothing in it could still match)" if outcome == "deleted" else "expired entries removed"
+            print(f"  [{state.name}] {REVOKE_POLICY_NAME} on {role_name}: {what}")
+
     def _iam_client(self, state: ProfileState) -> Any:
-        """IAM on the host profile (the user's own identity, not the session's)."""
+        """
+        IAM with the host profile: the user's own Identity Center credentials,
+        never the session's. Revocation and its cleanup are the host's job;
+        the container and the cactus role have no IAM permission for them.
+        """
         return boto3.Session(profile_name=state.name, region_name=self.config.region).client("iam")
 
     def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:

@@ -183,12 +183,16 @@ Resources:
         - !Ref RolePolicyArn
 
       # The ceiling, enforced a second time: whatever inline policy is added to
-      # the role later cannot grant more than RolePolicyArn. cactus revokes a
-      # session's older credentials by writing a Deny into an inline policy on
-      # this role (CactusRevokedSessions, see cactus/revoke.py), so its users
-      # need iam:PutRolePolicy here; with the boundary that permission can only
-      # take access away, never add any. The escalation denies below are
-      # managed policies for the same reason: PutRolePolicy cannot replace them.
+      # the role later cannot grant more than RolePolicyArn.
+      #
+      # Why it matters: cactus revokes a session's older credentials FROM THE
+      # HOST, with the user's own Identity Center credentials, by writing a Deny
+      # into an inline policy of this role (CactusRevokedSessions, see
+      # cactus/revoke.py). So the users' permission set - not this role, which
+      # needs no IAM permission at all - holds iam:PutRolePolicy on this role.
+      # With the boundary, and with the escalation denies below as managed
+      # policies (PutRolePolicy cannot replace them), that permission can only
+      # take access away from this role, never widen it.
       PermissionsBoundary: !Ref RolePolicyArn
 
       Tags:

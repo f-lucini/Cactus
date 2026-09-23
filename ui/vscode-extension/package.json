@@ -1,7 +1,7 @@
 {
   "name": "cactus",
   "displayName": "Cactus",
-  "description": "Coding Agents Cloud Temporary User Sessions — manage Cactus sessions, permissions, and reports from VS Code",
+  "description": "Coding Agents Cloud Temporary User Sessions \u2014 manage Cactus sessions, permissions, and reports from VS Code",
   "version": "0.1.0",
   "publisher": "cactus",
   "icon": "media/icon.png",
@@ -25,7 +25,7 @@
       },
       {
         "command": "cactus.startSession",
-        "title": "Start New Session…",
+        "title": "Start New Session\u2026",
         "icon": "$(play)",
         "category": "Cactus"
       },
@@ -60,13 +60,13 @@
       },
       {
         "command": "cactus.generateReport",
-        "title": "Generate Report…",
+        "title": "Generate Report\u2026",
         "icon": "$(file-add)",
         "category": "Cactus"
       },
       {
         "command": "cactus.answerPermission",
-        "title": "Answer Permission Request…",
+        "title": "Answer Permission Request\u2026",
         "icon": "$(shield)",
         "category": "Cactus"
       },
@@ -84,7 +84,7 @@
       },
       {
         "command": "cactus.editPermission",
-        "title": "Edit Statements and Approve…",
+        "title": "Edit Statements and Approve\u2026",
         "icon": "$(edit)",
         "category": "Cactus"
       },
@@ -138,6 +138,18 @@
         "command": "cactus.showAnalysisNotifications",
         "title": "Show Analysis Findings",
         "icon": "$(warning)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.removeGrant",
+        "title": "Take Permission Back",
+        "icon": "$(trash)",
+        "category": "Cactus"
+      },
+      {
+        "command": "cactus.revokeAwsSession",
+        "title": "Revoke AWS Session (keep container)",
+        "icon": "$(debug-disconnect)",
         "category": "Cactus"
       }
     ],
@@ -270,6 +282,26 @@
           "command": "cactus.generateReport",
           "when": "view == cactus.reports",
           "group": "inline@2"
+        },
+        {
+          "command": "cactus.removeGrant",
+          "when": "view == cactus.permissions && viewItem == grant",
+          "group": "inline"
+        },
+        {
+          "command": "cactus.revokeAwsSession",
+          "when": "view == cactus.permissions && viewItem == grantedSession",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "cactus.removeGrant",
+          "when": "false"
+        },
+        {
+          "command": "cactus.revokeAwsSession",
+          "when": "false"
         }
       ]
     },

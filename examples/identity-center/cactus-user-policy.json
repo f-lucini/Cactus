@@ -4,19 +4,30 @@
     {
       "Sid": "AssumeCactusRoles",
       "Effect": "Allow",
-      "Action": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+      "Action": [
+        "sts:AssumeRole",
+        "sts:SetSourceIdentity"
+      ],
       "Resource": "arn:aws:iam::*:role/Cactus*"
     },
     {
       "Sid": "RevokeSessionCredentials",
       "Effect": "Allow",
-      "Action": ["iam:GetRolePolicy", "iam:PutRolePolicy"],
+      "Action": [
+        "iam:GetRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy"
+      ],
       "Resource": "arn:aws:iam::*:role/Cactus*"
     },
     {
       "Sid": "ResolvePolicyNamesAndCheckRequests",
       "Effect": "Allow",
-      "Action": ["iam:GetPolicy", "iam:ListPolicies", "access-analyzer:ValidatePolicy"],
+      "Action": [
+        "iam:GetPolicy",
+        "iam:ListPolicies",
+        "access-analyzer:ValidatePolicy"
+      ],
       "Resource": "*"
     },
     {

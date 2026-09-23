@@ -105,12 +105,69 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // Handle WebSocket events
   context.subscriptions.push(
-    ws.onEvent((event) => handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, respond))
+    ws.onEvent((event) => {
+      if (event.type === 'permissions_removed' || event.type === 'credentials_revoked' || event.type === 'permission_responded') {
+        void refreshAll();  // the grants listed under the requests changed
+      }
+      return handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, respond);
+    })
   );
   ws.connect();
   context.subscriptions.push(new vscode.Disposable(() => ws.disconnect()));
 
   register('cactus.refresh', refreshAll);
+
+  // --- granted permissions (Permissions view, below the pending requests) ---
+
+  const showWarnings = (warnings: string[]) => {
+    for (const w of warnings) {
+      vscode.window.showWarningMessage(w);
+    }
+  };
+
+  register('cactus.removeGrant', async (item?: unknown) => {
+    if (!(item instanceof PermissionTreeItem) || !item.sessionId || !item.grant) {
+      return;
+    }
+    const grant = item.grant;
+    const saved = grant.scope === 'workspace' ? ' It is also removed from the workspace, so later sessions do not get it.' : '';
+    const confirm = await vscode.window.showWarningMessage(
+      `Take back ${grant.id.startsWith('saved-') ? 'the saved grants' : `permission #${grant.id}`} (${grant.profile})?`,
+      { modal: true, detail: `The role is assumed again without it and the credentials issued before are revoked.${saved}` },
+      'Take back'
+    );
+    if (confirm !== 'Take back') {
+      return;
+    }
+    try {
+      showWarnings((await api.removeGrant(item.sessionId, grant.id)).warnings);
+      vscode.window.showInformationMessage(`Permission taken back from ${grant.profile}.`);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to take the permission back: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+    await refreshAll();
+  });
+
+  register('cactus.revokeAwsSession', async (item?: unknown) => {
+    if (!(item instanceof PermissionTreeItem) || !item.session) {
+      return;
+    }
+    const confirm = await vscode.window.showWarningMessage(
+      `Revoke the AWS credentials of session ${item.session.session_id}?`,
+      { modal: true, detail: 'The container keeps running without AWS access: renewal stops, the credential files are deleted, further requests are refused and every credential issued so far is revoked. Start a new session to get AWS access back.' },
+      'Revoke'
+    );
+    if (confirm !== 'Revoke') {
+      return;
+    }
+    try {
+      showWarnings((await api.revokeCredentials(item.session.session_id)).warnings);
+      vscode.window.showInformationMessage('AWS credentials revoked; the container keeps running.');
+    } catch (error) {
+      vscode.window.showErrorMessage(`Failed to revoke: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+    await refreshAll();
+  });
 
   // --- sessions ---
 

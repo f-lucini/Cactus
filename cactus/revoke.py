@@ -16,11 +16,16 @@ the session was just given) are not touched either.
 
 All the entries live in one inline policy on the role, CactusRevokedSessions.
 Role chaining caps a session at one hour, so an entry older than that denies
-nothing any more; each write drops those, which keeps the policy small without
-a cleanup job.
+nothing any more. Each write drops those, and every session start tidies the
+roles it assumes (`prune_expired`): expired entries go, and the policy itself
+is deleted once nothing in it can match, so no cleanup job is needed.
 
-The host principal needs iam:GetRolePolicy and iam:PutRolePolicy on the role
-(see docs/SETUP.md).
+Everything here runs on the HOST, with the user's own credentials (the host
+profile, i.e. the user's Identity Center permission set): never in the
+container, and never with the cactus role's credentials. That permission set
+needs iam:GetRolePolicy, iam:PutRolePolicy and iam:DeleteRolePolicy on the
+cactus roles (examples/identity-center/cactus-user-policy.json); the cactus
+role itself needs no IAM permission at all.
 """
 
 import json
@@ -85,6 +90,42 @@ def merged_statements(
     sid = statement_id(session_name)
     kept = [s for s in existing if s.get("Sid") != sid and _still_needed(s, now)]
     return kept + [revoke_statement(session_name, cutoff)]
+
+
+def prune_expired(iam: Any, role_name: str, now: Optional[datetime] = None) -> str:
+    """
+    Drop the entries of the role's CactusRevokedSessions that deny nothing any
+    more, and delete the policy when none is left.
+
+    Returns:
+        "absent" (no such policy), "unchanged", "pruned" or "deleted".
+
+    Raises:
+        ClientError: the policy could not be read, rewritten or deleted.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        document = iam.get_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)["PolicyDocument"]
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "NoSuchEntity":
+            return "absent"
+        raise
+    if isinstance(document, str):
+        document = json.loads(document)
+    existing = document.get("Statement") or []
+    if isinstance(existing, dict):
+        existing = [existing]
+    kept = [s for s in existing if _still_needed(s, now)]
+    if len(kept) == len(existing):
+        return "unchanged"
+    if not kept:
+        iam.delete_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)
+        return "deleted"
+    iam.put_role_policy(
+        RoleName=role_name, PolicyName=REVOKE_POLICY_NAME,
+        PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": kept}, separators=(",", ":")),
+    )
+    return "pruned"
 
 
 def revoke_older_credentials(iam: Any, role_name: str, session_name: str, cutoff: datetime) -> None:

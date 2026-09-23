@@ -108,6 +108,16 @@ export class ApiClient {
     });
   }
 
+  // Taking permissions back: the host re-assumes the role without them and
+  // revokes the credentials issued before; the container keeps running.
+  async removeGrant(sessionId: string, grantId: string): Promise<{ warnings: string[] }> {
+    return this.fetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+  }
+
+  async revokeCredentials(sessionId: string): Promise<{ warnings: string[] }> {
+    return this.fetch(`/sessions/${sessionId}/revoke-credentials`, { method: 'POST' });
+  }
+
   // Reports
   async getReports(): Promise<ReportSummary[]> {
     return this.fetch('/reports');

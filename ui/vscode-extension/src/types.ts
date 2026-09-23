@@ -39,6 +39,16 @@ export interface PermissionRequestInfo {
 
 export type PermissionAction = 'approve' | 'deny' | 'always';
 
+/** A permission granted on top of the session's policies; it can be taken back. */
+export interface GrantInfo {
+  id: string;
+  profile: string;
+  statements: PermissionStatement[];
+  scope: 'session' | 'workspace';
+  reason: string;
+  granted_at?: string | null;
+}
+
 export interface SessionDetail {
   session_id: string;
   workspace?: string | null;
@@ -49,6 +59,8 @@ export interface SessionDetail {
   start_time?: string | null;
   end_time?: string | null;
   pending_permissions: PermissionRequestInfo[];
+  granted_permissions: GrantInfo[];
+  credentials_revoked: boolean;
   git_findings: string[];
   error?: string | null;
   start_options?: StartSessionOptions | null;

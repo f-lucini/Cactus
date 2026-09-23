@@ -148,7 +148,10 @@ class TestAgentRoleTrustPolicy:
 
 
 class TestAgentRoleCeiling:
-    """Users get iam:PutRolePolicy on the role to revoke sessions; that must never widen it."""
+    """
+    The users' permission set (on the host, not this role) gets iam:PutRolePolicy
+    on this role to revoke sessions; that must never let them widen it.
+    """
 
     def test_the_role_policy_is_also_the_permissions_boundary(self, agent_role):
         role = agent_role["Resources"]["CactusAgentRole"]["Properties"]

@@ -75,7 +75,7 @@ Four identities are involved. None of them needs more than listed here.
   | Statement | Why |
   |---|---|
   | `sts:AssumeRole`, `sts:SetSourceIdentity` on `role/Cactus*` | Start a session, with the user's name stamped on it as source identity |
-  | `iam:GetRolePolicy`, `iam:PutRolePolicy` on `role/Cactus*` | Take a permission back or revoke a session from the Web UI: the older credentials are denied in the role's `CactusRevokedSessions` inline policy. Safe to grant: the role's permissions boundary is its own ceiling and its denies are managed policies, so an inline policy can only take access away. Leave it out and revocation still narrows the new credentials, but the old ones stay valid until they expire (the UI says so) |
+  | `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on `role/Cactus*` | Take a permission back or revoke a session (Web UI or VS Code): **the host**, with your own credentials, denies the older credentials in the cactus role's `CactusRevokedSessions` inline policy, and each later start deletes the entries that have expired (the whole policy once empty). The container and the cactus role never get these permissions. Safe to grant: the cactus role's permissions boundary is its own ceiling and its denies are managed policies, so an inline policy written with them can only take access away. Leave them out and revocation still narrows the new credentials, but the old ones stay valid until they expire (the UI says so) |
   | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolve policy names and short forms (`readonly`); lint permission requests. Not needed if you only use policy ARNs and turn `policy_validation` off |
   | `cloudtrail:LookupEvents` | The activity report without Athena |
 
@@ -168,9 +168,9 @@ Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml) with t
 | `BindSourceIdentityToCaller` | `true` | Refuse a source identity that is not the caller's own user name |
 | `RequireSourceIdentity` | `false` | Refuse sessions that do not declare one |
 
-The denies are managed policies named `<RoleName>-Deny…` (not inline), and `RolePolicyArn` is also the permissions boundary: that is what makes the users' `iam:PutRolePolicy` (for revocation) harmless. An explicit Deny always beats an Allow, so `cactus-perm` cannot grant back what the role denies. If the agent must deploy (pass a role to Lambda/ECS/CloudFormation), deploy at `low`.
+The denies are managed policies named `<RoleName>-Deny…` (not inline), and `RolePolicyArn` is also the permissions boundary: that is what makes the `iam:PutRolePolicy` in the users' permission set (used by the host to revoke) harmless. An explicit Deny always beats an Allow, so `cactus-perm` cannot grant back what the role denies. If the agent must deploy (pass a role to Lambda/ECS/CloudFormation), deploy at `low`.
 
-To delete a role stack or StackSet later, first delete the role's `CactusRevokedSessions` inline policy if it has one (it appears after a revocation and CloudFormation cannot delete a role that still has a policy it does not manage).
+To delete a role stack or StackSet later, first delete the role's `CactusRevokedSessions` inline policy if it has one (it appears after a revocation, disappears at the first session start after its entries expired, and CloudFormation cannot delete a role that still has a policy it does not manage).
 
 ### Deploying by hand
 
