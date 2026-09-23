@@ -1,4 +1,4 @@
-"""Notifications: loud when it matters, silent otherwise (src/cactus/notify.py)."""
+"""Notifications: loud when it matters, silent otherwise (src/notify.py)."""
 
 import json
 

@@ -1,4 +1,4 @@
-"""The machine the tool runs on: platform, WSL helpers, time zone (src/cactus/host.py)."""
+"""The machine the tool runs on: platform, WSL helpers, time zone (src/host.py)."""
 
 from pathlib import Path
 

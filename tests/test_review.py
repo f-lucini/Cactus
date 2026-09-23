@@ -1,4 +1,4 @@
-"""AI review of a permission request against the user's own request (src/cactus/review.py)."""
+"""AI review of a permission request against the user's own request (src/review.py)."""
 
 import json
 import os

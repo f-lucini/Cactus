@@ -25,7 +25,7 @@ control has to hold against *Claude itself* acting maliciously.
 
 ## Container hardening
 
-Set in the generated `devcontainer.json` ([src/cactus/devcontainer.py](../src/cactus/devcontainer.py)), rewritten on every start:
+Set in the generated `devcontainer.json` ([src/devcontainer.py](../src/devcontainer.py)), rewritten on every start:
 
 | Protection | Why |
 |---|---|
@@ -34,11 +34,11 @@ Set in the generated `devcontainer.json` ([src/cactus/devcontainer.py](../src/ca
 | `--network=cactus-<hash>` | Own network, no route to other sessions' containers |
 | `init: true` | Proper PID 1 |
 | `~/.aws` is the session directory, read-only | No `~/.aws/credentials` can exist; `AWS_EC2_METADATA_DISABLED=true` removes the IMDS fallback too |
-| `aws`, `terraform` and (opt-in) `claude` baked into a prebuilt image (root, `/usr/local`, from verified sources) | The image `cactus-devcontainer` is built once from [src/cactus/devcontainer-image/Dockerfile](../src/cactus/devcontainer-image/Dockerfile) and referenced by name with no features, so nothing is downloaded, compiled or run when the container starts (no `postStartCommand`). The AWS CLI zip is GPG-signature-verified against the AWS CLI team's key; Terraform comes from HashiCorp's GPG-verified APT repo. With `claude_cli`, the CLI is in a separate image tag and `DISABLE_AUTOUPDATER=1` keeps it from replacing itself at run time |
+| `aws`, `terraform` and (opt-in) `claude` baked into a prebuilt image (root, `/usr/local`, from verified sources) | The image `cactus-devcontainer` is built once from [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile) and referenced by name with no features, so nothing is downloaded, compiled or run when the container starts (no `postStartCommand`). The AWS CLI zip is GPG-signature-verified against the AWS CLI team's key; Terraform comes from HashiCorp's GPG-verified APT repo. With `claude_cli`, the CLI is in a separate image tag and `DISABLE_AUTOUPDATER=1` keeps it from replacing itself at run time |
 | `NPM_CONFIG_IGNORE_SCRIPTS=true` | `npm install` cannot run lifecycle scripts |
 | An empty read-only file over `/tmp/.X11-unix/X0` and `~/.gnupg/S.gpg-agent` | Blocks the host sockets VS Code forwards on its own — see [Sockets VS Code forwards from the host](#sockets-vs-code-forwards-from-the-host) |
 | `DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true` | The IAM policy generator in the image sends no usage telemetry from a session |
-| `TZ=<host time zone>` | Not a protection: the container shows the host's local time (shell, git, logs) instead of UTC. Read from `$TZ`, `/etc/timezone` or the `/etc/localtime` link on the host ([src/cactus/host.py](../src/cactus/host.py)); omitted when it cannot be told |
+| `TZ=<host time zone>` | Not a protection: the container shows the host's local time (shell, git, logs) instead of UTC. Read from `$TZ`, `/etc/timezone` or the `/etc/localtime` link on the host ([src/host.py](../src/host.py)); omitted when it cannot be told |
 
 ## Sockets VS Code forwards from the host
 
@@ -107,7 +107,7 @@ The sets focus on privilege escalation. Switching off the account's security fea
 Where the denies live:
 
 - **On the role**, always and only `sts:AssumeRole*` (plus `sts:GetFederationToken`), from [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml), as a managed policy that the `iam:PutRolePolicy` used for revocation cannot replace. Nothing else is fixed on the role, so a session that legitimately needs `iam:PassRole` can have it.
-- **In the session inline policy** (per session): the config's `escalation_guard: off|low|medium|high` is the default, `cactus start --escalation-guard` (the slider under *Advanced* in the UI) overrides it for one session, and the automatic `medium` above raises it. Each level is **one compact statement** from [src/cactus/escalation.py](../src/cactus/escalation.py). AssumeRole caps the inline policy at 2048 characters and that policy must also carry the user's statements and every `cactus-perm` grant, so each level has a fixed budget the tests enforce: **low ≤ 256, medium ≤ 576, high ≤ 1024** characters (compact JSON). Actions are collapsed with IAM wildcards where every match is meant to be denied (`iam:*AccessKey` = Create/Update/DeleteAccessKey, `iam:Put*` = every Put*Policy/PermissionsBoundary, `cloudformation:*Stack`); a wildcard that also catches a read (`iam:*LoginProfile`, `iam:*Provider*`) is accepted when that read is of no use to a build session. `sts:GetFederationToken` is not denied inline because it cannot be called with role credentials at all.
+- **In the session inline policy** (per session): the config's `escalation_guard: off|low|medium|high` is the default, `cactus start --escalation-guard` (the slider under *Advanced* in the UI) overrides it for one session, and the automatic `medium` above raises it. Each level is **one compact statement** from [src/escalation.py](../src/escalation.py). AssumeRole caps the inline policy at 2048 characters and that policy must also carry the user's statements and every `cactus-perm` grant, so each level has a fixed budget the tests enforce: **low ≤ 256, medium ≤ 576, high ≤ 1024** characters (compact JSON). Actions are collapsed with IAM wildcards where every match is meant to be denied (`iam:*AccessKey` = Create/Update/DeleteAccessKey, `iam:Put*` = every Put*Policy/PermissionsBoundary, `cloudformation:*Stack`); a wildcard that also catches a read (`iam:*LoginProfile`, `iam:*Provider*`) is accepted when that read is of no use to a build session. `sts:GetFederationToken` is not denied inline because it cannot be called with role credentials at all.
 
 By default (`off`) the inline policy carries only the always-on `sts:AssumeRole*` deny (`Sid: CactusDenyAssumeRole`, 92 characters): `PowerUserAccess` (the default ceiling) does not exclude STS, so without it the agent could hop to any role that trusts the account and leave the session policy behind. Every tool deny uses a reserved `CactusDeny*` Sid, which a user inline policy or grant may not reuse; the statement is merged after your own.
 
@@ -167,7 +167,7 @@ The list is also saved in `meta.json`. Nothing is moved or deleted: a legitimate
 
 ## Activity report sandbox
 
-The same sandbox also runs the **AI review of permission requests** (only with `analysis.auto`): its own system prompt and schema ([src/cactus/sandbox/review-prompt.md](../src/cactus/sandbox/review-prompt.md)), the request plus the user's own messages from the session's transcript as nonce-delimited evidence, a 3-minute limit, and a per-request work directory (`sessions/<id>/review-<request id>/`) deleted after the run. The request and the agent's messages are agent-written, so the same prompt-injection rules apply: the model is told to report planted instructions and never to follow them, its output is schema-validated and control characters are stripped before it is printed.
+The same sandbox also runs the **AI review of permission requests** (only with `analysis.auto`): its own system prompt and schema ([src/sandbox/review-prompt.md](../src/sandbox/review-prompt.md)), the request plus the user's own messages from the session's transcript as nonce-delimited evidence, a 3-minute limit, and a per-request work directory (`sessions/<id>/review-<request id>/`) deleted after the run. The request and the agent's messages are agent-written, so the same prompt-injection rules apply: the model is told to report planted instructions and never to follow them, its output is schema-validated and control characters are stripped before it is printed.
 
 `cactus report` runs Claude CLI once, tool-less, in a disposable container: `docker run --rm --read-only`, tmpfs for `/tmp` and the home, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/memory/cpu limits, non-root user. The prompt file is mounted read-only; no host home, workspace, Docker socket or AWS files. Network is not restricted beyond that: the CLI needs the Anthropic API, and with tools disabled and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it makes no other connection.
 

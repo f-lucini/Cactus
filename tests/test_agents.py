@@ -1,4 +1,4 @@
-"""The agent in the container and how it signs in (src/cactus/agents.py): login by default, or Bedrock."""
+"""The agent in the container and how it signs in (src/agents.py): login by default, or Bedrock."""
 
 import json
 

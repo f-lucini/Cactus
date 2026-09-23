@@ -1,4 +1,4 @@
-"""IAM Access Analyzer checks on a permission request (src/cactus/policycheck.py)."""
+"""IAM Access Analyzer checks on a permission request (src/policycheck.py)."""
 
 import pytest
 

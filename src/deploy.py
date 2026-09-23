@@ -46,7 +46,7 @@ from .config import (
     atomic_write_text,
 )
 
-IAM_DIR = Path(__file__).resolve().parents[2] / "iam"
+IAM_DIR = Path(__file__).resolve().parents[1] / "iam"
 ROLE_TEMPLATE = IAM_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = IAM_DIR / "cactus-athena-audit.yaml"
 

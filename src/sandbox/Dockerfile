@@ -1,5 +1,5 @@
 # Analysis sandbox: the Claude CLI and nothing else. Built locally by
-# `cactus report`; see src/cactus/analyzer.py for how it is run
+# `cactus report`; see src/analyzer.py for how it is run
 # (read-only root, tmpfs home, no capabilities, only the prompt file mounted).
 # Pinned to the Claude Code version this tool was verified against; override
 # with --build-arg CLAUDE_CODE_VERSION=... if needed.

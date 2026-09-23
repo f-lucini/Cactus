@@ -10,9 +10,9 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 | Area | Files |
 |---|---|
-| CLI (`start`, `stop`, `report`, `setup`) | `src/cactus/cli.py` |
-| Config file, host layout under `~/.cactus` | `src/cactus/config.py`, `examples/cactus.yaml` |
-| Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/cactus/session.py` (the centre), `credentials.py`, `revoke.py` |
+| CLI (`start`, `stop`, `report`, `setup`) — package `cactus` = directory `src/` | `src/cli.py` |
+| Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
+| Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
 | Session policies, escalation guard | `policies.py`, `escalation.py` |
 | Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer), `review.py` (AI review) |
 | What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile`, `context.py` (managed CLAUDE.md) |
@@ -24,7 +24,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 ## Working on it
 
-- Tests: `pytest` (unit tests; AWS stubbed with `botocore.stub.Stubber`, Docker faked in `tests/conftest.py`, the AI review stubbed). Install with `pip install -e '.[dev,ui]'`; the package lives in `src/` and pytest adds it to the path. `CACTUS_E2E=1 pytest tests/e2e -m e2e` is the opt-in end-to-end test (real Docker and AWS, only `sts:GetCallerIdentity`/`AssumeRole`).
+- Tests: `pytest` (unit tests; AWS stubbed with `botocore.stub.Stubber`, Docker faked in `tests/conftest.py`, the AI review stubbed). Install first with `pip install -e '.[dev,ui]'`: the package `cactus` is the `src/` directory itself (mapped in `pyproject.toml`), so it is importable only once installed. `CACTUS_E2E=1 pytest tests/e2e -m e2e` is the opt-in end-to-end test (real Docker and AWS, only `sts:GetCallerIdentity`/`AssumeRole`).
 - TypeScript: `npx tsc --noEmit -p ui/web` and `-p ui/vscode-extension`.
 - Commits on the local `test` branch, conventional prefixes: `feat(area): …`, `fix(area): …`, `docs(area): …`, a body that says why.
 - Keep README, `docs/` and the statuses in PROMPT.md in sync with the code.

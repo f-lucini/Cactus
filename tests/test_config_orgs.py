@@ -1,4 +1,4 @@
-"""Organization settings files, the logging account and the policy checks (src/cactus/config.py)."""
+"""Organization settings files, the logging account and the policy checks (src/config.py)."""
 
 import pytest
 import yaml

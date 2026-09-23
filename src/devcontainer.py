@@ -189,7 +189,7 @@ def generate_devcontainer_json(
         AGENT.home_env: CLAUDE_HOME,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         # iam-policy-autopilot is in the tools image; it must not phone home
-        # from a session (see src/cactus/devcontainer-image/Dockerfile).
+        # from a session (see src/devcontainer-image/Dockerfile).
         "DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY": "true",
     }
     timezone = host_timezone()

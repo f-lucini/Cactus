@@ -1,4 +1,4 @@
-"""Querying the organizational trail through Athena (src/cactus/athena.py)."""
+"""Querying the organizational trail through Athena (src/athena.py)."""
 
 from datetime import datetime, timezone
 

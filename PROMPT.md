@@ -135,7 +135,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ✅ **E7. IAM Access Analyzer** checks on permission requests, with a suggested fix.
 - ✅ **E8. Sessions without AWS**; extra VS Code extensions and image tools.
 - ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a host profile, also for the analysis (was L8).
-- ✅ **E10. Host time zone in the container**; `src/` layout; terminal banner; orientation file for coding agents (`AGENTS.md`).
+- ✅ **E10. Host time zone in the container**; the package in `src/`; terminal banner; orientation file for coding agents (`AGENTS.md`).
 
 ### Low priority (future work, only on explicit request, one item at a time)
 
@@ -159,7 +159,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 ## 7. Repository layout
 
 ```
-src/cactus/            host tool (Python 3, boto3, pyyaml)
+src/                   the host tool: package `cactus` (Python 3, boto3, pyyaml)
   container-bin/       cactus-perm, mounted read-only into the container
   devcontainer-image/  the tools image
   sandbox/             the analysis sandbox: Dockerfile, prompts, JSON schemas

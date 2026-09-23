@@ -116,7 +116,7 @@ analysis:
   #   low: also downloads and analyses READ events - slower and more costly.
   level: critical
   # The sandbox is always the cactus-analyzer image, built locally from
-  # src/cactus/sandbox/Dockerfile. Its token, if any, is ~/.cactus/analyzer-token
+  # src/sandbox/Dockerfile. Its token, if any, is ~/.cactus/analyzer-token
   # (`claude setup-token` output or an API key, mode 0600); without that file the
   # Claude login shared by the sessions is used.
   # When a finished analysis found dangerous actions or a security problem, say

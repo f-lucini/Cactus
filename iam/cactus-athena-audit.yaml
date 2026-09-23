@@ -198,7 +198,7 @@ Resources:
           Columns:
             - {Name: eventversion, Type: string}
             # sourceIdentity is what makes the report able to say who a session
-            # belonged to without trusting the RoleSessionName (src/cactus/identity.py).
+            # belonged to without trusting the RoleSessionName (src/identity.py).
             - Name: useridentity
               Type: 'struct<type:string,principalId:string,arn:string,accountId:string,invokedBy:string,accessKeyId:string,userName:string,sourceIdentity:string,sessionContext:struct<attributes:struct<mfaAuthenticated:string,creationDate:string>,sessionIssuer:struct<type:string,principalId:string,arn:string,accountId:string,userName:string>,sourceIdentity:string>>'
             - {Name: eventtime, Type: string}

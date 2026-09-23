@@ -54,10 +54,12 @@ Documentation = "https://github.com/yourusername/cactus#readme"
 Repository = "https://github.com/yourusername/cactus"
 Issues = "https://github.com/yourusername/cactus/issues"
 
-# src layout: the host tool lives in src/cactus (the package and the command are
-# still `cactus`); the optional API stays at the top level next to the UI.
+# The host tool's package `cactus` (and the `cactus` command) lives in src/,
+# without a nested src/cactus: setuptools maps the package to the directory, so
+# it is importable once installed (`pip install -e .`, tests included). The
+# optional API stays at the top level next to the UI.
 [tool.setuptools]
-package-dir = {"cactus" = "src/cactus", "api" = "api"}
+package-dir = {"cactus" = "src", "api" = "api"}
 packages = ["cactus", "api", "api.routes"]
 
 [tool.setuptools.package-data]
@@ -66,7 +68,7 @@ api = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "."]
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "--tb=short"

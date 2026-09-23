@@ -72,7 +72,7 @@ This document describes the UI architecture that enables using Cactus without op
 
 ```
 cactus/
-├── src/cactus/       # Core (host tool)
+├── src/       # Core (host tool)
 │   ├── cli.py
 │   ├── session.py
 │   ├── permissions.py

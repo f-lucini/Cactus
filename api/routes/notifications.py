@@ -2,7 +2,7 @@
 Notifications raised by a finished analysis.
 
 The analysis runs detached, minutes after the session ended, so it writes what
-it found to `~/.cactus/notifications.jsonl` (src/cactus/notify.py) instead of
+it found to `~/.cactus/notifications.jsonl` (src/notify.py) instead of
 printing into a terminal nobody is watching. The Web UI and the VS Code
 extension poll these routes.
 

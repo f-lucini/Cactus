@@ -71,7 +71,7 @@ list); everything else falls back to the built-in defaults.
 
 For a tool that is not an Ubuntu package (a GitHub release binary, a pip or npm
 package), edit the image itself. The tools image is built once from
-[src/cactus/devcontainer-image/Dockerfile](../src/cactus/devcontainer-image/Dockerfile)
+[src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile)
 and reused. It already carries the AWS CLI v2 and Terraform (both installed with
 their signatures/repos verified), and — with `claude_cli: true` — the Claude Code
 CLI. To add your own tool **persistently**, add it to that Dockerfile and rebuild
@@ -179,7 +179,7 @@ Only Claude Code, VS Code and Linux/WSL are implemented. The code is arranged so
 
 | To add | Where | What it takes |
 |---|---|---|
-| A coding agent (e.g. Codex) | an `Agent` record in [src/cactus/agents.py](../src/cactus/agents.py) | its VS Code extension, state directory and variable, where it reads managed instructions and settings, its sign-in; `devcontainer.py` builds the mounts and environment from the record. The session's AWS side (profiles, policies, rotation, `cactus-perm`) is agent-independent; the managed instructions file and the transcript parser (`report.collect_chat`) are Claude-specific |
+| A coding agent (e.g. Codex) | an `Agent` record in [src/agents.py](../src/agents.py) | its VS Code extension, state directory and variable, where it reads managed instructions and settings, its sign-in; `devcontainer.py` builds the mounts and environment from the record. The session's AWS side (profiles, policies, rotation, `cactus-perm`) is agent-independent; the managed instructions file and the transcript parser (`report.collect_chat`) are Claude-specific |
 | A sign-in mode (e.g. Vertex AI) | `AUTH_MODES` and the Bedrock pattern in `agents.py`, `_start_agent_auth` in `session.py` | host-side short-lived credentials with a minimal policy, delivered read-only and renewed; never a copy of the host's credential files |
-| An editor (e.g. Cursor) | an `Editor` record in [src/cactus/launcher.py](../src/cactus/launcher.py) | its CLI command, remote URI scheme and Windows process names (to close its window on WSL) |
-| A platform (e.g. macOS) | [src/cactus/host.py](../src/cactus/host.py) | platform detection, and anything that differs: paths the editor sees, the host time zone, window handling |
+| An editor (e.g. Cursor) | an `Editor` record in [src/launcher.py](../src/launcher.py) | its CLI command, remote URI scheme and Windows process names (to close its window on WSL) |
+| A platform (e.g. macOS) | [src/host.py](../src/host.py) | platform detection, and anything that differs: paths the editor sees, the host time zone, window handling |
