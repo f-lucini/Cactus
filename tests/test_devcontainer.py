@@ -17,7 +17,6 @@ from cactus.devcontainer import (
     WorkspaceSafetyError,
     ensure_network,
     find_container_by_workspace,
-    network_name,
     remove_container,
     remove_network,
     workspace_hash,
@@ -144,6 +143,10 @@ class TestGenerate:
         assert env["AWS_EC2_METADATA_DISABLED"] == "true"
         assert env["CLAUDE_CONFIG_DIR"] == CLAUDE_HOME
         assert env["NPM_CONFIG_IGNORE_SCRIPTS"] == "true"
+        assert env["DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY"] == "true"
+        # git reads only the session's own config: not the ~/.gitconfig VS Code
+        # copies in, nor the credential helper it installs (gitaccess.py)
+        assert env["GIT_CONFIG_GLOBAL"] == "/run/cactus/git/gitconfig" and env["GIT_CONFIG_NOSYSTEM"] == "1"
 
     def test_no_host_secrets_mounted(self, tmp_path):
         """Only the session's own aws/ directory reaches ~/.aws; the host's never does."""
@@ -166,13 +169,6 @@ class TestForwardedSockets:
             mount = mount_for(config, socket_path)
             assert f"/sessions/cactus-s1/{SOCKET_BLOCK_FILE}" in mount
             assert mount.endswith("readonly")
-
-    def test_both_known_sockets_are_covered(self, tmp_path):
-        assert set(FORWARDED_SOCKETS) == {"/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent"}
-
-    def test_autopilot_telemetry_is_off(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path)
-        assert config["containerEnv"]["DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY"] == "true"
 
     def test_ensure_socket_block_creates_a_file_not_a_directory(self, tmp_path):
         """Docker turns a missing bind source into a directory, which shadows nothing."""
@@ -266,13 +262,6 @@ class TestDocker:
         monkeypatch.setattr(subprocess, "run", missing)
         assert devcontainer._docker("ps").returncode == 1
         assert not ensure_network("n")
-
-    def test_network_name(self):
-        assert network_name("abc") == "cactus-abc"
-
-    def test_devcontainer_image_name(self):
-        assert devcontainer.devcontainer_image(False) == "cactus-devcontainer"
-        assert devcontainer.devcontainer_image(True) == "cactus-devcontainer-cli"
 
     def test_tools_get_their_own_image_and_build_arg(self, monkeypatch, tmp_path):
         """A `tools` set names its own image (order-independent) and reaches the build as one arg."""

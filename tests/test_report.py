@@ -1,7 +1,6 @@
 """Evidence collection: transcript parsing, CloudTrail filtering, findings, rendering."""
 
 import json
-import subprocess
 from datetime import datetime, timedelta, timezone
 
 import boto3

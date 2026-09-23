@@ -31,10 +31,6 @@ def token_file(tmp_path, content="ghp_example123", mode=0o600, name="token"):
 
 
 class TestConfig:
-    def test_defaults_copy_the_host_identity_and_give_no_token(self):
-        git = Config._from_dict({}).git
-        assert git.identity == "host" and git.credentials == []
-
     @pytest.mark.parametrize("value, identity", [("none", "none"), (None, "none"), (False, "none"), ("host", "host")])
     def test_identity_keywords(self, value, identity):
         assert Config._from_dict({"git": {"identity": value}}).git.identity == identity

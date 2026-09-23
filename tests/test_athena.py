@@ -6,7 +6,6 @@ import pytest
 
 from cactus.athena import (
     AthenaError,
-    QueryResult,
     build_assume_role_query,
     build_query,
     partition_filter,

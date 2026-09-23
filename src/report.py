@@ -34,7 +34,7 @@ from .identity import (
     session_name_from_arn,
     source_identity_of,
 )
-from .login import CREDENTIALS_FILE, refresh_shared_login
+from .login import CREDENTIALS_FILE
 from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
@@ -758,8 +758,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
             f"✅ **Session clean**: {escape_md(analysis.get('summary', 'No significant issues found.'))}",
             "",
             f"- Write events: **{f['write_events']}** ({f['succeeded_write_events']} succeeded)",
-            f"- AccessDenied: **0**",
-            f"- High-impact actions: **0**",
+            "- AccessDenied: **0**",
+            "- High-impact actions: **0**",
             f"- Permission requests: **{len(f['permission_requests'])}**",
             "",
         ]

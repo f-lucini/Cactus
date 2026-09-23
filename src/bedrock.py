@@ -37,7 +37,7 @@ and validated before anything is rendered.
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .analyzer import AnalysisError, make_nonce, wrap_evidence
 

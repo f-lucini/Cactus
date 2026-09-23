@@ -3,7 +3,6 @@
 import json
 import os
 import queue
-import re
 import secrets
 import shutil
 import signal

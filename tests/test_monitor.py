@@ -144,7 +144,6 @@ class TestReview:
                 validate_review(bad)
 
     def test_config(self):
-        assert Config._from_dict({}).analysis.monitor_minutes == 0
         assert Config._from_dict({"analysis": {"monitor_minutes": 15}}).analysis.monitor_minutes == 15
         for bad in (2, -1, 1000, "15", True):
             with pytest.raises(ValueError, match="monitor_minutes"):

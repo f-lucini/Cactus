@@ -16,10 +16,6 @@ spec.loader.exec_module(proxy)
 
 
 class TestConfig:
-    def test_open_by_default(self):
-        assert Config._from_dict({}).egress == EgressConfig()
-        assert not Config._from_dict({}).egress.allowlist
-
     def test_short_and_full_forms(self):
         assert Config._from_dict({"egress": "allowlist"}).egress.allowlist
         e = Config._from_dict({"egress": {"mode": "allowlist", "allow": ["Example.com", "*.corp.example"],
@@ -150,7 +146,9 @@ class TestProxy:
     def test_a_host_not_on_the_list_gets_403_and_is_logged(self, tmp_path):
         head, body = self.run(proxy.Policy(["pypi.org"]), b"CONNECT example.com:PORT HTTP/1.1\r\n\r\n", tmp_path / "l")
         assert head.startswith(b"HTTP/1.1 403") and b"not on this session's allowlist" in body
-        assert self.log(tmp_path / "l")[0] | {"decision": "denied", "host": "example.com"} == self.log(tmp_path / "l")[0]
+        [entry] = self.log(tmp_path / "l")
+        assert (entry["decision"], entry["host"], entry["reason"]) == ("denied", "example.com",
+                                                                        "not on this session's allowlist")
 
     def test_an_allowed_name_that_resolves_to_a_private_address_is_refused(self, tmp_path):
         head, body = self.run(proxy.Policy(["localhost"]), b"CONNECT localhost:PORT HTTP/1.1\r\n\r\n", tmp_path / "l")

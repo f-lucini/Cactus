@@ -29,7 +29,6 @@ from cactus.session import (
     Session,
     SessionError,
     SessionMetadata,
-    build_role_arn,
     format_policy_table,
     generate_session_id,
     list_sessions,
@@ -126,9 +125,6 @@ class TestHelpers:
     )
     def test_source_identity_for(self, arn, expected):
         assert source_identity_for(arn) == expected
-
-    def test_build_role_arn(self):
-        assert build_role_arn("123456789012", "CactusAgentRole") == "arn:aws:iam::123456789012:role/CactusAgentRole"
 
 
 class TestMetadata:

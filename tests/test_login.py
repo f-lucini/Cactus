@@ -3,7 +3,7 @@
 import os
 
 from cactus import login as login_module
-from cactus.login import CREDENTIALS_FILE, adopt_newest_login, host_login_paths, newest_login, refresh_shared_login, sync_login
+from cactus.login import CREDENTIALS_FILE, adopt_newest_login, host_login_paths, refresh_shared_login, sync_login
 
 from .conftest import requires_posix
 

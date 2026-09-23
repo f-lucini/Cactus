@@ -1,0 +1,99 @@
+"""
+End-to-end: `egress: allowlist`.
+
+The container sits on an internal Docker network whose only way out is the
+session's proxy. Checked from inside, with curl: an allowed host answers, a
+host off the list gets the proxy's 403, and a connection that bypasses the
+proxy has no route at all. Needs the internet (pypi.org, example.com).
+
+    CACTUS_E2E=1 pytest tests/e2e/test_egress_e2e.py -v -s
+
+The AWS part (the CLI reaching STS through the proxy) runs only with a login
+on CACTUS_E2E_PROFILE.
+"""
+
+import json
+
+import pytest
+
+from cactus.devcontainer import network_name
+from cactus.egress import outbound_network, proxy_name
+
+from .conftest import PROFILE, ROLE_NAME, new_workspace, run, running_session, stop
+
+pytestmark = [pytest.mark.e2e, pytest.mark.network]
+
+
+def status(container, url: str, *curl_args: str) -> str:
+    """curl's HTTP status for `url`, or its exit code as `exit <n>` when no response came back."""
+    result = container.sh(f"curl -sS -o /dev/null -m 20 -w '%{{http_code}}' {' '.join(curl_args)} {url}", check=False)
+    return result.stdout.strip() if result.returncode == 0 else f"exit {result.returncode}"
+
+
+@pytest.fixture(scope="module")
+def session(docker_env, tmp_path_factory):
+    workspace = new_workspace(tmp_path_factory, "e2e-egress")
+    config = "profiles: []\nanalysis:\n  auto: false\negress:\n  mode: allowlist\n  allow: [example.com]\n"
+    with running_session(docker_env, workspace, config) as state:
+        yield state
+
+
+class TestAllowlist:
+    def test_the_network_is_internal_and_the_proxy_runs(self, session):
+        network = json.loads(run(["docker", "network", "inspect", network_name(session["ws_hash"])]).stdout)[0]
+        assert network["Internal"] is True
+        proxy = json.loads(run(["docker", "inspect", proxy_name(session["ws_hash"])]).stdout)[0]
+        assert proxy["State"]["Running"] and proxy["HostConfig"]["ReadonlyRootfs"]
+        assert set(proxy["NetworkSettings"]["Networks"]) == {network_name(session["ws_hash"]),
+                                                             outbound_network(session["ws_hash"])}
+
+    def test_allowed_hosts_answer(self, session):
+        container = session["container"]
+        assert status(container, "https://pypi.org/simple/") == "200"  # egress.packages, on by default
+        assert status(container, "https://example.com/") == "200"      # egress.allow
+
+    def test_other_hosts_get_the_proxys_403(self, session):
+        result = session["container"].sh("curl -sS -m 20 https://example.org/", check=False)
+        assert result.returncode != 0 and "403" in result.stderr
+
+    def test_bypassing_the_proxy_has_no_route(self, session):
+        container = session["container"]
+        assert status(container, "https://pypi.org/simple/", "--noproxy '*'").startswith("exit")
+        assert status(container, "http://169.254.169.254/latest/meta-data/", "--noproxy '*'").startswith("exit")
+
+    def test_plain_http_is_refused(self, session):
+        assert status(session["container"], "http://example.com/") == "403"
+
+    def test_refusals_are_logged_on_the_host(self, session):
+        log = session["session_dir"] / "egress" / "log" / "egress.jsonl"
+        entries = [json.loads(line) for line in log.read_text().splitlines()]
+        assert any(e["decision"] == "denied" and e["host"] == "example.org" for e in entries)
+        assert any(e["decision"] == "allowed" and e["host"] == "pypi.org" for e in entries)
+
+    def test_stop_removes_the_proxy_and_its_networks(self, session):
+        """Runs last."""
+        stop(session)
+        for what in (["inspect", proxy_name(session["ws_hash"])],
+                     ["network", "inspect", outbound_network(session["ws_hash"])],
+                     ["network", "inspect", network_name(session["ws_hash"])]):
+            assert run(["docker", *what], check=False).returncode != 0, what
+
+
+@pytest.mark.aws
+class TestAwsThroughTheProxy:
+    @pytest.fixture(scope="class")
+    def aws_session(self, aws_env, tmp_path_factory):
+        workspace = new_workspace(tmp_path_factory, "e2e-egress-aws")
+        default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
+        config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto: false\n"
+                  "egress: allowlist\n")
+        with running_session(aws_env, workspace, config) as state:
+            yield state
+
+    def test_the_aws_cli_reaches_sts(self, aws_session):
+        identity = json.loads(aws_session["container"].sh("aws sts get-caller-identity --output json").stdout)
+        assert identity["Account"] == aws_session["host_identity"]["Account"]
+
+    def test_the_managed_instructions_list_the_reachable_hosts(self, aws_session):
+        text = aws_session["container"].sh("cat /etc/claude-code/CLAUDE.md").stdout
+        assert "allowlisting proxy" in text and "`*.amazonaws.com`" in text

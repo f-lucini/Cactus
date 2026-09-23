@@ -25,7 +25,6 @@ from cactus.permissions import (
     Incoming,
     RequestError,
     check_request,
-    parse_request,
     parse_statements,
     pretty_statements,
 )

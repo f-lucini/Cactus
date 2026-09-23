@@ -42,8 +42,9 @@ class TestArgv:
     def test_start_options(self):
         args = build_parser().parse_args(
             ["start", "ws", "-c", "cfg.yaml", "-p", "prof", "-p", "dev-*=poweruser", "-r", "Role", "-r", "prod-*=Other",
-             "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--no-ide"]
+             "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--no-ide", "--egress", "allowlist"]
         )
+        assert args.egress == "allowlist"
         assert (str(args.config), args.permission, args.role, args.region, args.no_ide) == (
             "cfg.yaml", ["prof", "dev-*=poweruser"], ["Role", "prod-*=Other"], "eu-west-1", True,
         )
@@ -52,7 +53,8 @@ class TestArgv:
     def test_removed_flags(self):
         for argv in (["start", "ws", "--task", "t"], ["start", "ws", "--policy", "X"], ["start", "ws", "--profile", "p"],
                      ["start", "ws", "--sandbox-context"], ["start", "ws", "--permission-requests"],
-                     ["start", "ws", "--cactus-perm", "true"]):
+                     ["start", "ws", "--cactus-perm", "true"], ["start", "ws", "--claude-cli"],
+                     ["start", "ws", "--egress", "closed"]):
             with pytest.raises(SystemExit):
                 build_parser().parse_args(argv)
 
@@ -306,10 +308,6 @@ class TestCommands:
         cli_cfg.write_text("claude_cli: true\n")
         main(["start", str(tmp_path), "-c", str(cli_cfg)])
         assert configs[-1].claude_cli
-
-    def test_claude_cli_flag_is_removed(self):
-        with pytest.raises(SystemExit):
-            build_parser().parse_args(["start", "ws", "--claude-cli"])
 
     def test_escalation_guard_extension_and_tool_flags_reach_the_config(self, monkeypatch, tmp_path, capsys):
         configs = []

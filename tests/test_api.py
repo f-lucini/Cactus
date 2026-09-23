@@ -1,7 +1,6 @@
 """The UI backend: launcher, browser-side guards, and the session manager over a real Session."""
 
 import json
-import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -643,7 +642,6 @@ class TestSessionManager:
         of another one. The findings now travel with the request, and the
         answer is only ever the answer.
         """
-        from cactus.config import Config
         from tests.test_session import FakeAccessAnalyzer, invalid_action_finding, use_aws
 
         analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])

@@ -37,7 +37,35 @@ class TestDefaults:
         assert config.policies.rules == []
         assert config.roles == {}
         assert config.role_for("anything") == DEFAULT_ROLE_NAME
-        assert config.analysis.auto is False
+        assert (config.tools, config.extensions, config.editor, config.claude_cli) == ([], [], None, False)
+
+    def test_what_is_on_and_off_until_the_user_says_otherwise(self):
+        """
+        The defaults that decide what leaves the host or what the agent may do:
+        nothing is sent to a model, the network is open as in plain Docker,
+        the agent may ask for permissions, only the always-on deny is added,
+        and git gets an identity but no credential.
+        """
+        config = Config()
+        assert (config.analysis.auto, config.analysis.monitor_minutes, config.egress.mode) == (False, 0, "open")
+        assert (config.analysis.level, config.analysis.delay_minutes, config.analysis.notify) == ("critical", 5, True)
+        assert config.ask_access is True and config.escalation_guard.session_level == "off"
+        assert (config.git.identity, config.git.credentials) == ("host", [])
+        assert Config._from_dict({key: None for key in ("escalation_guard", "egress", "git", "analysis")}) == config
+
+    @pytest.mark.parametrize("path", [("ask_access",), ("claude_cli",), ("analysis", "auto"), ("analysis", "notify"),
+                                      ("egress", "packages"), ("egress", "analysis")])
+    def test_switches_take_true_or_false_only(self, path):
+        def nest(value):
+            return {path[0]: value} if len(path) == 1 else {path[0]: {path[1]: value}}
+
+        def read(config):
+            section = getattr(config, path[0])
+            return section if len(path) == 1 else getattr(section, path[1])
+
+        assert read(Config._from_dict(nest(True))) is True and read(Config._from_dict(nest(False))) is False
+        with pytest.raises(ValueError, match=f"{'.'.join(path)} must be true or false"):
+            Config._from_dict(nest("yes"))
 
     def test_missing_default_file_is_fine(self, tmp_path, monkeypatch):
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
@@ -309,40 +337,9 @@ class TestAnalysis:
         assert config.analysis.delay_minutes == 12
         assert config.analysis.level == "low"
 
-    def test_analysis_defaults(self):
-        """The analysis sends the session's chat and activity to a model, so it is opt-in."""
-        analysis = Config().analysis
-        assert analysis.auto is False
-        assert analysis.delay_minutes == 5 and analysis.level == "critical"
-        assert analysis.notify is True
-
-    def test_analysis_notify(self):
-        assert Config._from_dict({"analysis": {"notify": False}}).analysis.notify is False
-        with pytest.raises(ValueError, match="analysis.notify must be"):
-            Config._from_dict({"analysis": {"notify": "sometimes"}})
-
-    def test_analysis_auto_can_be_turned_on(self):
-        assert Config._from_dict({"analysis": {"auto": True}}).analysis.auto is True
 
 
 class TestClaudePermAndCli:
-    def test_defaults(self):
-        """The instructions file and the request channel are on unless switched off; the CLI is opt-in."""
-        config = Config()
-        assert config.ask_access is True
-        assert config.claude_cli is False
-
-    def test_claude_cli(self):
-        assert Config._from_dict({"claude_cli": True}).claude_cli is True
-        with pytest.raises(ValueError, match="claude_cli must be"):
-            Config._from_dict({"claude_cli": "yes"})
-
-    def test_ask_access(self):
-        assert Config._from_dict({"ask_access": False}).ask_access is False
-        assert Config._from_dict({"ask_access": True}).ask_access is True
-        with pytest.raises(ValueError, match="ask_access must be"):
-            Config._from_dict({"ask_access": "yes"})
-
     def test_cli_flag_overrides_the_file(self, tmp_path):
         f = tmp_path / "c.yaml"
         f.write_text("ask_access: false\n")
@@ -362,11 +359,6 @@ class TestClaudePermAndCli:
 
 
 class TestEscalationGuard:
-    def test_default_is_off(self):
-        """Off: only the always-on sts:AssumeRole* deny goes into the session policy."""
-        guard = Config().escalation_guard
-        assert guard.inline is False and guard.session_level == "off"
-
     def test_bare_string_is_the_session_level(self):
         guard = Config._from_dict({"escalation_guard": "medium"}).escalation_guard
         assert guard.level == "medium" and guard.inline is True and guard.session_level == "medium"
@@ -390,9 +382,6 @@ class TestEscalationGuard:
         assert Config.load(path, {"escalation_guard": "off"}).escalation_guard.session_level == "off"
         assert Config.load(path, {"escalation_guard": None}).escalation_guard.session_level == "medium"
 
-    def test_null_is_the_default(self):
-        assert Config._from_dict({"escalation_guard": None}).escalation_guard.session_level == "off"
-
     @pytest.mark.parametrize(
         "value,match",
         [
@@ -409,9 +398,6 @@ class TestEscalationGuard:
 
 
 class TestTools:
-    def test_default_is_empty(self):
-        assert Config().tools == []
-
     def test_sorted_and_deduplicated(self):
         assert Config._from_dict({"tools": ["ripgrep", "jq", "ripgrep"]}).tools == ["jq", "ripgrep"]
         assert Config._from_dict({"tools": "jq"}).tools == ["jq"]
@@ -430,9 +416,6 @@ class TestTools:
 
 
 class TestEditor:
-    def test_default_is_none(self):
-        assert Config().editor is None
-
     def test_value_is_trimmed(self):
         assert Config._from_dict({"editor": "  vim  "}).editor == "vim"
         assert Config._from_dict({"editor": None}).editor is None

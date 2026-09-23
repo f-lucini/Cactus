@@ -73,7 +73,13 @@ python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "--tb=short"
 markers = [
-    "e2e: end-to-end tests against real Docker and AWS (opt in with CACTUS_E2E=1)",
+    "e2e: end-to-end tests against real Docker (opt in with CACTUS_E2E=1); see tests/e2e/conftest.py",
+    "aws: needs a valid `aws sso login` on CACTUS_E2E_PROFILE and the cactus role there",
+    "network: needs the internet beyond the image builds",
+    "model: sends a small synthetic prompt to the model (opt in with CACTUS_E2E_MODEL=1)",
+    "wsl: runs on WSL only",
+    "macos: runs on macOS only",
+    "linux: runs on native Linux only (not WSL)",
 ]
 
 [tool.coverage.run]

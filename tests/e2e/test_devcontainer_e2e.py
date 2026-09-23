@@ -1,10 +1,10 @@
 """
-End-to-end test against the real environment.
+End-to-end: the default session, with AWS.
 
-It uses the real ~/.cactus, the host profile `default` (which must have
-a valid `aws sso login`), Docker, and the Dev Containers CLI to bring the
-generated devcontainer.json up exactly as VS Code would. Every check then runs
-through `docker exec`.
+It uses the real ~/.cactus, the host profile CACTUS_E2E_PROFILE (`default`;
+it must have a valid `aws sso login`), Docker, and the Dev Containers CLI to
+bring the generated devcontainer.json up exactly as VS Code would. Every check
+then runs through `docker exec`.
 
 AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
 `sts:AssumeRole` with the ReadOnlyAccess session policy (plus one denied
@@ -12,170 +12,46 @@ AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
 or modified. Permission requests are enabled, but every request is denied
 (the session has no terminal), so the policy never widens.
 `cactus report` is not exercised here: it needs CloudTrail delivery
-time and an analyzer token.
+time and a model.
 
-Opt in with:
+    CACTUS_E2E=1 pytest tests/e2e/test_devcontainer_e2e.py -v -s
 
-    CACTUS_E2E=1 pytest tests/e2e -m e2e -s
-
-The first run downloads the Dev Containers CLI (npx) and builds the prebuilt
-tools image (aws + terraform); allow a few minutes.
+The first run builds the tools image (aws + terraform); allow a few minutes.
 """
 
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
-from cactus.config import Layout
-from cactus.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name, workspace_hash
 from cactus.credentials import AWS_MOUNT
+from cactus.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name
 from cactus.login import CREDENTIALS_FILE
-from cactus.session import load_metadata, read_active
+from cactus.session import load_metadata
 
-pytestmark = pytest.mark.e2e
+from .conftest import PROFILE, ROLE_NAME, new_workspace, run, running_session, wait_for
 
-PROFILE = "default"
-ROLE_NAME = "CactusAgentRole"
-CONTAINER_USER = "vscode"
-
-
-def run(cmd: list[str], timeout: int = 60, check: bool = True, **kwargs) -> subprocess.CompletedProcess:
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
-    if check and result.returncode != 0:
-        raise AssertionError(f"{' '.join(cmd)} failed ({result.returncode}):\n{result.stdout}\n{result.stderr}")
-    return result
-
-
-def wait_for(predicate, timeout: float, what: str, interval: float = 1.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(interval)
-    raise AssertionError(f"timed out after {timeout}s waiting for {what}")
-
-
-def devcontainer_cli() -> list[str]:
-    if shutil.which("devcontainer"):
-        return ["devcontainer"]
-    if shutil.which("npx"):
-        return ["npx", "-y", "@devcontainers/cli"]
-    pytest.skip("neither `devcontainer` nor `npx` is available")
+pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
 
 @pytest.fixture(scope="module")
-def environment():
-    if os.environ.get("CACTUS_E2E") != "1":
-        pytest.skip("set CACTUS_E2E=1 to run the end-to-end test")
-    if sys.platform == "win32":
-        pytest.skip("runs on Linux, WSL or macOS")
-    if run(["docker", "info"], check=False).returncode != 0:
-        pytest.skip("Docker is not reachable")
-    identity = run(["aws", "sts", "get-caller-identity", "--profile", PROFILE, "--output", "json"], check=False)
-    if identity.returncode != 0:
-        pytest.skip(f"profile {PROFILE} has no valid session (run `aws sso login`): {identity.stderr.strip()}")
-    return {"cli": devcontainer_cli(), "host_identity": json.loads(identity.stdout)}
-
-
-class Container:
-    """docker exec helper bound to one container id."""
-
-    def __init__(self, container_id: str):
-        self.id = container_id
-
-    def sh(self, script: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess:
-        """Runs with the image's own PATH: the tools are installed at default locations."""
-        return run(
-            ["docker", "exec", "-u", CONTAINER_USER, self.id, "bash", "-c", script],
-            timeout=timeout,
-            check=check,
-        )
-
-    def inspect(self) -> dict:
-        return json.loads(run(["docker", "inspect", self.id]).stdout)[0]
-
-
-@pytest.fixture(scope="module")
-def session(environment, tmp_path_factory):
+def session(aws_env, tmp_path_factory):
     """
-    Start a real session on a temporary workspace, bring the devcontainer up,
-    yield everything the tests need, then stop and clean up.
+    A real session on a temporary workspace. Renewal every tick makes rotation
+    observable; `ask_access` is on by default, so `cactus-perm` can be
+    exercised; the automatic report is off (CloudTrail delay, model).
     """
-    workspace = tmp_path_factory.mktemp("e2e-workspace")
-    run(["git", "init", "-q", str(workspace)], check=False)  # exercise the .git read-only mounts if git exists
-    (workspace / "README.md").write_text("e2e\n")
-
-    config_file = workspace.parent / "cactus.yaml"
-    # Renew almost immediately and then every tick, so rotation is observable.
-    # `ask_access` is on by default, so `cactus-perm` can be exercised from inside.
-    # analysis.auto is turned off here: this test does not exercise the report
-    # (CloudTrail delivery delay, analyzer token), so the session must not spawn one.
-    config_file.write_text(
-        f"source_profile: {PROFILE}\nrole_name: {ROLE_NAME}\ndebug_renewal_seconds: 3590\n"
-        "analysis:\n  auto: false\n"
-    )
-
-    layout = Layout()
-    ws_hash = workspace_hash(str(workspace))
-    log = open(workspace.parent / "cactus.log", "w+", encoding="utf-8")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "cactus", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file)],
-        stdin=subprocess.DEVNULL,  # no terminal: a permission request must be denied, never block
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
-    container: Container = None
-    state = {
-        "workspace": workspace, "layout": layout, "ws_hash": ws_hash, "proc": proc, "log": log,
-        "host_identity": environment["host_identity"], "session_id": None,
-    }
-
-    try:
-        def log_text() -> str:
-            log.seek(0)
-            return log.read()
-
-        wait_for(
-            lambda: read_active(layout.active_file(ws_hash)) or proc.poll() is not None,
-            timeout=90, what="the session to come up",
-        )
-        assert proc.poll() is None, f"cactus exited early:\n{log_text()}"
-        state["session_id"] = read_active(layout.active_file(ws_hash))["session_id"]
-        state["aws_dir"] = layout.aws_dir(state["session_id"])
+    workspace = new_workspace(tmp_path_factory, "e2e-workspace")
+    # The checks call `aws` without --profile: a profile not named `default` is
+    # made the container's [default] as well.
+    default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
+    config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\n"
+              "debug_renewal_seconds: 3590\nanalysis:\n  auto: false\n")
+    with running_session(aws_env, workspace, config) as state:
         assert (state["aws_dir"] / f"{PROFILE}.json").exists()
-
-        up = run(
-            [*environment["cli"], "up", "--workspace-folder", str(workspace)],
-            timeout=1800, check=False,  # a cold build installs three features
-        )
-        assert up.returncode == 0, f"devcontainer up failed:\n{up.stdout}\n{up.stderr}"
-        result = json.loads(up.stdout.strip().splitlines()[-1])
-        assert result["outcome"] == "success", result
-        container = Container(result["containerId"])
-        state["container"] = container
-
         yield state
-    finally:
-        if proc.poll() is None:
-            run([sys.executable, "-m", "cactus", "stop", str(workspace)], timeout=90, check=False)
-            try:
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        if container:
-            run(["docker", "rm", "-f", container.id], check=False)
-        run(["docker", "network", "rm", network_name(ws_hash)], check=False)
-        log.close()
-        shutil.rmtree(layout.workspace_dir(ws_hash), ignore_errors=True)
-        if state["session_id"]:  # keep the real base dir free of test sessions
-            shutil.rmtree(layout.session_dir(state["session_id"]), ignore_errors=True)
 
 
 class TestCredentialsInsideContainer:
@@ -205,7 +81,7 @@ class TestCredentialsInsideContainer:
 
     def test_only_the_session_profile_is_visible(self, session):
         profiles = session["container"].sh("aws configure list-profiles").stdout.split()
-        assert profiles == ["default"]
+        assert set(profiles) == {"default", PROFILE}
 
     def test_aws_dir_is_the_session_one(self, session):
         """~/.aws holds the session config and credential files only; nothing from the host ~/.aws."""
