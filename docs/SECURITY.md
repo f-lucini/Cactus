@@ -75,12 +75,8 @@ nothing else in the container changes.
 
 What you give up: GPG commit signing with the host's keys from inside the
 container, and running a GUI program from the container on the host's display.
-Neither is something a cactus session does. To get VS Code's behaviour back:
-
-```yaml
-# ~/.cactus/cactus.yaml
-forward_host_sockets: true
-```
+Neither is something a cactus session does, so the block is not a setting: it is
+always on (the former `forward_host_sockets` key is ignored with a warning).
 
 ## AWS permissions: three layers
 

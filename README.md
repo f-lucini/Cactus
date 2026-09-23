@@ -181,16 +181,14 @@ analysis:                    # cactus report
   auto: true                 # run the report automatically after the session ends
   delay_minutes: 5           # wait N min first (CloudTrail lags ~15 min; raise if you see 0 events)
   level: critical            # critical | medium | low (low also analyses read events: slower, costlier)
-  image: cactus-analyzer
-  token_file: ~/.cactus/analyzer-token   # optional; the shared Claude login is used when it is absent
+  notify: true               # tell the UI / VS Code only when the analysis finds something dangerous
 ask_access: true            # managed CLAUDE.md with the session's policies + `cactus-perm` to ask for more
 claude_cli: false            # bake the Claude Code CLI into the tools image (one-time image build)
 default_profile: null        # profile also written as [default] in the container; null = every command names its profile
-forward_host_sockets: false  # true lets VS Code forward the host gpg-agent and X11 sockets in (see docs/SECURITY.md)
 # debug_renewal_seconds: 3590   # renew when fewer than N seconds remain (testing rotation)
 ```
 
-Unknown keys are ignored with a warning. Invalid values, missing inline files and unmatched globs fail before any AWS call. See [examples/cactus.yaml](examples/cactus.yaml) and [examples/policies/dev-extra.json](examples/policies/dev-extra.json).
+The analysis sandbox is always the locally built `cactus-analyzer` image, and its optional token is always `~/.cactus/analyzer-token` (without it the shared Claude login is used); VS Code's gpg-agent and X11 socket forwarding is always blocked (see [docs/SECURITY.md](docs/SECURITY.md)). Older files that still set `analysis.image`, `analysis.token_file` or `forward_host_sockets` load with a warning. Unknown keys are ignored with a warning. Invalid values, missing inline files and unmatched globs fail before any AWS call. See [examples/cactus.yaml](examples/cactus.yaml) and [examples/policies/dev-extra.json](examples/policies/dev-extra.json).
 
 ### Multi-account
 

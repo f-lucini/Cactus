@@ -310,7 +310,6 @@ class ConfigResponse(BaseModel):
     region: Optional[str]
     ask_access: bool
     claude_cli: bool
-    forward_host_sockets: bool = False
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

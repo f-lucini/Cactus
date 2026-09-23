@@ -16,16 +16,14 @@ from .config import (
     Config,
     Layout,
     apply_cli_policies,
-    list_orgs,
     parse_permission_args,
     parse_role_args,
     read_active_org,
-    write_active_org,
 )
 from .devcontainer import WorkspaceSafetyError
 from .session import Session, SessionError, list_sessions, start_options, stop_workspace
 
-COMMANDS = ("start", "setup", "setup-athena", "stop", "report", "orgs", "notifications")
+COMMANDS = ("start", "setup", "setup-athena", "stop", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
@@ -135,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--org", metavar="NAME",
         help="organization settings file to lay over the config "
-             f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); see `cactus orgs`",
+             f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); default: the one selected in the UI's Settings",
     )
     start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
     start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
@@ -160,20 +158,6 @@ def build_parser() -> argparse.ArgumentParser:
     setup_athena.add_argument("--kms-key-arn", default="", help="KMS key that encrypts the trail, when it is encrypted")
     setup_athena.add_argument("--dry-run", action="store_true", help="print the parameters and the template path, deploy nothing")
     setup_athena.set_defaults(func=cmd_setup_athena)
-
-    orgs = sub.add_parser(
-        "orgs", help="list the organization settings files, or select the one to use by default")
-    orgs.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
-    orgs.add_argument("--use", metavar="NAME",
-                      help="remember NAME as the organization to use when --org is not given (the UI's switcher "
-                           "writes the same file); --use '' forgets it")
-    orgs.set_defaults(func=cmd_orgs)
-
-    notifications = sub.add_parser(
-        "notifications", help="show the analysis notifications (dangerous actions or security problems)")
-    notifications.add_argument("--all", action="store_true", help="include the ones already marked read")
-    notifications.add_argument("--mark-read", action="store_true", help="mark them read and exit")
-    notifications.set_defaults(func=cmd_notifications)
 
     stop = sub.add_parser("stop", help="stop the session running on a workspace")
     stop.add_argument("workspace", help="workspace directory")
@@ -292,62 +276,6 @@ def cmd_report(args: argparse.Namespace) -> int:
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 
-def cmd_orgs(args: argparse.Namespace) -> int:
-    config = Config.load(config_path=args.config)
-    names = list_orgs(config.orgs_dir)
-
-    if args.use is not None:
-        wanted = args.use.strip() or None
-        if wanted and wanted not in names:
-            raise ValueError(f"no organization settings file {wanted!r} in {config.orgs_dir} "
-                             f"(found: {', '.join(names) or 'none'})")
-        write_active_org(wanted)
-        print(f"Using organization {wanted}." if wanted else "No organization selected.")
-        return 0
-
-    if not names:
-        print(f"No organization settings files in {config.orgs_dir}.")
-        print("Create one (same schema as cactus.yaml) and select it with --org <name>.")
-        return 0
-    active = read_active_org()
-    print(f"Organization settings in {config.orgs_dir} (use with --org <name>, or `cactus orgs --use <name>`):")
-    for name in names:
-        marker = "*" if name == active else " "
-        try:
-            org_config = Config.load(config_path=args.config, org=name)
-        except ValueError as e:
-            print(f"{marker} {name}  (unreadable: {e})")
-            continue
-        logging_account = org_config.logging_account
-        backend = "athena" if logging_account.athena_enabled else "cloudtrail lookup"
-        print(f"{marker} {name}  profiles={', '.join(org_config.profiles) or 'none'}  role={org_config.role_name}  "
-              f"analysis={'auto' if org_config.analysis.auto else 'manual'}  events={backend}")
-    if active:
-        print(f"\n* is the selected organization; it applies when --org is not given.")
-    return 0
-
-
-def cmd_notifications(args: argparse.Namespace) -> int:
-    from .notify import mark_read, read_notifications
-
-    path = Layout().notifications
-    if args.mark_read:
-        print(f"Marked {mark_read(path)} notification(s) read.")
-        return 0
-    records = [r for r in read_notifications(path) if args.all or not r.get("read")]
-    if not records:
-        print("No notifications." if args.all else "No unread notifications.")
-        return 0
-    for record in records:
-        print(f"\n[{record.get('severity', '?')}] {record.get('title', '')}  ({record.get('time', '')})")
-        print(f"  session {record.get('session_id', '')}  {record.get('workspace') or ''}")
-        for reason in record.get("reasons") or []:
-            print(f"  - {reason}")
-        if record.get("report_path"):
-            print(f"  report: {record['report_path']}")
-    return 0
-
-
 def cmd_setup_athena(args: argparse.Namespace) -> int:
     """Deploy the Athena audit stack into the logging account."""
     from .athenasetup import AthenaSetupError, deploy_stack, stack_parameters
@@ -383,8 +311,8 @@ def cmd_setup_athena(args: argparse.Namespace) -> int:
 
 def selected_org(args: argparse.Namespace) -> Optional[str]:
     """
-    `--org NAME`, else the organization remembered by `cactus orgs --use` (the
-    same file the UI's settings window writes). None means the base config alone.
+    `--org NAME`, else the organization selected in the UI's Settings
+    (~/.cactus/active-org). None means the base config alone.
     """
     return getattr(args, "org", None) or read_active_org()
 

@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from cactus.config import (
-    DEFAULT_ANALYZER_IMAGE,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
@@ -38,8 +37,7 @@ class TestDefaults:
         assert config.policies.rules == []
         assert config.roles == {}
         assert config.role_for("anything") == DEFAULT_ROLE_NAME
-        assert config.analysis.image == DEFAULT_ANALYZER_IMAGE
-        assert config.analysis.token_file.name == "analyzer-token"
+        assert config.analysis.auto is False
 
     def test_missing_default_file_is_fine(self, tmp_path, monkeypatch):
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
@@ -122,7 +120,15 @@ class TestExampleConfig:
         config = Config.load(config_path=example)
         assert config.profiles == ["default"]
         assert config.escalation_guard.session_level == "off"
-        assert config.forward_host_sockets is False
+
+    def test_removed_settings_are_ignored_with_a_warning(self, tmp_path, capsys):
+        """An older file keeps loading: settings that no longer exist are dropped, not fatal."""
+        path = tmp_path / "old.yaml"
+        path.write_text("forward_host_sockets: true\nanalysis:\n  image: my/img\n  token_file: /x\n  auto: true\n")
+        config = Config.load(config_path=path)
+        assert config.analysis.auto is True and not hasattr(config, "forward_host_sockets")
+        err = capsys.readouterr().err
+        assert "forward_host_sockets" in err and "analysis.image" in err and "analysis.token_file" in err
 
     def test_a_bare_yaml_off_is_the_off_level(self):
         """YAML 1.1 reads `escalation_guard: off` as false."""
@@ -288,14 +294,9 @@ class TestPolicies:
 
 
 class TestAnalysis:
-    def test_values(self, tmp_path):
-        config = Config._from_dict({"analysis": {"image": "my/analyzer:1", "token_file": str(tmp_path / "tok")}})
-        assert config.analysis.image == "my/analyzer:1"
-        assert config.analysis.token_file == tmp_path / "tok"
-
     @pytest.mark.parametrize(
         "section",
-        [{"image": "Bad Image"}, {"token_file": ""}, {"auto": "yes"}, {"delay_minutes": -1},
+        [{"auto": "yes"}, {"delay_minutes": -1},
          {"level": "urgent"}, {"bogus": 1}, "x"],
     )
     def test_rejects_bad_analysis(self, section):

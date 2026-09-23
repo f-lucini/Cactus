@@ -101,7 +101,6 @@ def generate_devcontainer_json(
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
-    forward_host_sockets: bool = False,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -117,8 +116,9 @@ def generate_devcontainer_json(
         aws_credentials: mount this session's ~/.aws. False for a session
             started with no AWS access at all (`-p none`): there is no
             credential file to mount.
-        forward_host_sockets: leave VS Code's gpg-agent and X11 forwarding
-            alone. False (the default) blocks it; see FORWARDED_SOCKETS.
+
+    VS Code's gpg-agent and X11 forwarding is always blocked (see
+    FORWARDED_SOCKETS): both are container-to-host bridges a session never needs.
     """
     base = f"${{localEnv:HOME}}/{BASE_DIR_NAME}"
     session = f"{base}/sessions/{session_id}"
@@ -147,9 +147,8 @@ def generate_devcontainer_json(
             f"source={session}/requests,target={REQUESTS_MOUNT},type=bind",
             f"source={session}/responses,target={RESPONSES_MOUNT},type=bind,readonly",
         ]
-    if not forward_host_sockets:
-        for socket_path in FORWARDED_SOCKETS:
-            mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
+    for socket_path in FORWARDED_SOCKETS:
+        mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
     # Git hooks and config are executed by the *host* when you later run git here.
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
@@ -229,7 +228,6 @@ def write_devcontainer_json(
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
-    forward_host_sockets: bool = False,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -251,7 +249,7 @@ def write_devcontainer_json(
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions, tools,
-        aws_credentials, forward_host_sockets,
+        aws_credentials,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

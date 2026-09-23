@@ -22,7 +22,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wrap_evidence
-from .config import Config, Layout
+from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
 from .identity import (
@@ -957,12 +957,12 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     analysis, error = None, None
     if analyze:
         try:
-            ensure_image(config.analysis.image, rebuild_image)
-            auth = "token file" if config.analysis.token_file.exists() else "shared Claude login"
-            print(f"Running the sandboxed analysis ({config.analysis.image}, {auth})...")
+            ensure_image(ANALYZER_IMAGE, rebuild_image)
+            auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
+            print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
             analysis = run_analysis(
-                prompt_text, session_dir / "analysis-prompt.txt", config.analysis.image,
-                config.analysis.token_file, layout.claude_auth / CREDENTIALS_FILE,
+                prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
+                ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE,
             )
         except AnalysisError as e:
             error = str(e)

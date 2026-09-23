@@ -347,13 +347,8 @@ interrupting for**:
   a bypass attempt, or a high-severity security finding.
 
 A clean session produces nothing at all. That is the point: a notification that
-fires every time is one nobody reads.
-
-```console
-$ cactus notifications            # unread ones
-$ cactus notifications --all
-$ cactus notifications --mark-read
-```
+fires every time is one nobody reads. They are shown by the Web UI (a banner on
+every page) and the VS Code extension, and kept in `~/.cactus/notifications.jsonl`.
 
 Turn it off with `analysis.notify: false`, per run with `--no-notify`, or in the
 extension with `cactus.showAnalysisNotifications`.
@@ -366,16 +361,18 @@ config, so what a team shares stays in one file and each organization's file
 says only what differs — typically its profiles, its role and its logging
 account.
 
+The selector at the top of the Web UI's **Settings** page switches between the
+main config and each organization's file, creates a new one, and marks the one in
+use for new sessions. The choice is kept in `~/.cactus/active-org` and applies to
+sessions started from the UI and to `cactus start` / `cactus report` without
+`--org`, so the UI and the CLI cannot disagree about which settings apply. For a
+single command:
+
 ```console
-$ cactus orgs                     # list them; * marks the one in use
-$ cactus orgs --use acme          # use it when --org is not given
 $ cactus start --org acme ~/project
 $ cactus report <id> --org acme
 ```
-
-The Web UI's **Settings → Organizations** tab lists, creates, edits and switches
-them. Both write `~/.cactus/active-org`, so the UI and the CLI cannot disagree
-about which settings apply. An organization name is validated before it becomes
+ An organization name is validated before it becomes
 a path, so it can never point outside the directory.
 
 `orgs_dir` can be moved to a shared, synced folder:

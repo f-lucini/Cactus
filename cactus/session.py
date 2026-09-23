@@ -498,7 +498,6 @@ class Session:
             claude_cli=self.config.claude_cli,
             extensions=self.config.extensions,
             tools=self.config.tools,
-            forward_host_sockets=self.config.forward_host_sockets,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -556,7 +555,6 @@ class Session:
             extensions=self.config.extensions,
             tools=self.config.tools,
             aws_credentials=False,
-            forward_host_sockets=self.config.forward_host_sockets,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 

@@ -10,7 +10,6 @@ import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
 import type { ConfigResponse, EscalationLevel, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, Field, colors, s } from '../ui';
-import { PathInput } from '../components/PathPicker';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
@@ -306,14 +305,6 @@ export function SettingsPage() {
                   {d.analysis_levels.map((l: ReportLevel) => <option key={l} value={l}>{l}</option>)}
                 </select>
               </Field>
-              <Field label="analysis.image" hint="Docker image of the analysis sandbox.">
-                <input style={s.input} value={String(analysis.image ?? '')} placeholder={d.analysis.image} onChange={(e) => setNested('analysis', 'image', e.target.value)} />
-              </Field>
-              <div style={{ gridColumn: '1 / -1' }}>
-                <Field label="analysis.token_file" hint="A `claude setup-token` token or an API key for the analysis; without it the sessions' shared Claude login is used.">
-                  <PathInput value={String(analysis.token_file ?? '')} onChange={(v) => setNested('analysis', 'token_file', v)} mode="file" placeholder={d.analysis.token_file} title="Choose the token file" />
-                </Field>
-              </div>
             </div>
           </div>
 
@@ -344,9 +335,6 @@ export function SettingsPage() {
               </Field>
               <Field label="claude_cli" hint="Build the Claude Code CLI into the tools image (the VS Code extension needs no CLI).">
                 <TriState value={data.claude_cli as boolean | undefined} defaultValue={d.claude_cli} onChange={(v) => set('claude_cli', v)} />
-              </Field>
-              <Field label="forward_host_sockets" hint="Let VS Code forward the host gpg-agent and X11 sockets into the container (blocked by default: both are container-to-host bridges; see Security model).">
-                <TriState value={data.forward_host_sockets as boolean | undefined} defaultValue={d.forward_host_sockets} onChange={(v) => set('forward_host_sockets', v)} />
               </Field>
               <Field label="debug_renewal_seconds" hint="Debug aid: renew credentials when fewer than this many seconds remain.">
                 <input type="number" min={1} style={s.input} value={data.debug_renewal_seconds == null ? '' : String(data.debug_renewal_seconds)} placeholder="default" onChange={(e) => set('debug_renewal_seconds', e.target.value === '' ? undefined : Number(e.target.value))} />

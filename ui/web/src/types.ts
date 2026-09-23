@@ -234,15 +234,12 @@ export interface ConfigResponse {
   region: string | null;
   ask_access: boolean;
   claude_cli: boolean;
-  forward_host_sockets: boolean;
   editor: string | null;
   extensions: string[];
   tools: string[];
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };
   analysis: {
-    image: string;
-    token_file: string;
     /** Off by default: the analysis sends the session's chat and activity to a model. */
     auto: boolean;
     delay_minutes: number;
@@ -268,14 +265,13 @@ export interface ConfigResponse {
     region: string | null;
     ask_access: boolean;
     claude_cli: boolean;
-    forward_host_sockets: boolean;
     editor: string | null;
     extensions: string[];
     tools: string[];
     builtin_extensions: string[];
     builtin_tools: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
-    analysis: { image: string; token_file: string; auto: boolean; delay_minutes: number; level: ReportLevel };
+    analysis: { auto: boolean; delay_minutes: number; level: ReportLevel; notify: boolean };
     escalation_guard: { level: SessionEscalationLevel };
     analysis_levels: ReportLevel[];
     escalation_levels: SessionEscalationLevel[];

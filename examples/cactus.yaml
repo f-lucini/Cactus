@@ -115,16 +115,14 @@ analysis:
   #   medium: also medium/high security findings and non-severe discrepancies.
   #   low: also downloads and analyses READ events - slower and more costly.
   level: critical
-  image: cactus-analyzer                 # built locally from cactus/sandbox/Dockerfile
-  # Optional. When the file exists: `claude setup-token` output or an API key,
-  # mode 0600. When it does not: the Claude login shared by the sessions
-  # (~/.cactus/claude-auth/.credentials.json) is used.
-  token_file: ~/.cactus/analyzer-token
+  # The sandbox is always the cactus-analyzer image, built locally from
+  # cactus/sandbox/Dockerfile. Its token, if any, is ~/.cactus/analyzer-token
+  # (`claude setup-token` output or an API key, mode 0600); without that file the
+  # Claude login shared by the sessions is used.
   # When a finished analysis found dangerous actions or a security problem, say
   # so in the Web UI and in the VS Code extension. A clean session is never
   # announced: the report runs detached, long after the session ended, and a
-  # notification that fires every time is one nobody reads. Read them from the
-  # terminal with `cactus notifications`.
+  # notification that fires every time is one nobody reads.
   notify: true
 
 # IAM Access Analyzer on a permission request, before you are asked to approve
@@ -193,9 +191,8 @@ policy_validation:
 
 # Where the per-organization settings files live. Each is a YAML file with this
 # same schema whose top-level keys are laid over this one, so what a team shares
-# stays here and each organization's file says only what differs. Select one with
-# `--org NAME`, or remember it with `cactus orgs --use NAME` (the Web UI's
-# settings window writes the same choice).
+# stays here and each organization's file says only what differs. Select one in
+# the Web UI's Settings (the selector at the top), or per command with --org NAME.
 # orgs_dir: ~/.cactus/orgs
 
 # cactus-perm, on by default. Two things, one switch:
@@ -220,16 +217,6 @@ ask_access: true
 # (a separate image tag), so it costs one build, not one per session start; there
 # is no CLI flag for it. Off by default.
 claude_cli: false
-
-# VS Code's Dev Containers extension forwards the host's gpg-agent and X11
-# sockets into every container it starts, on its own. Both are container -> host
-# bridges (the X11 one accepts unauthenticated clients: screen capture and
-# keystroke injection on the host display), so cactus blocks them by default by
-# mounting an empty read-only file where each socket would be created. true
-# leaves VS Code's behaviour untouched: GPG commit signing with the host keys
-# from inside the container, GUI programs on the host display. See
-# docs/SECURITY.md.
-forward_host_sockets: false
 
 # Debug: renew when fewer than N seconds remain before the credentials expire.
 # The default is 1200 (20 minutes). 3590 renews about 10 s after every AssumeRole,

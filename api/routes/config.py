@@ -22,7 +22,6 @@ from cactus.config import (
     DEFAULT_ANALYSIS_AUTO,
     DEFAULT_ANALYSIS_DELAY_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
-    DEFAULT_ANALYZER_IMAGE,
     DEFAULT_ANALYSIS_NOTIFY,
     DEFAULT_BEDROCK_MODEL,
     DEFAULT_CHECK_ACCESS_NOT_GRANTED,
@@ -33,10 +32,11 @@ from cactus.config import (
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
-    DEFAULT_TOKEN_FILE,
     ESCALATION_LEVELS,
     KNOWN_KEYS,
     LEGACY_KEYS,
+    REMOVED_ANALYSIS_KEYS,
+    REMOVED_KEYS,
     SESSION_ESCALATION_LEVELS,
     Config,
     Layout,
@@ -97,7 +97,6 @@ DEFAULTS: dict[str, Any] = {
     "region": None,
     "ask_access": True,
     "claude_cli": False,
-    "forward_host_sockets": False,
     "editor": None,
     "extensions": [],
     "tools": [],
@@ -105,8 +104,6 @@ DEFAULTS: dict[str, Any] = {
     "builtin_tools": list(BUILTIN_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
-        "image": DEFAULT_ANALYZER_IMAGE,
-        "token_file": str(DEFAULT_TOKEN_FILE),
         "auto": DEFAULT_ANALYSIS_AUTO,
         "delay_minutes": DEFAULT_ANALYSIS_DELAY_MINUTES,
         "level": DEFAULT_ANALYSIS_LEVEL,
@@ -159,6 +156,11 @@ def _validate_mapping(data: Any) -> dict[str, Any]:
     """The same checks Config.load applies to the file, as a 400 instead of a warning + ValueError."""
     if not isinstance(data, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="config must be a mapping")
+    # Settings that no longer exist are dropped rather than refused, so a file
+    # written by an older version can still be saved from the form.
+    data = {k: v for k, v in data.items() if k not in REMOVED_KEYS}
+    if isinstance(data.get("analysis"), dict):
+        data["analysis"] = {k: v for k, v in data["analysis"].items() if k not in REMOVED_ANALYSIS_KEYS}
     legacy = sorted(set(data) & set(LEGACY_KEYS))
     if legacy:
         raise HTTPException(
@@ -211,7 +213,6 @@ def get_config() -> ConfigResponse:
         region=config.region,
         ask_access=config.ask_access,
         claude_cli=config.claude_cli,
-        forward_host_sockets=config.forward_host_sockets,
         editor=config.editor,
         extensions=config.extensions,
         tools=config.tools,
@@ -224,8 +225,6 @@ def get_config() -> ConfigResponse:
             ],
         },
         analysis={
-            "image": config.analysis.image,
-            "token_file": str(config.analysis.token_file),
             "auto": config.analysis.auto,
             "delay_minutes": config.analysis.delay_minutes,
             "level": config.analysis.level,

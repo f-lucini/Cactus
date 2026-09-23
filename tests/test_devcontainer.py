@@ -170,10 +170,6 @@ class TestForwardedSockets:
     def test_both_known_sockets_are_covered(self, tmp_path):
         assert set(FORWARDED_SOCKETS) == {"/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent"}
 
-    def test_forward_host_sockets_leaves_them_alone(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, forward_host_sockets=True)
-        assert not any(SOCKET_BLOCK_FILE in m for m in config["mounts"])
-
     def test_autopilot_telemetry_is_off(self, tmp_path):
         config = generate_devcontainer_json(tmp_path)
         assert config["containerEnv"]["DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY"] == "true"

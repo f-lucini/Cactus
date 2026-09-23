@@ -19,10 +19,14 @@ DEFAULT_ORGS_DIR = Path.home() / BASE_DIR_NAME / "orgs"
 ORG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_ROLE_NAME = "CactusAgentRole"
 DEFAULT_SOURCE_PROFILE = "default"
-DEFAULT_ANALYZER_IMAGE = "cactus-analyzer"
+# The analysis sandbox image: built locally from cactus/sandbox/Dockerfile (a
+# slim Node base with only the pinned Claude CLI), never pulled by name, so it
+# is not a setting.
+ANALYZER_IMAGE = "cactus-analyzer"
 # Stored as a full ARN so the default needs no iam:GetPolicy lookup.
 DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
-DEFAULT_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
+# Optional token for the analysis sandbox; without it the shared Claude login is used.
+ANALYZER_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 
 # Automatic analysis after a session ends (Optional O1): OFF by default. The
 # analysis sends the session's chat and CloudTrail activity to a model, so it is
@@ -103,7 +107,6 @@ ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$")
 REGION_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
 # Managed policy: a name (optionally with a path, e.g. job-function/ViewOnlyAccess) or a full ARN.
 POLICY_REF_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::(aws|\d{12}):policy/)?[A-Za-z0-9+=,.@_/-]{1,128}$")
-IMAGE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$")
 # A VS Code extension id: publisher.name (both segments 1-64 of the allowed set).
 EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 # A Debian/Ubuntu package name (Policy Manual 5.6.1): what `tools` installs into the image.
@@ -128,10 +131,19 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "forward_host_sockets", "policy_validation", "logging_account", "orgs_dir",
+    "policy_validation", "logging_account", "orgs_dir",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
+# Settings that no longer exist, and what happens instead; ignored with a warning
+# so an older file keeps loading.
+REMOVED_KEYS = {
+    "forward_host_sockets": "VS Code's gpg-agent and X11 forwarding is always blocked",
+}
+REMOVED_ANALYSIS_KEYS = {
+    "image": f"the sandbox is always the locally built {ANALYZER_IMAGE} image",
+    "token_file": f"the token, if any, is always read from {ANALYZER_TOKEN_FILE}",
+}
 
 
 @dataclass
@@ -170,8 +182,6 @@ class PoliciesConfig:
 class AnalysisConfig:
     """`analysis:` section (Improve I2: the sandboxed report; Optional O1/O3)."""
 
-    image: str = DEFAULT_ANALYZER_IMAGE
-    token_file: Path = field(default_factory=lambda: DEFAULT_TOKEN_FILE)
     # O1: run `cactus report` on its own after the session ends. Off by default.
     auto: bool = DEFAULT_ANALYSIS_AUTO
     delay_minutes: int = DEFAULT_ANALYSIS_DELAY_MINUTES
@@ -330,11 +340,6 @@ class Config:
     # is created (each profile keeps only its own name). When set, the profile
     # must be in the profiles list.
     default_profile: Optional[str] = None
-    # VS Code's Dev Containers extension forwards the host's gpg-agent and X11
-    # sockets into every container it starts, on its own. Both are container ->
-    # host bridges (see docs/SECURITY.md), so cactus blocks them by default;
-    # true leaves VS Code's behaviour untouched.
-    forward_host_sockets: bool = False
 
     @property
     def no_aws(self) -> bool:
@@ -422,6 +427,9 @@ class Config:
         for key in sorted(set(data) & set(LEGACY_KEYS)):
             print(f"Warning: `{key}` was replaced by `{LEGACY_KEYS[key]}` (on by default); ignoring it", file=sys.stderr)
             del data[key]
+        for key in sorted(set(data) & set(REMOVED_KEYS)):
+            print(f"Warning: `{key}` is no longer a setting ({REMOVED_KEYS[key]}); ignoring it", file=sys.stderr)
+            del data[key]
         unknown = sorted(set(data) - KNOWN_KEYS)
         if unknown:
             print(f"Warning: ignoring unknown config keys: {', '.join(unknown)}", file=sys.stderr)
@@ -499,11 +507,6 @@ class Config:
             if value is not None and (not isinstance(value, str) or not PROFILE_PATTERN.match(value)):
                 raise ValueError("default_profile must be null or a valid profile name")
             config.default_profile = value
-
-        if "forward_host_sockets" in data:
-            if not isinstance(data["forward_host_sockets"], bool):
-                raise ValueError("forward_host_sockets must be true or false")
-            config.forward_host_sockets = data["forward_host_sockets"]
 
         if "policy_validation" in data:
             config.policy_validation = _parse_policy_validation(data["policy_validation"])
@@ -949,21 +952,14 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         return AnalysisConfig()
     if not isinstance(value, dict):
         raise ValueError("analysis must be a mapping")
-    unknown = sorted(set(value) - {"image", "token_file", "auto", "delay_minutes", "level", "notify"})
+    for key in sorted(set(value) & set(REMOVED_ANALYSIS_KEYS)):
+        print(f"Warning: `analysis.{key}` is no longer a setting ({REMOVED_ANALYSIS_KEYS[key]}); ignoring it",
+              file=sys.stderr)
+    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "delay_minutes", "level", "notify"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
     analysis = AnalysisConfig()
-    if value.get("image") is not None:
-        image = value["image"]
-        if not isinstance(image, str) or not IMAGE_PATTERN.match(image):
-            raise ValueError("analysis.image must be a Docker image name")
-        analysis.image = image
-    if value.get("token_file") is not None:
-        token_file = value["token_file"]
-        if not isinstance(token_file, str) or not token_file.strip():
-            raise ValueError("analysis.token_file must be a path")
-        analysis.token_file = Path(token_file).expanduser()
     if "auto" in value:
         if not isinstance(value["auto"], bool):
             raise ValueError("analysis.auto must be true or false")
