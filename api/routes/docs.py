@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from ..models import ErrorResponse
@@ -104,6 +104,29 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
     except (OSError, UnicodeDecodeError) as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}")
     return PlainTextResponse(text)
+
+
+# Images the pages embed (the architecture diagram): only these, only from here.
+IMAGE_DIR = "docs/images/"
+IMAGE_TYPES = {".svg": "image/svg+xml", ".png": "image/png"}
+
+
+@router.get(
+    "/image",
+    summary="An image a documentation page embeds",
+    responses={404: {"model": ErrorResponse, "description": "Not an image the documentation embeds"}},
+)
+def get_image(path: str = Query(..., max_length=256, description="Path relative to the repository root")) -> FileResponse:
+    relative = path.strip().lstrip("/")
+    parts = relative.split("/")
+    suffix = Path(relative).suffix.lower()
+    target = REPO_ROOT / relative
+    if (not relative.startswith(IMAGE_DIR) or ".." in parts or any(p.startswith(".") for p in parts)
+            or suffix not in IMAGE_TYPES or not target.is_file() or target.is_symlink()):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not an image the documentation embeds: {path}")
+    # An SVG opened on its own is a document: no scripts, nothing fetched.
+    return FileResponse(target, media_type=IMAGE_TYPES[suffix], headers={
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get(

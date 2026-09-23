@@ -130,7 +130,11 @@ export function DocsPage() {
           {pageLoading ? (
             <div style={s.empty}>Loading page…</div>
           ) : page ? (
-            <Markdown text={page.markdown} resolver={resolver} />
+            <Markdown
+              text={page.markdown}
+              resolver={resolver}
+              imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
+            />
           ) : (
             <div style={s.empty}>Select a page from the menu</div>
           )}

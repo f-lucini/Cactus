@@ -9,20 +9,18 @@ Run **Claude Code (VS Code extension)** inside a devcontainer with AWS credentia
 - **Rotated automatically**: while the session is open
 - **Traceable**: `RoleSessionName = claude-<session-id>` in CloudTrail, with the user established from `sts:SourceIdentity` or the AssumeRole event rather than from a name the caller chose ([docs/AUDIT.md](docs/AUDIT.md)), plus an offline activity report
 
-Everything runs locally. The only thing deployed in AWS is the IAM role that Claude assumes, one per account.
+Everything runs locally. The only thing deployed in AWS is the IAM role that Claude assumes, one per account (plus, optionally, an Athena table over the organization trail for the reports), and `cactus setup` deploys it from one file:
+
+![What cactus setup deploys, and how a session uses it](docs/images/cactus-architecture.svg)
 
 ## Quick start
 
 ```bash
 pip install --user -e .
 
-# Once per account: the role Claude assumes
+# Once: the role Claude assumes, in one account or on your organization's OUs
 aws sso login
-aws cloudformation deploy \
-  --template-file iam/cactus-agent-role.yaml \
-  --stack-name cactus-agent \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --parameter-overrides PermissionSetName=<your admin permission set>
+cactus setup examples/setup/single-account.yaml --profile <your profile>   # set permission_set to yours first; or environments.yaml / teams.yaml
 
 # Every session
 cactus ~/my-project        # shows the policy table, writes .devcontainer/devcontainer.json, opens VS Code
@@ -45,7 +43,7 @@ See [docs/SETUP.md](docs/SETUP.md) for the step-by-step guide, including WSL, [d
 | `cactus start <ws>` (or just `cactus <ws>`) | Offer to create `<ws>` if missing, resolve the profiles, their roles and their policies, ask for confirmation, assume the role in each account, write the credentials, generate `devcontainer.json`, open VS Code, rotate until stopped |
 | `cactus stop <ws>` | Stop the session running on that workspace from another terminal; also cleans up after a crashed one |
 | `cactus report [<session-id>]` | Offline activity analysis of a finished session (see [Activity report](#activity-report)); without an id, lists recent sessions |
-| `cactus setup` | Create `~/.cactus` without starting anything |
+| `cactus setup <file>` | Deploy the AWS side described by a setup file: the cactus roles (StackSets on OUs from the management account, or stacks in one account), optionally the Athena table in the log archive account, and the matching client settings as an organization file. `--dry-run` shows the plan. See [docs/SETUP.md](docs/SETUP.md#4-deploy-the-aws-side-cactus-setup) |
 
 ### `start` options
 

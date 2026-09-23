@@ -82,7 +82,12 @@ function renderList(items: ListItem[], key: number): ReactNode {
 
 const LIST_LINE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
-export function Markdown({ text, resolver }: { text: string; resolver?: LinkResolver }) {
+/** Where an image is served from; null leaves only its alt text. */
+export type ImageResolver = (src: string) => string | null;
+
+const IMAGE_LINE = /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
+
+export function Markdown({ text, resolver, imageResolver }: { text: string; resolver?: LinkResolver; imageResolver?: ImageResolver }) {
   resolveLink = resolver || defaultResolver;
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
@@ -162,6 +167,15 @@ export function Markdown({ text, resolver }: { text: string; resolver?: LinkReso
           {inline(title)}
         </div>
       );
+      i++;
+      continue;
+    }
+    const image = IMAGE_LINE.exec(line);
+    if (image) {
+      const src = imageResolver ? imageResolver(image[2]) : null;
+      blocks.push(src
+        ? <img key={key++} src={src} alt={image[1]} style={{ display: 'block', maxWidth: '100%', margin: '8px 0 14px', borderRadius: 8, background: '#fff' }} />
+        : <p key={key++} style={{ ...s.muted, marginBottom: 10 }}>[{image[1]}]</p>);
       i++;
       continue;
     }

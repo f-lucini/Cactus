@@ -422,6 +422,13 @@ class TestOriginAndHost:
         for bad in ("../etc/passwd", "cactus/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus"):
             assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
 
+        # The images the pages embed, from docs/images only, served so an SVG cannot run anything
+        r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-architecture.svg"})
+        assert r.status_code == 200 and r.headers["content-type"] == "image/svg+xml"
+        assert "default-src 'none'" in r.headers["content-security-policy"]
+        for bad in ("docs/images/../../README.md", "docs/SETUP.md", "api/assets/cactus.png", "docs/images/nope.svg"):
+            assert client.get("/api/documentation/image", params={"path": bad}).status_code == 404, bad
+
     def test_config_file_read_write_and_validation(self, client, monkeypatch, tmp_path):
         path = tmp_path / "cfg" / "cactus.yaml"
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", path)

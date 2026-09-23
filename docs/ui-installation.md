@@ -85,8 +85,8 @@ cactus-ui --create-shortcut  # (re)create the desktop shortcut
 
 ## The Web UI
 
-The sidebar has four pages: **Sessions**, **Reports**, **Settings** and
-**Documentation**; the connection status and a theme switch (light/dark,
+The sidebar has five pages: **Sessions**, **Permissions**, **Reports**,
+**Settings** and **Documentation**; the connection status and a theme switch (light/dark,
 following the OS until you choose) are at the bottom.
 
 ### Sessions
@@ -102,22 +102,36 @@ following the OS until you choose) are at the bottom.
 | *Advanced*: the **escalation guard** slider for this session's policy: off (grey) → low (yellow) → medium (orange) → high (red), with what each level costs of the 2048-character inline policy (at most 256 / 512 / 1024) | `--escalation-guard` |
 | *Advanced*: **extensions** and **tools** as chips, with the built-in ones (`anthropic.claude-code`; `aws-cli`, `terraform`) and the config's shown locked; add more for this session | `--extension`, `--tool` |
 | *Advanced*: inline policy file for every profile (and, per selected profile, an inline file and a role). Next to *Browse…*, the `{ }` button opens an editor to **paste a policy document**: it is validated, saved under `~/.cactus/policies/`, and its path is used | `--policy-file [PROFILE=]PATH`, `--role PROFILE=ROLE` |
+| **Configuration**: the main config alone or an organization's file laid over it, preselected with the one chosen in Settings (shown only when organization files exist) | `--org` |
 | *Advanced*: config file | `--config` |
 | *Advanced*, last: the **equivalent command** | — |
 
 VS Code is always opened in the container (there is no `--no-ide` in the UI).
-Below the form: active and recent sessions; the detail of a session shows its
-profiles with the credential expiry countdown, git findings and *Stop*.
+Below the form: the active sessions, then **Recent**: the latest run of each
+workspace + permissions combination, up to 10 (the Reports page still lists
+every session). Each card shows its permissions as `profile = Policy` chips
+(*no AWS access* for `--no-aws`); the detail of a session repeats them with the
+profiles, the credential expiry countdown, git findings, *Stop* and *Start again*.
+The VS Code extension's Sessions view lists the same sessions, with the
+permissions as each item's description.
 
 ### Permission requests (`cactus-perm`)
 
-- Desktop notification and a badge on *Sessions* in real time (WebSocket)
+- Desktop notification and a badge on *Permissions* in real time (WebSocket,
+  recounted on load)
 - Reason, expected calls, the complete statements and the tool's warnings
 - The same answers as the terminal: **Approve** (`y`), **Always** (`a`, saved for
   the workspace), **Edit** (`e`: edit the statements' JSON in the browser, then
   approve/always), **Deny** (`n`)
 - Every answer goes through the terminal's code path: logged to
   `permission-requests.jsonl`, the diff of an edit is told to the agent
+- Below the pending requests, **Granted to running sessions**: per session, what
+  it was granted on top of its policies (this session's approvals and the
+  grants saved for the workspace). The trash icon takes one back; **Remove all
+  additional permissions** takes them all back; **Revoke AWS session** removes
+  the session's AWS access while its container keeps running. Each also revokes
+  the credentials issued before, in AWS (see the README, *Taking permissions
+  back*); a revocation AWS refuses is shown as a warning
 
 ### Reports
 
@@ -130,17 +144,24 @@ profiles with the credential expiry countdown, git findings and *Stop*.
 
 ### Settings
 
-- Reads and edits `~/.cactus/cactus.yaml`: a form for every key (`profiles`,
-  `role_name`, `roles`, `region`, `policies` default/rules, `escalation_guard`,
-  `ask_access`, `editor`, `analysis.*`, `extensions`, `tools`, `claude_cli`,
-  `debug_renewal_seconds`) and a **Raw YAML** tab
+- The selector at the top picks the file: the main config
+  (`~/.cactus/cactus.yaml`) or an organization's file (`~/.cactus/orgs/<name>.yaml`,
+  laid over the main config, sections merged key by key), or creates a new
+  organization. It also deletes an organization file and marks the one **used by
+  new sessions** (also by `cactus start` / `cactus report` without `--org`)
+- The same form edits either file: every key (`profiles`, `role_name`, `roles`,
+  `region`, `default_profile`, `policies` default/rules, `escalation_guard`,
+  `ask_access`, `editor`, the Access Analyzer checks, `analysis.*`, the logging
+  account with Athena and the Bedrock cross-check, `extensions`, `tools`,
+  `claude_cli`, `debug_renewal_seconds`, `orgs_dir`), plus a **Raw YAML** tab
 - `escalation_guard` is the same slider as the session form: it sets the
   **default for the session policy** only. The
   deployed role's level (`EscalationGuardLevel`) is decided when the
   CloudFormation template is deployed and is not a config setting
 - `extensions` and `tools` are chip lists with the built-in entries shown locked
-- An empty field means the key is absent from the file, so the default applies
-  (shown as the placeholder)
+- An empty field means the key is absent from the file: the value that applies
+  is shown as the placeholder (the main config's for an organization, else the
+  default). Booleans are plain true/false selects showing the value that applies
 - The file is validated exactly as it is on start before it is written (unknown
   keys or invalid values → error, file untouched)
 
