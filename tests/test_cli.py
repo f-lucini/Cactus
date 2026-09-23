@@ -449,3 +449,12 @@ class TestCommands:
         )
         assert main(["report", "cactus-abc", "-c", str(cfg), "--no-analysis"]) == 0
         assert seen == [("cactus-abc", False, False)]
+
+
+class TestBanner:
+    def test_cactus_alone_shows_the_banner_and_the_help(self, capsys):
+        from cactus.cli import main
+        assert main([]) == 0
+        out = capsys.readouterr().out
+        assert "C A C T U S" in out and "usage: cactus" in out
+        assert "\033[" not in out  # not a terminal: no colour codes

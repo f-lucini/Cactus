@@ -1,6 +1,7 @@
 """Command-line interface."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -31,9 +32,35 @@ START_VALUE_OPTIONS = (
 )
 HELP_OPTIONS = ("--help", "-h")
 
+# Shown by `cactus` alone and --help, `setup`, and a session started from the
+# terminal: the moments a person is looking at the screen, not every command.
+BANNER = r"""
+            ___
+           |   |
+      _    |   |   _        C A C T U S
+     | |   |   |  | |       Coding Agents Cloud
+     | |   |   |  | |       Temporary User Sessions
+     | |___|   |__| |
+      \____|   |___/        temporary, restricted, rotated
+           |   |            AWS credentials for coding agents
+      ~~~~~|___|~~~~~
+"""
+
+
+def print_banner(stream=None) -> None:
+    """The cactus, in green on a terminal that takes colours (NO_COLOR is respected)."""
+    stream = stream or sys.stdout
+    color = stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+    print(f"\033[32m{BANNER}\033[0m" if color else BANNER, file=stream)
+
 
 def main(argv: Optional[list[str]] = None) -> int:
-    args = build_parser().parse_args(normalize_argv(sys.argv[1:] if argv is None else argv))
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] in HELP_OPTIONS:
+        print_banner()
+        build_parser().print_help()
+        return 0
+    args = build_parser().parse_args(normalize_argv(argv))
     try:
         return args.func(args)
     except (SessionError, WorkspaceSafetyError, ValueError) as e:
@@ -186,6 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    print_banner()
     workspace = resolve_workspace(args.workspace, create=True, assume_yes=args.yes)
     org = selected_org(args)
     no_aws = wants_no_aws(args.permission or [], args.no_aws)
@@ -234,6 +262,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     from .deploy import SetupError, client_settings_text, deploy, describe_plan, load_setup, write_client_settings
 
+    print_banner()
     try:
         plan = load_setup(args.file, profile=args.profile)
     except SetupError as e:
