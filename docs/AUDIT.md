@@ -74,7 +74,10 @@ actions — while it keeps granting `sts:AssumeRole`, for which the key *is*
 present. The result is an `AccessDenied` naming `sts:SetSourceIdentity` even
 though the action is listed, the principal matches, the identity policy is
 `AdministratorAccess` and `SimulatePrincipalPolicy` reports `allowed` (it does
-not evaluate trust policies).
+not evaluate trust policies). `SimulateCustomPolicy` with the trust policy as
+`--resource-policy` does not help either: it returns `implicitDeny` even for an
+unconditional trust policy naming the simulated caller, so only a real
+`AssumeRole` can test one.
 
 Measured, on the same role, one condition at a time:
 
