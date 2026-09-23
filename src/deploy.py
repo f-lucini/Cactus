@@ -23,7 +23,6 @@ change anything. OUs removed from the file are reported, not undeployed.
 """
 
 import re
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -241,7 +240,7 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     where = f"roles[{index}]"
     if not isinstance(data, dict):
         raise SetupError(f"{where} must be a mapping")
-    _no_unknown(data, ROLE_KEYS | {"escalation_guard"}, where)
+    _no_unknown(data, ROLE_KEYS, where)
 
     name = data.get("name")
     if not isinstance(name, str) or not ROLE_NAME_PATTERN.match(name):
@@ -251,10 +250,6 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     permission_set = data.get("permission_set")
     if not isinstance(permission_set, str) or not PERMISSION_SET_PATTERN.match(permission_set):
         raise SetupError(f"{where}: permission_set must be the name of an IAM Identity Center permission set")
-    if "escalation_guard" in data:  # older setup files: the role no longer has a level
-        print(f"Warning: {where}: escalation_guard is no longer a role setting and is ignored. The role always "
-              f"denies sts:AssumeRole*; the other escalation denies are per session (escalation_guard in the "
-              f"client config, --escalation-guard).", file=sys.stderr)
     flags = {}
     for key, default in (("require_source_identity", False), ("bind_source_identity", True)):
         value = data.get(key, default)

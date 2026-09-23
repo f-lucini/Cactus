@@ -71,6 +71,7 @@ class TestSetupFile:
         ({"name": "bad name"}, "IAM role name"),
         ({"policy": "Not A Policy!"}, "policy"),
         ({"permission_set": "x" * 40}, "permission_set"),
+        ({"escalation_guard": "low"}, "unknown keys"),  # the role has no level: only sts:AssumeRole* is denied
         ({"ous": []}, "ous"),
         ({"ous": ["ou-../../etc"]}, "ous"),
         ({"require_source_identity": "yes"}, "true or false"),
