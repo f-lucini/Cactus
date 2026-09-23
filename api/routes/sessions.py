@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, status
 from typing import Any, Optional
 
 from cactus.cli import resolve_workspace, wants_no_aws
-from cactus.config import Config, apply_cli_policies, parse_permission_args, parse_role_args
+from cactus.config import Config, apply_cli_policies, parse_permission_args, parse_role_args, read_active_org
 from cactus.session import SessionError, SessionMetadata, load_metadata, start_options
 
 from ..models import (
@@ -72,12 +72,16 @@ def _start(request: StartSessionRequest) -> dict:
 
     try:
         workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
-        no_aws = wants_no_aws(request.all_permissions, request.no_aws)
+        no_aws = wants_no_aws(request.all_permissions, bool(request.no_aws))
+        # The organization chosen in Settings applies here exactly as it does to
+        # `cactus start` without --org, so the UI and the terminal start the same session.
+        org = request.org or read_active_org()
         profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
         role_name, roles = parse_role_args(request.roles)
         config_path = Path(request.config_path) if request.config_path else None
         config = Config.load(
             config_path=config_path,
+            org=org,
             cli_overrides={
                 # [] is a real override ("no AWS"); None means "leave the config alone".
                 "profiles": [] if no_aws else (profiles or None),
@@ -95,7 +99,7 @@ def _start(request: StartSessionRequest) -> dict:
             policy_files=request.policy_files,
             roles=request.roles, region=request.region, ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
-            launch_ide=request.launch_ide, config_path=request.config_path,
+            launch_ide=request.launch_ide, config_path=request.config_path, org=org,
         )
         session_id = manager.start_session(
             workspace=str(workspace),

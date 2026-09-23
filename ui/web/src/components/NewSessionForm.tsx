@@ -138,7 +138,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     return {
       workspace: workspace.trim(),
       permissions: noAws ? [] : permissions,
-      no_aws: noAws || null,
+      no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
       roles,
       region: region.trim() || null,

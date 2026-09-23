@@ -31,6 +31,26 @@ def no_host_login(monkeypatch, tmp_path):
     monkeypatch.setattr(login, "host_login_paths", lambda: [tmp_path / "host-claude" / login.CREDENTIALS_FILE])
 
 
+@pytest.fixture(autouse=True)
+def no_host_active_org(monkeypatch, tmp_path):
+    """
+    The organization selected on the developer's machine must not leak into
+    tests. Tests that point Path.home() somewhere else keep their own.
+    """
+    from pathlib import Path
+
+    from cactus import config
+
+    real_home = Path.home()
+
+    def path(base=None):
+        home = Path.home()
+        default = tmp_path / "home-cactus" if home == real_home else home / config.BASE_DIR_NAME
+        return (base or default) / config.ACTIVE_ORG_FILE
+
+    monkeypatch.setattr(config, "active_org_path", path)
+
+
 @pytest.fixture
 def fake_docker(monkeypatch):
     """

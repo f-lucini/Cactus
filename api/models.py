@@ -90,13 +90,18 @@ class StartSessionRequest(BaseModel):
     )
     extensions: list[str] = Field(default_factory=list, description="--extension ID: extra VS Code extensions, added to the config's")
     tools: list[str] = Field(default_factory=list, description="--tool PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
-    no_aws: bool = Field(
-        False, description="--no-aws (or -p none): no AWS credentials in this session; no role is assumed and ~/.aws "
-                           "is not mounted. Cannot be combined with permissions",
+    # Optional: clients send null for "not set" (and the recorded start options
+    # leave it out), which must mean false rather than a validation error.
+    no_aws: Optional[bool] = Field(
+        None, description="--no-aws (or -p none): no AWS credentials in this session; no role is assumed and ~/.aws "
+                          "is not mounted. Cannot be combined with permissions",
     )
     launch_ide: bool = Field(True, description="Open VS Code in the container (--no-ide when false)")
     create_workspace: bool = Field(False, description="Create the workspace directory if missing (--yes)")
     config_path: Optional[str] = Field(None, description="--config: config file instead of the default")
+    org: Optional[str] = Field(
+        None, description="--org: organization settings file laid over the config (default: the one selected in Settings)",
+    )
     # Older clients: profile names only, the same as `permissions` without a policy
     profiles: Optional[list[str]] = Field(None, description="Deprecated: use permissions")
 
@@ -110,7 +115,7 @@ class StartSessionRequest(BaseModel):
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
 
-    @field_validator("region", "escalation_guard")
+    @field_validator("region", "escalation_guard", "org")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()

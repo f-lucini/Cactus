@@ -189,7 +189,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   const options: StartSessionOptions = {
     workspace: currentFolder || '',
     permissions,
-    no_aws: noAws || null,
+    no_aws: noAws,
     policy_files: [],
     roles: [],
     region: null,

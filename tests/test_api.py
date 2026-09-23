@@ -309,6 +309,35 @@ class TestOriginAndHost:
         r = client.post("/api/sessions", json={"workspace": str(ws), "no_aws": True, "permissions": ["dev"]})
         assert r.status_code == 400 and "cannot be combined" in r.json()["detail"]
 
+        # null is "not set" (what the form sends when the box is unticked), never a validation error.
+        r = client.post("/api/sessions", json={"workspace": str(ws), "no_aws": None, "config_path": str(cfg)})
+        assert r.status_code == 202, r.text
+        assert seen["config"].profiles == ["from-file"] and "no_aws" not in seen["options"]
+
+    def test_start_session_uses_the_selected_org(self, client, monkeypatch, tmp_path):
+        """The organization chosen in Settings applies to sessions started from the UI, as it does on the CLI."""
+        from cactus.config import write_active_org
+
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        orgs = tmp_path / "orgs"
+        orgs.mkdir()
+        (orgs / "acme.yaml").write_text("profiles: [acme-dev]\n")
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"profiles: [base]\norgs_dir: {orgs}\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+
+        write_active_org("acme")
+        r = client.post("/api/sessions", json={"workspace": str(ws), "config_path": str(cfg)})
+        assert r.status_code == 202, r.text
+        assert seen["config"].profiles == ["acme-dev"] and seen["options"]["org"] == "acme"
+
     def test_restart_uses_the_recorded_options_or_reconstructs_them(self, client, monkeypatch, tmp_path, layout):
         from cactus.session import SessionMetadata, save_metadata
 
