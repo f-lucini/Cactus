@@ -32,6 +32,7 @@ from cactus.config import (
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
     DEFAULT_SOURCE_PROFILE,
+    GIT_IDENTITY_HOST,
     KNOWN_KEYS,
     LEGACY_KEYS,
     REMOVED_ANALYSIS_KEYS,
@@ -132,6 +133,7 @@ DEFAULTS: dict[str, Any] = {
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
     "auth": {"mode": AUTH_LOGIN, "profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
+    "git": {"identity": GIT_IDENTITY_HOST, "credentials": []},
     "common_policies": COMMON_POLICIES,
     "known_keys": sorted(KNOWN_KEYS),
 }
@@ -277,6 +279,14 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         },
         auth={"mode": config.auth.mode, "profile": config.auth.profile, "region": config.auth.region,
               "model": config.auth.model},
+        git={
+            "identity": config.git.identity,
+            "name": config.git.name,
+            "email": config.git.email,
+            # The token files' paths, never their content.
+            "credentials": [{"host": c.host, "token_file": str(c.token_file), "username": c.username,
+                             "remotes": c.remotes} for c in config.git.credentials],
+        },
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),

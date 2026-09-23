@@ -265,6 +265,21 @@ export interface AuthConfig {
   model: string | null;
 }
 
+export interface GitCredential {
+  host: string;
+  token_file: string;
+  username?: string;
+  remotes?: string[];
+}
+
+export interface GitConfig {
+  /** host: user.name/user.email from the host's git config; none; set: the name and email given. */
+  identity: 'host' | 'none' | 'set';
+  name?: string | null;
+  email?: string | null;
+  credentials: GitCredential[];
+}
+
 export interface ConfigResponse {
   profiles: string[];
   role_name: string;
@@ -294,6 +309,8 @@ export interface ConfigResponse {
   logging_account: LoggingAccountConfig;
   /** How Claude Code signs in: the claude.ai login (default) or Amazon Bedrock through a host profile. */
   auth: AuthConfig;
+  /** Git in the container: the identity and the HTTPS tokens (token file paths only, never the tokens). */
+  git: GitConfig;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */

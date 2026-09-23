@@ -120,6 +120,19 @@ TOOL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,63}$")
 # needs the sandbox, not the cloud.
 NO_AWS_TOKENS = ("none", "null", "no", "off", "-")
 
+# `git:` (L1): the identity and the HTTPS tokens git uses inside the container.
+# `host` copies user.name/user.email from the host's global git config (nothing
+# else of it); a token is read from a dedicated file the user points at.
+GIT_IDENTITY_HOST = "host"
+GIT_IDENTITY_NONE = "none"
+GIT_IDENTITY_SET = "set"
+DEFAULT_GIT_USERNAME = "x-access-token"
+GIT_HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+(:\d{1,5})?$")
+# owner/repo globs; no whitespace (the helper splits on it) and no leading '/'.
+GIT_REMOTE_PATTERN = re.compile(r"^[A-Za-z0-9*?._\[\]!-][A-Za-z0-9*?._/\[\]!-]{0,199}$")
+GIT_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9._@+-]{1,128}$")
+MAX_GIT_CREDENTIALS = 10
+
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
 MAX_EXTENSIONS = 30
 MAX_TOOLS = 30
@@ -133,7 +146,7 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir", "auth",
+    "policy_validation", "logging_account", "orgs_dir", "auth", "git",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -300,6 +313,47 @@ class AuthConfig:
 
 
 @dataclass
+class GitCredential:
+    """
+    One HTTPS token the container's git may use (`git.credentials[]`).
+
+    The token is a dedicated one the user made for sessions (a fine-grained,
+    repository-scoped, short-lived token), read from `token_file` on the host at
+    start; never the host's own git credentials. `remotes` are `owner/repo`
+    globs on that host: the helper in the container hands the token out only
+    for those. The token's own scope is the real limit, since whatever the
+    container can use, the agent can read.
+    """
+
+    host: str
+    token_file: Path
+    username: str = DEFAULT_GIT_USERNAME
+    remotes: list[str] = field(default_factory=lambda: ["*"])
+
+
+@dataclass
+class GitConfig:
+    """
+    `git:` (Low priority L1) - git inside the container.
+
+    `identity`: `host` (default) copies user.name and user.email from the host's
+    global git config, and nothing else; `none` sets no identity; a mapping
+    {name, email} sets them. `credentials`: HTTPS tokens for pushes and private
+    clones, none by default.
+    """
+
+    identity: str = GIT_IDENTITY_HOST
+    name: Optional[str] = None
+    email: Optional[str] = None
+    credentials: list[GitCredential] = field(default_factory=list)
+
+    @property
+    def hosts(self) -> list[str]:
+        """The hosts the container's git has a token for."""
+        return list(dict.fromkeys(c.host for c in self.credentials))
+
+
+@dataclass
 class EscalationConfig:
     """
     `escalation_guard:` (Optional O2): the deny set carried by every session's
@@ -346,6 +400,7 @@ class Config:
     policy_validation: PolicyCheckConfig = field(default_factory=PolicyCheckConfig)
     logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    git: GitConfig = field(default_factory=GitConfig)
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -548,6 +603,9 @@ class Config:
 
         if "auth" in data:
             config.auth = _parse_auth(data["auth"])
+
+        if "git" in data:
+            config.git = _parse_git(data["git"])
 
         return config
 
@@ -870,6 +928,76 @@ def _parse_auth(value: Any) -> AuthConfig:
     return auth
 
 
+def _plain_text(value: Any, where: str, limit: int = 128) -> str:
+    """A short single-line value that ends up in a git config file: no control characters."""
+    if not isinstance(value, str) or not value.strip() or len(value) > limit \
+            or any(not ch.isprintable() for ch in value):
+        raise ValueError(f"{where} must be 1-{limit} printable characters on one line")
+    return value.strip()
+
+
+def _parse_git(value: Any) -> GitConfig:
+    """`git:` - {identity: host | none | {name, email}, credentials: [{host, token_file, username, remotes}]}."""
+    if value is None:
+        return GitConfig()
+    if not isinstance(value, dict):
+        raise ValueError("git must be a mapping with 'identity' and/or 'credentials'")
+    unknown = sorted(set(value) - {"identity", "credentials"})
+    if unknown:
+        raise ValueError(f"git: unknown keys {', '.join(unknown)}")
+
+    git = GitConfig()
+    identity = value.get("identity", GIT_IDENTITY_HOST)
+    if identity is None or identity is False:
+        identity = GIT_IDENTITY_NONE
+    if isinstance(identity, dict):
+        unknown = sorted(set(identity) - {"name", "email"})
+        if unknown or not {"name", "email"} <= set(identity):
+            raise ValueError("git.identity as a mapping needs exactly 'name' and 'email'")
+        git.identity = GIT_IDENTITY_SET
+        git.name = _plain_text(identity["name"], "git.identity.name")
+        git.email = _plain_text(identity["email"], "git.identity.email", 254)
+        if any(ch.isspace() for ch in git.email) or "@" not in git.email:
+            raise ValueError("git.identity.email must be an e-mail address")
+    elif identity in (GIT_IDENTITY_HOST, GIT_IDENTITY_NONE):
+        git.identity = identity
+    else:
+        raise ValueError("git.identity must be host, none, or a mapping with name and email")
+
+    credentials = value.get("credentials") or []
+    if not isinstance(credentials, list):
+        raise ValueError("git.credentials must be a list of {host, token_file, username, remotes}")
+    if len(credentials) > MAX_GIT_CREDENTIALS:
+        raise ValueError(f"git.credentials: at most {MAX_GIT_CREDENTIALS} entries")
+    for i, entry in enumerate(credentials):
+        where = f"git.credentials[{i}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where} must be a mapping with host and token_file")
+        unknown = sorted(set(entry) - {"host", "token_file", "username", "remotes"})
+        if unknown:
+            raise ValueError(f"{where}: unknown keys {', '.join(unknown)}")
+        host = entry.get("host")
+        if not isinstance(host, str) or not GIT_HOST_PATTERN.match(host.lower()):
+            raise ValueError(f"{where}.host must be a host name such as github.com (no scheme, no path)")
+        token_file = entry.get("token_file")
+        if not isinstance(token_file, str) or not token_file.strip():
+            raise ValueError(f"{where}.token_file must be the path of a file holding the token")
+        username = entry.get("username") or DEFAULT_GIT_USERNAME
+        if not isinstance(username, str) or not GIT_USERNAME_PATTERN.match(username):
+            raise ValueError(f"{where}.username must be 1-128 letters, digits or . _ @ + -")
+        remotes = entry.get("remotes", ["*"])
+        if isinstance(remotes, str):
+            remotes = [remotes]
+        if not isinstance(remotes, list) or not remotes or not all(
+                isinstance(r, str) and GIT_REMOTE_PATTERN.match(r) for r in remotes):
+            raise ValueError(f"{where}.remotes must be a list of owner/repo globs such as acme/* (no spaces)")
+        git.credentials.append(GitCredential(
+            host=host.lower(), token_file=Path(token_file).expanduser(), username=username,
+            remotes=[r.removesuffix(".git") for r in dict.fromkeys(remotes)],
+        ))
+    return git
+
+
 def _parse_orgs_dir(value: Any) -> Path:
     if value is None:
         return DEFAULT_ORGS_DIR
@@ -1135,6 +1263,7 @@ class Layout:
         sessions/<session-id>/requests/        permission requests written by the container, mounted read-write
         sessions/<session-id>/responses/       answers written by the tool, mounted read-only
         sessions/<session-id>/agent-auth/      Bedrock credentials of the agent (auth bedrock), mounted read-only
+        sessions/<session-id>/git/             git config and tokens for the container (git:), mounted read-only
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
         sessions/<session-id>/evidence.json    report input (cactus report), host only
         sessions/<session-id>/report.md        analysis result, host only
@@ -1191,6 +1320,10 @@ class Layout:
     def agent_auth_dir(self, session_id: str) -> Path:
         """The agent's own model credentials (auth `bedrock`), mounted read-only."""
         return self.session_dir(session_id) / "agent-auth"
+
+    def git_dir(self, session_id: str) -> Path:
+        """The container's git config and tokens, mounted read-only; tokens deleted at stop (gitaccess.py)."""
+        return self.session_dir(session_id) / "git"
 
     def permission_log(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "permission-requests.jsonl"

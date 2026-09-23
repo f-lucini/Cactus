@@ -15,6 +15,7 @@ from typing import Optional
 from .agents import AGENT_AUTH_MOUNT, CLAUDE_CODE
 from .config import BASE_DIR_NAME, BUILTIN_EXTENSIONS
 from .credentials import AWS_MOUNT
+from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
 from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
 
 
@@ -161,6 +162,9 @@ def generate_devcontainer_json(
         ]
     for socket_path in FORWARDED_SOCKETS:
         mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
+    # The only git config git reads in the container (gitaccess.py): identity,
+    # and the session's HTTPS tokens with their helper when there are any.
+    mounts.append(f"source={session}/git,target={GIT_MOUNT},type=bind,readonly")
     # Git hooks and config are executed by the *host* when you later run git here.
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
@@ -191,6 +195,11 @@ def generate_devcontainer_json(
         # iam-policy-autopilot is in the tools image; it must not phone home
         # from a session (see src/devcontainer-image/Dockerfile).
         "DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY": "true",
+        # Git reads the session's config and nothing else: not the ~/.gitconfig
+        # VS Code copies from the host, nor the credential helper it installs to
+        # forward the host's git credentials (gitaccess.py).
+        "GIT_CONFIG_GLOBAL": f"{GIT_MOUNT}/{GITCONFIG_FILE}",
+        "GIT_CONFIG_NOSYSTEM": "1",
     }
     timezone = host_timezone()
     if timezone:

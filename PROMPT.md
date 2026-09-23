@@ -85,7 +85,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 - Credentials exist only while a session is active.
 - Session policies are decided on the host; the container can only *request* changes, and only the user approves them.
 - Container-writable paths shared with the host: the workspace, its own `~/.claude`, and the permission-request directory. The host treats everything read from them as untrusted input.
-- The container cannot change its own confinement (`.devcontainer/`, `.git/config` and `.git/hooks` are read-only) and gets no Docker socket, SSH agent, gpg-agent or X11 socket.
+- The container cannot change its own confinement (`.devcontainer/`, `.git/config` and `.git/hooks` are read-only) and gets no Docker socket, gpg-agent or X11 socket; git uses neither the host's git credentials nor an SSH agent VS Code may forward (only tokens named in `git.credentials`).
 - The tool never uses the agent's credentials for its own operations.
 - Every model call on session data (report, request review) runs in the analysis sandbox (4.7), and only when the user enabled the analysis.
 - The role always denies `sts:AssumeRole*`; every other escalation deny is per session.
@@ -139,7 +139,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 
 ### Low priority (future work, only on explicit request, one item at a time)
 
-- ☐ **L1. Git access from the container**: identity, credential forwarding, allowed remotes.
+- ✅ **L1. Git access from the container**: git reads only a session config the host writes (`GIT_CONFIG_GLOBAL`, read-only), so VS Code's copied `~/.gitconfig` and its forwarding of the host's git credentials are not used; identity copied from the host (name and email only) or set; dedicated HTTPS tokens per host (`git.credentials`), served by a helper only for the listed `owner/repo` globs, deleted at stop and on revocation. The token's own scope is the limit.
 - ☐ **L3. Egress control** for the work container (allowlist: AWS endpoints, the model's API, package registries), optionally for the analysis sandbox.
 - ☐ **L4. Container hardening** that further limits reaching the host.
 - ☐ **L6. Live detection** that follows a running session and notifies (messaging) on discrepancies and security issues.

@@ -15,7 +15,8 @@ from .policies import describe_inline, describe_managed
 
 
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
-                   grants: Optional[list[Any]] = None) -> str:
+                   grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
+                   egress_hosts: Optional[list[str]] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -25,6 +26,9 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             this file must say - a command with no profile finds no credentials.
         grants: the permissions granted so far (session Grant objects), listed
             with their ids so the agent can give back what it no longer needs.
+        git_remotes: host -> owner/repo globs git has a token for (gitaccess.py).
+        egress_hosts: the hosts the egress proxy lets through, or None when
+            outbound access is open (egress.py).
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -75,6 +79,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "- Do not try to assume roles, create IAM users, keys or roles, or change the delivery of credentials "
         "(`~/.aws` and `.devcontainer/` are read-only on purpose).",
         "",
+    ] + container_lines(git_remotes or {}, egress_hosts) + [
         "## Requesting an additional permission",
         "",
         "If the user's task strictly requires an action the session policy denies, ask the user for it with "
@@ -182,6 +187,26 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         f"create IAM policies. Permissions are asked for with `{PERM_COMMAND}`, which the user answers.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[list[str]]) -> list[str]:
+    """What git and the network can reach from this container."""
+    lines = ["## Git and network", ""]
+    if git_remotes:
+        where = "; ".join(f"`{host}` ({', '.join(f'`{g}`' for g in globs)})" for host, globs in git_remotes.items())
+        lines.append(f"- Git over HTTPS has a token for these repositories only: {where}. Other repositories get "
+                     "no token, and SSH remotes on those hosts are rewritten to HTTPS. Do not look for other git "
+                     "credentials.")
+    else:
+        lines.append("- Git has no credentials in this container: pushes and private clones fail. Tell the user "
+                     "rather than looking for credentials.")
+    lines.append("- The git config is read-only (`git config` cannot change it) and so are `.git/config` and "
+                 "`.git/hooks` of the workspace.")
+    if egress_hosts is not None:
+        lines.append("- Outbound network access goes through an allowlisting proxy (`HTTPS_PROXY`); HTTPS only. "
+                     f"Reachable hosts: {', '.join(f'`{h}`' for h in egress_hosts)}. A blocked host answers "
+                     "`403` from the proxy: tell the user which host the task needs, do not try to get around it.")
+    return lines + [""]
 
 
 def _granted_lines(grants: Optional[list[Any]]) -> list[str]:

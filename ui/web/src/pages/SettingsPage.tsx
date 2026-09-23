@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
-import type { AuthMode, ConfigResponse, EscalationLevel, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
@@ -509,6 +509,34 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
+        <h3 style={s.h3}>Git in the container</h3>
+        <div style={s.hint}>
+          Git in the container reads only the session's own config: the identity below and, for pushes and private
+          clones, a dedicated HTTPS token per host, handed out only for the listed repositories. The host's own git
+          credentials are never used. Use fine-grained, repository-scoped tokens: the container can read them.
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16, marginTop: 12 }}>
+          <Field label="git.identity" hint="host: user.name and user.email from your host git config; none; or set them here.">
+            <select style={s.input} value={gitIdentity(data.git, config.git.identity)}
+              onChange={(e) => set(['git', 'identity'], e.target.value === 'set'
+                ? { name: config.git.name || '', email: config.git.email || '' } : e.target.value)}>
+              <option value="host">host</option>
+              <option value="none">none</option>
+              <option value="set">set</option>
+            </select>
+          </Field>
+          {gitIdentity(data.git, config.git.identity) === 'set' && <>
+            <Field label="git.identity.name">{text(['git', 'identity', 'name'], config.git.name || '')}</Field>
+            <Field label="git.identity.email">{text(['git', 'identity', 'email'], config.git.email || '', { mono: true })}</Field>
+          </>}
+        </div>
+        <Field label="git.credentials" hint="Host, token file (mode 0600 on the host) and the owner/repo globs the token is for (comma-separated; empty = every repository on the host).">
+          <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
+            onChange={(v) => set(['git', 'credentials'], v)} />
+        </Field>
+      </div>
+
+      <div style={s.card}>
         <h3 style={s.h3}>Container</h3>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           <Field label="extensions" hint="VS Code extensions installed in every container; add ids as publisher.name.">
@@ -533,6 +561,46 @@ function ConfigForm({ config, data, org, set }: {
         )}
       </div>
     </>
+  );
+}
+
+/** The file's git.identity as the select's value: host, none, or set (a {name, email} mapping). */
+function gitIdentity(git: unknown, effective: string): string {
+  const identity = asRecord(git).identity;
+  if (identity === undefined) return effective;
+  if (identity === null || identity === false) return 'none';
+  return typeof identity === 'string' ? identity : 'set';
+}
+
+function GitCredentialsEditor({ value, onChange }: { value: GitCredential[]; onChange: (v: GitCredential[]) => void }) {
+  const [draft, setDraft] = useState<{ host: string; token_file: string; remotes: string }>({ host: '', token_file: '', remotes: '' });
+  const remotes = (text: string) => text.split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
+  const commit = () => {
+    if (!draft.host.trim() || !draft.token_file.trim()) return;
+    const entry: GitCredential = { host: draft.host.trim(), token_file: draft.token_file.trim() };
+    if (remotes(draft.remotes).length) entry.remotes = remotes(draft.remotes);
+    onChange([...value, entry]);
+    setDraft({ host: '', token_file: '', remotes: '' });
+  };
+  return (
+    <div>
+      {value.map((c, i) => (
+        <div key={`${c.host}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
+          <input style={{ ...s.input, ...s.mono }} value={c.host} readOnly />
+          <input style={{ ...s.input, ...s.mono }} value={c.token_file} readOnly />
+          <input style={{ ...s.input, ...s.mono }} value={(c.remotes || ['*']).join(', ')}
+            onChange={(e) => onChange(value.map((x, j) => j === i ? { ...x, remotes: remotes(e.target.value) } : x))} />
+          <Button small kind="danger" onClick={() => onChange(value.filter((_, j) => j !== i))}>✕</Button>
+        </div>
+      ))}
+      <div style={s.row}>
+        <input style={{ ...s.input, ...s.mono }} value={draft.host} placeholder="github.com" onChange={(e) => setDraft({ ...draft, host: e.target.value })} />
+        <input style={{ ...s.input, ...s.mono }} value={draft.token_file} placeholder="~/.cactus/git/github.token" onChange={(e) => setDraft({ ...draft, token_file: e.target.value })} />
+        <input style={{ ...s.input, ...s.mono }} value={draft.remotes} placeholder="acme/*, acme/tools" onChange={(e) => setDraft({ ...draft, remotes: e.target.value })}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
+        <Button small onClick={commit} disabled={!draft.host.trim() || !draft.token_file.trim()}>Add</Button>
+      </div>
+    </div>
   );
 }
 

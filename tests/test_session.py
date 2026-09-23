@@ -933,6 +933,36 @@ class TestWithoutAws:
         session.stop()
         assert quiet_host.auto_report_cmds == []
 
+    def test_git_reads_the_session_config_and_its_tokens_go_at_stop(self, quiet_host, workspace, tmp_path, monkeypatch):
+        from cactus.config import GitConfig, GitCredential
+
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        token = tmp_path / "token"
+        token.write_text("ghp_x\n")
+        token.chmod(0o600)
+        config = Config(profiles=[], git=GitConfig(credentials=[GitCredential("github.com", token, remotes=["acme/*"])]))
+        session = make_session(config, workspace, Layout(tmp_path / ".cactus"))
+        session.start()
+        devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+        git_dir = session.layout.git_dir(session.session_id)
+        assert devcontainer["containerEnv"]["GIT_CONFIG_GLOBAL"] == "/run/cactus/git/gitconfig"
+        assert devcontainer["containerEnv"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert any(m.endswith("target=/run/cactus/git,type=bind,readonly") for m in devcontainer["mounts"])
+        assert (git_dir / "credentials").exists() and session.metadata.git["remotes"] == {"github.com": ["acme/*"]}
+        session.stop()
+        assert not (git_dir / "credentials").exists()
+        assert "ghp_x" not in (session.session_dir / "meta.json").read_text()
+
+    def test_a_broken_git_token_stops_the_start(self, quiet_host, workspace, tmp_path, monkeypatch):
+        from cactus.config import GitConfig, GitCredential
+
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        config = Config(profiles=[], git=GitConfig(credentials=[GitCredential("github.com", tmp_path / "nope")]))
+        session = make_session(config, workspace, Layout(tmp_path / ".cactus"))
+        with pytest.raises(SessionError, match="git token file"):
+            session.start()
+        assert not (workspace / ".devcontainer").exists()
+
 
 def _no_aws_calls(*args, **kwargs):
     raise AssertionError("a session started with no AWS access must not create a boto3 session")
@@ -1484,8 +1514,11 @@ class TestRemovingPermissions:
 
     def test_revoke_credentials_keeps_the_container(self, monkeypatch, quiet_host, layout, workspace):
         session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        tokens = layout.git_dir(session.session_id) / "credentials"
+        tokens.write_text("github.com\tx\tghp\t*\n")  # as if git.credentials had named one
         try:
-            assert session.revoke_credentials() == []
+            warnings = session.revoke_credentials()
+            assert len(warnings) == 1 and "git tokens removed" in warnings[0] and not tokens.exists()
             assert session.credentials_revoked and not (session.aws_dir / "default.json").exists()
             assert iam.calls and not any(c[0] == "docker" and "rm" in c for c in quiet_host.calls)
             drop_request(session, "300", REQUEST)

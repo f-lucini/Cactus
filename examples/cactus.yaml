@@ -235,6 +235,25 @@ auth: login
 #   region: us-east-1             # default: the profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
 
+# Git inside the container. Git there reads only a config file cactus writes
+# (read-only): the host's ~/.gitconfig and VS Code's forwarding of your host git
+# credentials are not used. See docs/git.md.
+#   identity: host (default) copies user.name and user.email from your host git
+#     config, nothing else; none sets none; {name, email} sets them.
+#   credentials: HTTPS tokens for pushes and private clones, none by default. The
+#     token is read from a file on the host (mode 0600) at start, delivered
+#     read-only, and deleted at stop. The container can read it, so use a
+#     dedicated, fine-grained, repository-scoped token. `remotes` are owner/repo
+#     globs the token is handed out for (default: every repository on the host);
+#     SSH remotes on the host are rewritten to HTTPS.
+git:
+  identity: host
+  credentials: []
+#   - host: github.com
+#     token_file: ~/.cactus/git/github.token
+#     remotes: ["acme/*"]
+#     # username: x-access-token   # default; GitLab: oauth2
+
 # Build the Claude Code CLI (`claude` in the container terminal) into the tools
 # image, with Node.js. The VS Code extension does not need it. AWS CLI and
 # Terraform are always in the image. This is baked into the prebuilt image once

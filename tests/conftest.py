@@ -32,6 +32,14 @@ def no_host_login(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def no_host_git_identity(monkeypatch):
+    """The developer's own ~/.gitconfig must not reach a test session (gitaccess.host_identity)."""
+    from cactus import gitaccess
+
+    monkeypatch.setattr(gitaccess, "host_identity", lambda run=None: (None, None))
+
+
+@pytest.fixture(autouse=True)
 def no_host_active_org(monkeypatch, tmp_path):
     """
     The organization selected on the developer's machine must not leak into

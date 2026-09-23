@@ -363,6 +363,8 @@ class ConfigResponse(BaseModel):
     logging_account: dict[str, Any] = {}
     # How Claude Code signs in: {mode: login|bedrock, profile, region, model}.
     auth: dict[str, Any] = {}
+    # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
+    git: dict[str, Any] = {}
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

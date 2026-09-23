@@ -51,6 +51,7 @@ from .devcontainer import (
 )
 from .agents import BEDROCK_CREDENTIALS_FILE, BEDROCK_POLICY, managed_settings
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
+from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitguard import describe_findings, snapshot_git_state
 from .launcher import close_vscode_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
@@ -139,6 +140,9 @@ class SessionMetadata:
     # profile, role ARN and every key issued. Kept apart from `access_keys`:
     # those credentials are the agent's model access, not the session's AWS access.
     agent_auth: dict[str, Any] = field(default_factory=dict)
+    # What git in the container got (gitaccess.py): the identity and, per host,
+    # the owner/repo globs its token was served for. Never the tokens.
+    git: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -433,6 +437,7 @@ class Session:
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
         self._analyzer_clients: dict[str, Any] = {}
+        self.git = GitSetup()
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -499,6 +504,7 @@ class Session:
             grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in profiles}
         except PolicyError as e:
             raise SessionError(str(e)) from e
+        self._prepare_git()
         print(f"Profiles: {', '.join(profiles)}")
 
         # Identity and policy per profile. Still no credentials issued.
@@ -605,6 +611,7 @@ class Session:
         the git review at stop - is unchanged.
         """
         print("Profiles: none (--no-aws): this session gets no AWS credentials")
+        self._prepare_git()
 
         image = devcontainer_image(self.config.claude_cli, self.config.tools)
         _built, message = ensure_devcontainer_image(image, self.config.claude_cli, self.config.tools)
@@ -678,6 +685,7 @@ class Session:
 
         delete_credential_files(self.aws_dir)
         delete_credential_files(self.layout.agent_auth_dir(self.session_id))
+        remove_git_tokens(self.layout.git_dir(self.session_id))
         self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
         print("Credential files deleted.")
 
@@ -700,6 +708,7 @@ class Session:
             print(f"Session {self.session_id} ended. Metadata: {self.session_dir / 'meta.json'}")
             print("No activity report: the session had no AWS credentials, so CloudTrail has nothing on it.")
         else:  # a start that never got credentials leaves no record
+            shutil.rmtree(self.layout.git_dir(self.session_id), ignore_errors=True)
             try:
                 self.session_dir.rmdir()
             except OSError:
@@ -998,9 +1007,23 @@ class Session:
         """The CLAUDE.md the container loads as managed instructions; rewritten when a grant changes the table."""
         atomic_write(
             self.layout.context_dir(self.session_id) / CONTEXT_FILE,
-            render_context(self.session_id, self._states, self.config.default_profile, self.grants),
+            render_context(self.session_id, self._states, self.config.default_profile, self.grants,
+                           git_remotes=self.git.remotes),
             0o600,  # the container user is mapped to the host user, like the credential files
         )
+
+    def _prepare_git(self) -> None:
+        """
+        The container's git config, and its HTTPS tokens when `git.credentials`
+        names any (gitaccess.py). Tokens are read here, before any AWS call, so
+        a broken token file stops the start.
+        """
+        try:
+            self.git = prepare_git(self.config.git, self.layout.git_dir(self.session_id))
+        except (GitAccessError, OSError) as e:
+            raise SessionError(f"git: {e}") from e
+        self.metadata.git = self.git.to_dict()
+        print(self.git.describe())
 
     def _open_channel(self) -> None:
         sid = self.session_id
@@ -1333,6 +1356,9 @@ class Session:
                 except OSError as e:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
         warnings = [w for w in (self._revoke_older_credentials(s, cutoff) for s in self._states) if w]
+        if remove_git_tokens(self.layout.git_dir(self.session_id)):
+            warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
+                            "have been copied (the container could read them)")
         print("AWS credentials revoked; the container keeps running without AWS access.")
         if self._channel:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
@@ -1600,6 +1626,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
         session_dir = layout.session_dir(active["session_id"])
         delete_credential_files(layout.aws_dir(active["session_id"]))
         delete_credential_files(layout.agent_auth_dir(active["session_id"]))
+        remove_git_tokens(layout.git_dir(active["session_id"]))
         metadata = load_metadata(session_dir)
         if metadata and not metadata.end_time:
             metadata.end_time = _now()

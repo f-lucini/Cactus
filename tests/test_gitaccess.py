@@ -1,0 +1,176 @@
+"""Git inside the container: the `git:` config, the session's git directory and the credential helper."""
+
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from cactus import gitaccess
+from cactus.config import Config, GitConfig, GitCredential
+from cactus.gitaccess import (
+    CREDENTIALS_FILE,
+    GITCONFIG_FILE,
+    HELPER,
+    HELPER_SOURCE,
+    GitAccessError,
+    prepare,
+    read_token,
+    remove_tokens,
+    render_gitconfig,
+)
+
+from .conftest import requires_posix
+
+
+def token_file(tmp_path, content="ghp_example123", mode=0o600, name="token"):
+    path = tmp_path / name
+    path.write_text(content + "\n")
+    path.chmod(mode)
+    return path
+
+
+class TestConfig:
+    def test_defaults_copy_the_host_identity_and_give_no_token(self):
+        git = Config._from_dict({}).git
+        assert git.identity == "host" and git.credentials == []
+
+    @pytest.mark.parametrize("value, identity", [("none", "none"), (None, "none"), (False, "none"), ("host", "host")])
+    def test_identity_keywords(self, value, identity):
+        assert Config._from_dict({"git": {"identity": value}}).git.identity == identity
+
+    def test_explicit_identity(self):
+        git = Config._from_dict({"git": {"identity": {"name": "Jane Doe", "email": "jane@example.com"}}}).git
+        assert (git.identity, git.name, git.email) == ("set", "Jane Doe", "jane@example.com")
+
+    @pytest.mark.parametrize("identity", [
+        {"name": "Jane"}, {"name": "Jane", "email": "not an email"}, {"name": "a\nb", "email": "j@x.io"}, "someone",
+    ])
+    def test_bad_identity_is_refused(self, identity):
+        with pytest.raises(ValueError, match="git.identity"):
+            Config._from_dict({"git": {"identity": identity}})
+
+    def test_credentials(self, tmp_path):
+        git = Config._from_dict({"git": {"credentials": [
+            {"host": "GitHub.com", "token_file": str(tmp_path / "t"), "remotes": ["acme/*", "acme/tool.git"]},
+            {"host": "gitlab.example.com:8443", "token_file": "~/t", "username": "oauth2"},
+        ]}}).git
+        first, second = git.credentials
+        assert (first.host, first.username, first.remotes) == ("github.com", "x-access-token", ["acme/*", "acme/tool"])
+        assert (second.remotes, second.username) == (["*"], "oauth2")
+        assert git.hosts == ["github.com", "gitlab.example.com:8443"]
+
+    @pytest.mark.parametrize("entry, message", [
+        ({"host": "https://github.com", "token_file": "t"}, "host"),
+        ({"host": "github.com"}, "token_file"),
+        ({"host": "github.com", "token_file": "t", "remotes": ["acme repo"]}, "remotes"),
+        ({"host": "github.com", "token_file": "t", "username": "a b"}, "username"),
+        ({"host": "github.com", "token_file": "t", "password": "x"}, "unknown"),
+    ])
+    def test_bad_credentials_are_refused(self, entry, message):
+        with pytest.raises(ValueError, match=message):
+            Config._from_dict({"git": {"credentials": [entry]}})
+
+
+class TestToken:
+    def test_reads_one_token(self, tmp_path):
+        assert read_token(token_file(tmp_path)) == "ghp_example123"
+
+    @requires_posix
+    def test_readable_by_others_is_refused(self, tmp_path):
+        with pytest.raises(GitAccessError, match="chmod 600"):
+            read_token(token_file(tmp_path, mode=0o644))
+
+    @pytest.mark.parametrize("content", ["", "two tokens", "a\tb"])
+    def test_not_one_token_is_refused(self, tmp_path, content):
+        with pytest.raises(GitAccessError, match="single token"):
+            read_token(token_file(tmp_path, content))
+
+    @requires_posix
+    def test_symlink_and_missing_are_refused(self, tmp_path):
+        (tmp_path / "link").symlink_to(token_file(tmp_path))
+        with pytest.raises(GitAccessError, match="regular file"):
+            read_token(tmp_path / "link")
+        with pytest.raises(GitAccessError, match="cannot be read"):
+            read_token(tmp_path / "missing")
+
+
+class TestGitDirectory:
+    def test_config_without_tokens(self):
+        text = render_gitconfig('Jane "JD" Doe', "jane@example.com", [])
+        assert 'name = "Jane \\"JD\\" Doe"' in text and 'email = "jane@example.com"' in text
+        assert "IdentityAgent=none" in text  # a forwarded SSH agent is not used by git
+        assert "[credential]" not in text
+
+    def test_config_with_tokens_rewrites_ssh_remotes(self):
+        text = render_gitconfig(None, None, ["github.com", "git.example.com:8443"])
+        assert "[user]" not in text
+        assert f"helper = {gitaccess.GIT_MOUNT}/{HELPER}" in text and "useHttpPath = true" in text
+        assert "insteadOf = git@github.com:" in text
+        assert "git@git.example.com:8443" not in text  # a custom port has no derivable SSH form
+
+    def test_prepare_writes_config_tokens_and_helper(self, tmp_path):
+        git = GitConfig(identity="set", name="Jane", email="j@example.com", credentials=[
+            GitCredential(host="github.com", token_file=token_file(tmp_path), remotes=["acme/*"]),
+        ])
+        setup = prepare(git, tmp_path / "git")
+        assert (tmp_path / "git" / CREDENTIALS_FILE).read_text() == "github.com\tx-access-token\tghp_example123\tacme/*\n"
+        assert os.access(tmp_path / "git" / HELPER, os.X_OK)
+        assert setup.remotes == {"github.com": ["acme/*"]}
+        assert "ghp_" not in str(setup.to_dict()) and "ghp_" not in setup.describe()
+        assert remove_tokens(tmp_path / "git") and not (tmp_path / "git" / CREDENTIALS_FILE).exists()
+        assert (tmp_path / "git" / GITCONFIG_FILE).exists()
+
+    def test_a_broken_token_file_stops_before_writing(self, tmp_path):
+        git = GitConfig(credentials=[GitCredential(host="github.com", token_file=tmp_path / "missing")])
+        with pytest.raises(GitAccessError):
+            prepare(git, tmp_path / "git")
+        assert not (tmp_path / "git").exists()
+
+    def test_host_identity_reads_only_name_and_email(self, monkeypatch):
+        monkeypatch.undo()  # the autouse fixture replaces it
+        asked = []
+
+        def run(cmd, **kwargs):
+            asked.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, {"user.name": "Jane\n", "user.email": "j@x.io\n"}[cmd[-1]], "")
+
+        assert gitaccess.host_identity(run) == ("Jane", "j@x.io")
+        assert asked == ["user.name", "user.email"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+class TestHelperScript:
+    """The helper as the container runs it: git's credential protocol on stdin."""
+
+    @pytest.fixture
+    def credentials(self, tmp_path):
+        path = tmp_path / "credentials"
+        path.write_text("github.com\tx-access-token\tTOKEN1\tacme/* tools/cli\n"
+                        "gitlab.com\toauth2\tTOKEN2\t*\n")
+        return path
+
+    def ask(self, credentials, *lines, action="get"):
+        return subprocess.run(["bash", str(HELPER_SOURCE), action], input="\n".join(lines) + "\n\n",
+                              capture_output=True, text=True, timeout=10,
+                              env={**os.environ, "CACTUS_GIT_CREDENTIALS": str(credentials)})
+
+    @pytest.mark.parametrize("path", ["acme/app.git", "acme/app", "tools/cli.git"])
+    def test_allowed_remote_gets_the_token(self, credentials, path):
+        out = self.ask(credentials, "protocol=https", "host=GitHub.com", f"path={path}")
+        assert out.stdout == "username=x-access-token\npassword=TOKEN1\n"
+
+    def test_other_remote_gets_nothing_and_is_told_why(self, credentials):
+        out = self.ask(credentials, "protocol=https", "host=github.com", "path=evil/app.git")
+        assert out.stdout == "" and "not one of this session's allowed remotes" in out.stderr
+
+    def test_other_host_plain_http_and_store_get_nothing(self, credentials):
+        assert self.ask(credentials, "protocol=https", "host=example.com", "path=a/b").stdout == ""
+        assert self.ask(credentials, "protocol=http", "host=gitlab.com", "path=a/b").stdout == ""
+        assert self.ask(credentials, "protocol=https", "host=gitlab.com", action="store").stdout == ""
+
+    def test_a_glob_never_expands_against_files(self, credentials, tmp_path, monkeypatch):
+        (tmp_path / "acme").mkdir()
+        monkeypatch.chdir(tmp_path)
+        out = self.ask(credentials, "protocol=https", "host=gitlab.com", "path=any/repo")
+        assert out.stdout == "username=oauth2\npassword=TOKEN2\n"
