@@ -42,7 +42,9 @@ MAX_CALL_CHARS = 500
 MAX_JSON_DEPTH = 8
 
 ACTION_PATTERN = re.compile(r"^(\*|[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9*]{1,128})$")
-RESOURCE_PATTERN = re.compile(r"^(\*|arn:[a-zA-Z0-9-]*:[a-zA-Z0-9-]*:[a-zA-Z0-9-]*:[0-9]*:[^\s]{1,2000})$")
+# IAM accepts wildcards in every segment of a resource ARN, region and account
+# included (arn:aws:cloudformation:*:123456789012:stackset/name-*:*).
+RESOURCE_PATTERN = re.compile(r"^(\*|arn:[a-zA-Z0-9*?-]*:[a-zA-Z0-9*?-]*:[a-zA-Z0-9*?-]*:[0-9*?]*:[^\s]{1,2000})$")
 
 # (pattern on "service:Action", warning). Warnings inform the user; they never decide.
 SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [

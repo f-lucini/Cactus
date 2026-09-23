@@ -155,6 +155,7 @@ class TestParseRequest:
             (request_data(statements=[{"Effect": "Allow", "Action": "s3:*", "NotResource": "*"}]), "NotResource not allowed"),
             (request_data(statements=[statement("not an action")]), "not an IAM action"),
             (request_data(statements=[statement(resource="s3://bucket")]), "not an ARN"),
+            (request_data(statements=[statement(resource="arn:aws:s3:*:bad account:x")]), "not an ARN"),
             (request_data(statements=[statement(Condition={})]), "Condition must be a non-empty object"),
             (request_data(type="add-profile"), "only requests of type 'aws-policy'"),
             (request_data(extra=1), "unknown fields: extra"),
@@ -377,3 +378,11 @@ class TestEditorCommand:
         monkeypatch.setattr("cactus.permissions.subprocess.run", lambda argv: (_ for _ in ()).throw(FileNotFoundError(2, "No such file")))
         with pytest.raises(EditorError, match="cannot run myeditor"):
             run_editor(tmp_path / "x.json")
+
+
+def test_wildcards_are_accepted_in_every_arn_segment():
+    """IAM allows them in the region and account too; a StackSet request needs exactly that."""
+    from cactus.permissions import RESOURCE_PATTERN
+    for arn in ("arn:aws:cloudformation:*:123456789012:stackset/cactus-*:*", "arn:aws:cloudformation:*::type/resource/*",
+                "arn:aws:iam::*:role/Cactus*", "arn:aws:s3:::bucket/*"):
+        assert RESOURCE_PATTERN.match(arn), arn
