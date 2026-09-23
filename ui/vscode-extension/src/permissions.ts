@@ -47,9 +47,9 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
       ...r.remove.map((g) => `- #${g.id} (${g.scope}): ${g.statements.map(describeStatement).join('; ')}`), '');
   }
   if (r.analysis?.status === 'running') {
-    lines.push('## IAM Access Analyzer', '', '⏳ Checking the statements… refresh the view for the findings.', '');
+    lines.push('## Analysis (AI review, IAM Access Analyzer)', '', '⏳ Checking the statements… refresh the view for the findings.', '');
   } else if (r.analysis?.status === 'done' && (r.analysis.lines?.length || r.analysis.fixed_statements)) {
-    lines.push('## IAM Access Analyzer', '', ...(r.analysis.lines || []).map((l) => `- ${l}`), '');
+    lines.push('## Analysis (AI review, IAM Access Analyzer)', '', ...(r.analysis.lines || []).map((l) => `- ${l}`), '');
     if (r.analysis.fixed_statements) {
       lines.push('Suggested correction (use it with "Edit the statements first"):', '', '```json',
         JSON.stringify(r.analysis.fixed_statements, null, 2), '```', '');

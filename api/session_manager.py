@@ -262,14 +262,13 @@ class SessionManager:
                 data=info.model_dump(),
             ))
             if info.analysis["status"] == "running":
-                threading.Thread(target=self._analyse_request, args=(managed, info, state, request.statements),
+                threading.Thread(target=self._analyse_request, args=(managed, info, state, request),
                                  daemon=True).start()
 
-    def _analyse_request(self, managed: ManagedSession, info: PermissionRequestInfo, state: Any,
-                         statements: list[dict[str, Any]]) -> None:
-        """Access Analyzer on a pending request, off the poll: never delays showing it, never decides."""
+    def _analyse_request(self, managed: ManagedSession, info: PermissionRequestInfo, state: Any, request: Any) -> None:
+        """Access Analyzer and the AI review on a pending request, off the poll: never delays showing it, never decides."""
         try:
-            outcome = managed.session._check_policy(state, statements)
+            outcome = managed.session._check_policy(state, request.statements, request, info.warnings)
         except Exception as e:  # advisory: a failed check is reported, the request stays answerable
             outcome = CheckOutcome(errors=[f"the check could not run: {e}"])
         with self._lock:

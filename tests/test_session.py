@@ -23,7 +23,7 @@ from cactus.config import (
 from cactus.credentials import AWS_MOUNT
 from cactus.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
 from cactus.login import CREDENTIALS_FILE
-from cactus.permissions import EditorError
+from cactus.permissions import EditorError, read_log
 from cactus.policies import ASSUME_ROLE_DENY_SID
 from cactus.session import (
     Session,
@@ -713,6 +713,29 @@ class TestPermissionChecks:
             drop_request(session, "905", REQUEST)
             session.handle_requests(prompt_input=answers("n"))
             assert analyzer.validated == [] and "IAM Access Analyzer:" not in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_the_ai_review_is_shown_and_logged(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """With the analysis on, the AI review of the request comes with it, and into the log."""
+        review = {"risk": "high", "coherence": "incoherent", "user_request": "list the buckets",
+                  "summary": "Write access is not needed to list buckets.", "issues": ["asks for s3:PutObject"],
+                  "narrower_alternative": "s3:ListAllMyBuckets", "deep_review": "", "prompt_injection": []}
+        seen = []
+        monkeypatch.setattr(Session, "_ai_review",
+                            lambda self, state, request, warnings: seen.append(request.id) or (review, None))
+        config = perm_config()
+        config.policy_validation.validate = False  # the AI review alone
+        session, _ = self.start(monkeypatch, layout, workspace, FakeAccessAnalyzer([]), config)
+        try:
+            drop_request(session, "906", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert seen == ["906"]
+            assert "AI review: risk HIGH, incoherent with the user's request" in out
+            assert "user asked: list the buckets" in out and "narrower: s3:ListAllMyBuckets" in out
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["policy_check"]["review"]["risk"] == "high"
         finally:
             session.stop()
 

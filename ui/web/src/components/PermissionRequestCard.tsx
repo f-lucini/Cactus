@@ -91,11 +91,11 @@ export function PermissionRequestCard({
       )}
 
       {request.analysis.status === 'running' && (
-        <div style={{ ...s.muted, marginBottom: 10 }}>⏳ IAM Access Analyzer is checking the statements… its findings appear here in a moment.</div>
+        <div style={{ ...s.muted, marginBottom: 10 }}>⏳ Analysis in progress (AI review against the user's request, IAM Access Analyzer)… the findings appear here when ready.</div>
       )}
       {request.analysis.status === 'done' && (request.analysis.lines?.length || request.analysis.fixed_statements) ? (
         <div style={{ fontSize: 13, marginBottom: 10, padding: 10, borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.bg }}>
-          <strong>IAM Access Analyzer</strong>
+          <strong>Analysis (AI review, IAM Access Analyzer)</strong>
           <ul style={{ margin: '4px 0 0 20px' }}>
             {(request.analysis.lines || []).map((line, i) => <li key={i}>{line}</li>)}
           </ul>

@@ -54,7 +54,7 @@ export interface PermissionRequestInfo {
   warnings: string[];
   /** Permissions granted earlier that the agent gives back with this request. */
   remove: { id: string; scope: 'session' | 'workspace'; statements: PermissionStatement[] }[];
-  /** IAM Access Analyzer, when the analysis is enabled: the request is shown at once, the findings follow. */
+  /** AI review + IAM Access Analyzer, when the analysis is enabled: the request is shown at once, the findings follow. */
   analysis: { status: 'off' | 'running' | 'done'; lines?: string[]; fixed_statements?: PermissionStatement[] | null; clean?: boolean };
   received_at: string;
 }

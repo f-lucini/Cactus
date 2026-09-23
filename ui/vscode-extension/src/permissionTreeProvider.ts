@@ -148,7 +148,7 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
       md.appendMarkdown(`\n**Gives back:** ${p.request.remove.map((g) => `#${g.id}`).join(', ')}\n`);
     }
     if (p.request.analysis?.status === 'running') {
-      md.appendMarkdown(`\n⏳ IAM Access Analyzer is checking the statements…\n`);
+      md.appendMarkdown(`\n⏳ Analysis in progress (AI review, IAM Access Analyzer)…\n`);
     }
     if (p.request.warnings.length > 0) {
       md.appendMarkdown(`\n⚠️ **Warnings:**\n`);

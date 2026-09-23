@@ -144,3 +144,16 @@ def assume_role_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int 
             "Arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-x",
         },
     }
+
+
+@pytest.fixture(autouse=True)
+def no_review_sandbox(monkeypatch):
+    """
+    The AI review of permission requests runs the analysis sandbox in Docker.
+    Tests get no review (as if the model had nothing to say) unless they
+    replace Session._ai_review themselves; test_review.py tests the module.
+    """
+    from cactus.session import Session
+
+    monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (None, None))
+    monkeypatch.setattr(Session, "_prepare_review_sandbox", lambda self: None)

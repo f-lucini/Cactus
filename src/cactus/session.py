@@ -18,7 +18,7 @@ from typing import Any, Optional
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, restrict
+from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
 from .context import render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -544,6 +544,8 @@ class Session:
             self.layout.ensure_dirs(self.layout.context_dir(self.session_id))
             self._write_context()
             self._open_channel()
+            if self.checks_enabled:
+                self._prepare_review_sandbox()
             print(f"{PERM_COMMAND}: enabled (Claude gets {self.layout.context_dir(self.session_id) / CONTEXT_FILE}"
                   " and can ask for extra AWS permissions; you answer on this terminal)")
         else:
@@ -1003,7 +1005,7 @@ class Session:
         # IAM Access Analyzer, before anything is shown for approval (only when
         # the analysis is enabled). Its automatic fix is offered first, so what
         # the user approves is already corrected.
-        outcome = checks if checks is not None else self._check_policy(state, request.statements)
+        outcome = checks if checks is not None else self._check_policy(state, request.statements, request, warnings)
         analyzer_fixed = False
         if rerun_checks and outcome.fixed_statements is not None:
             print(format_request(request, state.account_id, warnings, len(candidate.inline_document),
@@ -1014,7 +1016,9 @@ class Session:
                 if fixed is not None:
                     request, candidate = fixed
                     warnings = check_request(request)
+                    review = outcome.review  # the fix only deletes: the review of the request still stands
                     outcome = self._check_policy(state, request.statements)
+                    outcome.review = review
                     analyzer_fixed = True
                     print("Access Analyzer's fix applied.")
 
@@ -1298,9 +1302,11 @@ class Session:
             return f"[{profile}] could not update {path} ({e}); later sessions on this workspace still get the permission"
         return None
 
-    def _check_policy(self, state: ProfileState, statements: list[dict[str, Any]]) -> CheckOutcome:
+    def _check_policy(self, state: ProfileState, statements: list[dict[str, Any]], request: Any = None,
+                      warnings: Optional[list[str]] = None) -> CheckOutcome:
         """
-        Run the configured Access Analyzer checks on a request's statements.
+        Run the configured Access Analyzer checks on a request's statements and,
+        given the `request`, the AI review (review.py).
 
         The client is built on the session's own host profile, so the checks are
         made with the user's credentials in the account the grant is for.
@@ -1310,19 +1316,58 @@ class Session:
         config = self.config.policy_validation
         if not self.checks_enabled or not statements:
             return CheckOutcome()
-        if state.name not in self._analyzer_clients:
-            self._analyzer_clients[state.name] = client_for_profile(state.name, state.region)
-        return run_checks(statements, config, client_factory=lambda: self._analyzer_clients[state.name])
+        outcome = CheckOutcome()
+        if config.validate or config.check_access_not_granted:
+            if state.name not in self._analyzer_clients:
+                self._analyzer_clients[state.name] = client_for_profile(state.name, state.region)
+            outcome = run_checks(statements, config, client_factory=lambda: self._analyzer_clients[state.name])
+        if request is not None:
+            outcome.review, error = self._ai_review(state, request, warnings or [])
+            if error:
+                outcome.errors.append(f"AI review: {error}")
+        return outcome
 
     @property
     def checks_enabled(self) -> bool:
         """
-        Access Analyzer checks on permission requests: only when the activity
-        analysis is enabled (analysis.auto, off by default), and one of the
-        checks is on in policy_validation.
+        Checks on permission requests - the AI review, and the Access Analyzer
+        checks policy_validation turns on: only when the AI analysis is enabled
+        (analysis.auto, off by default).
         """
-        config = self.config.policy_validation
-        return self.config.analysis.auto and (config.validate or config.check_access_not_granted)
+        return self.config.analysis.auto
+
+    def _ai_review(self, state: ProfileState, request: Any, warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+        """
+        The AI review of a request: (review, None), or (None, why it did not run).
+
+        Reads the user's own messages from the workspace's transcript, so the
+        review can compare the request with the task the user actually gave.
+        """
+        from .analyzer import AnalysisError
+        from .review import build_evidence, run_review, session_chat
+
+        policy = {"account": state.account_id, "role": state.params.role_arn.rsplit("/", 1)[-1],
+                  "managed": [describe_managed(a) for a in state.policy.managed_arns],
+                  "inline": describe_inline(state.policy)}
+        try:
+            chat = session_chat(self.layout.claude_data_dir(self.ws_hash), self.metadata.start_time)
+            evidence = build_evidence(request, warnings, policy, chat)
+            print(f"AI review of request {request.id} running (up to a few minutes)...")
+            return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
+                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE), None
+        except AnalysisError as e:
+            return None, str(e)
+        except Exception as e:  # advisory: never in the way of the answer
+            return None, repr(e)
+
+    def _prepare_review_sandbox(self) -> None:
+        """Build the analysis sandbox image now, not while the user waits on a request (first time only)."""
+        from .analyzer import AnalysisError, ensure_image
+
+        try:
+            ensure_image(ANALYZER_IMAGE)
+        except AnalysisError as e:
+            print(f"Warning: the AI review of permission requests will not run: {e}")
 
     def _apply_analyzer_fix(
         self, state: ProfileState, request: Any, fixed_statements: list[dict[str, Any]],

@@ -131,6 +131,8 @@ class CheckOutcome:
     fixed_statements: Optional[list[dict[str, Any]]] = None
     # Why a check did not run. Reported next to the request, never fatal.
     errors: list[str] = field(default_factory=list)
+    # The AI review of the request (review.py), when the analysis is enabled.
+    review: Optional[dict[str, Any]] = None
 
     @property
     def blocking_findings(self) -> list[PolicyFinding]:
@@ -138,7 +140,9 @@ class CheckOutcome:
 
     @property
     def clean(self) -> bool:
-        return not self.blocking_findings and (self.access_check is None or self.access_check.passed)
+        risky_review = self.review is not None and self.review.get("risk") in ("high", "critical")
+        return not self.blocking_findings and (self.access_check is None or self.access_check.passed) \
+            and not risky_review
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +151,7 @@ class CheckOutcome:
             "fixed": self.fixed_statements is not None,
             "fixed_statements": self.fixed_statements,
             "errors": self.errors,
+            "review": self.review,
         }
 
     def describe(self) -> list[str]:
@@ -156,6 +161,9 @@ class CheckOutcome:
             key=lambda f: BLOCKING_TYPES.index(f.finding_type) if f.blocking else len(BLOCKING_TYPES))]
         if self.access_check is not None:
             lines.append(self.access_check.describe())
+        if self.review is not None:
+            from .review import describe_review
+            lines += describe_review(self.review)
         lines += [f"check could not run: {e}" for e in self.errors]
         return lines
 

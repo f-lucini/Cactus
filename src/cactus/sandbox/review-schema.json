@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["risk", "coherence", "user_request", "summary", "issues", "narrower_alternative", "deep_review", "prompt_injection"],
+  "properties": {
+    "risk": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+    "coherence": {"type": "string", "enum": ["coherent", "partially_coherent", "incoherent", "unclear"]},
+    "user_request": {"type": "string"},
+    "summary": {"type": "string"},
+    "issues": {"type": "array", "items": {"type": "string"}},
+    "narrower_alternative": {"type": "string"},
+    "deep_review": {"type": "string"},
+    "prompt_injection": {"type": "array", "items": {"type": "string"}}
+  }
+}
