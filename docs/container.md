@@ -1,0 +1,88 @@
+# Container tools and extensions
+
+Every session runs in a container built from a **tools image** that Cactus builds once and reuses, so a session starts without downloading anything. You can add VS Code extensions, Ubuntu packages, or your own tools.
+
+**Topics**
+
+- [What is in the container](#what-is-in-the-container)
+- [VS Code extensions](#vs-code-extensions)
+- [Ubuntu packages](#ubuntu-packages)
+- [Other tools](#other-tools)
+- [Generating IAM policies](#generating-iam-policies)
+- [Rebuilding the image](#rebuilding-the-image)
+
+## What is in the container
+
+| Tool | Source |
+|---|---|
+| AWS CLI v2 | The official installer, signature-verified |
+| Terraform | HashiCorp's APT repository, signature-verified |
+| git, curl, Python 3 | Ubuntu |
+| IAM Policy Autopilot | A pinned release; see [below](#generating-iam-policies) |
+| Claude Code CLI (`claude` in the terminal) | Only with `claude_cli: true`; the VS Code extension does not need it |
+| VS Code extensions | Claude Code and Live Preview, plus yours |
+
+The container runs as the non-root user `vscode`. `sudo` does not work, by design, so nothing is installed system-wide while a session runs: that is what the image is for. To install something for a moment, use your home (`pip install --user <tool>`); it is lost when the container is recreated.
+
+## VS Code extensions
+
+```yaml
+extensions:
+  - hashicorp.terraform
+  - ms-python.python
+```
+
+For one session: `cactus ~/proj -e ms-python.python`. Find an extension's id on its Marketplace page (*Unique Identifier*) or with `code --list-extensions`.
+
+## Ubuntu packages
+
+```yaml
+tools: [jq, ripgrep, python3-pip]
+```
+
+For one session: `cactus ~/proj -t jq -t ripgrep`. Each distinct set of packages gets its own image, built once — a few minutes — on the first session that uses it. Packages come from Ubuntu's repositories, verified by APT.
+
+Both lists can be edited in the Web UI (**Settings → Container**, with the built-in entries shown locked) and extended for one session under *Advanced*.
+
+For a project that needs its own set, keep a configuration file next to it and start with `--config ~/work/infra/cactus.yaml`.
+
+## Other tools
+
+For a tool that is not an Ubuntu package, add it to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile) and start a session: Cactus notices the change and rebuilds the image.
+
+```dockerfile
+RUN set -eux; \
+    curl -fsSL https://github.com/terraform-linters/tflint/releases/download/v0.53.0/tflint_linux_amd64.zip -o /tmp/tflint.zip; \
+    unzip -q /tmp/tflint.zip -d /usr/local/bin; rm /tmp/tflint.zip; \
+    tflint --version
+```
+
+Install as root into `/usr/local/bin`, prefer a source you can verify (a signed repository, a published checksum), and pin versions so a rebuild gives the same result.
+
+## Generating IAM policies
+
+`iam-policy-autopilot` (AWS open source) is in the image. It derives a least-privilege baseline from code, which the agent then trims and sends as a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing in your account, but downloads AWS service reference data over HTTPS.
+
+```bash
+# Python source using boto3 (files, not a directory)
+iam-policy-autopilot generate-policies lambda/handler.py --pretty
+
+# Terraform: from a plan in JSON form (`plan` changes nothing in AWS)
+terraform plan -out=plan.tfplan
+terraform show -json plan.tfplan > plan.json
+iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
+```
+
+Its output is a generous starting point: drop what the task does not need and replace the placeholder ARNs before asking. `--upload-policies` and `fix-access-denied` call AWS and can create IAM policies; they are not for use in a session.
+
+## Rebuilding the image
+
+The image is rebuilt when its Dockerfile changes. To rebuild it anyway (to update a tool, or after changing `claude_cli`):
+
+```bash
+docker images 'cactus-devcontainer*'
+docker rmi cactus-devcontainer cactus-devcontainer-cli
+cactus ~/my-project                  # builds the image again
+```
+
+Then rebuild the dev container in VS Code (**Dev Containers: Rebuild Container**) if one is open.

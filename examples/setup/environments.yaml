@@ -13,7 +13,7 @@
 #   cactus setup examples/setup/environments.yaml --dry-run    # the plan, deploys nothing
 #   cactus setup examples/setup/environments.yaml              # asks before deploying
 #
-# Prerequisites: docs/SETUP.md (trusted access for StackSets, the Developers
+# Prerequisites: docs/aws-setup.md (trusted access for StackSets, the Developers
 # permission set with the cactus user policy, the organizational trail).
 
 target: organization          # StackSets on OUs; accounts that join an OU later get its role too

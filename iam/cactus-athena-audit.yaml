@@ -14,7 +14,7 @@ Description: |
 
   Deploy with: cactus setup <file>   (the `athena:` section of a setup file;
   it also writes the same names into the client's organization settings, so
-  they cannot drift apart). See docs/SETUP.md.
+  they cannot drift apart). See docs/aws-setup.md.
 
 Parameters:
   CloudTrailBucket:

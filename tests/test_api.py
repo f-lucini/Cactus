@@ -407,11 +407,13 @@ class TestOriginAndHost:
 
     def test_documentation_pages(self, client):
         pages = client.get("/api/documentation").json()
-        assert [p["name"] for p in pages][:2] == ["readme", "setup"] and all(p["available"] for p in pages)
+        assert [p["name"] for p in pages][:2] == ["readme", "getting-started"] and all(p["available"] for p in pages)
+        assert [p["section"] for p in pages][-1] == "Reference"
         page = client.get("/api/documentation/readme").json()
-        assert page["title"].startswith("Overview") and page["markdown"].startswith("# Cactus")
-        assert "](#/docs/setup)" in page["markdown"]  # docs/SETUP.md links are rewritten to the UI's routes
-        assert page["base"] == "" and client.get("/api/documentation/setup").json()["base"] == "docs"
+        assert page["section"] == "Overview" and page["markdown"].startswith("# Cactus")
+        assert "](#/docs/getting-started)" in page["markdown"]  # docs/*.md links are rewritten to the UI's routes
+        assert (page["previous"], page["next"]) == (None, "getting-started")
+        assert page["base"] == "" and client.get("/api/documentation/cli").json()["base"] == "docs"
         assert client.get("/api/documentation/nope").status_code == 404
 
         # Repository files the docs link to are readable as text; nothing else is
@@ -425,7 +427,7 @@ class TestOriginAndHost:
         r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-teams.png"})
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert "default-src 'none'" in r.headers["content-security-policy"]
-        for bad in ("docs/images/../../README.md", "docs/SETUP.md", "api/assets/cactus.png", "docs/images/nope.svg"):
+        for bad in ("docs/images/../../README.md", "docs/cli.md", "api/assets/cactus.png", "docs/images/nope.svg"):
             assert client.get("/api/documentation/image", params={"path": bad}).status_code == 404, bad
 
     def test_config_file_read_write_and_validation(self, client, monkeypatch, tmp_path):

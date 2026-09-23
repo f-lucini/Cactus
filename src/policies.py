@@ -26,7 +26,7 @@ from .escalation import ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIO
 # still can't exceed 2048 characters, even though STS now assembles the whole
 # session token under a single 4096-byte limit (managed policies, inline policy
 # and session tags together, reported as SessionTokenUtilization / the deprecated
-# PackedPolicySize). See docs/SECURITY.md.
+# PackedPolicySize). See docs/session-policies.md.
 INLINE_POLICY_MAX_CHARS = 2048
 INLINE_POLICY_WARN_CHARS = int(INLINE_POLICY_MAX_CHARS * 0.8)
 # AssumeRole reports PackedPolicySize (now == SessionTokenUtilization) as a

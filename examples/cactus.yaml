@@ -47,7 +47,7 @@ region: null
 #            case-insensitive, "Access" appended, matched with iam:ListPolicies)
 #            or full ARNs; 10 at most
 #   inline:  a JSON policy file. The tool always appends a deny on
-#            sts:AssumeRole* (see docs/SECURITY.md, "Escalation guard").
+#            sts:AssumeRole* (see docs/session-policies.md).
 policies:
   default:
     managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
@@ -59,7 +59,7 @@ policies:
   #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
   #     inline: ~/.cactus/policies/dev-extra.json
 
-# Privilege-escalation guard (see docs/SECURITY.md, "Escalation guard"): the
+# Privilege-escalation guard (see docs/session-policies.md): the
 # deny set added to every SESSION's inline policy. This is the default for a
 # session; `cactus start --escalation-guard off|low|medium|high` (or the UI's
 # slider under Advanced) picks another one for a single session.
@@ -88,14 +88,14 @@ escalation_guard: "off"      # quoted: YAML would otherwise read a bare off as f
 editor: null
 
 # Extra VS Code extensions installed in the container besides claude-code.
-# CLI: --extension/-e ID adds one for a single session. See docs/EXTENDING.md.
+# CLI: --extension/-e ID adds one for a single session. See docs/container.md.
 extensions: []
 # extensions: [hashicorp.terraform, ms-python.python]
 
 # Extra Ubuntu packages baked into the tools image next to the AWS CLI and
 # Terraform (installed from the distro repositories, APT-verified). Each distinct
 # set builds its own image once, then every session reuses it. CLI: --tool/-t
-# PACKAGE adds one for a single session. See docs/EXTENDING.md.
+# PACKAGE adds one for a single session. See docs/container.md.
 tools: []
 # tools: [jq, ripgrep, python3-pip]
 

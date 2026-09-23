@@ -1,0 +1,70 @@
+# Development
+
+For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md) (where things are) and [PROMPT.md](../PROMPT.md) (stories, decisions, security invariants); every module starts with a docstring that explains its design.
+
+**Topics**
+
+- [Setting up](#setting-up)
+- [Unit tests](#unit-tests)
+- [End-to-end tests](#end-to-end-tests)
+- [Working on the Web UI and the extension](#working-on-the-web-ui-and-the-extension)
+- [Adding an agent, an editor or a platform](#adding-an-agent-an-editor-or-a-platform)
+
+## Setting up
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev,ui]'          # the package `cactus` is the src/ directory itself
+```
+
+## Unit tests
+
+```bash
+pytest
+```
+
+No Docker, AWS or model is needed: AWS is stubbed with `botocore.stub.Stubber`, Docker with an in-memory fake (`tests/conftest.py`), the model calls with fixed answers. The egress proxy and the git credential helper are exercised for real (local sockets, `bash`). The suite runs in seconds.
+
+## End-to-end tests
+
+Opt-in, against real Docker and the Dev Containers CLI (`devcontainer`, or `npx @devcontainers/cli`). They are split by what they need, so every machine runs what it can; anything missing is skipped with the reason.
+
+```bash
+CACTUS_E2E=1 pytest tests/e2e -v -s                        # everything this machine can run
+CACTUS_E2E=1 pytest tests/e2e -m "not aws" -v -s           # without an AWS login
+CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
+```
+
+| File | Checks | Needs |
+|---|---|---|
+| `test_platform_e2e.py` | The platform premises, with plain `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable in a container, the time zone exists; on WSL, UNC paths and PowerShell | Docker |
+| `test_no_aws_git_e2e.py` | A `--no-aws` session: confinement; git reads only the session's config, serves the token for allowed repositories only, ignores a planted `~/.gitconfig`; the token is deleted at stop | Docker, Dev Containers CLI |
+| `test_egress_e2e.py` | An allowlist session: allowed hosts answer, others get the proxy's 403, bypassing the proxy has no route, refusals are logged, stop removes the proxy; with AWS, the CLI reaches STS through the proxy | + internet; `aws` for the last class |
+| `test_devcontainer_e2e.py` | The default AWS session: identity, profiles, read-only mounts, rotation, `cactus-perm` round trip, stop | + `aws sso login` (`aws` marker) |
+| `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login, `CACTUS_E2E_MODEL=1` |
+
+Environment: `CACTUS_E2E_PROFILE` (default `default`) and `CACTUS_E2E_ROLE` (default `CactusAgentRole`). AWS calls are limited to `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is created in AWS. Markers `wsl`, `macos` and `linux` select platform-specific tests; run the whole set on each platform you ship to. WSL is the tested platform; native Linux and macOS are expected to pass the same set.
+
+## Working on the Web UI and the extension
+
+Type-check both:
+
+```bash
+npx tsc --noEmit -p ui/web
+npx tsc --noEmit -p ui/vscode-extension
+```
+
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:5173` and proxies the API.
+
+**API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health`. The API is documented at `http://127.0.0.1:8420/api/docs`.
+
+**Extension** (`ui/vscode-extension/src`): `npm run compile`, or `npm run package` and `code --install-extension cactus-*.vsix --force`, then **Developer: Reload Window**. For debugging, open `ui/vscode-extension` in VS Code and press F5.
+
+## Adding an agent, an editor or a platform
+
+| To add | Where | What it takes |
+|---|---|---|
+| A coding agent | An `Agent` record in [src/agents.py](../src/agents.py) | Its VS Code extension, state directory, where it reads managed instructions and settings, its sign-in. The AWS side is agent-independent; the instructions file and the transcript parser (`report.collect_chat`) are Claude-specific |
+| A sign-in mode | `AUTH_MODES` and the Bedrock pattern in `agents.py`, `_start_agent_auth` in `session.py` | Short-lived credentials with a minimal policy, delivered read-only and renewed; never a copy of host credential files |
+| An editor | An `Editor` record in [src/launcher.py](../src/launcher.py) | Its command, remote URI scheme and window handling |
+| A platform | [src/host.py](../src/host.py) | Detection, and anything that differs: paths the editor sees, the time zone, window handling. Add its checks to `tests/e2e/test_platform_e2e.py` |

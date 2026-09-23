@@ -402,7 +402,7 @@ Only with `auth: bedrock` in the client config:
     management account for the whole organization. Bedrock console > Model catalog > an
     Anthropic model > submit use case details, or
       aws bedrock put-use-case-for-model-access --form-data "$(base64 -w0 form.json)" --profile <management>
-  Details: docs/SETUP.md, "Enable the models on Bedrock"."""
+  Details: docs/sign-in.md, "Enabling the models on Bedrock"."""
 
 
 def client_settings_text(plan: SetupPlan) -> str:

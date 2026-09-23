@@ -1,0 +1,106 @@
+# Web UI and VS Code extension
+
+The Web UI and the VS Code extension are graphical front ends to the same code as the `cactus` command: start sessions, answer permission requests, read reports and edit the settings. Both talk to a small local API that listens on `127.0.0.1` only.
+
+**Topics**
+
+- [Installing](#installing)
+- [Starting the Web UI](#starting-the-web-ui)
+- [Using the Web UI](#using-the-web-ui)
+- [The VS Code extension](#the-vs-code-extension)
+- [Design notes](#design-notes)
+
+## Installing
+
+Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), and Node.js with npm to build the Web UI (Node 20 or later for the extension package).
+
+1. Install the package with the UI extra, from the repository root:
+
+   ```bash
+   pip install -e '.[ui]'
+   ```
+
+   Run this even if Cactus is already installed: it registers the `cactus-ui` command.
+
+2. Build the Web UI:
+
+   ```bash
+   cd ui/web
+   npm install
+   npm run build
+   ```
+
+   Without a build, `http://127.0.0.1:8420` shows only a JSON page with the API links.
+
+## Starting the Web UI
+
+```bash
+cactus-ui
+```
+
+The first start also creates a desktop shortcut with the Cactus icon — on WSL a Windows shortcut, on Linux an application entry, on macOS a script in `~/Applications` — which starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
+
+| Command | What it does |
+|---|---|
+| `cactus-ui` | Start in the background and open the browser |
+| `cactus-ui --no-browser` | Start the API only |
+| `cactus-ui --port 9000` | Use another port |
+| `cactus-ui --status` | Is the server running? |
+| `cactus-ui --stop` | Stop the server; every session it started is stopped too |
+| `cactus-ui --create-shortcut` | Create the desktop shortcut again |
+| `cactus-ui --foreground` | Run in the foreground, for troubleshooting |
+
+## Using the Web UI
+
+The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**.
+
+### Sessions
+
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. *Advanced* holds the other options — role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, inline policy files — and shows the equivalent command.
+
+Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). A session's details show its profiles, the credential expiry, the git review, *Stop* and *Start again*. A yellow triangle marks a session whose escalation guard was raised automatically.
+
+### Permissions
+
+A request from the agent raises a desktop notification and a badge. Each request shows the reason, the expected calls, the statements and the warnings, then the review and IAM Access Analyzer findings as soon as they are ready. Answer with **Approve**, **Always** (save it for the workspace), **Edit** (change the statements, then approve) or **Deny**.
+
+Below the requests, **Granted to running sessions** lists what each session received beyond its policies. Take back one grant, remove them all, or **Revoke AWS session**. See [Permission requests](permission-requests.md#taking-permissions-back).
+
+### Reports
+
+Generate the report of a session at a level (`critical`, `medium`, `low`, or `off` for the evidence only) and read it. See [Reports and monitoring](reports.md).
+
+### Notifications
+
+When a report or the live monitor finds something that needs a look, a banner appears on every page. A live-monitor alert about a running session comes with **Revoke AWS session**. A clean session never raises a notification.
+
+### Settings
+
+The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key; *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
+
+## The VS Code extension
+
+Build and install it once:
+
+```bash
+cd ui/vscode-extension
+npm install
+npm run package                                 # writes cactus-<version>.vsix
+code --install-extension cactus-*.vsix
+```
+
+The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
+
+| View | What it does |
+|---|---|
+| Sessions | Start a session (profiles and policy, then *Start* in the open folder, or *Customize…*), stop it, show its details |
+| Permission Requests | Approve, always, edit or deny, from the list or from the notification |
+| Reports | Generate and open reports |
+
+Notifications from reports and from live monitoring appear as VS Code messages; a monitor alert offers **Revoke AWS session**. The full settings page is the Web UI's; **Cactus: Edit Config File** opens the file in the editor.
+
+## Design notes
+
+- The API listens on `127.0.0.1` only. Requests with a non-local `Host`, and changes or WebSocket connections from a non-local web page, are refused, so another website cannot answer permission requests for you.
+- The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
+- Stopping the server stops every session it started.

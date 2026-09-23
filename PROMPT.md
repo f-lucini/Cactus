@@ -98,6 +98,12 @@ A disposable, locked-down container with only the Claude CLI: read-only root, tm
 
 A **shared-directory channel** (requests one way, answers the other) instead of a network endpoint: no listener, identical on every platform, 1–2 s polling. Requests are parsed as hostile input (regular files only, name and size caps, field-by-field validation). The tool warns, the user decides.
 
+### 4.9 Git and network
+
+- **Git**: the container's git reads only a host-written, read-only config (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`); tokens are dedicated ones named in the config, served per `owner/repo` glob, deleted at stop and on revocation. The token's scope is the limit.
+- **Egress**: `allowlist` sessions run on an internal Docker network whose only way out is a per-session proxy container (CONNECT only, allowlist decided on the host, names resolved and checked by the proxy, fail-closed). Chosen over iptables in the container (needs privileges the container lacks) and on the host (not portable to Docker Desktop).
+- **Live monitoring**: a thread in the session's host process triages new activity with a small model; windows without AWS activity, requests or refusals cost nothing; the final report reuses the reviews.
+
 ## 5. Stories
 
 ### Main ✅
@@ -163,18 +169,19 @@ src/                   the host tool: package `cactus` (Python 3, boto3, pyyaml)
   container-bin/       cactus-perm, mounted read-only into the container
   devcontainer-image/  the tools image
   sandbox/             the analysis sandbox: Dockerfile, prompts, JSON schemas
+  egress-proxy/        the egress allowlist proxy: Dockerfile, a standard-library CONNECT proxy
 api/                   local API for the Web UI and the VS Code extension
 ui/web, ui/vscode-extension
 iam/                   CloudFormation: the cactus role, the Athena audit table
 examples/              annotated cactus.yaml, setup files, policies
-docs/                  setup, security, audit, extending, UI
-tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end test
+docs/                  user guide: getting started, AWS setup, CLI, UI, one page per feature, reference; development.md
+tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end scenarios by need and platform
 AGENTS.md              orientation for coding agents working on this repository
 ```
 
 ## 8. Definition of done
 
 - Unit tests keep passing (`pytest`); AWS is stubbed with `botocore.stub.Stubber`, Docker is faked.
-- The end-to-end test (`CACTUS_E2E=1 pytest tests/e2e -m e2e`) keeps passing; it only calls `sts:GetCallerIdentity` and `sts:AssumeRole` and never creates or modifies AWS resources.
+- The end-to-end scenarios (`CACTUS_E2E=1 pytest tests/e2e`) keep passing on the platforms they target; they only call `sts:GetCallerIdentity` and `sts:AssumeRole` and never create or modify AWS resources.
 - README and `docs/` updated; this file's statuses updated.
 - A short summary for the user: what was built, how to test it, known limits.

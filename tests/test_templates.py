@@ -70,7 +70,7 @@ class TestAgentRoleTrustPolicy:
         while it keeps granting `sts:AssumeRole`, for which the key IS present.
         Merging these statements back together "to tidy up" would reintroduce an
         AccessDenied that looks like a missing permission and is not one.
-        See docs/AUDIT.md.
+        See docs/aws-setup.md.
         """
         for statement in statements(agent_role):
             granted = set(actions_of(statement))

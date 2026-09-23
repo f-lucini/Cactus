@@ -1,0 +1,98 @@
+# Troubleshooting
+
+**Topics**
+
+- [Starting a session](#starting-a-session)
+- [Inside the container](#inside-the-container)
+- [Permission requests](#permission-requests)
+- [Network and git](#network-and-git)
+- [Reports and monitoring](#reports-and-monitoring)
+- [Web UI](#web-ui)
+
+## Starting a session
+
+**"your AWS SSO session has expired"** — Run `aws sso login` on your machine. A running session retries renewal on its own.
+
+**"cannot assume arn:aws:iam::…:role/X (AccessDenied)"** — The role `X` does not exist in that account, or does not trust your permission set. Check that the account is in one of the role's OUs and that your permission set is the role's `permission_set` ([Setting up AWS](aws-setup.md)), or map the account's role name in `roles`. If you passed `-r PowerUserAccess` expecting a permission level: `-r` names a role; use `-p <profile>=poweruser`.
+
+**"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"** — The name was not found, even as a short form. Check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one of the listed names. An `AccessDenied` on the lookup means your profile cannot call `iam:GetPolicy` or `iam:ListPolicies`; use ARNs.
+
+**"profile pattern … matches no host profile"** — The glob is matched against `aws configure list-profiles`. Check the spelling.
+
+**"no policy rule matches profile … and policies.default is null"** — With `default: null`, every profile needs a rule.
+
+**"session … is already active on this workspace"** — Another Cactus process runs on that folder. `cactus stop <workspace>` ends it, or cleans up if the process is gone.
+
+**The first start is slow** — The first session builds the tools image (a few minutes, about 1.8 GB); later sessions reuse it.
+
+**"could not build the tools image"** — The build needs `awscli.amazonaws.com`, a GPG key server, `apt.releases.hashicorp.com` and, with `claude_cli`, `deb.nodesource.com` and npm. Build it by hand to see the error: `docker build -t cactus-devcontainer src/devcontainer-image/`. Behind a proxy, add your CA or an `HTTPS_PROXY` build argument to that Dockerfile.
+
+**`docker: unknown command: docker buildx` in the Dev Containers log** — Harmless: the Dev Containers CLI falls back to the classic builder. Install `docker-buildx` to remove it.
+
+**VS Code does not open** — The terminal prints the `code --folder-uri …` command to run; or open the folder and run **Dev Containers: Reopen in Container**.
+
+**VS Code tries to reopen a container that is gone** — VS Code restores the windows open when it last quit. Set `"window.restoreWindows": "none"` in your VS Code user settings, or open folders directly (`code .`).
+
+**`Ctrl+C` does not close the VS Code window (WSL)** — Cactus closes the window whose title has the workspace name and "Dev Container". A custom `window.title` without them defeats the match. On Linux and macOS the window is never closed automatically.
+
+## Inside the container
+
+**No AWS credentials** — Is Cactus still running? On your machine, `ls ~/.cactus/sessions/<id>/aws/` must show a `.json` file per profile and `config`. If the container predates the session, run **Dev Containers: Rebuild Container**.
+
+**`Unable to locate credentials`** — Name the profile (`--profile <name>` or `AWS_PROFILE`), or set `default_profile` in the configuration.
+
+**`sudo` does not work** — By design. Install into your home (`pip install --user`), or add the tool to the image ([Container tools](container.md)).
+
+**Claude Code asks to sign in again, or "Failed to refresh OAuth token"** — The login is stale. Sign in once more in any session; the new login is shared with every workspace. Check that the terminal running Cactus is alive: it keeps the copies in step.
+
+**The Claude Code extension does not start** — Check the Dev Containers extension on your machine, then **Dev Containers: Rebuild Container**.
+
+## Permission requests
+
+**A request never gets an answer** — Requests are answered on the terminal that runs Cactus (or in the Web UI for sessions started there). A session started without a terminal denies every request. `cactus-perm wait` returns `pending` after 60 seconds; the agent runs it again.
+
+**`cactus-perm: /run/cactus/requests is not writable`** — The session was started with `ask_access: false`. Stop it and start again with requests on.
+
+**"the credentials issued before … could not be revoked"** — Your permission set lacks `iam:PutRolePolicy` on the Cactus role ([Permissions](aws-setup.md#permissions)). The change applies to new credentials; the old ones stay valid until they expire.
+
+## Network and git
+
+**`403` from the proxy, "not on this session's allowlist"** — The session runs with `egress: allowlist`. Add the host to `egress.allow` if the task needs it ([Network access](egress.md)).
+
+**"egress allowlist: cannot create the internal network"** — Docker is not reachable, or a container of an earlier session is still attached to the workspace's network: `cactus stop <workspace>`, then start again.
+
+**VS Code extensions fail to install with the allowlist** — Add the host in the error to `egress.allow`, or install the extension through `extensions` so it is part of the container setup.
+
+**"git token file … is readable by others"** — `chmod 600 <file>`.
+
+**`git push` fails with "Authentication failed"** — The repository is not in the host's `remotes` (git prints why), or the token lacks the permission. Check the start line `Git: … HTTPS tokens for …`.
+
+**`git config` fails in the container** — By design: the session's git configuration and the workspace repository's `.git/config` are read-only ([Git](git.md)).
+
+## Reports and monitoring
+
+**A report shows 0 write events** — CloudTrail takes up to 15 minutes; run the report again later. Check that your profile can call `cloudtrail:LookupEvents`; failures are printed as warnings.
+
+**"Analysis failed: no Claude login to run the analysis with"** — Sign in to Claude Code in any session, or create `~/.cactus/analyzer-token` ([Claude sign-in](sign-in.md#the-analysis-login)).
+
+**"Analysis failed … OAuth access token has been revoked"** — The shared login is stale: sign in again inside a session, or use a token in `~/.cactus/analyzer-token`. Then generate the report again.
+
+**"Analysis failed: docker build failed"** — The analysis image needs `node:22-bookworm-slim` and the Claude Code package from npm: `docker build -t cactus-analyzer src/sandbox/`.
+
+**"Monitoring: this window could not be checked"** — The next window tries again, and the final report covers the session in full.
+
+## Web UI
+
+**`cactus-ui: command not found`** — Run `pip install -e '.[ui]'` again from the repository root.
+
+**The browser shows JSON with `"web_ui": "not built"`** — Build the Web UI: `cd ui/web && npm install && npm run build`, then reload.
+
+**The server does not answer** — `cactus-ui --status`, the log in `~/.cactus/api.log`, then `cactus-ui --stop; cactus-ui`.
+
+**Port already in use** — `cactus-ui --port 9000`.
+
+**The desktop shortcut does nothing (WSL)** — Recreate it from the active virtual environment: `cactus-ui --create-shortcut`.
+
+**The browser does not open (WSL)** — Install `wslu` (`sudo apt install wslu`), or open `http://127.0.0.1:8420` yourself.
+
+**"Could not revoke" on a monitor alert** — Sessions started from a terminal are revoked there: the terminal asks when the alert arrives.

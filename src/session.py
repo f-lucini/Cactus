@@ -877,7 +877,7 @@ class Session:
                       f"absent when AWS authorises SetSourceIdentity, so the condition is false and the grant "
                       f"does not apply - while plain AssumeRole, where the key is present, keeps working. "
                       f"Put sts:SetSourceIdentity in its own statement (iam/cactus-agent-role.yaml does; "
-                      f"see docs/AUDIT.md).")
+                      f"see docs/aws-setup.md, Design notes).")
             state.params.source_identity = None
             state.credentials = assume_role(state.sts, state.params)
 
@@ -967,7 +967,7 @@ class Session:
                      managed_settings(state.region, auth.model), 0o600)
         print(f"Claude Code on Amazon Bedrock: {state.params.role_arn} in {state.region} "
               f"(invoke-only credentials, renewed with the session). A first call that is refused usually "
-              f"means Anthropic's first-time-use form was not sent: docs/SETUP.md, \"Enable the models on Bedrock\".")
+              f"means Anthropic's first-time-use form was not sent: docs/sign-in.md, \"Enabling the models on Bedrock\".")
 
     def _renew_credentials(self) -> Optional[datetime]:
         """

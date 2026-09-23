@@ -1,6 +1,7 @@
 /**
  * Documentation page: the repository's own Markdown (README and docs/*.md),
- * served by the API and rendered here. Routes: #/docs/<page>#<anchor>.
+ * served by the API and rendered here, with the index grouped by section and
+ * links to the previous and next page. Routes: #/docs/<page>#<anchor>.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -26,6 +27,17 @@ function makeResolver(page: DocPage): LinkResolver {
     const [path, anchor] = href.split('#');
     return { href: `/api/documentation/file?path=${encodeURIComponent(joinRepoPath(page.base, path))}${anchor ? '#' + anchor : ''}`, external: true };
   };
+}
+
+/** The index grouped by section, in reading order. */
+function sections(pages: DocSummary[]): [string, DocSummary[]][] {
+  const groups = new Map<string, DocSummary[]>();
+  for (const p of pages) groups.set(p.section, [...(groups.get(p.section) || []), p]);
+  return [...groups.entries()];
+}
+
+function titleOf(pages: DocSummary[], name: string): string {
+  return pages.find((p) => p.name === name)?.title || name;
 }
 
 function docRoute(): [string, string] {
@@ -107,34 +119,47 @@ export function DocsPage() {
       {error && <div style={s.error}>{error}</div>}
       <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 16, alignItems: 'start' }}>
         <nav style={{ ...s.card, padding: 8, position: 'sticky', top: 16 }}>
-          {pages.map((p) => (
-            <a
-              key={p.name}
-              href={`#/docs/${p.name}`}
-              style={{
-                display: 'block',
-                padding: '8px 10px',
-                borderRadius: 6,
-                fontSize: 13,
-                textDecoration: 'none',
-                color: p.name === currentName ? colors.primary : p.available ? colors.text : colors.faint,
-                backgroundColor: p.name === currentName ? colors.primaryBg : 'transparent',
-                fontWeight: p.name === currentName ? 600 : 500,
-              }}
-            >
-              {p.title}
-            </a>
+          {sections(pages).map(([section, items]) => (
+            <div key={section} style={{ marginBottom: 6 }}>
+              <div style={{ ...s.muted, fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.4, padding: '8px 10px 4px' }}>
+                {section}
+              </div>
+              {items.map((p) => (
+                <a
+                  key={p.name}
+                  href={`#/docs/${p.name}`}
+                  style={{
+                    display: 'block',
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    fontSize: 13,
+                    textDecoration: 'none',
+                    color: p.name === currentName ? colors.primary : p.available ? colors.text : colors.faint,
+                    backgroundColor: p.name === currentName ? colors.primaryBg : 'transparent',
+                    fontWeight: p.name === currentName ? 600 : 500,
+                  }}
+                >
+                  {p.title}
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
         <div style={{ ...s.card, minHeight: 400, padding: '20px 24px' }}>
           {pageLoading ? (
             <div style={s.empty}>Loading page…</div>
           ) : page ? (
-            <Markdown
-              text={page.markdown}
-              resolver={resolver}
-              imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
-            />
+            <>
+              <Markdown
+                text={page.markdown}
+                resolver={resolver}
+                imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
+              />
+              <div style={{ ...s.row, justifyContent: 'space-between', marginTop: 32, paddingTop: 16, borderTop: `1px solid ${colors.border}` }}>
+                {page.previous ? <a href={`#/docs/${page.previous}`} style={{ color: colors.primary }}>← {titleOf(pages, page.previous)}</a> : <span />}
+                {page.next ? <a href={`#/docs/${page.next}`} style={{ color: colors.primary }}>{titleOf(pages, page.next)} →</a> : <span />}
+              </div>
+            </>
           ) : (
             <div style={s.empty}>Select a page from the menu</div>
           )}

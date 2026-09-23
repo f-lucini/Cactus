@@ -334,7 +334,7 @@ function ConfigForm({ config, data, org, set }: {
   return (
     <>
       <div style={s.card}>
-        <h3 style={s.h3}>Profiles and roles</h3>
+        <SectionTitle title="Profiles and roles" doc="cli#working-with-several-accounts" />
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           <Field label="profiles" hint="Host profiles (names or globs), one per line. Each keeps its exact name in the container.">
             <textarea style={{ ...s.input, ...s.mono, minHeight: 80 }} value={asList(data.profiles).join('\n')} placeholder={config.profiles.join('\n')} onChange={(e) => set(['profiles'], parseList(e.target.value))} />
@@ -353,7 +353,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Session policies</h3>
+        <SectionTitle title="Session policies" doc="session-policies" />
         <Field label="policies.default" hint="What a profile matching no rule gets. Without a default it fails closed: such a profile gets no credentials.">
           <label style={{ ...s.checkbox, marginBottom: 8 }}>
             <input type="checkbox" checked={defaultSpec !== null} onChange={(e) => setPolicies({ default: e.target.checked ? { managed: d.policies.default.managed } : null })} />
@@ -380,7 +380,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Escalation guard and permission requests</h3>
+        <SectionTitle title="Escalation guard and permission requests" doc="permission-requests" />
         <Field label="escalation_guard" hint="The deny set added to every session's inline policy (a session can pick another under Advanced; raised to medium on its own when a profile's session policy and role both allow IAM escalation). The deployed role only ever denies sts:AssumeRole*.">
           <EscalationSlider
             value={sessionLevel(data.escalation_guard)}
@@ -431,7 +431,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Activity report (analysis)</h3>
+        <SectionTitle title="Activity report (analysis)" doc="reports" />
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           <Field label="analysis.auto" hint="Run the report on its own after a session ends (sends the chat and activity to a model).">
             {bool(['analysis', 'auto'], config.analysis.auto)}
@@ -455,11 +455,11 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Logging account (organization)</h3>
+        <SectionTitle title="Logging account (organization)" doc="reports#events-from-athena" />
         <div style={s.hint}>
           The organization's log archive account. With Athena the report runs one query against the organizational trail
           there instead of CloudTrail LookupEvents in each account; Bedrock adds a cheap second opinion on the same profile.
-          The table and workgroup are deployed by <span style={s.mono}>cactus setup</span> (docs: Setup).
+          The table and workgroup are deployed by <span style={s.mono}>cactus setup</span> (docs: Setting up AWS).
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginTop: 12 }}>
           <Field label="logging_account.profile" hint="Host profile of the log archive account.">{text(['logging_account', 'profile'], la.profile || 'none', { mono: true })}</Field>
@@ -486,7 +486,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Claude sign-in</h3>
+        <SectionTitle title="Claude sign-in" doc="sign-in" />
         <div style={s.hint}>
           How Claude Code (and the analysis) reaches the model. <span style={s.mono}>login</span>: the claude.ai sign-in
           (Pro, Max, Team, Enterprise) or a Claude Console account, made once in a container and shared by every
@@ -513,7 +513,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Network</h3>
+        <SectionTitle title="Network" doc="egress" />
         <div style={s.hint}>
           <span style={s.mono}>open</span>: the container reaches anything, as Docker does by default.{' '}
           <span style={s.mono}>allowlist</span>: the container is on an internal network whose only way out is the
@@ -542,7 +542,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Git in the container</h3>
+        <SectionTitle title="Git in the container" doc="git" />
         <div style={s.hint}>
           Git in the container reads only the session's own config: the identity below and, for pushes and private
           clones, a dedicated HTTPS token per host, handed out only for the listed repositories. The host's own git
@@ -570,7 +570,7 @@ function ConfigForm({ config, data, org, set }: {
       </div>
 
       <div style={s.card}>
-        <h3 style={s.h3}>Container</h3>
+        <SectionTitle title="Container" doc="container" />
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           <Field label="extensions" hint="VS Code extensions installed in every container; add ids as publisher.name.">
             <ListEditor fixed={d.builtin_extensions} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
@@ -594,6 +594,16 @@ function ConfigForm({ config, data, org, set }: {
         )}
       </div>
     </>
+  );
+}
+
+/** A settings card's heading, with a link to the guide that explains it. */
+function SectionTitle({ title, doc }: { title: string; doc: string }) {
+  return (
+    <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline' }}>
+      <h3 style={s.h3}>{title}</h3>
+      <a href={`#/docs/${doc}`} style={{ fontSize: 12, color: colors.primary }}>Guide →</a>
+    </div>
   );
 }
 

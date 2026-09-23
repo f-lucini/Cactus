@@ -209,7 +209,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
   return (
     <form onSubmit={submit} style={s.card}>
-      <h3 style={s.h3}>Start a session</h3>
+      <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <h3 style={s.h3}>Start a session</h3>
+        <a href="#/docs/cli#starting-a-session" style={{ fontSize: 12, color: colors.primary }}>Guide →</a>
+      </div>
 
       <Field label="Workspace directory" hint="The project folder opened in the container. A directory that does not exist yet is created after you confirm.">
         <PathInput value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />

@@ -8,6 +8,7 @@ read from the checkout the API runs from; nothing is copied or generated.
 
 import re
 from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -21,46 +22,59 @@ router = APIRouter(prefix="/documentation", tags=["documentation"])
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DOCS_DIR = REPO_ROOT / "docs"
 
-# name -> (title, file). The order is the order of the page's index.
-PAGES: dict[str, tuple[str, Path]] = {
-    "readme": ("Overview (README)", REPO_ROOT / "README.md"),
-    "setup": ("Setup guide", DOCS_DIR / "SETUP.md"),
-    "ui": ("Web UI and VS Code extension", DOCS_DIR / "ui-installation.md"),
-    "security": ("Security model", DOCS_DIR / "SECURITY.md"),
-    "audit": ("Auditing a session", DOCS_DIR / "AUDIT.md"),
-    "extending": ("Adding extensions and tools", DOCS_DIR / "EXTENDING.md"),
-    "ui-architecture": ("UI architecture", DOCS_DIR / "ui-architecture.md"),
+# name -> (section, title, file), in reading order: the overview, then setting
+# up and everyday use, then one page per feature, then the reference. The UI
+# groups the index by section and links each page to the next.
+PAGES: dict[str, tuple[str, str, Path]] = {
+    "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
+    "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
+    "aws-setup": ("Get started", "Setting up AWS", DOCS_DIR / "aws-setup.md"),
+    "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
+    "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
+    "session-policies": ("Features", "Session policies", DOCS_DIR / "session-policies.md"),
+    "permission-requests": ("Features", "Permission requests", DOCS_DIR / "permission-requests.md"),
+    "reports": ("Features", "Reports and monitoring", DOCS_DIR / "reports.md"),
+    "egress": ("Features", "Network access", DOCS_DIR / "egress.md"),
+    "git": ("Features", "Git", DOCS_DIR / "git.md"),
+    "sign-in": ("Features", "Claude sign-in", DOCS_DIR / "sign-in.md"),
+    "container": ("Features", "Container tools", DOCS_DIR / "container.md"),
+    "configuration": ("Reference", "Configuration", DOCS_DIR / "configuration.md"),
+    "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
 }
 
-# `[text](docs/SETUP.md#anchor)` in the files -> `#/docs/setup#anchor` in the page,
+# `[text](docs/cli.md#anchor)` in the files -> `#/docs/cli#anchor` in the page,
 # so the links between documents keep working inside the UI.
 _LINK = re.compile(r"\]\((?:\.\./|\./)?(?:docs/)?([A-Za-z0-9_.-]+\.md)(#[^)]*)?\)")
 
 
 class DocPage(BaseModel):
     name: str
+    section: str
     title: str
     path: str
     base: str  # the page's directory relative to the repository ("" or "docs"): relative links resolve against it
     markdown: str
+    previous: Optional[str] = None  # the page before and after it in reading order
+    next: Optional[str] = None
 
 
 # Repository files a documentation link may open (read-only, as text): the
 # sources the docs point at, never the user's data, the virtualenv or node_modules.
 FILE_ROOTS = ("src", "api", "docs", "examples", "iam", "tests", "ui/web/src", "ui/vscode-extension/src")
-FILE_NAMES = ("README.md", "PROMPT.md", "pyproject.toml")
+FILE_NAMES = ("README.md", "PROMPT.md", "AGENTS.md", "pyproject.toml")
 FILE_SUFFIXES = (".py", ".md", ".yaml", ".yml", ".json", ".toml", ".ts", ".tsx", ".html", ".sh", "")
 MAX_FILE_BYTES = 512 * 1024
 
 
 class DocSummary(BaseModel):
     name: str
+    section: str
     title: str
     available: bool
 
 
 def _by_file() -> dict[str, str]:
-    return {path.name: name for name, (_, path) in PAGES.items()}
+    return {path.name: name for name, (_, _, path) in PAGES.items()}
 
 
 def _rewrite_links(markdown: str) -> str:
@@ -77,7 +91,8 @@ def _rewrite_links(markdown: str) -> str:
 
 @router.get("", response_model=list[DocSummary], summary="List the documentation pages")
 def list_docs() -> list[DocSummary]:
-    return [DocSummary(name=name, title=title, available=path.is_file()) for name, (title, path) in PAGES.items()]
+    return [DocSummary(name=name, section=section, title=title, available=path.is_file())
+            for name, (section, title, path) in PAGES.items()]
 
 
 @router.get(
@@ -137,12 +152,17 @@ def get_image(path: str = Query(..., max_length=256, description="Path relative 
 )
 def get_doc(name: str) -> DocPage:
     entry = PAGES.get(name)
-    if entry is None or not entry[1].is_file():
+    if entry is None or not entry[2].is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No documentation page {name!r}")
-    title, path = entry
+    section, title, path = entry
     try:
         markdown = path.read_text(encoding="utf-8")
     except OSError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
     base = path.parent.relative_to(REPO_ROOT).as_posix()
-    return DocPage(name=name, title=title, path=str(path), base="" if base == "." else base, markdown=_rewrite_links(markdown))
+    names = list(PAGES)
+    index = names.index(name)
+    return DocPage(name=name, section=section, title=title, path=str(path), base="" if base == "." else base,
+                   markdown=_rewrite_links(markdown),
+                   previous=names[index - 1] if index > 0 else None,
+                   next=names[index + 1] if index + 1 < len(names) else None)

@@ -1,0 +1,99 @@
+# Configuration reference
+
+Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an organization's file laid over it when one is selected. Every key is optional. Command-line options win over the organization file, which wins over the main file, which wins over the defaults. [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example; the Web UI's **Settings** page edits the same file.
+
+**Topics**
+
+- [AWS access](#aws-access)
+- [Agent and container](#agent-and-container)
+- [Analysis](#analysis)
+- [Logging account](#logging-account)
+- [Other](#other)
+- [Files on your machine](#files-on-your-machine)
+
+## AWS access
+
+| Key | Default | Meaning |
+|---|---|---|
+| `profiles` | `[default]` | Host profiles, names or globs from `~/.aws/config`; each becomes a container profile. `[]` means no AWS access. `source_profile: <name>` is a one-profile alias. CLI: `-p` |
+| `default_profile` | none | A profile also written as the container's `[default]`; without it every command names its profile |
+| `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r ROLE` |
+| `roles` | `{}` | Profile glob → role name, first match wins, for accounts whose role has another name. CLI: `-r PROFILE=ROLE` |
+| `region` | each profile's | Region for the STS calls. CLI: `--region` |
+| `policies.default` | `managed: [ReadOnlyAccess]` | The session policy of a profile no rule matches; `null` makes an unmatched profile an error |
+| `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p PROFILE=POLICY`, `--policy-file` |
+| `escalation_guard` | `off` | `off`, `low`, `medium` or `high`. CLI: `-g`. See [Session policies](session-policies.md#escalation-guard) |
+| `ask_access` | `true` | Managed instructions and `cactus-perm` for permission requests. CLI: `-a` |
+| `editor` | `$VISUAL`, `$EDITOR`, `nano`, `vi` | The editor for the `e` answer to a permission request, e.g. `vim` or `code --wait` |
+| `policy_validation.validate` | `true` | IAM Access Analyzer `ValidatePolicy` on requests (when `analysis.auto` is on) |
+| `policy_validation.auto_fix` | `true` | Offer Access Analyzer's corrected statements first |
+| `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
+| `policy_validation.critical_actions` | IAM, STS, audit and KMS actions | What `check_access_not_granted` asks about |
+
+## Agent and container
+
+| Key | Default | Meaning |
+|---|---|---|
+| `auth` | `login` | `login`, or `{mode: bedrock, profile, region, model}`. See [Claude sign-in](sign-in.md) |
+| `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress`. See [Network access](egress.md) |
+| `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com` |
+| `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry |
+| `egress.analysis` | `false` | Confine the analysis sandbox to the model's API |
+| `git.identity` | `host` | `host`, `none`, or `{name, email}`. See [Git](git.md) |
+| `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs) |
+| `extensions` | `[]` | Extra VS Code extensions. CLI: `-e` |
+| `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
+| `claude_cli` | `false` | Also install the Claude Code CLI in the tools image |
+
+## Analysis
+
+| Key | Default | Meaning |
+|---|---|---|
+| `analysis.auto` | `false` | A report after every session, and the checks on permission requests |
+| `analysis.delay_minutes` | `5` | Wait before the automatic report, for CloudTrail to catch up |
+| `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
+| `analysis.notify` | `true` | Notify the Web UI and VS Code when a report or the monitor finds something |
+| `analysis.monitor_minutes` | `0` (off) | Live monitoring every N minutes, 5 to 240. See [Reports and monitoring](reports.md#live-monitoring) |
+
+## Logging account
+
+| Key | Default | Meaning |
+|---|---|---|
+| `logging_account.profile` | none | Host profile of the log archive account |
+| `logging_account.region` | the profile's | Its region |
+| `logging_account.athena.enabled` | `false` | Query the organization trail with Athena instead of LookupEvents. CLI: `cactus report --athena` |
+| `logging_account.athena.database`, `.table`, `.workgroup` | `cactus_cloudtrail_db`, `cloudtrail_logs`, `cactus-audit` | Written by `cactus setup` |
+| `logging_account.athena.output_location` | the workgroup's | An `s3://` URI for the results |
+| `logging_account.athena.timeout_seconds` | `300` | Query timeout, 10 to 3,600 |
+| `logging_account.athena.organization_id`, `.cloudtrail_bucket`, `.cloudtrail_prefix` | none | Descriptive; used by `cactus setup` |
+| `logging_account.bedrock.enabled` | `false` | The second opinion on Bedrock. CLI: `cactus report --bedrock` |
+| `logging_account.bedrock.model_id` | `eu.amazon.nova-micro-v1:0` | Model or inference profile |
+| `logging_account.bedrock.max_tokens` | `2000` | 100 to 10,000 |
+
+## Other
+
+| Key | Default | Meaning |
+|---|---|---|
+| `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only); point it at a shared folder to share them |
+| `debug_renewal_seconds` | none | Renew when fewer than N seconds remain; for testing renewal only |
+
+Unknown keys produce a warning. Invalid values stop the command before any AWS call.
+
+## Files on your machine
+
+Everything lives under `~/.cactus/` (mode `0700`) and stays on your machine unless the table says otherwise.
+
+| Path | Content | In the container |
+|---|---|---|
+| `cactus.yaml`, `orgs/` | Configuration | Never |
+| `sessions/<id>/meta.json` | The session record: times, profiles, accounts, roles, policies, every credential issued, git review | Never |
+| `sessions/<id>/aws/` | The session's credentials; deleted at stop | Read-only, as `~/.aws` |
+| `sessions/<id>/git/` | The session's git configuration and tokens; tokens deleted at stop | Read-only |
+| `sessions/<id>/egress/` | The network allowlist and its log | Never (the proxy only) |
+| `sessions/<id>/permission-requests.jsonl` | Every request and answer | Never |
+| `sessions/<id>/report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl` | Reports and monitoring | Never |
+| `workspaces/<hash>/claude-data/` | The workspace's Claude Code state (history, settings) | Read-write, as `~/.claude` |
+| `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
+| `claude-auth/` | The shared Claude login | Copied into each workspace |
+| `analyzer-token` | Optional token for the analysis | Never |
+| `notifications.jsonl` | Notifications for the Web UI and VS Code | Never |

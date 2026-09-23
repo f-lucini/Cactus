@@ -113,7 +113,10 @@ export function PermissionsPage() {
         </div>
       )}
 
-      <h3 style={s.h3}>Pending requests</h3>
+      <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <h3 style={s.h3}>Pending requests</h3>
+        <a href="#/docs/permission-requests" style={{ fontSize: 12, color: colors.primary }}>Guide →</a>
+      </div>
       {loading ? (
         <div style={s.empty}>Loading…</div>
       ) : pending.length === 0 ? (

@@ -147,6 +147,8 @@ export interface PolicyOption {
 
 export interface DocSummary {
   name: string;
+  /** The index groups pages by section: Overview, Get started, Use, Features, Reference. */
+  section: string;
   title: string;
   available: boolean;
 }
@@ -157,6 +159,10 @@ export interface DocPage {
   path: string;
   base: string; // directory of the page relative to the repository ("" or "docs")
   markdown: string;
+  section: string;
+  /** The pages before and after this one in reading order. */
+  previous: string | null;
+  next: string | null;
 }
 
 export type PermissionAction = 'approve' | 'deny' | 'always';

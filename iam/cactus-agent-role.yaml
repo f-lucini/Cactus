@@ -13,7 +13,7 @@ Description: |
 
   Deploy it once per account that sessions should reach; the role's own
   policy is the ceiling for any session policy. `cactus setup` deploys it for
-  you, as a stack or as a StackSet on organizational units (docs/SETUP.md).
+  you, as a stack or as a StackSet on organizational units (docs/aws-setup.md).
 
 Parameters:
   RoleName:
@@ -102,7 +102,7 @@ Resources:
       # granting it. The symptom is an AccessDenied naming sts:SetSourceIdentity
       # even though the action is listed and the caller is an administrator -
       # while plain AssumeRole, for which the key IS present, keeps working.
-      # Measured on a real account; see docs/AUDIT.md.
+      # Measured on a real account; see docs/aws-setup.md.
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
