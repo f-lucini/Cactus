@@ -29,7 +29,7 @@ Everything runs locally on the user's machine. In AWS the tool only needs the IA
 The tested environment is **Windows with WSL Ubuntu** (Docker Engine inside WSL, VS Code on Windows). The implementation must not depend on it: native Linux and macOS with Docker Desktop must work the same way. Hence:
 
 - only paths under the user's home directory on the host, bind mounts only;
-- no host network listener for the session (the optional Web UI binds to 127.0.0.1 only), no `host.docker.internal`;
+- no host network listener for the session (the optional Web UI binds to 127.0.0.1 only and answers only its own page, never another localhost port a container's server may be forwarded to), no `host.docker.internal`;
 - everything platform-specific in one module (`host.py`); WSL notes in the documentation.
 
 ## 4. Architecture (decided)

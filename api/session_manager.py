@@ -205,6 +205,14 @@ class SessionManager:
                 if managed.session is None:
                     continue
 
+                # `cactus stop <workspace>` on a session this server runs.
+                stop_file = self._layout.stop_request_file(managed.session_id)
+                if stop_file.exists():
+                    stop_file.unlink(missing_ok=True)
+                    managed.status = SessionStatus.STOPPING
+                    managed._stop_event.set()
+                    continue
+
                 # Poll permission requests
                 self._poll_permission_requests(managed)
 
@@ -535,6 +543,7 @@ class SessionManager:
                 config_path=config_path,  # the automatic report reads the same file
                 options=options,
             )
+            session.api_owned = True
 
             managed = ManagedSession(
                 session_id=session.session_id,

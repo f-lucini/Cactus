@@ -156,13 +156,18 @@ def client(monkeypatch, layout):
 
 
 class TestOriginAndHost:
-    def test_origin_rule(self):
-        assert is_allowed_origin(None)  # curl, the VS Code extension
-        assert is_allowed_origin("http://127.0.0.1:8420")
-        assert is_allowed_origin("http://localhost:5173")
-        assert not is_allowed_origin("http://evil.example")
-        assert not is_allowed_origin("http://localhost.evil.example")
-        assert not is_allowed_origin("null")
+    def test_origin_rule(self, monkeypatch):
+        monkeypatch.delenv("CACTUS_DEV_ORIGIN", raising=False)
+        assert is_allowed_origin(None, "127.0.0.1:8420")  # curl, the VS Code extension
+        assert is_allowed_origin("http://127.0.0.1:8420", "127.0.0.1:8420")
+        assert is_allowed_origin("http://localhost:9000", "localhost:9000")  # --port 9000
+        # Another page on localhost - a web server in the container that VS Code forwarded - is not the UI.
+        assert not is_allowed_origin("http://localhost:3000", "localhost:8420")
+        assert not is_allowed_origin("http://127.0.0.1:3000", "127.0.0.1:8420")
+        assert not is_allowed_origin("http://evil.example", "127.0.0.1:8420")
+        assert not is_allowed_origin("null", "127.0.0.1:8420")
+        monkeypatch.setenv("CACTUS_DEV_ORIGIN", "http://localhost:3000")  # the Vite dev server, by choice
+        assert is_allowed_origin("http://localhost:3000", "127.0.0.1:8420")
 
     def test_dns_rebinding_host_is_refused(self, client):
         assert client.get("/api/health", headers={"host": "evil.example"}).status_code == 400
@@ -170,26 +175,32 @@ class TestOriginAndHost:
         assert client.get("/api/health").status_code == 200  # Host: 127.0.0.1:8420
         assert client.get("/api/health", headers={"host": "localhost"}).status_code == 200
 
-    def test_cross_site_post_is_refused_reads_are_left_to_cors(self, client):
+    def test_other_pages_can_neither_write_nor_read(self, client):
         # sendBeacon / form posts carry Origin and skip the preflight
-        r = client.post("/api/sessions/cactus-abc/permissions/1",
-                        headers={"origin": "http://evil.example"},
-                        content=b'{"action":"always"}')
-        assert r.status_code == 403
-        assert client.get("/api/health", headers={"origin": "http://evil.example"}).status_code == 200
-        assert "access-control-allow-origin" not in client.get(
-            "/api/health", headers={"origin": "http://evil.example"}).headers
+        for origin in ("http://evil.example", "http://localhost:3000"):
+            r = client.post("/api/sessions/cactus-abc/permissions/1",
+                            headers={"origin": origin}, content=b'{"action":"always"}')
+            assert r.status_code == 403
+            assert client.get("/api/sessions", headers={"origin": origin}).status_code == 403
+        # No CORS at all: nothing is ever shared with another origin.
+        r = client.options("/api/sessions", headers={"origin": "http://localhost:3000", "access-control-request-method": "POST"})
+        assert "access-control-allow-origin" not in r.headers
 
-    def test_same_site_and_non_browser_posts_go_through(self, client):
+    def test_same_origin_and_non_browser_requests_go_through(self, client):
         # 404: past the guard, no such session
         r = client.post("/api/sessions/cactus-abc/permissions/1",
-                        headers={"origin": "http://localhost:8420"}, json={"action": "deny"})
+                        headers={"origin": "http://127.0.0.1:8420"}, json={"action": "deny"})
         assert r.status_code == 404
         r = client.post("/api/sessions/cactus-abc/permissions/1", json={"action": "deny"})
         assert r.status_code == 404
-        assert client.options("/api/sessions", headers={
-            "origin": "http://localhost:9000", "access-control-request-method": "POST",
-        }).headers["access-control-allow-origin"] == "http://localhost:9000"
+
+    def test_the_page_forbids_inline_scripts_and_framing(self, client, monkeypatch, tmp_path):
+        from api import main
+        (tmp_path / "index.html").write_text("<html></html>")
+        monkeypatch.setattr(main, "STATIC_DIR", tmp_path)
+        headers = client.get("/").headers
+        assert "script-src 'self'" in headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in headers["content-security-policy"]
 
     def test_websocket_from_a_foreign_page_is_closed(self, client):
         # websocket_connect does not take Host from base_url; a browser sends it

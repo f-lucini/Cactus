@@ -193,9 +193,17 @@ def _generate_report_task(
 ) -> None:
     """Background task to generate a report."""
     try:
+        from cactus.config import read_active_org
         from cactus.report import run_report
-        
-        config = Config.load()
+        from cactus.session import load_metadata
+
+        # The configuration the session ran with (its organization's logging
+        # account and Athena table), as `cactus report` and the automatic report
+        # use; else the organization selected now.
+        meta = load_metadata(_get_layout().session_dir(session_id))
+        options = (meta.start_options if meta else None) or {}
+        config_path = options.get("config_path")
+        config = Config.load(config_path=Path(config_path) if config_path else None, org=options.get("org") or read_active_org())
         if level in ("critical", "medium", "low"):
             config.analysis.level = level
         

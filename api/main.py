@@ -12,13 +12,12 @@ from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from .models import HealthResponse
 from .routes import config, docs, fs, notifications, reports, sessions
-from .security import ALLOWED_HOSTS, ALLOWED_ORIGIN_RE, OriginGuardMiddleware
+from .security import ALLOWED_HOSTS, OriginGuardMiddleware
 from .session_manager import get_session_manager
 from .websocket import get_ws_manager, setup_session_manager_events, websocket_endpoint
 
@@ -50,9 +49,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     yield
 
-    # Shutdown: `cactus stop <workspace>` SIGTERMs this process (its
-    # pid is in active.json), so every running session must be torn down
-    # here or its credential files and container outlive the server.
+    # Shutdown (cactus-ui --stop, a SIGTERM): every running session must be
+    # torn down here or its credential files and container outlive the server.
+    # `cactus stop <workspace>` does not signal this process: it asks the poll
+    # loop to stop that one session (session_manager.py).
     await session_manager.stop_polling()
     await asyncio.to_thread(session_manager.stop_all)
 
@@ -69,15 +69,9 @@ app = FastAPI(
 
 
 # The API binds to 127.0.0.1 only; what is left to guard against is the
-# user's own browser being driven by a foreign page (see security.py).
-# Middleware order: the last one added is the outermost.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=ALLOWED_ORIGIN_RE.pattern,  # loopback on any port (custom --port, Vite dev server)
-    allow_credentials=False,  # No cookies/auth headers needed
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type"],
-)
+# user's own browser being driven by a foreign page (see security.py). No CORS:
+# only the server's own page may call it. Middleware order: the last one added
+# is the outermost.
 app.add_middleware(OriginGuardMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
@@ -142,7 +136,19 @@ def _index_response() -> FileResponse:
     keep serving a stale page (heuristic caching on Last-Modified) after a
     rebuild, showing the old UI.
     """
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache", **PAGE_SECURITY_HEADERS})
+
+
+# The page shows text the container wrote (permission requests, reports): its
+# scripts come from this server only, so a `javascript:` link or injected
+# markup cannot run, and no other site may frame it to steer a click on Approve.
+PAGE_SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                                "frame-ancestors 'none'"),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 @app.get("/", include_in_schema=False)

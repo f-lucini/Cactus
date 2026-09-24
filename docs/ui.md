@@ -103,6 +103,7 @@ Notifications from reports and from live monitoring appear as VS Code messages; 
 
 ## Design notes
 
-- The API listens on `127.0.0.1` only. Requests with a non-local `Host`, and changes or WebSocket connections from a non-local web page, are refused, so another website cannot answer permission requests for you.
+- The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page — another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded — is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
+- Local programs are trusted like the terminal: the API has no password, so any process of your user on this machine (on WSL, on the Windows side too) can use it. Do not run the Web UI on a machine you share with people you do not trust.
 - The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
 - Stopping the server stops every session it started.

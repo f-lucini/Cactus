@@ -120,7 +120,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     # WebSockets are not covered by CORS: a foreign page could otherwise read
     # every permission request (session ids included). Belt and braces with
     # OriginGuardMiddleware, in case the endpoint is mounted elsewhere.
-    if not is_allowed_origin(websocket.headers.get("origin")):
+    if not is_allowed_origin(websocket.headers.get("origin"), websocket.headers.get("host")):
         await websocket.close(code=1008)
         return
 

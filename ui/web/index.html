@@ -74,17 +74,7 @@
         border-color: var(--c-primary) !important;
       }
     </style>
-    <script>
-      // Apply the theme before React mounts so the first paint is right.
-      (function () {
-        var mode;
-        try { mode = localStorage.getItem('cactus.theme'); } catch (e) {}
-        var hint = new URLSearchParams(location.search).get('theme');
-        // Dark by default; a saved choice or the VS Code extension's hint wins.
-        var t = mode === 'light' || mode === 'dark' ? mode : hint === 'light' ? 'light' : 'dark';
-        document.documentElement.dataset.theme = t;
-      })();
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

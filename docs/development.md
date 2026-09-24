@@ -54,7 +54,7 @@ npx tsc --noEmit -p ui/web
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:5173` and proxies the API.
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API; start the server with `CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser`, since the API accepts only its own page otherwise.
 
 **API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health`. The API is documented at `http://127.0.0.1:8420/api/docs`.
 

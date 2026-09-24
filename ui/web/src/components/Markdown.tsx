@@ -20,12 +20,27 @@ export function slugify(text: string): string {
 // Source only: `inline` is recursive, so each call compiles its own matcher.
 // A single shared /g regex would have its `lastIndex` reset by the inner call
 // and the outer loop would match the same token again, for ever.
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*]*\*(?!\w)|(?<![\w_])_[^_\s][^_]*_(?![\w_]))/;
+const INLINE = /(\\[\\`*_\[\]()#|!]|\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*]*\*(?!\w)|(?<![\w_])_[^_\s][^_]*_(?![\w_]))/;
 
 /** Where a link goes: the page decides (in-page anchors, repository files, app routes). */
 export type LinkResolver = (href: string) => { href: string; external: boolean };
 
 const defaultResolver: LinkResolver = (href) => ({ href, external: /^https?:\/\//.test(href) });
+
+/**
+ * Links whose target may be followed: web and mail links, in-page and app
+ * routes, relative paths. Reports carry text the container wrote, so any other
+ * scheme (javascript:, data:, vbscript:...) is shown as text, never as a link.
+ */
+function isSafeHref(href: string): boolean {
+  // The browser's own URL parser, so what is checked is what a click would open
+  // (it drops leading control characters and inner tabs, for one).
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(href, window.location.href).protocol);
+  } catch {
+    return false;
+  }
+}
 
 // Set per render by <Markdown>; the inline parser is a plain function.
 let resolveLink: LinkResolver = defaultResolver;
@@ -48,11 +63,17 @@ function inline(text: string): ReactNode[] {
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const token = m[0];
-    if (token.startsWith('**')) out.push(<strong key={key++}>{inline(token.slice(2, -2))}</strong>);
+    if (token.startsWith('\\')) out.push(token.slice(1)); // an escaped character, as in Markdown: `\[` is a bracket
+    else if (token.startsWith('**')) out.push(<strong key={key++}>{inline(token.slice(2, -2))}</strong>);
     else if (token.startsWith('`')) out.push(<code key={key++} style={styles.code}>{breakable(token.slice(1, -1))}</code>);
     else if (token.startsWith('[')) {
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token)!;
       const { href, external } = resolveLink(link[2]);
+      if (!isSafeHref(link[2]) || !isSafeHref(href)) {
+        out.push(token);
+        last = m.index + token.length;
+        continue;
+      }
       out.push(
         <a key={key++} href={href} target={external ? '_blank' : undefined} rel={external ? 'noopener' : undefined} style={styles.link}>
           {inline(link[1])}

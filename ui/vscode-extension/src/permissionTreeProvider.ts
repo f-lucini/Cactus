@@ -129,20 +129,22 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     });
   }
 
+  // What the container wrote (reason, calls, statements) goes in as text, never as
+  // Markdown: it could fake a section of the tooltip or embed a remote image.
   private buildTooltip(p: PermissionItem): vscode.MarkdownString {
     const md = new vscode.MarkdownString();
     md.appendMarkdown(`**Permission Request #${p.request.id}**\n\n`);
     md.appendMarkdown(`**Session:** ${p.sessionId}\n\n`);
-    md.appendMarkdown(`**Profile:** ${p.request.profile}\n\n`);
-    md.appendMarkdown(`**Reason:**\n${p.request.reason}\n\n`);
+    md.appendMarkdown(`**Profile:** `).appendText(p.request.profile).appendMarkdown(`\n\n`);
+    md.appendMarkdown(`**Reason:**\n`).appendText(p.request.reason).appendMarkdown(`\n\n`);
     if (p.request.expected_calls.length > 0) {
       md.appendMarkdown(`**Expected Calls:**\n`);
-      p.request.expected_calls.forEach((call) => md.appendMarkdown(`- ${call}\n`));
+      p.request.expected_calls.forEach((call) => md.appendMarkdown(`- `).appendText(call).appendMarkdown(`\n`));
       md.appendMarkdown('\n');
     }
     md.appendMarkdown(`**Statements:** ${p.request.statements.length}\n\n`);
     p.request.statements.forEach((stmt, i) => {
-      md.appendMarkdown(`${i + 1}. ${truncate(describeStatement(stmt), 80)}\n`);
+      md.appendMarkdown(`${i + 1}. `).appendText(truncate(describeStatement(stmt), 80)).appendMarkdown(`\n`);
     });
     if (p.request.remove?.length) {
       md.appendMarkdown(`\n**Gives back:** ${p.request.remove.map((g) => `#${g.id}`).join(', ')}\n`);
@@ -152,7 +154,7 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     }
     if (p.request.warnings.length > 0) {
       md.appendMarkdown(`\n⚠️ **Warnings:**\n`);
-      p.request.warnings.forEach((w) => md.appendMarkdown(`- ${w}\n`));
+      p.request.warnings.forEach((w) => md.appendMarkdown(`- `).appendText(w).appendMarkdown(`\n`));
     }
     return md;
   }
@@ -177,12 +179,12 @@ function placeholder(label: string, icon: string): PermissionTreeItem {
 
 function grantTooltip(grant: GrantInfo): vscode.MarkdownString {
   const md = new vscode.MarkdownString();
-  md.appendMarkdown(`**${grant.id.startsWith('saved-') ? 'Saved for this workspace' : `Request #${grant.id}`}** (${grant.profile})\n\n`);
+  md.appendMarkdown(`**${grant.id.startsWith('saved-') ? 'Saved for this workspace' : `Request #${grant.id}`}** (`).appendText(grant.profile).appendMarkdown(`)\n\n`);
   if (grant.reason) {
-    md.appendMarkdown(`${grant.reason}\n\n`);
+    md.appendText(grant.reason).appendMarkdown(`\n\n`);
   }
   for (const s of grant.statements) {
-    md.appendMarkdown(`- ${describeStatement(s)}\n`);
+    md.appendMarkdown(`- `).appendText(describeStatement(s)).appendMarkdown(`\n`);
   }
   return md;
 }

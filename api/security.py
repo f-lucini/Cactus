@@ -12,33 +12,42 @@ page in the user's own browser can mount against localhost:
   A state-changing request that carries a foreign `Origin` is refused.
 - WebSockets are not subject to CORS at all: the endpoint checks `Origin`
   before accepting.
+- Other pages on localhost: the only page allowed is the server's own
+  (same origin: `Origin` is `http://` + the request's `Host`). Any port on
+  localhost would not do: the dev container's web servers are forwarded to
+  localhost by VS Code, and a page the agent serves must not be able to
+  answer the agent's own permission requests. No CORS is needed: the built
+  UI is same-origin, and so is the Vite dev server through its proxy (its
+  origin is allowed only when named in CACTUS_DEV_ORIGIN).
 
 Requests without an `Origin` header (curl, the VS Code extension, the CLI)
 are local processes of the same user and are trusted, like the terminal.
 """
 
-import re
+import os
 from typing import Optional
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-ALLOWED_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
-# Any port: the API port is configurable and the Vite dev server has its own.
-ALLOWED_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
-
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+# The Vite dev server's origin (e.g. http://localhost:3000), for development only.
+DEV_ORIGIN_ENV = "CACTUS_DEV_ORIGIN"
 
 
-def is_allowed_origin(origin: Optional[str]) -> bool:
-    """True for a loopback origin or no origin at all (non-browser client)."""
+def is_allowed_origin(origin: Optional[str], host: Optional[str]) -> bool:
+    """True with no origin (a non-browser client) or for the page this server itself serves."""
     if origin is None:
         return True
-    return ALLOWED_ORIGIN_RE.match(origin.strip()) is not None
+    origin = origin.strip()
+    if host and origin == f"http://{host.strip()}":
+        return True
+    dev = os.environ.get(DEV_ORIGIN_ENV, "").strip()
+    return bool(dev) and origin == dev
 
 
 class OriginGuardMiddleware:
-    """Refuse state-changing HTTP requests and WebSocket handshakes from foreign origins."""
+    """Refuse HTTP requests and WebSocket handshakes from any page but the server's own."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
@@ -48,17 +57,13 @@ class OriginGuardMiddleware:
             await self.app(scope, receive, send)
             return
 
-        origin = None
-        for name, value in scope.get("headers", []):
-            if name == b"origin":
-                origin = value.decode("latin-1")
-                break
+        # Reads too: a browser sends Origin on a cross-origin fetch, never on a
+        # plain navigation or a same-origin GET, so nothing legitimate is refused.
+        headers = dict(scope.get("headers", []))
+        origin = headers[b"origin"].decode("latin-1") if b"origin" in headers else None
+        host = headers[b"host"].decode("latin-1") if b"host" in headers else None
 
-        if scope["type"] == "http" and scope.get("method", "GET") in SAFE_METHODS:
-            await self.app(scope, receive, send)
-            return
-
-        if is_allowed_origin(origin):
+        if is_allowed_origin(origin, host):
             await self.app(scope, receive, send)
             return
 
