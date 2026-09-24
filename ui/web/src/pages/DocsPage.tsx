@@ -112,12 +112,14 @@ export function DocsPage() {
 
   return (
     <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16, gap: 12 }}>
         <h2 style={s.h2}>Documentation</h2>
-        {page && <span style={{ ...s.muted, ...s.mono }}>{page.path}</span>}
+        {page && <span style={{ ...s.muted, ...s.mono, minWidth: 0, overflowWrap: 'anywhere' }}>{page.path}</span>}
       </div>
       {error && <div style={s.error}>{error}</div>}
-      <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 16, alignItems: 'start' }}>
+      {/* minmax(0, 1fr): a plain 1fr grows to its widest code block or table and
+          pushes the page past the window; this way those scroll inside the page. */}
+      <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
         <nav style={{ ...s.card, padding: 8, position: 'sticky', top: 16 }}>
           {sections(pages).map(([section, items]) => (
             <div key={section} style={{ marginBottom: 6 }}>
@@ -145,7 +147,7 @@ export function DocsPage() {
             </div>
           ))}
         </nav>
-        <div style={{ ...s.card, minHeight: 400, padding: '20px 24px' }}>
+        <div style={{ ...s.card, minHeight: 400, minWidth: 0, padding: '20px 24px' }}>
           {pageLoading ? (
             <div style={s.empty}>Loading page…</div>
           ) : page ? (

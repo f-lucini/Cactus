@@ -30,6 +30,15 @@ const defaultResolver: LinkResolver = (href) => ({ href, external: /^https?:\/\/
 // Set per render by <Markdown>; the inline parser is a plain function.
 let resolveLink: LinkResolver = defaultResolver;
 
+/**
+ * A code span that may wrap after `.`, `/` or `:` (a line break
+ * opportunity, nothing copied): long keys and ARNs then fit a table column
+ * without being cut in the middle of a word or widening the page.
+ */
+function breakable(code: string): ReactNode[] {
+  return code.split(/(?<=[./:])/).flatMap((part, i) => (i ? [<wbr key={i} />, part] : [part]));
+}
+
 function inline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   const re = new RegExp(INLINE.source, 'g');
@@ -40,7 +49,7 @@ function inline(text: string): ReactNode[] {
     if (m.index > last) out.push(text.slice(last, m.index));
     const token = m[0];
     if (token.startsWith('**')) out.push(<strong key={key++}>{inline(token.slice(2, -2))}</strong>);
-    else if (token.startsWith('`')) out.push(<code key={key++} style={styles.code}>{token.slice(1, -1)}</code>);
+    else if (token.startsWith('`')) out.push(<code key={key++} style={styles.code}>{breakable(token.slice(1, -1))}</code>);
     else if (token.startsWith('[')) {
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token)!;
       const { href, external } = resolveLink(link[2]);
@@ -112,7 +121,8 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
       }
       blocks.push(
         <div key={key++} style={{ overflowX: 'auto', marginBottom: 12 }}>
-          <table style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%' }}>
+          {/* Words whole (no break-word from the page): a table too wide scrolls in its box instead. */}
+          <table style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%', wordBreak: 'normal' }}>
             <thead>
               <tr>{rows[0]?.map((c, j) => <th key={j} style={styles.th}>{inline(c)}</th>)}</tr>
             </thead>

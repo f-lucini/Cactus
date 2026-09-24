@@ -129,14 +129,24 @@ def open_browser(url: str) -> bool:
         return False
 
 
-def wait_for_server(port: int, timeout: float = 10.0) -> bool:
-    """Wait for the server to become available."""
+def wait_for_server(port: int, timeout: float = 10.0, pid: Optional[int] = None) -> bool:
+    """Wait for the server to become available; give up at once if `pid` died (an import error, say)."""
     start = time.time()
     while time.time() - start < timeout:
         if is_port_in_use(port):
             return True
+        if pid is not None and not _is_our_server(pid):
+            return False
         time.sleep(0.2)
     return False
+
+
+def log_tail(lines: int = 15) -> str:
+    """The end of the background server's log, to show why it did not start."""
+    try:
+        return "\n".join((PID_FILE.parent / "api.log").read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
 
 
 # =============================================================================
@@ -312,7 +322,10 @@ def _create_shortcut_wsl(port: int) -> str:
     wsl_cmd = f"wsl.exe -d {distro}" if distro else "wsl.exe"
 
     # CRLF: cmd.exe reads batch files line by line and misparses LF-only ones.
-    bat_content = f"@echo off\r\n{wsl_cmd} {python} -m api.launcher --port {port}\r\n"
+    # On failure the console waits for a key: the shortcut would otherwise
+    # close it before the reason could be read.
+    bat_content = (f"@echo off\r\n{wsl_cmd} {python} -m api.launcher --port {port}\r\n"
+                   f"if errorlevel 1 pause\r\n")
 
     try:
         app_dir = desktop.parent / "AppData" / "Local" / "cactus"
@@ -647,8 +660,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     pid = start_server_background(args.port)
 
     # Wait for server to be ready
-    if not wait_for_server(args.port, timeout=15.0):
-        print(f"Warning: Server may not have started correctly; see {PID_FILE.parent / 'api.log'}", file=sys.stderr)
+    if not wait_for_server(args.port, timeout=15.0, pid=pid):
+        print(f"The server did not start. End of {PID_FILE.parent / 'api.log'}:\n{log_tail()}", file=sys.stderr)
+        if "No module named 'cactus'" in log_tail():
+            print("\nThe package is not installed in this Python (or was installed from an older layout): "
+                  "run `pip install -e '.[ui]'` in the cactus checkout.", file=sys.stderr)
+        PID_FILE.unlink(missing_ok=True)
         return 1
 
     print(f"Server started (PID {pid})")

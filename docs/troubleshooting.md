@@ -91,7 +91,9 @@
 
 **Port already in use** — `cactus-ui --port 9000`.
 
-**The desktop shortcut does nothing (WSL)** — Recreate it from the active virtual environment: `cactus-ui --create-shortcut`.
+**The desktop shortcut does nothing (WSL)** — Recreate it from the active virtual environment: `cactus-ui --create-shortcut`. When the server cannot start, the shortcut's console window stays open (minimized, in the taskbar) with the end of `~/.cactus/api.log`.
+
+**`No module named 'cactus'` in `~/.cactus/api.log`** — The package is not installed in that virtual environment, or was installed before the code moved to `src/`: run `pip install -e '.[ui]'` again from the repository root.
 
 **The browser does not open (WSL)** — Install `wslu` (`sudo apt install wslu`), or open `http://127.0.0.1:8420` yourself.
 

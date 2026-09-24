@@ -76,6 +76,8 @@ export function EscalationSlider({
                 style={{
                   ...styles.tick,
                   left: `${(i / Math.max(1, levels.length - 1)) * 100}%`,
+                  // The end labels grow inwards, so they stay inside the card.
+                  transform: i === 0 ? 'translateX(-6px)' : i === levels.length - 1 ? 'translateX(calc(-100% + 6px))' : 'translateX(-50%)',
                   color: active ? LEVEL_COLORS[l] : colors.faint,
                   fontWeight: active ? 700 : 500,
                 }}

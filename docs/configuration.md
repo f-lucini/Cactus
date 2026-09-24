@@ -2,16 +2,20 @@
 
 Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an organization's file laid over it when one is selected. Every key is optional. Command-line options win over the organization file, which wins over the main file, which wins over the defaults. [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example; the Web UI's **Settings** page edits the same file.
 
+The keys are grouped in the same seven sections here, in the example file and on the **Settings** page. Most people only ever set the first two.
+
 **Topics**
 
-- [AWS access](#aws-access)
-- [Agent and container](#agent-and-container)
-- [Analysis](#analysis)
-- [Logging account](#logging-account)
-- [Other](#other)
+1. [AWS access](#1-aws-access)
+2. [Session policies](#2-session-policies)
+3. [Permission requests](#3-permission-requests)
+4. [Claude and the container](#4-claude-and-the-container)
+5. [Network and git](#5-network-and-git)
+6. [Reports and monitoring](#6-reports-and-monitoring)
+7. [Advanced](#7-advanced)
 - [Files on your machine](#files-on-your-machine)
 
-## AWS access
+## 1. AWS access
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -20,9 +24,19 @@ Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r ROLE` |
 | `roles` | `{}` | Profile glob → role name, first match wins, for accounts whose role has another name. CLI: `-r PROFILE=ROLE` |
 | `region` | each profile's | Region for the STS calls. CLI: `--region` |
+
+## 2. Session policies
+
+| Key | Default | Meaning |
+|---|---|---|
 | `policies.default` | `managed: [ReadOnlyAccess]` | The session policy of a profile no rule matches; `null` makes an unmatched profile an error |
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p PROFILE=POLICY`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`. CLI: `-g`. See [Session policies](session-policies.md#escalation-guard) |
+
+## 3. Permission requests
+
+| Key | Default | Meaning |
+|---|---|---|
 | `ask_access` | `true` | Managed instructions and `cactus-perm` for permission requests. CLI: `-a` |
 | `editor` | `$VISUAL`, `$EDITOR`, `nano`, `vi` | The editor for the `e` answer to a permission request, e.g. `vim` or `code --wait` |
 | `policy_validation.validate` | `true` | IAM Access Analyzer `ValidatePolicy` on requests (when `analysis.auto` is on) |
@@ -30,22 +44,27 @@ Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an
 | `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
 | `policy_validation.critical_actions` | IAM, STS, audit and KMS actions | What `check_access_not_granted` asks about |
 
-## Agent and container
+## 4. Claude and the container
 
 | Key | Default | Meaning |
 |---|---|---|
 | `auth` | `login` | `login`, or `{mode: bedrock, claude_profile, profile, region, model}`: `claude_profile` is the host profile prepared for Claude Code and copied into the container, `profile` the one the analyses run on. See [Claude sign-in](sign-in.md) |
+| `extensions` | `[]` | Extra VS Code extensions. CLI: `-e` |
+| `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
+| `claude_cli` | `false` | Also install the Claude Code CLI in the tools image |
+
+## 5. Network and git
+
+| Key | Default | Meaning |
+|---|---|---|
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress`. See [Network access](egress.md) |
 | `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry |
 | `egress.analysis` | `false` | Confine the analysis sandbox to the model's API |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. See [Git](git.md) |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs) |
-| `extensions` | `[]` | Extra VS Code extensions. CLI: `-e` |
-| `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
-| `claude_cli` | `false` | Also install the Claude Code CLI in the tools image |
 
-## Analysis
+## 6. Reports and monitoring
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -54,12 +73,7 @@ Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an
 | `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
 | `analysis.notify` | `true` | Notify the Web UI and VS Code when a report or the monitor finds something |
 | `analysis.monitor_minutes` | `0` (off) | Live monitoring every N minutes, 5 to 240. See [Reports and monitoring](reports.md#live-monitoring) |
-
-## Logging account
-
-| Key | Default | Meaning |
-|---|---|---|
-| `logging_account.profile` | none | Host profile of the log archive account |
+| `logging_account.profile` | none | Host profile of the organization's log archive account |
 | `logging_account.region` | the profile's | Its region |
 | `logging_account.athena.enabled` | `false` | Query the organization trail with Athena instead of LookupEvents. CLI: `cactus report --athena` |
 | `logging_account.athena.database`, `.table`, `.workgroup` | `cactus_cloudtrail_db`, `cloudtrail_logs`, `cactus-audit` | Written by `cactus setup` |
@@ -70,7 +84,7 @@ Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an
 | `logging_account.bedrock.model_id` | `eu.amazon.nova-micro-v1:0` | Model or inference profile |
 | `logging_account.bedrock.max_tokens` | `2000` | 100 to 10,000 |
 
-## Other
+## 7. Advanced
 
 | Key | Default | Meaning |
 |---|---|---|

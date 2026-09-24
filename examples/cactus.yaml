@@ -1,296 +1,180 @@
-# cactus configuration
-# Location: ~/.cactus/cactus.yaml (or pass --config)
+# Cactus configuration: ~/.cactus/cactus.yaml (or --config FILE).
 #
-# Precedence: CLI flag > this file > built-in default. Every key is optional.
-# The file stays on the host and is never mounted into the container.
-# Unknown keys are ignored with a warning; invalid values fail before any AWS call.
+# Every key is optional; the values below are the defaults. Command-line options
+# win over an organization's file, which wins over this file. The file stays on
+# your machine and never reaches the container. Unknown keys are ignored with a
+# warning; an invalid value stops the command before any AWS call.
+#
+# The sections are the same as in the Web UI's Settings page and in
+# docs/configuration.md, where every key is described.
 
-# Host AWS profiles to turn into container profiles (must have a valid
-# `aws sso login`). Names or globs matched against ~/.aws/config; each one
-# becomes a container profile with the same name, backed by its own AssumeRole
-# in that account. None of them is [default] unless `default_profile` names one:
-# every command in the container selects its profile (--profile / AWS_PROFILE).
-# [] (or `none`) starts sessions with no AWS credentials at all: no role assumed,
-# ~/.aws not mounted, no cactus-perm, no activity report - just the sandbox.
-# CLI: -p PROFILE[=POLICY] (repeatable), -p none / --no-aws for no AWS.
-# Single-profile alias: source_profile: default
+# ============================================================================
+# 1. AWS access                                     docs/cli.md, docs/aws-setup.md
+# ============================================================================
+
+# Host profiles (names or globs from ~/.aws/config) the session gets. Each one
+# becomes a container profile with the same name, backed by its own AssumeRole.
+# [] (or none) starts a session with no AWS access at all. CLI: -p PROFILE
 profiles: [default]
 
-# Profile also written as [default] in the container's ~/.aws/config, so a
-# command with no --profile uses it. Must be one of `profiles`. null = none.
+# A profile also written as the container's [default]; null: every command in
+# the container names its profile (--profile / AWS_PROFILE).
 default_profile: null
 
-# IAM role to assume in every account. Must match RoleName of the deployed stack.
-# This is the role's *name*; what the session may do is set by `policies` below
-# (or -p PROFILE=POLICY). CLI: --role / -r
+# The IAM role assumed in every account (the RoleName of the deployed stack).
+# It is the ceiling; what a session may do is set by `policies`. CLI: -r ROLE
 role_name: CactusAgentRole
 
-# Accounts whose stack was deployed with a different RoleName: profile name or
-# glob -> role name, first match wins; everything else uses role_name.
-# CLI: -r PROFILE=ROLE (repeatable; checked before these entries)
+# Accounts whose role has another name: profile glob -> role, first match wins.
 roles: {}
-# roles:
 #   "prod-*": ClaudeReadOnly
 
-# AWS region for the STS calls. null = the region of each profile.
-# CLI: --region
+# Region of the STS calls; null: each profile's own. CLI: --region
 region: null
 
-# Session policy per profile: the first matching rule wins and `default` is the
-# fallback. On the CLI, -p PROFILE=POLICY adds a rule in front of these and
-# --policy-file [PROFILE=]PATH lays an inline file over the result. A profile
-# that gets no policy (no rule and `default: null`) stops the session. The role
-# in each account stays the ceiling whatever is here.
-#
-#   managed: policy names (AWS managed, or customer managed in that account,
-#            resolved with iam:GetPolicy), short forms (readonly, poweruser:
-#            case-insensitive, "Access" appended, matched with iam:ListPolicies)
-#            or full ARNs; 10 at most
-#   inline:  a JSON policy file. The tool always appends a deny on
-#            sts:AssumeRole* (see docs/session-policies.md).
+# ============================================================================
+# 2. Session policies                                  docs/session-policies.md
+# ============================================================================
+
+# What each profile's session may do. The first matching rule wins, `default`
+# covers the rest; `default: null` makes an unmatched profile an error.
+#   managed: up to 10 policy names, short forms (readonly, poweruser) or ARNs
+#   inline:  a JSON policy file
+# A deny on sts:AssumeRole* is always added. CLI: -p PROFILE=POLICY
 policies:
   default:
     managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
   rules: []
-  # rules:
   #   - match: "prod-*"
   #     managed: [job-function/ViewOnlyAccess]
   #   - match: ["dev-*", "sandbox"]
   #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
   #     inline: ~/.cactus/policies/dev-extra.json
 
-# Privilege-escalation guard (see docs/session-policies.md): the
-# deny set added to every SESSION's inline policy. This is the default for a
-# session; `cactus start --escalation-guard off|low|medium|high` (or the UI's
-# slider under Advanced) picks another one for a single session.
-#   off (default): only the always-on deny on sts:AssumeRole*.
-#   low: also deny identities/credentials that outlive the session (users,
-#     access keys, login profiles, service credentials, uploaded keys, SAML/OIDC
-#     providers) and cloudtrail:StopLogging/DeleteTrail. NOT iam:PassRole or IAM
-#     policy edits: deploys use those.
-#   medium: also iam:PassRole, creating roles, IAM policy rewrites (attach/put/
-#     detach policy, policy versions, trust policy, permission boundaries, group
-#     membership) and Identity Center assignments. Blocks IaC that creates roles.
-#     Raised to automatically (the terminal asks) when a profile's session
-#     policy AND role both allow IAM escalation, e.g. AdministratorAccess.
-#   high: also running code as an existing role (Lambda, Glue, SSM/ECS exec,
-#     EC2 Instance Connect, CodeBuild, CloudFormation, EC2 user data).
-# Security features (Config, GuardDuty, Security Hub...) are left to your SCPs.
-# Each level is one compact statement with a fixed budget of the 2048-character
-# inline policy (low <= 256, medium <= 576, high <= 1024), so your inline file
-# and the cactus-perm grants always have room. An explicit Deny beats an Allow,
-# so none of these can be granted back during the session.
-# The ROLE always denies sts:AssumeRole* and nothing else.
-escalation_guard: "off"      # quoted: YAML would otherwise read a bare off as false (accepted, but explicit is clearer)
+# Privilege-escalation guard, a deny set added to every session policy:
+#   off     only the deny on sts:AssumeRole*
+#   low     also credentials that outlive the session (users, access keys...)
+#           and turning off CloudTrail
+#   medium  also iam:PassRole, new roles and IAM policy changes (raised to on its
+#           own when a profile's policy and role both allow IAM escalation)
+#   high    also running code as an existing role (Lambda, SSM, CodeBuild...)
+# Quoted: YAML reads a bare off as false. CLI: -g LEVEL
+escalation_guard: "off"
 
-# Preferred editor for the `e` (edit) answer to a cactus-perm request. null falls
-# back to $VISUAL / $EDITOR / nano / vi. Example: vim, "code --wait", "vim -O".
+# ============================================================================
+# 3. Permission requests                            docs/permission-requests.md
+# ============================================================================
+
+# The agent can ask you for an extra permission with `cactus-perm`; you answer
+# y (this session), a (always on this workspace) or n. It also gets managed,
+# read-only instructions describing the session. CLI: -a true|false
+ask_access: true
+
+# Editor for the `e` (edit) answer on the terminal; null: $VISUAL, $EDITOR,
+# nano, vi. Example: "code --wait".
 editor: null
 
-# Extra VS Code extensions installed in the container besides claude-code.
-# CLI: --extension/-e ID adds one for a single session. See docs/container.md.
-extensions: []
-# extensions: [hashicorp.terraform, ms-python.python]
-
-# Extra Ubuntu packages baked into the tools image next to the AWS CLI and
-# Terraform (installed from the distro repositories, APT-verified). Each distinct
-# set builds its own image once, then every session reuses it. CLI: --tool/-t
-# PACKAGE adds one for a single session. See docs/container.md.
-tools: []
-# tools: [jq, ripgrep, python3-pip]
-
-# `cactus report`: the sandboxed analysis.
-analysis:
-  # Run the report on its own after a session ends (Optional O1). OFF by
-  # default: the analysis sends the session's chat transcript and its AWS
-  # activity to a model, so it is a deliberate choice, not something that
-  # happens because the tool is installed. Without it, run `cactus report <id>`
-  # when you want one.
-  auto: false
-  # Wait this many minutes first, so CloudTrail can catch up. CloudTrail delivery
-  # can take ~15 min; raise this if the report shows 0 events. 0 runs immediately.
-  delay_minutes: 5
-  # Report detail (Optional O3):
-  #   critical (default): only the most severe issues.
-  #   medium: also medium/high security findings and non-severe discrepancies.
-  #   low: also downloads and analyses READ events - slower and more costly.
-  level: critical
-  # The sandbox is always the cactus-analyzer image, built locally from
-  # src/sandbox/Dockerfile. Its token, if any, is ~/.cactus/analyzer-token
-  # (`claude setup-token` output or an API key, mode 0600); without that file the
-  # Claude login shared by the sessions is used.
-  # When a finished analysis found dangerous actions or a security problem, say
-  # so in the Web UI and in the VS Code extension. A clean session is never
-  # announced: the report runs detached, long after the session ended, and a
-  # notification that fires every time is one nobody reads.
-  notify: true
-  # Live monitoring while a session runs: every N minutes (5-240) the new AWS
-  # activity, permission requests and refused connections are reviewed by a
-  # small model (Claude Haiku in the sandbox; Amazon Nova Micro with auth
-  # bedrock), and you are alerted only on anomalies - with the offer to revoke
-  # the session's AWS credentials. A window with none of those costs no model
-  # call, and the final report reuses the reviews instead of re-sending that
-  # part of the session. 0 (default) is off: it sends session data to a model.
-  monitor_minutes: 0
-
-# IAM Access Analyzer on a permission request, before you are asked to approve
-# it (`cactus-perm`). It knows the IAM grammar and the service authorization
-# reference, so it catches what the tool's own pattern-based warnings cannot:
-# an action that does not exist, an ARN that cannot match the action it is
-# paired with, a grant wider than it looks.
-#
-# Off by default: the checks run only when the analysis is enabled
-# (analysis.auto: true), and then as set below. They are advice: the request
-# is shown at once (the Web UI says the check is in progress, the terminal waits
-# a moment for it), and they never approve or deny anything.
+# IAM Access Analyzer checks on a request, shown with it as advice (they never
+# approve or deny). They run only when analysis.auto is true.
 policy_validation:
-  # ValidatePolicy: free, read-only. Its findings are shown with the request.
-  validate: true
-  # Where a finding can be fixed by deleting exactly what it points at, offer
-  # the corrected statements before asking for the decision. A fix only ever
-  # removes something whose removal cannot change what the policy grants - a
-  # non-existent action, or an exact duplicate. Access Analyzer also calls
-  # ["arn:aws:s3:::b/*", "*"] redundant and points at the first entry; deleting
-  # that would widen one bucket to everything, so overlaps are reported, never
-  # fixed.
-  auto_fix: true
-  # CheckAccessNotGranted: asks whether the statements would grant any of
-  # `critical_actions`. Billed per call, so it is off by default - turn it on
-  # for the accounts where a wrong grant actually matters.
-  check_access_not_granted: false
-  # What that check asks about. Defaults to the actions that would let a session
-  # outlive itself or blind the account (IAM identity and policy changes,
-  # PassRole, AssumeRole, CloudTrail/Config/GuardDuty tampering, KMS). Wildcards
-  # are not accepted by the API; at most 100 entries.
-  # critical_actions: [iam:CreateUser, cloudtrail:StopLogging]
+  validate: true                    # ValidatePolicy: free, read-only
+  auto_fix: true                    # offer a corrected policy when a fix only removes something
+  check_access_not_granted: false   # also check critical_actions (billed per call)
+  # critical_actions: [iam:CreateUser, cloudtrail:StopLogging]   # default: IAM, STS, audit and KMS actions
 
-# The organization's log archive account. Optional throughout: with no
-# `profile`, `cactus report` behaves as it always has (CloudTrail LookupEvents
-# in each member account).
+# ============================================================================
+# 4. Claude and the container                   docs/sign-in.md, docs/container.md
+# ============================================================================
+
+# How Claude Code (and the analyses) reach the model:
+#   login    the claude.ai sign-in (Pro, Max, Team, Enterprise) or a Claude
+#            Console account, made once with /login in a container
+#   bedrock  Amazon Bedrock through a host profile you prepared for Claude
+#            Code; the analyses run on Amazon Nova with another profile
+auth: login
+# auth:
+#   mode: bedrock
+#   claude_profile: claude-bedrock  # copied into the container (temporary credentials only)
+#   profile: ai-platform            # for the analyses on Nova; stays on your machine
+#   region: us-east-1               # default: the Claude profile's region
+#   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
+
+# Extra VS Code extensions (besides Claude Code). CLI: -e ID
+extensions: []
+#   [hashicorp.terraform, ms-python.python]
+
+# Extra Ubuntu packages in the tools image (the AWS CLI and Terraform are always
+# there). Each set builds its image once. CLI: -t PACKAGE
+tools: []
+#   [jq, ripgrep, python3-pip]
+
+# Also install the Claude Code CLI (`claude` in the terminal); the VS Code
+# extension does not need it.
+claude_cli: false
+
+# ============================================================================
+# 5. Network and git                                   docs/egress.md, docs/git.md
+# ============================================================================
+
+# Outbound network access of the container:
+#   open       anything is reachable (Docker's default)
+#   allowlist  HTTPS only, through the session's proxy, to AWS, the model, VS
+#              Code, package registries (packages) and the hosts in `allow`
+# CLI: --egress MODE
+egress:
+  mode: open
+  allow: []                 # example.com, or *.example.com for every name below it
+  packages: true            # allowlist: also PyPI, npm and the Terraform registry
+  analysis: false           # confine the analysis sandbox to the model's API too
+
+# Git in the container reads only the configuration cactus writes; your host
+# git config and credentials are never used.
+#   identity: host (user.name/email from your git config), none, or {name, email}
+#   credentials: a dedicated HTTPS token per host (a file, mode 0600), handed
+#     out only for `remotes` (owner/repo globs). The container can read it:
+#     use a fine-grained, repository-scoped token.
+git:
+  identity: host
+  credentials: []
+  #   - host: github.com
+  #     token_file: ~/.cactus/git/github.token
+  #     remotes: ["acme/*"]
+
+# ============================================================================
+# 6. Reports and monitoring                                     docs/reports.md
+# ============================================================================
+
+# The activity report and the live monitor send the session's chat and AWS
+# activity to a model, in a locked-down sandbox: both are off by default.
+analysis:
+  auto: false           # a report after every session (and the checks on requests)
+  delay_minutes: 5      # wait for CloudTrail first; raise it if a report shows 0 events
+  level: critical       # critical, medium, or low (also analyses read events)
+  notify: true          # tell the Web UI and VS Code when a finding is dangerous
+  monitor_minutes: 0    # live review every N minutes (5-240); 0 = off
+
+# The organization's log archive account: with Athena the report runs one query
+# on the organizational trail instead of LookupEvents in every account. The
+# values are written by `cactus setup` (docs/aws-setup.md).
 # logging_account:
-#   profile: org-logging          # a host AWS profile for the log archive account
+#   profile: org-logging
 #   region: eu-west-1
-#
-#   # Query the organizational trail's table there instead of LookupEvents: one
-#   # query covers every account and region the session touched, and it reaches
-#   # further back than LookupEvents' 90 days. If the query fails the report
-#   # falls back to LookupEvents, so turning this on cannot make things worse.
-#   #
-#   # The trail and its bucket must already exist. `cactus setup` deploys the
-#   # rest (iam/cactus-athena-audit.yaml, the `athena:` section of a setup file):
-#   # a Glue database, the table with partition projection, an Athena workgroup
-#   # and a results bucket, and writes these values into the organization file
-#   # it creates, so the names cannot drift apart.
 #   athena:
 #     enabled: true
 #     database: cactus_cloudtrail_db
 #     table: cloudtrail_logs
 #     workgroup: cactus-audit
-#     # Informational (the setup file is what deploys the table's S3 layout):
-#     organization_id: o-abcdefghij
-#     cloudtrail_bucket: my-org-cloudtrail-logs
-#     # cloudtrail_prefix: ""       # if the trail writes under a prefix
-#     # output_location: s3://...   # default: the workgroup's own location
-#     # timeout_seconds: 300
-#
-#   # A cheap second opinion on the same evidence, on the same profile. Off by
-#   # default. It adds a section to the report and never replaces the sandboxed
-#   # analysis; where the two disagree, that disagreement is worth reading.
-#   # Nova Micro is the least expensive Nova text model, and Nova text models are
-#   # served only through a cross-region inference profile (hence the `eu.`).
-#   bedrock:
+#   bedrock:              # a cheap second opinion on the same evidence
 #     enabled: false
 #     model_id: eu.amazon.nova-micro-v1:0
 
-# Where the per-organization settings files live. Each is a YAML file with this
-# same schema whose top-level keys are laid over this one, so what a team shares
-# stays here and each organization's file says only what differs. Select one in
-# the Web UI's Settings (the selector at the top), or per command with --org NAME.
+# ============================================================================
+# 7. Advanced
+# ============================================================================
+
+# Where organization files live (main file only). Each has this same schema and
+# says only what differs; pick one in Settings or with --org NAME.
 # orgs_dir: ~/.cactus/orgs
 
-# cactus-perm, on by default. Two things, one switch:
-# - a CLAUDE.md describing this session (profiles, accounts, roles, session
-#   policies, the rules: denies are enforced by AWS, do not work around them or
-#   look for other credentials, how to ask for more) mounted read-only at
-#   /etc/claude-code/CLAUDE.md, where Claude Code loads managed instructions
-#   that no user or project setting can exclude;
-# - the `cactus-perm` command in the container, so Claude can ask you for an
-#   extra AWS permission (Allow statements for one session profile). The full
-#   request is printed on the terminal running the session and you answer:
-#   y = this session,  a = always on this workspace (saved to
-#   ~/.cactus/workspaces/<hash>/policies/<profile>.json and merged into
-#   every later session there),  n = no.  Approval re-runs AssumeRole with the
-#   widened inline policy; the role stays the ceiling.
-# false mounts neither. CLI: --ask-access / -a true|false
-ask_access: true
-
-# How Claude Code (and the analysis sandbox) reaches the model. One mode per user.
-#   login (default): the claude.ai sign-in - Pro, Max, Team or Enterprise plan -
-#     or a Claude Console account, made once with /login inside a container and
-#     shared by every workspace (~/.cactus/claude-auth/.credentials.json).
-#   bedrock: Amazon Bedrock, prepared by you beforehand: a host profile
-#     dedicated to Claude Code (SSO, role or credential_process) whose identity
-#     may invoke the Claude models, with model access and Anthropic's use-case
-#     form already done. Cactus copies that profile into the container's
-#     ~/.aws/config under its own name, with its temporary credentials
-#     (renewed like the others, deleted at stop), and points Claude Code at it
-#     through its managed settings. No claude.ai login is used or copied. The
-#     report and the AI review run on Amazon Nova (Lite and Micro) from your
-#     machine with `profile`, a different host profile that stays there.
-#     Cactus deploys, enables or subscribes nothing on Bedrock.
-# Not supported yet: Vertex AI, Microsoft Foundry, API keys, LLM gateways.
-auth: login
-# auth:
-#   mode: bedrock
-#   claude_profile: claude-bedrock  # host profile prepared for Claude Code, copied into the container
-#   profile: ai-platform          # host profile for the analyses on Nova, stays on the host
-#   region: us-east-1             # default: the Claude profile's region
-#   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
-
-# Outbound network access of the work container. See docs/egress.md.
-#   mode: open (default) is Docker's default: anything is reachable. allowlist
-#     puts the container on an internal network whose only way out is the
-#     session's proxy, which lets through HTTPS (CONNECT) to AWS endpoints, the
-#     model's API, VS Code's downloads and marketplace, the hosts of
-#     git.credentials and `allow`. Per session: cactus start --egress allowlist.
-#   allow: extra host names (example.com, or *.example.com for every name below
-#     it). Only these may resolve to private addresses (a company registry).
-#   packages: allowlist mode also reaches PyPI, npm and the Terraform registry.
-#   analysis: put the analysis sandbox behind a proxy that reaches only the
-#     model's API.
-egress:
-  mode: open
-  allow: []
-  packages: true
-  analysis: false
-
-# Git inside the container. Git there reads only a config file cactus writes
-# (read-only): the host's ~/.gitconfig and VS Code's forwarding of your host git
-# credentials are not used. See docs/git.md.
-#   identity: host (default) copies user.name and user.email from your host git
-#     config, nothing else; none sets none; {name, email} sets them.
-#   credentials: HTTPS tokens for pushes and private clones, none by default. The
-#     token is read from a file on the host (mode 0600) at start, delivered
-#     read-only, and deleted at stop. The container can read it, so use a
-#     dedicated, fine-grained, repository-scoped token. `remotes` are owner/repo
-#     globs the token is handed out for (default: every repository on the host);
-#     SSH remotes on the host are rewritten to HTTPS.
-git:
-  identity: host
-  credentials: []
-#   - host: github.com
-#     token_file: ~/.cactus/git/github.token
-#     remotes: ["acme/*"]
-#     # username: x-access-token   # default; GitLab: oauth2
-
-# Build the Claude Code CLI (`claude` in the container terminal) into the tools
-# image, with Node.js. The VS Code extension does not need it. AWS CLI and
-# Terraform are always in the image. This is baked into the prebuilt image once
-# (a separate image tag), so it costs one build, not one per session start; there
-# is no CLI flag for it. Off by default.
-claude_cli: false
-
-# Debug: renew when fewer than N seconds remain before the credentials expire.
-# The default is 1200 (20 minutes). 3590 renews about 10 s after every AssumeRole,
-# which makes rotation observable in a test; do not leave it on.
+# Testing only: renew credentials when fewer than N seconds remain (default 1200).
 # debug_renewal_seconds: 3590
