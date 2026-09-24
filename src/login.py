@@ -20,6 +20,13 @@ rewrites the file with the tokens emptied. Copied around as the newest, that
 one file would log every workspace and the report analysis out at once, so a
 token-less file never replaces a login; the login is put back over it instead.
 
+A workspace's copy is written by the container, so it is hostile input: each
+file is opened once, without following a symlink, and the bytes that were
+ranked are the bytes that are copied (a symlink swapped in between the two
+cannot make the host copy one of its own files). An `expiresAt` that is not a
+number, or lies further ahead than any token Claude Code issues, ranks as an
+expired token: a made-up expiry cannot win the shared login for good.
+
 Where a login is looked for (`refresh_shared_login`): the shared copy, every
 workspace's copy, and the host's own Claude Code login (`$CLAUDE_CONFIG_DIR` or
 `~/.claude`). The best token is copied over the shared one before a
@@ -33,6 +40,7 @@ import os
 import stat
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -42,11 +50,17 @@ from .host import windows_home
 CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
 HOST_CLAUDE_DIR = ".claude"
 
+# A login file is a few hundred bytes; anything much larger is not one.
+MAX_LOGIN_BYTES = 64 * 1024
+# Claude Code's access tokens last hours (8 today); an expiry further ahead
+# than this was not written by Claude Code.
+MAX_EXPIRY_AHEAD_MS = 48 * 3600 * 1000
+
 
 def host_login_paths() -> list[Path]:
     """
     The host's own Claude Code login file(s).
-    
+
     Searches in order:
     1. $CLAUDE_CONFIG_DIR (if set)
     2. ~/.claude (Linux/WSL home)
@@ -57,48 +71,53 @@ def host_login_paths() -> list[Path]:
     if config_dir:
         paths.append(Path(config_dir).expanduser() / CREDENTIALS_FILE)
     paths.append(Path.home() / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
-    
+
     # On WSL, also the login of Claude Code on the Windows side
     win_home = windows_home()
     if win_home:
         paths.append(win_home / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
-    
+
     return list(dict.fromkeys(paths))
+
+
+@dataclass
+class _Login:
+    """One login file as read, once: its stat, its bytes and their expiry."""
+
+    path: Path
+    stat: os.stat_result
+    content: bytes
+    expires_at: Optional[int]  # None: no tokens (logged out, or not a login at all)
+
+    @property
+    def has_tokens(self) -> bool:
+        return self.expires_at is not None
+
+    def score(self, now_ms: int) -> tuple[int, int, int]:
+        """Higher is better: has tokens, then valid, then latest expiry (valid) or newest mtime (expired)."""
+        if not self.has_tokens:
+            return (0, 0, self.stat.st_mtime_ns)
+        if self.expires_at > now_ms:
+            return (1, 1, self.expires_at)
+        return (1, 0, self.stat.st_mtime_ns)
 
 
 def newest_login(candidates: Iterable[Path]) -> Optional[Path]:
     """
     The candidate that is a regular file with tokens and is the "best" login.
-    
+
     Selection priority:
     1. Files with valid (non-expired) tokens, by latest expiresAt
     2. If none are valid, files with tokens (may still have a usable refresh token), by latest mtime
     """
-    valid: list[tuple[int, Path]] = []  # (expiresAt, path) for non-expired tokens
-    fallback: list[tuple[int, Path]] = []  # (mtime_ns, path) for expired but present tokens
+    best = _best([_read(path) for path in candidates])
+    return best.path if best else None
+
+
+def _best(logins: list[Optional["_Login"]]) -> Optional[_Login]:
     now_ms = int(time.time() * 1000)
-    
-    for path in candidates:
-        st = _regular_file(path)
-        if st is None:
-            continue
-        expires_at = _get_expires_at(path)
-        if expires_at is None:
-            continue  # no tokens at all
-        if expires_at > now_ms:
-            valid.append((expires_at, path))
-        else:
-            fallback.append((st.st_mtime_ns, path))
-    
-    # Prefer valid tokens with the latest expiration
-    if valid:
-        valid.sort(key=lambda x: x[0], reverse=True)
-        return valid[0][1]
-    # Fall back to expired tokens (refresh might still work), newest by mtime
-    if fallback:
-        fallback.sort(key=lambda x: x[0], reverse=True)
-        return fallback[0][1]
-    return None
+    with_tokens = [login for login in logins if login is not None and login.has_tokens]
+    return max(with_tokens, key=lambda login: login.score(now_ms), default=None)
 
 
 def adopt_newest_login(shared: Path, candidates: Iterable[Path]) -> Optional[Path]:
@@ -115,18 +134,11 @@ def adopt_newest_login(shared: Path, candidates: Iterable[Path]) -> Optional[Pat
     Raises:
         OSError: the copy failed.
     """
-    # Include shared in the candidates to compare fairly
-    all_candidates = list(candidates)
-    if shared not in all_candidates:
-        all_candidates.append(shared)
-    
-    source = newest_login(all_candidates)
-    if source is None or source == shared:
+    paths = list(dict.fromkeys([*candidates, shared]))
+    source = _best([_read(path) for path in paths])
+    if source is None or source.path == shared:
         return None
-    source_stat = _regular_file(source)
-    if source_stat is None:
-        return None
-    return source if _copy(source, source_stat, shared) else None
+    return source.path if _copy(source, shared) else None
 
 
 def refresh_shared_login(shared: Path, workspaces_dir: Path) -> Optional[Path]:
@@ -163,117 +175,93 @@ def sync_login(shared: Path, local: Path) -> Optional[str]:
     Raises:
         OSError: the copy failed.
     """
-    shared_stat, local_stat = _regular_file(shared), _regular_file(local)
-    if shared_stat is None and local_stat is None:
+    shared_login, local_login = _read(shared), _read(local)
+    if shared_login is None and local_login is None:
         return None
-    
-    shared_expires = _get_expires_at(shared) if shared_stat else None
-    local_expires = _get_expires_at(local) if local_stat else None
+    if shared_login is None:
+        return "to-shared" if _copy(local_login, shared) else None
+    if local_login is None:
+        return "to-local" if _copy(shared_login, local) else None
     now_ms = int(time.time() * 1000)
-    
-    # Determine which is "better"
-    def score(expires_at: Optional[int], stat: Optional[os.stat_result], has_tokens: bool) -> tuple[int, int, int]:
-        """
-        Return a tuple for comparison: (has_tokens, is_valid, tiebreaker).
-        Higher is better.
-        """
-        if stat is None:
-            return (-1, 0, 0)  # missing file
-        if expires_at is None:
-            # No parseable OAuth tokens - use mtime as tiebreaker, but rank below files with tokens
-            return (0, 0, stat.st_mtime_ns if stat else 0)
-        is_valid = 1 if expires_at > now_ms else 0
-        # For valid tokens, tiebreaker is expiresAt (later is better)
-        # For expired tokens, tiebreaker is mtime (newer is better)
-        tiebreaker = expires_at if is_valid else (stat.st_mtime_ns if stat else 0)
-        return (1 if has_tokens else 0, is_valid, tiebreaker)
-    
-    shared_has_tokens = _has_tokens(shared) if shared_stat else False
-    local_has_tokens = _has_tokens(local) if local_stat else False
-    
-    shared_score = score(shared_expires, shared_stat, shared_has_tokens)
-    local_score = score(local_expires, local_stat, local_has_tokens)
-    
-    # Special case: if neither has tokens (raw content sync for backward compat), use mtime only
-    if not shared_has_tokens and not local_has_tokens:
-        if shared_stat is None and local_stat is not None:
-            return "to-shared" if _copy(local, local_stat, shared) else None
-        if local_stat is None and shared_stat is not None:
-            return "to-local" if _copy(shared, shared_stat, local) else None
-        if shared_stat is not None and local_stat is not None:
-            # Both exist, newer wins (by mtime)
-            if shared_stat.st_mtime_ns > local_stat.st_mtime_ns:
-                return "to-local" if _copy(shared, shared_stat, local) else None
-            elif local_stat.st_mtime_ns > shared_stat.st_mtime_ns:
-                return "to-shared" if _copy(local, local_stat, shared) else None
-        return None
-    
-    # At least one has tokens - use the scoring logic
+    shared_score, local_score = shared_login.score(now_ms), local_login.score(now_ms)
     if shared_score == local_score:
         return None
-    
     if shared_score > local_score:
-        if shared_stat is None:
-            return None
-        return "to-local" if _copy(shared, shared_stat, local) else None
-    else:
-        if local_stat is None:
-            return None
-        return "to-shared" if _copy(local, local_stat, shared) else None
+        return "to-local" if _copy(shared_login, local) else None
+    return "to-shared" if _copy(local_login, shared) else None
 
 
 def has_login(path: Path) -> bool:
     """True if `path` is a regular (non-symlink) credentials file that holds OAuth tokens."""
-    return _regular_file(path) is not None and _has_tokens(path)
+    login = _read(path)
+    return login is not None and login.has_tokens
 
 
-def _has_tokens(path: Path) -> bool:
-    """A credentials file with an access or refresh token; a logged-out one has neither."""
-    try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        return False
-    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
-    return isinstance(oauth, dict) and bool(oauth.get("accessToken") or oauth.get("refreshToken"))
-
-
-def _get_expires_at(path: Path) -> Optional[int]:
+def _expires_at(content: bytes) -> Optional[int]:
     """
-    Return the expiresAt timestamp (ms) if the file has tokens, or None if logged out / invalid.
-    A file with tokens but expiresAt=0 or missing is treated as having tokens (returns 0).
+    The expiresAt (ms) of a file with tokens, or None if logged out / not a
+    login. A missing, non-numeric or implausibly distant expiresAt is 0: the
+    file still has tokens, and ranks as expired (by mtime).
     """
     try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        data = json.loads(content)
+    except (ValueError, RecursionError):
         return None
     oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
     if not isinstance(oauth, dict):
         return None
     if not (oauth.get("accessToken") or oauth.get("refreshToken")):
         return None  # logged out
-    return oauth.get("expiresAt", 0) or 0
+    value = oauth.get("expiresAt")
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return 0
+    if value > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS:
+        return 0
+    return int(value)
 
 
-def _regular_file(path: Path) -> Optional[os.stat_result]:
+def _read(path: Path) -> Optional[_Login]:
+    """
+    `path` read once, if it is a regular file (a symlink is not followed, a
+    FIFO does not block) of a sensible size; None otherwise.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(path)
+        fd = os.open(path, flags)
     except OSError:
         return None
-    return st if stat.S_ISREG(st.st_mode) else None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_LOGIN_BYTES:
+            return None
+        chunks, size = [], 0
+        while size <= MAX_LOGIN_BYTES:
+            chunk = os.read(fd, MAX_LOGIN_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > MAX_LOGIN_BYTES:
+            return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    content = b"".join(chunks)
+    return _Login(path=path, stat=st, content=content, expires_at=_expires_at(content))
 
 
-def _copy(source: Path, source_stat: os.stat_result, dest: Path) -> bool:
-    """Atomic copy keeping the source timestamp; False if the content was already the same."""
-    content = source.read_bytes()
-    times = (source_stat.st_atime_ns, source_stat.st_mtime_ns)
-    dest_stat = _regular_file(dest)
-    if dest_stat is not None and dest_stat.st_size == len(content) and dest.read_bytes() == content:
-        os.utime(dest, ns=times)
+def _copy(source: _Login, dest: Path) -> bool:
+    """Atomic copy of the bytes read, keeping the source timestamp; False if the content was already the same."""
+    times = (source.stat.st_atime_ns, source.stat.st_mtime_ns)
+    current = _read(dest)
+    if current is not None and current.content == source.content:
+        os.utime(dest, ns=times, follow_symlinks=False)
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}-", suffix=".tmp")
     try:
-        os.write(fd, content)
+        os.write(fd, source.content)
         os.close(fd)
         os.chmod(temp_path, 0o600)
         os.utime(temp_path, ns=times)

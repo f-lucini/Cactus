@@ -1,5 +1,6 @@
 """Session lifecycle: assume the roles, deliver credentials, rotate, clean up."""
 
+import functools
 import json
 import os
 import queue
@@ -13,7 +14,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
@@ -42,6 +43,7 @@ from .devcontainer import (
     devcontainer_image,
     ensure_devcontainer_image,
     ensure_network,
+    check_workspace_location,
     ensure_socket_block,
     find_container_by_workspace,
     network_name,
@@ -330,6 +332,15 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def _one_change_at_a_time(method: Callable) -> Callable:
+    """Run a Session method that changes the session's policies under its _changes lock."""
+    @functools.wraps(method)
+    def wrapper(self: "Session", *args: Any, **kwargs: Any) -> Any:
+        with self._changes:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 @dataclass
 class ClaudeProfile:
     """auth `bedrock`: the host profile Claude Code signs in to Bedrock with, copied into the container."""
@@ -452,7 +463,15 @@ class Session:
         self._channel: Optional[RequestChannel] = None
         # The rotator thread and a granted request both re-assume and rewrite files.
         self._lock = threading.Lock()
+        # Policy changes (an answer, a grant taken back, a revocation) one at a
+        # time: each computes the new policy from the current one, and two at
+        # once (the Web UI and the extension) would silently undo each other.
+        # Always taken before _lock.
+        self._changes = threading.RLock()
         self._stopped = False
+        # Run by the Web UI's server (api/session_manager.py): its pid is the
+        # server's, so `cactus stop` asks for this session alone to stop.
+        self.api_owned = False
         self._login_warned = False
         # Permissions granted on top of the configured policies (the workspace's
         # saved ones, then this session's approvals), and whether the user has
@@ -489,8 +508,10 @@ class Session:
         Raises:
             SessionError: another session is active on this workspace, a policy
                 cannot be resolved, the user declined, or the SSO login expired.
-            WorkspaceSafetyError: .devcontainer in the workspace is a symlink.
+            WorkspaceSafetyError: .devcontainer in the workspace is a symlink, or
+                the workspace is (or holds) the home directory or its ~/.aws.
         """
+        check_workspace_location(Path(self.workspace_path).resolve(), Path.home().resolve())
         active = read_active(self.layout.active_file(self.ws_hash))
         if active and pid_alive(int(active["pid"])):
             raise SessionError(
@@ -616,7 +637,7 @@ class Session:
         self._write_credentials()
         atomic_write(
             self.layout.active_file(self.ws_hash),
-            json.dumps({"session_id": self.session_id, "pid": os.getpid()}),
+            json.dumps({"session_id": self.session_id, "pid": os.getpid(), "api": self.api_owned}),
             0o600,
         )
         save_metadata(self.metadata, self.session_dir)
@@ -668,7 +689,7 @@ class Session:
 
         atomic_write(
             self.layout.active_file(self.ws_hash),
-            json.dumps({"session_id": self.session_id, "pid": os.getpid()}),
+            json.dumps({"session_id": self.session_id, "pid": os.getpid(), "api": self.api_owned}),
             0o600,
         )
         self._write_credentials()
@@ -714,12 +735,15 @@ class Session:
             self.monitor.stop()  # the final report covers what it did not get to
         if self._rotator:
             self._rotator.stop()
-        self._sync_login()  # a refresh in the last second must reach the shared copy
-
-        delete_credential_files(self.aws_dir)
-        remove_git_tokens(self.layout.git_dir(self.session_id))
+        # Credentials and tokens first, under the lock: a renewal still running
+        # sees _stopped and writes nothing after this, and nothing below (the
+        # login sync reads files the container wrote) can keep them on disk.
+        with self._lock:
+            delete_credential_files(self.aws_dir)
+            remove_git_tokens(self.layout.git_dir(self.session_id))
         self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
         print("Credential files deleted.")
+        self._sync_login()  # a refresh in the last second must reach the shared copy
 
         self._report_git_findings()
         teardown_container(self.workspace_path, self.ws_hash)
@@ -906,6 +930,8 @@ class Session:
         print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}{stamped}")
 
     def _write_credentials(self) -> None:
+        if self._stopped:
+            return  # a renewal that finished after stop() deleted the files must not bring them back
         claude = None
         if self._claude:
             write_credential_file(self._claude.credentials, self.aws_dir / f"{self._claude.name}.json")
@@ -999,7 +1025,7 @@ class Session:
                     else:
                         self._assume(item)
                         renewed = True
-                except (ClientError, BotoCoreError, ValueError) as e:
+                except Exception as e:  # botocore raises RuntimeError too: one failure must not lose the others' renewal
                     if _sso_expired(e):
                         print(f"\nCannot renew credentials for {item.name}: your AWS SSO session has expired.")
                         print("Run `aws sso login` in another terminal; renewal is retried automatically.")
@@ -1016,7 +1042,7 @@ class Session:
         """The newest login among the workspaces' copies and the host's ~/.claude becomes the shared one; see login.py."""
         try:
             adopted = refresh_shared_login(self.layout.claude_auth / CREDENTIALS_FILE, self.layout.workspaces)
-        except OSError as e:
+        except Exception as e:  # the workspaces' copies were written by containers: never fatal
             print(f"Warning: cannot refresh the shared Claude login: {e}")
             return
         if adopted:
@@ -1028,7 +1054,7 @@ class Session:
             return  # no claude.ai login is used, so none is copied into the workspace
         try:
             sync_login(self.layout.claude_auth / CREDENTIALS_FILE, self.layout.claude_data_dir(self.ws_hash) / CREDENTIALS_FILE)
-        except OSError as e:
+        except Exception as e:  # the copy was written by the container: whatever is in it, never fatal
             if not self._login_warned:
                 self._login_warned = True
                 print(f"\nWarning: cannot sync the Claude login with {self.layout.claude_auth}: {e}")
@@ -1191,6 +1217,7 @@ class Session:
                               f"permissions you no longer need with \"remove\": [<request id>]") from e
         return request, state, removed, candidate
 
+    @_one_change_at_a_time
     def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None,
                         checks: Optional[CheckOutcome] = None) -> None:
         """
@@ -1368,6 +1395,7 @@ class Session:
 
     # --- taking permissions back -------------------------------------------
 
+    @_one_change_at_a_time
     def remove_grants(self, grant_ids: Optional[list[str]] = None) -> list[str]:
         """
         Take granted permissions away mid-session: those in `grant_ids`, or all
@@ -1438,6 +1466,7 @@ class Session:
             self._write_context()
         return warnings
 
+    @_one_change_at_a_time
     def revoke_credentials(self) -> list[str]:
         """
         End the session's AWS access and leave the container running: renewal
@@ -1451,21 +1480,27 @@ class Session:
         """
         if self.credentials_revoked:
             return []
-        cutoff = cutoff_now()
-        self.credentials_revoked = True
-        if self._rotator and not self._claude:  # Claude Code's Bedrock access keeps renewing
-            self._rotator.stop()
+        # Under the lock: a renewal in progress finishes first, and every key it
+        # issued is older than the cutoff, so it is revoked below with the rest.
         with self._lock:
+            cutoff = cutoff_now()
+            self.credentials_revoked = True
             for state in self._states:
                 try:
                     (self.aws_dir / f"{state.name}.json").unlink(missing_ok=True)
                 except OSError as e:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
+        if self._rotator and not self._claude:  # Claude Code's Bedrock access keeps renewing
+            self._rotator.stop()
         warnings = [w for w in (self._revoke_older_credentials(s, cutoff) for s in self._states) if w]
         if remove_git_tokens(self.layout.git_dir(self.session_id)):
             warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
                             "have been copied (the container could read them)")
-        print("AWS credentials revoked; the container keeps running without AWS access.")
+        if self._claude:
+            print(f"AWS credentials of the session revoked; the container keeps running with only Claude Code's own "
+                  f"Bedrock profile {self._claude.name} (stop the session to end that too).")
+        else:
+            print("AWS credentials revoked; the container keeps running without AWS access.")
         if self._channel:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
                               extra={"revocation_failed": [w for w in warnings]})
@@ -1712,7 +1747,12 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     if active and pid_alive(int(active["pid"])):
         print(f"Stopping session {active['session_id']} (pid {active['pid']})...")
-        os.kill(int(active["pid"]), signal.SIGTERM)
+        if active.get("api"):
+            # The pid is the Web UI's server, which runs other sessions too: a
+            # signal would stop them all. Its poll loop stops this one on request.
+            atomic_write(layout.stop_request_file(active["session_id"]), "", 0o600)
+        else:
+            os.kill(int(active["pid"]), signal.SIGTERM)
         deadline = time.time() + timeout
         while active_file.exists() and time.time() < deadline:
             time.sleep(0.5)
@@ -1727,7 +1767,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     teardown_container(workspace_path, ws_hash)
     try:  # a login refreshed after the crash is still worth keeping
         sync_login(layout.claude_auth / CREDENTIALS_FILE, layout.claude_data_dir(ws_hash) / CREDENTIALS_FILE)
-    except OSError as e:
+    except Exception as e:  # the workspace's copy was written by the container
         print(f"Warning: cannot sync the Claude login: {e}")
 
     if active:

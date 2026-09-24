@@ -1418,6 +1418,10 @@ class Layout:
     def responses_dir(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "responses"
 
+    def stop_request_file(self, session_id: str) -> Path:
+        """Written by `cactus stop` for a session the Web UI's server runs; host only."""
+        return self.session_dir(session_id) / "stop-requested"
+
     def egress_dir(self, session_id: str) -> Path:
         """The egress proxy's allowlist and decision log (egress.py); never mounted into the work container."""
         return self.session_dir(session_id) / "egress"

@@ -129,6 +129,38 @@ class TestSyncLogin:
         assert outside.read_text() == "elsewhere"
 
 
+class TestHostileCopies:
+    """The workspace's copy is written by the container."""
+
+    def test_a_non_numeric_expiry_is_not_fatal_and_ranks_as_expired(self, tmp_path):
+        shared, local = tmp_path / "shared", tmp_path / "local"
+        write(shared, login_with_expiry(int(time_ms() + 3_600_000)), 1_000)
+        write(local, '{"claudeAiOauth": {"accessToken": "x", "expiresAt": "soon"}}', 9_000)
+        assert sync_login(shared, local) == "to-local"  # the real, valid login wins
+
+    def test_a_made_up_far_future_expiry_does_not_win(self, tmp_path):
+        shared, local = tmp_path / "shared", tmp_path / "local"
+        write(shared, login_with_expiry(int(time_ms() + 3_600_000)), 1_000)
+        write(local, login_with_expiry(int(9e15)), 9_000)
+        assert sync_login(shared, local) == "to-local"
+        assert "9000000000000000" not in shared.read_text()
+
+    @requires_posix
+    def test_a_symlink_to_a_host_file_is_never_copied(self, tmp_path):
+        secret = tmp_path / "aws-credentials"
+        secret.write_text('{"claudeAiOauth": {"accessToken": "a", "expiresAt": 1}}')
+        shared, local = tmp_path / "shared", tmp_path / "local"
+        local.symlink_to(secret)
+        assert sync_login(shared, local) is None
+        assert not shared.exists()
+        assert adopt_newest_login(shared, [local]) is None and not shared.exists()
+
+
+def time_ms() -> int:
+    import time
+    return int(time.time() * 1000)
+
+
 class TestAdoptNewestLogin:
     def test_host_paths_follow_claude_config_dir(self, monkeypatch, tmp_path):
         monkeypatch.setattr(login_module.Path, "home", classmethod(lambda cls: tmp_path))

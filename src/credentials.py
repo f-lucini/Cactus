@@ -204,11 +204,11 @@ def profile_credentials(boto_session: Any) -> SessionCredentials:
 
 
 def delete_credential_files(aws_dir: Path) -> None:
-    """Remove a session's credential files and config, and the directory once empty."""
+    """Remove a session's credential files and config (and any temp file an interrupted write left), then the directory."""
     if not aws_dir.is_dir():
         return
     for entry in aws_dir.iterdir():
-        if entry.name == "config" or entry.suffix == ".json":
+        if entry.name == "config" or entry.suffix in (".json", ".tmp"):
             try:
                 entry.unlink()
             except OSError:

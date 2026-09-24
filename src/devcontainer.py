@@ -91,6 +91,33 @@ class WorkspaceSafetyError(Exception):
     """A workspace path the tool must write to cannot be trusted."""
 
 
+# Host directories a workspace must neither be, be inside, nor contain. The
+# workspace is mounted read-write: with one of these in it the container would
+# read the SSO cache, keys and logins, or rewrite the tool's own configuration.
+PROTECTED_HOME_DIRS = (".aws", ".cactus", ".ssh", ".claude", ".gnupg", ".config")
+
+
+def check_workspace_location(workspace: Path, home: Path) -> None:
+    """
+    Refuse a workspace that is the home directory or one of its parents (`/`,
+    `/home`), a Windows user's home seen from WSL (`/mnt/c/Users/me`) or one
+    of its parents, or a directory under one of the protected ones.
+
+    Raises:
+        WorkspaceSafetyError: with the reason, for the terminal or the UI.
+    """
+    parts = workspace.parts
+    windows_home = len(parts) <= 5 and parts[:2] == ("/", "mnt") and (len(parts) < 4 or parts[3].lower() == "users")
+    if workspace == home or workspace in home.parents or windows_home:
+        raise WorkspaceSafetyError(
+            f"{workspace} is or contains a home directory, and the workspace is mounted read-write into the "
+            f"container: your AWS, SSH and cactus files would be exposed to the agent. Pick a project directory.")
+    if set(parts) & set(PROTECTED_HOME_DIRS):
+        raise WorkspaceSafetyError(
+            f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
+            f"container. Pick a project directory.")
+
+
 def workspace_hash(workspace_path: str) -> str:
     """Stable 12-hex-character id for a workspace path."""
     return hashlib.sha256(workspace_path.encode()).hexdigest()[:12]

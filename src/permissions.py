@@ -155,8 +155,12 @@ class RequestChannel:
                 return Incoming(request_id, path, error="not a regular file")
             if st.st_size > MAX_REQUEST_BYTES:
                 return Incoming(request_id, path, error=f"larger than {MAX_REQUEST_BYTES} bytes")
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # No symlink, and no blocking on a FIFO swapped in after the lstat;
+            # what was opened is checked again on the descriptor itself.
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    return Incoming(request_id, path, error="not a regular file")
                 raw = f.read(MAX_REQUEST_BYTES + 1)
         except OSError as e:
             return Incoming(request_id, path, error=f"cannot read: {e.strerror}")
@@ -164,8 +168,8 @@ class RequestChannel:
             return Incoming(request_id, path, error=f"larger than {MAX_REQUEST_BYTES} bytes")
         try:
             return Incoming(request_id, path, data=json.loads(raw.decode("utf-8")))
-        except (ValueError, UnicodeDecodeError) as e:
-            return Incoming(request_id, path, error=f"not valid JSON: {e}")
+        except (ValueError, UnicodeDecodeError, RecursionError) as e:  # RecursionError: "[[[[..." nested too deep
+            return Incoming(request_id, path, error=f"not valid JSON: {'nested too deeply' if isinstance(e, RecursionError) else e}")
 
     def respond(self, request_id: str, status: str, message: str, extra: Optional[dict[str, Any]] = None) -> None:
         """Answer the container and forget the request file. `extra` adds fields (the granted statements, a diff)."""

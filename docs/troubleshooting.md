@@ -21,6 +21,8 @@
 
 **"no policy rule matches profile … and policies.default is null"** — With `default: null`, every profile needs a rule.
 
+**"… is or contains a home directory" / "… is inside one of .aws, .cactus, …"** — The workspace is mounted read-write into the container, so it cannot be your home directory, a folder above it (`/`, `/home`, `/mnt/c/Users/<you>`), or a folder under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.claude`, `~/.gnupg` or `~/.config`. Pick the project's own directory.
+
 **"session … is already active on this workspace"** — Another Cactus process runs on that folder. `cactus stop <workspace>` ends it, or cleans up if the process is gone.
 
 **The first start is slow** — The first session builds the tools image (a few minutes, about 1.8 GB); later sessions reuse it.

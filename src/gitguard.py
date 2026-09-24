@@ -40,6 +40,13 @@ DANGEROUS_CONFIG_PREFIXES = (
     "uploadpack.",
     "receivepack.",
     "sendemail.",
+    "pager.",
+    "merge.",
+    "gpg.",
+    "difftool.",
+    "mergetool.",
+    "sequence.editor",
+    "core.alternaterefscommand",
 )
 
 # Bounds so a hostile workspace cannot make the audit expensive.
@@ -48,7 +55,9 @@ MAX_HOOK_BYTES = 1024 * 1024
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv"}
 
-_SECTION_RE = re.compile(r'^\[([A-Za-z0-9.\-]+)(?:\s+"(.*)")?\]$')
+# A section header, and what follows it on the same line (git accepts
+# `[alias] x = !cmd`).
+_SECTION_RE = re.compile(r'^\[([A-Za-z0-9.\-]+)(?:\s+"(.*?)")?\]\s*(.*)$')
 
 
 def find_git_dirs(workspace_path: Path) -> list[Path]:
@@ -98,7 +107,7 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     Returns a set of opaque tokens, one per finding:
         "repo:<git-dir>"
         "hook:<path>:<sha256 prefix>"
-        "config:<path>:<key>"
+        "config:<path>:<key>#<sha256 prefix of the value>"
 
     Diffing two snapshots gives exactly what a session introduced or changed.
     """
@@ -107,17 +116,25 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     for git_dir in find_git_dirs(workspace_path):
         state.add(f"repo:{git_dir}")
 
-        hooks_dir = git_dir / "hooks"
-        if hooks_dir.is_dir() and not hooks_dir.is_symlink():
+        hook_dirs = [git_dir / "hooks"]
+        config = git_dir / "config"
+        if config.is_file() and not config.is_symlink():
+            for key, value in _dangerous_config_keys(config):
+                # The value too: rewriting an existing alias or pager is as bad as adding one.
+                state.add(f"config:{config}:{key}#{hashlib.sha256(value.encode()).hexdigest()[:8]}")
+                if key == "core.hookspath" and value:
+                    # Husky, lefthook: hooks in the worktree, which the container can write.
+                    hooks_path = Path(value).expanduser()
+                    hook_dirs.append(hooks_path if hooks_path.is_absolute() else git_dir.parent / hooks_path)
+
+        workspace = workspace_path.resolve()
+        for hooks_dir in hook_dirs:
+            if not hooks_dir.is_dir() or hooks_dir.is_symlink() or not _is_inside(hooks_dir, workspace):
+                continue
             for hook in sorted(hooks_dir.iterdir()):
                 if hook.name.endswith(".sample") or hook.is_symlink() or not hook.is_file():
                     continue
                 state.add(f"hook:{hook}:{_digest(hook)}")
-
-        config = git_dir / "config"
-        if config.is_file() and not config.is_symlink():
-            for key in _dangerous_config_keys(config):
-                state.add(f"config:{config}:{key}")
 
     return state
 
@@ -133,7 +150,7 @@ def describe_findings(findings: set[str]) -> list[str]:
             hooks.append(f"  hook      {path}")
         elif kind == "config":
             path, _, key = rest.rpartition(":")
-            configs.append(f"  config    {path} -> {key}")
+            configs.append(f"  config    {path} -> {key.split('#', 1)[0]}")
         elif kind == "repo":
             repos.append(f"  new repo  {rest}")
 
@@ -185,8 +202,8 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
 
 
-def _dangerous_config_keys(path: Path) -> list[str]:
-    """Return the config keys that can cause host-side execution or redirection."""
+def _dangerous_config_keys(path: Path) -> list[tuple[str, str]]:
+    """Return the (key, value) pairs that can cause host-side execution or redirection."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -206,16 +223,17 @@ def _dangerous_config_keys(path: Path) -> list[str]:
                 section = match.group(1).lower()
                 if match.group(2):
                     section = f"{section}.{match.group(2).lower()}"
+                line = match.group(3).strip()
             else:
-                section = line.strip("[]").lower()
-            continue
+                section, line = line.strip("[]").lower(), ""
+            if not line or line.startswith(("#", ";")):
+                continue
 
-        if "=" not in line:
-            continue
-
-        name = line.split("=", 1)[0].strip().lower()
+        # `key = value`, or a bare `key` (a boolean true).
+        name, _, value = line.partition("=")
+        name = name.strip().lower()
         key = f"{section}.{name}" if section else name
         if key.startswith(DANGEROUS_CONFIG_PREFIXES):
-            found.append(key)
+            found.append((key, value.strip()))
 
     return found

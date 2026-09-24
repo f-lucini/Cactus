@@ -4,6 +4,8 @@ import builtins
 import json
 import os
 import signal
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import boto3
@@ -21,7 +23,14 @@ from cactus.config import (
     PolicySpec,
 )
 from cactus.credentials import AWS_MOUNT
-from cactus.devcontainer import CONTEXT_FILE, PERM_COMMAND, network_name, workspace_hash
+from cactus.devcontainer import (
+    CONTEXT_FILE,
+    PERM_COMMAND,
+    WorkspaceSafetyError,
+    check_workspace_location,
+    network_name,
+    workspace_hash,
+)
 from cactus.login import CREDENTIALS_FILE
 from cactus.permissions import EditorError, read_log
 from cactus.policies import ASSUME_ROLE_DENY_SID
@@ -229,7 +238,7 @@ class TestLifecycle:
         # `[default]` is opt-in (`default_profile`); the profile keeps its own name.
         config_text = (aws_dir / "config").read_text()
         assert "[profile default]" in config_text and "[default]\n" not in config_text
-        assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid()}
+        assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid(), "api": False}
         assert network_name(ws_hash) in quiet_host.networks
         devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
         assert any(f"/sessions/{session.session_id}/aws," in m for m in devcontainer["mounts"])
@@ -1660,3 +1669,29 @@ class TestStopWorkspace:
         monkeypatch.setattr(os, "kill", fake_kill)
         assert stop_workspace(str(workspace), layout, timeout=2) is True
         assert sent == [(os.getpid(), signal.SIGTERM)]
+
+    @requires_posix
+    def test_a_web_ui_session_is_asked_to_stop_not_its_server(self, quiet_host, layout, workspace, monkeypatch):
+        """The pid is the UI server's, which runs other sessions too: no signal, a stop request instead."""
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-ui")
+        active = layout.active_file(ws_hash)
+        active.write_text(json.dumps({"session_id": "claude-ui", "pid": os.getpid(), "api": True}))
+        sent = []
+        monkeypatch.setattr(os, "kill", lambda pid, sig: sig and sent.append(sig))
+        monkeypatch.setattr(time, "sleep", lambda s: active.unlink(missing_ok=True))  # the server stops it
+        assert stop_workspace(str(workspace), layout, timeout=2) is True
+        assert sent == []
+        assert layout.stop_request_file("claude-ui").exists()
+
+
+class TestWorkspaceLocation:
+    @pytest.mark.parametrize("path", ["/", "/home", "/home/me", "/mnt/c", "/mnt/c/Users", "/mnt/c/Users/me",
+                                      "/home/me/.aws", "/home/me/.cactus/sessions", "/mnt/c/Users/me/.ssh/x"])
+    def test_home_and_its_secrets_are_refused(self, path):
+        with pytest.raises(WorkspaceSafetyError):
+            check_workspace_location(Path(path), Path("/home/me"))
+
+    @pytest.mark.parametrize("path", ["/home/me/projects/app", "/mnt/c/Users/me/src/app", "/mnt/c/work", "/srv/app"])
+    def test_project_directories_are_fine(self, path):
+        check_workspace_location(Path(path), Path("/home/me"))

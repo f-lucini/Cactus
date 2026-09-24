@@ -80,10 +80,12 @@ class TestChannel:
         (channel.requests_dir / "req-1.json").write_bytes(b"x" * (MAX_REQUEST_BYTES + 1))
         (channel.requests_dir / "req-2.json").write_text("{not json")
         (channel.requests_dir / "req-3.json").write_bytes(b"\xff\xfe")
+        (channel.requests_dir / "req-4.json").write_bytes(b"[" * 60_000)  # small, but too deep for json.loads
         errors = {p.id: p.error for p in channel.pending()}
         assert "larger than" in errors["1"]
         assert "not valid JSON" in errors["2"]
         assert "not valid JSON" in errors["3"]
+        assert "nested too deeply" in errors["4"]
 
     def test_pending_cap(self, channel):
         for i in range(MAX_PENDING + 5):
