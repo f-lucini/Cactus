@@ -34,7 +34,7 @@ Cactus reads `~/.cactus/cactus.yaml`, or the file given with `--config`, with an
 
 | Key | Default | Meaning |
 |---|---|---|
-| `auth` | `login` | `login`, or `{mode: bedrock, profile, region, model}`. See [Claude sign-in](sign-in.md) |
+| `auth` | `login` | `login`, or `{mode: bedrock, claude_profile, profile, region, model}`: `claude_profile` is the host profile prepared for Claude Code and copied into the container, `profile` the one the analyses run on. See [Claude sign-in](sign-in.md) |
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress`. See [Network access](egress.md) |
 | `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry |

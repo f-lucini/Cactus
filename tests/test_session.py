@@ -76,10 +76,11 @@ def use_sts(monkeypatch, sts, region="us-east-1"):
 
 
 def use_aws(monkeypatch, clients_for, region="us-east-1"):
-    """`clients_for(profile)` -> {"sts": client, "iam": client}."""
+    """`clients_for(profile)` -> {"sts": client, "iam": client}, and optionally the profile's "credentials"."""
     def fake_session(profile_name=None, region_name=None):
         clients = clients_for(profile_name)
-        return SimpleNamespace(client=lambda svc: clients[svc], region_name=region_name or region)
+        return SimpleNamespace(client=lambda svc, **_: clients[svc], region_name=region_name or region,
+                               get_credentials=lambda: clients.get("credentials"))
 
     monkeypatch.setattr(session_module.boto3, "Session", fake_session)
 

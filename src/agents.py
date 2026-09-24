@@ -13,17 +13,19 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
   plans, and Claude Console accounts - done once with /login inside a
   container. The OAuth token is shared between workspaces by the host
   (login.py); the analysis sandbox reuses it.
-- `bedrock`: Amazon Bedrock in an AWS account the user reaches with a host
-  profile (`auth.profile`). No credential file is copied from the host: the host
-  assumes the cactus role in that account with a session policy that allows
-  only invoking Claude models (and their first-use subscription, through Bedrock), and hands the result to Claude Code the same way the
-  session's AWS profiles are handed to the agent - a credential file in a
-  per-session directory, mounted read-only, renewed before it expires. Claude
-  Code reads it through `awsCredentialExport` in its managed settings, so the
-  Bedrock credentials are not an AWS profile of the session and do not leak
-  into the agent's shell environment. Claude Code only runs on Claude models,
-  so the model here is a Claude one; the analyses (report, review of
-  permission requests) run on Amazon Nova instead (bedrock.py).
+- `bedrock`: Amazon Bedrock, with everything on the AWS side prepared by the
+  user beforehand: a host profile dedicated to Claude Code
+  (`auth.claude_profile`) whose identity can invoke the Claude models, with
+  model access, Marketplace subscription and Anthropic's use-case form already
+  done. The tool enables, subscribes and deploys nothing for it. The profile is
+  copied into the container's AWS config under its own name, as the session's
+  profiles are: the host resolves it to its temporary credentials (SSO, role
+  or credential_process), writes them to a file of the session's read-only
+  ~/.aws and renews them; the profile's own configuration, SSO cache and keys
+  stay on the host. Claude Code selects it with AWS_PROFILE in its managed
+  settings. It is a different profile from `auth.profile`, the host profile the
+  analyses (report, review of permission requests, monitoring) run on with
+  Amazon Nova (bedrock.py), which never reaches the container.
 
 Not supported yet (documented, not implemented): Google Vertex AI / Agent
 Platform, Microsoft Foundry, an Anthropic API key through `apiKeyHelper`, an LLM
@@ -32,7 +34,7 @@ gateway (`ANTHROPIC_BASE_URL`), Bedrock's Mantle endpoint.
 
 import json
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
@@ -73,58 +75,20 @@ CLAUDE_CODE = Agent(
 
 # --- Bedrock ------------------------------------------------------------------
 
-# Where the Bedrock credential file is mounted in the container (read-only).
-AGENT_AUTH_MOUNT = "/run/cactus/agent-auth"
-BEDROCK_CREDENTIALS_FILE = "bedrock.json"
 
-# The session policy of the Bedrock credentials: invoking Claude models and
-# reading inference profiles, nothing else - the IAM policy of the Claude Code
-# on Amazon Bedrock guide, narrowed to Anthropic's models. The Marketplace
-# subscription a model needs the first time it is invoked in an account is
-# started by Bedrock itself, and only when the caller may subscribe: allowed
-# here, but only through Bedrock (aws:CalledViaLast), so the credentials cannot
-# subscribe to anything by calling Marketplace directly.
-BEDROCK_POLICY: dict[str, Any] = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Sid": "InvokeClaude",
-            "Effect": "Allow",
-            "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream",
-                       "bedrock:ListInferenceProfiles", "bedrock:GetInferenceProfile"],
-            "Resource": ["arn:aws:bedrock:*:*:inference-profile/*anthropic.claude*",
-                         "arn:aws:bedrock:*:*:application-inference-profile/*",
-                         "arn:aws:bedrock:*::foundation-model/anthropic.claude*"],
-        },
-        {
-            "Sid": "SubscribeThroughBedrock",
-            "Effect": "Allow",
-            "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
-            "Resource": "*",
-            "Condition": {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}},
-        },
-    ],
-}
-
-
-def bedrock_env(region: str, model: Optional[str] = None) -> dict[str, str]:
-    """The environment that points Claude Code at Bedrock (credentials come separately)."""
-    env = {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": region}
+def bedrock_env(profile: str, region: str, model: Optional[str] = None) -> dict[str, str]:
+    """The environment that points Claude Code at Bedrock through the container profile `profile`."""
+    env = {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": profile, "AWS_REGION": region}
     if model:
         env["ANTHROPIC_MODEL"] = model
     return env
 
 
-def managed_settings(region: str, model: Optional[str] = None) -> str:
+def managed_settings(profile: str, region: str, model: Optional[str] = None) -> str:
     """
-    Claude Code's managed settings for a Bedrock session: the Bedrock switch
-    and region in `env` (settings env does not reach the agent's shell), and
-    `awsCredentialExport` reading the mounted credential file, which has the
-    `credential_process` shape Claude Code accepts. Managed settings win over
-    the user and project settings the agent could write.
+    Claude Code's managed settings for a Bedrock session: the Bedrock switch,
+    the Claude profile of the container's AWS config and the region, in `env`.
+    Managed settings win over the user and project settings the agent could
+    write, so the agent cannot point Claude Code at another profile.
     """
-    return json.dumps({
-        "env": bedrock_env(region, model),
-        "awsCredentialExport": f"cat {AGENT_AUTH_MOUNT}/{BEDROCK_CREDENTIALS_FILE}",
-    }, indent=2) + "\n"
-
+    return json.dumps({"env": bedrock_env(profile, region, model)}, indent=2) + "\n"

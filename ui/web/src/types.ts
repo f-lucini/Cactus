@@ -268,8 +268,10 @@ export type AuthMode = 'login' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
-  /** bedrock: host profile of the account that serves Bedrock. */
+  /** bedrock: host profile the analyses run on (Amazon Nova); never copied into the container. */
   profile: string | null;
+  /** bedrock: host profile prepared for Claude Code, copied into the container's AWS config. */
+  claude_profile: string | null;
   region: string | null;
   model: string | null;
 }

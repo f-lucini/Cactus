@@ -16,7 +16,7 @@ from .policies import describe_inline, describe_managed
 
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
-                   egress_hosts: Optional[list[str]] = None) -> str:
+                   egress_hosts: Optional[list[str]] = None, claude_profile: Optional[str] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -29,6 +29,9 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         git_remotes: host -> owner/repo globs git has a token for (gitaccess.py).
         egress_hosts: the hosts the egress proxy lets through, or None when
             outbound access is open (egress.py).
+        claude_profile: the profile Claude Code signs in to Bedrock with
+            (auth `bedrock`), also in the container's AWS config but not part
+            of the session's AWS access.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -59,6 +62,11 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             "There is no `[default]` profile in this session, so a command without one finds no credentials "
             "and fails with `Unable to locate credentials` - that is not an `AccessDenied`, just a missing "
             "`--profile`."
+        )
+    if claude_profile:
+        selection += (
+            f"\n- `{claude_profile}`, also in `~/.aws/config`, is Claude Code's own access to its model on Amazon "
+            "Bedrock, not part of this session's AWS access: never use it for AWS work."
         )
     lines += [
         "",

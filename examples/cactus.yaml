@@ -228,19 +228,23 @@ ask_access: true
 #   login (default): the claude.ai sign-in - Pro, Max, Team or Enterprise plan -
 #     or a Claude Console account, made once with /login inside a container and
 #     shared by every workspace (~/.cactus/claude-auth/.credentials.json).
-#   bedrock: Amazon Bedrock in the account of a host profile. The host assumes
-#     the cactus role there with an invoke-only session policy and mounts the
-#     credentials read-only (renewed like the others); Claude Code reads them
-#     through its managed settings. Nothing from ~/.aws is copied, and no
-#     claude.ai login is used or copied into the container. The report and the
-#     AI review then run on Amazon Nova (Lite and Micro: the cheapest that do
-#     each job); Claude Code itself needs a Claude model.
+#   bedrock: Amazon Bedrock, prepared by you beforehand: a host profile
+#     dedicated to Claude Code (SSO, role or credential_process) whose identity
+#     may invoke the Claude models, with model access and Anthropic's use-case
+#     form already done. Cactus copies that profile into the container's
+#     ~/.aws/config under its own name, with its temporary credentials
+#     (renewed like the others, deleted at stop), and points Claude Code at it
+#     through its managed settings. No claude.ai login is used or copied. The
+#     report and the AI review run on Amazon Nova (Lite and Micro) from your
+#     machine with `profile`, a different host profile that stays there.
+#     Cactus deploys, enables or subscribes nothing on Bedrock.
 # Not supported yet: Vertex AI, Microsoft Foundry, API keys, LLM gateways.
 auth: login
 # auth:
 #   mode: bedrock
-#   profile: ai-platform          # host profile of the account that serves Bedrock
-#   region: us-east-1             # default: the profile's region
+#   claude_profile: claude-bedrock  # host profile prepared for Claude Code, copied into the container
+#   profile: ai-platform          # host profile for the analyses on Nova, stays on the host
+#   region: us-east-1             # default: the Claude profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
 
 # Outbound network access of the work container. See docs/egress.md.

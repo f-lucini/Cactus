@@ -266,7 +266,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     """Deploy what the setup file describes (see deploy.py)."""
     import boto3
 
-    from .deploy import (BEDROCK_MODEL_STEPS, SetupError, client_settings_text, deploy, describe_plan, load_setup,
+    from .deploy import (SetupError, client_settings_text, deploy, describe_plan, load_setup,
                          write_client_settings)
 
     print_banner()
@@ -279,7 +279,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(f"\nClient settings that match (written to the organization file named by client.org):\n"
               f"{client_settings_text(plan)}")
-        print(f"\n{BEDROCK_MODEL_STEPS}")
         print("--dry-run: nothing was deployed.")
         return 0
     if not args.yes:
@@ -306,7 +305,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
         where = (f"{orgs_dir / (plan.client_org + '.yaml')} already exists and was left alone; merge by hand"
                  if plan.client_org else "set client.org in the setup file to have them written")
         print(f"\nClient settings that match ({where}):\n{text}")
-    print(f"\n{BEDROCK_MODEL_STEPS}")
     return 0
 
 

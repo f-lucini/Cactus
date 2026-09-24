@@ -391,20 +391,6 @@ def client_settings(plan: SetupPlan) -> dict[str, Any]:
     return data
 
 
-# Printed at the end of `cactus setup`. The one step left to the user is
-# Anthropic's form: it describes the company, which the tool cannot know.
-BEDROCK_MODEL_STEPS = """\
-Only with `auth: bedrock` in the client config:
-  - Nova (report, permission review) and the Claude models are available on Bedrock by default:
-    nothing to enable. The Marketplace subscription a Claude model needs is started by Bedrock
-    on the first call from a session.
-  - One step by hand, once: Anthropic's first-time-use form, per account or once from the
-    management account for the whole organization. Bedrock console > Model catalog > an
-    Anthropic model > submit use case details, or
-      aws bedrock put-use-case-for-model-access --form-data "$(base64 -w0 form.json)" --profile <management>
-  Details: docs/sign-in.md, "Enabling the models on Bedrock"."""
-
-
 def client_settings_text(plan: SetupPlan) -> str:
     """`client_settings` as the YAML of an organization file."""
     return ("# Written by `cactus setup` to match what it deployed. Select this organization in the Web UI's\n"

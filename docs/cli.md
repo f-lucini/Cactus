@@ -37,7 +37,7 @@ cactus ~/proj --egress allowlist                # the container reaches only all
 | Option | Meaning |
 |---|---|
 | `-p`, `--permission PROFILE[=POLICY]` | A host profile (name or glob from `~/.aws/config`) to include, and optionally the managed policy for its session: a short form (`readonly`, `poweruser`, `viewonly`), a policy name, or an ARN. Repeat for several profiles, or several policies for one profile. Without `=POLICY`, the profile gets the policy the configuration maps to it |
-| `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws`. The container, git and the editor work as usual |
+| `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws` (with `auth: bedrock`, only Claude Code's own profile). The container, git and the editor work as usual |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy added to the session policy of the matching profiles (every profile without `PROFILE=`) |
 | `-r`, `--role [PROFILE=]ROLE` | The name of the IAM role to assume (default `CactusAgentRole`). This is *which* role, not a permission level |
 | `--region REGION` | Region for the STS calls (default: each profile's region) |
@@ -115,7 +115,7 @@ egress: open                 # open | allowlist
 analysis:
   auto: false                # the activity report after every session
   monitor_minutes: 0         # live monitoring every N minutes; 0 = off
-auth: login                  # or {mode: bedrock, profile: <host profile>}
+auth: login                  # or {mode: bedrock, claude_profile: <profile for Claude>, profile: <profile for the analyses>}
 ```
 
 Unknown keys produce a warning; invalid values stop the command before any AWS call. The Web UI's **Settings** page edits the same file. Every key is described in the [Configuration reference](configuration.md), and [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example.

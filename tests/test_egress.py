@@ -48,7 +48,7 @@ class TestAllowlist:
         assert policy["allow_private"] == [] and policy["ports"] == [443]
 
     def test_bedrock_needs_no_anthropic_host_and_packages_can_go(self):
-        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai"}, "egress": {"packages": False}})
+        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai", "claude_profile": "claude"}, "egress": {"packages": False}})
         policy = egress.session_policy(config)
         assert "api.anthropic.com" not in policy["allow"] and "pypi.org" not in policy["allow"]
 

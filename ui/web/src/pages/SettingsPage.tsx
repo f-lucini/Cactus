@@ -490,8 +490,10 @@ function ConfigForm({ config, data, org, set }: {
         <div style={s.hint}>
           How Claude Code (and the analysis) reaches the model. <span style={s.mono}>login</span>: the claude.ai sign-in
           (Pro, Max, Team, Enterprise) or a Claude Console account, made once in a container and shared by every
-          workspace. <span style={s.mono}>bedrock</span>: Amazon Bedrock in the account of a host profile, through
-          short-lived invoke-only credentials the host renews; nothing from ~/.aws is copied into the container. With bedrock the report and the AI review run on Amazon Nova (Lite, Micro).
+          workspace. <span style={s.mono}>bedrock</span>: Amazon Bedrock through a host profile you prepared for Claude
+          Code beforehand (permissions, model access, use-case form), copied into the container's AWS config with
+          its temporary credentials, renewed by the host. The report and the AI review run on Amazon Nova (Lite,
+          Micro) with another host profile, from your machine; Cactus enables or subscribes nothing on Bedrock.
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginTop: 12 }}>
           <Field label="auth.mode">
@@ -500,10 +502,13 @@ function ConfigForm({ config, data, org, set }: {
               {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
             </select>
           </Field>
-          <Field label="auth.profile" hint="bedrock: host profile of the account that serves Bedrock (the cactus role must exist there).">
+          <Field label="auth.claude_profile" hint="bedrock: host profile prepared for Claude Code, copied into the container (SSO, role or credential_process).">
+            {text(['auth', 'claude_profile'], config.auth.claude_profile || 'none', { mono: true })}
+          </Field>
+          <Field label="auth.profile" hint="bedrock: host profile the analyses run on (Amazon Nova); stays on your machine.">
             {text(['auth', 'profile'], config.auth.profile || 'none', { mono: true })}
           </Field>
-          <Field label="auth.region" hint="bedrock: region of the Bedrock endpoint; empty = the profile's.">
+          <Field label="auth.region" hint="bedrock: region of the Bedrock endpoint; empty = the Claude profile's.">
             {text(['auth', 'region'], config.auth.region || 'from profile')}
           </Field>
           <Field label="auth.model" hint="bedrock, optional: model or inference profile id (ANTHROPIC_MODEL).">

@@ -71,7 +71,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 ### 4.4 Agent, sign-in and editor
 
 - The agent is a record (`agents.py`): its extension, state directory, managed instructions and settings. Only Claude Code today.
-- Sign-in, one mode per user (`auth`): the claude.ai login (Pro, Max, Team, Enterprise, or a Console account), shared between workspaces by copying on the host; or Amazon Bedrock through a host profile, with short-lived invoke-only credentials delivered read-only. **Host credential files are never copied into a container.**
+- Sign-in, one mode per user (`auth`): the claude.ai login (Pro, Max, Team, Enterprise, or a Console account), shared between workspaces by copying on the host; or Amazon Bedrock through a host profile the user prepared for Claude Code beforehand (model access, Marketplace, use-case form: none of it done by the tool), copied into the container's AWS config with its temporary credentials, renewed by the host; the analyses run on Nova with another host profile that stays on the host. **Host credential files are never copied into a container.**
 - The editor is a record too (`launcher.py`): only VS Code today.
 
 ### 4.5 Compatibility
@@ -140,7 +140,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ✅ **E6. Revocation** of grants and of the whole AWS session, old credentials included (was L2).
 - ✅ **E7. IAM Access Analyzer** checks on permission requests, with a suggested fix.
 - ✅ **E8. Sessions without AWS**; extra VS Code extensions and image tools.
-- ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a host profile; on Bedrock the analyses run on the cheapest Nova models that do the job (was L8).
+- ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a dedicated, ready-made Claude profile copied into the container; on Bedrock the analyses run on the cheapest Nova models that do the job, with the tool's own profile and nothing to enable (was L8).
 - ✅ **E10. Host time zone in the container**; the package in `src/`; terminal banner; orientation file for coding agents (`AGENTS.md`).
 
 ### Low priority (future work, only on explicit request, one item at a time)
@@ -152,7 +152,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ☐ **L7. Tamper-resistant chat log** the agent cannot modify, instead of the local transcript.
 - ☐ **L9. Other coding agents** (e.g. OpenAI Codex, Gemini CLI): an agent record with its extension, state, instructions and sign-in. The AWS side is already agent-independent; the managed instructions follow each agent's convention (e.g. `AGENTS.md`) and the report reads its transcript.
 - ☐ **L10. Other editors** (e.g. Cursor and other VS Code forks with Dev Containers, JetBrains Gateway): an editor record with its command and remote scheme.
-- ☐ **L11. More sign-in modes**: Google Vertex AI / Agent Platform, Microsoft Foundry, an Anthropic API key through a key helper, an LLM gateway, Bedrock's Mantle endpoint. Same rule as Bedrock: short-lived, minimal, delivered read-only, never a copy of host credential files.
+- ☐ **L11. More sign-in modes**: Google Vertex AI / Agent Platform, Microsoft Foundry, an Anthropic API key through a key helper, an LLM gateway, Bedrock's Mantle endpoint. Same rule as Bedrock: short-lived, delivered read-only, never a copy of host credential files.
 - ☐ **L12. Native Linux and macOS validated**: the end-to-end test run there, and the editor window closed at stop outside WSL.
 
 ## 6. Non-goals

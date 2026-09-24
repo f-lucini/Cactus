@@ -1,10 +1,13 @@
 """The agent in the container and how it signs in (src/agents.py): login by default, or Bedrock."""
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from botocore.credentials import Credentials, RefreshableCredentials
 
-from cactus.agents import AGENT_AUTH_MOUNT, BEDROCK_POLICY, CLAUDE_CODE, managed_settings
+from cactus.agents import CLAUDE_CODE, managed_settings
+from cactus.credentials import AWS_MOUNT
 from cactus.config import Config
 from cactus.devcontainer import generate_devcontainer_json
 from cactus.session import load_metadata
@@ -13,23 +16,40 @@ from .conftest import stubbed_sts
 from .test_session import make_session, quiet_host, use_aws, workspace  # noqa: F401 (fixtures)
 
 
+BEDROCK = {"mode": "bedrock", "profile": "ai", "claude_profile": "claude"}
+
+
+def refreshable(access_key="ASIACLAUDE0000001", minutes=60, refreshed=None):
+    """Credentials as botocore resolves an SSO or role profile: temporary, with an expiration, refreshable."""
+    expiry = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    return RefreshableCredentials.create_from_metadata(
+        {"access_key": access_key, "secret_key": "s" * 40, "token": "t" * 40, "expiry_time": expiry},
+        refresh_using=refreshed or (lambda: None), method="sso")
+
+
 class TestConfig:
     def test_login_is_the_default(self):
         assert Config().auth.mode == "login" and not Config().auth.bedrock
         assert Config._from_dict({"auth": "login"}).auth.mode == "login"
 
-    def test_bedrock_needs_a_profile(self):
-        auth = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai", "region": "eu-west-1",
+    def test_bedrock_needs_both_profiles(self):
+        auth = Config._from_dict({"auth": {**BEDROCK, "region": "eu-west-1",
                                            "model": "eu.anthropic.claude-sonnet-4-6"}}).auth
-        assert auth.bedrock and auth.profile == "ai" and auth.model == "eu.anthropic.claude-sonnet-4-6"
+        assert auth.bedrock and auth.profile == "ai" and auth.claude_profile == "claude"
+        assert auth.model == "eu.anthropic.claude-sonnet-4-6"
         with pytest.raises(ValueError, match="needs auth.profile"):
             Config._from_dict({"auth": "bedrock"})
+        with pytest.raises(ValueError, match="needs auth.claude_profile"):
+            Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai"}})
 
     @pytest.mark.parametrize("value, match", [
         ({"mode": "vertex"}, "auth.mode"),
         ({"mode": "login", "profile": "x"}, "bedrock only"),
-        ({"mode": "bedrock", "profile": "../x"}, "auth.profile"),
-        ({"mode": "bedrock", "profile": "x", "token": "t"}, "unknown keys"),
+        ({"mode": "login", "claude_profile": "x"}, "bedrock only"),
+        ({"mode": "bedrock", "profile": "../x", "claude_profile": "c"}, "auth.profile"),
+        ({"mode": "bedrock", "profile": "x", "claude_profile": "c d"}, "auth.claude_profile"),
+        ({"mode": "bedrock", "profile": "x", "claude_profile": "x"}, "dedicated to Claude Code"),
+        ({**BEDROCK, "token": "t"}, "unknown keys"),
     ])
     def test_invalid(self, value, match):
         with pytest.raises(ValueError, match=match):
@@ -37,32 +57,23 @@ class TestConfig:
 
 
 class TestContainer:
-    def test_managed_settings_point_claude_code_at_the_mounted_file(self):
-        settings = json.loads(managed_settings("eu-west-1", "eu.anthropic.claude-sonnet-4-6"))
-        assert settings["env"] == {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "eu-west-1",
-                                   "ANTHROPIC_MODEL": "eu.anthropic.claude-sonnet-4-6"}
-        assert settings["awsCredentialExport"] == f"cat {AGENT_AUTH_MOUNT}/bedrock.json"
+    def test_managed_settings_point_claude_code_at_the_profile(self):
+        settings = json.loads(managed_settings("claude", "eu-west-1", "eu.anthropic.claude-sonnet-4-6"))
+        assert settings == {"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "claude",
+                                    "AWS_REGION": "eu-west-1", "ANTHROPIC_MODEL": "eu.anthropic.claude-sonnet-4-6"}}
 
-    def test_bedrock_mounts_settings_and_credentials_read_only_and_skips_the_login_prompt(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, bedrock=True)
+    def test_bedrock_mounts_settings_and_aws_read_only_and_skips_the_login_prompt(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, aws_credentials=False, bedrock=True)
         mounts = config["mounts"]
         assert any(m.endswith(f"target={CLAUDE_CODE.managed_dir},type=bind,readonly") for m in mounts)
-        assert any(m.endswith(f"target={AGENT_AUTH_MOUNT},type=bind,readonly") for m in mounts)
+        assert any(m.endswith(f"target={AWS_MOUNT},type=bind,readonly") for m in mounts)  # even with -p none
         assert not any("cactus-perm" in m for m in mounts)  # ask_access is off: no request channel
         assert config["customizations"]["vscode"]["settings"] == {"claudeCode.disableLoginPrompt": True}
 
-    def test_login_mode_mounts_neither(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False)
-        assert not any(AGENT_AUTH_MOUNT in m or CLAUDE_CODE.managed_dir in m for m in config["mounts"])
+    def test_login_mode_mounts_no_managed_settings(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, aws_credentials=False)
+        assert not any(AWS_MOUNT in m or CLAUDE_CODE.managed_dir in m for m in config["mounts"])
         assert "settings" not in config["customizations"]["vscode"]
-
-    def test_the_bedrock_policy_only_invokes_claude_and_subscribes_through_bedrock(self):
-        invoke, subscribe = BEDROCK_POLICY["Statement"]
-        assert all(a.startswith("bedrock:") for a in invoke["Action"])
-        assert not [a for a in invoke["Action"] if "*" in a]
-        assert all("anthropic.claude" in r for r in invoke["Resource"] if "application-inference-profile" not in r)
-        assert subscribe["Condition"] == {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}}
-        assert "aws-marketplace:Subscribe" in subscribe["Action"]
 
 
 class TestNovaAnalyses:
@@ -107,7 +118,7 @@ class TestNovaAnalyses:
         from cactus import bedrock, report
         client = self.Client("{}")
         monkeypatch.setattr(bedrock, "auth_client", lambda config: (client, "us-west-2"))
-        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai"}})
+        config = Config._from_dict({"auth": BEDROCK})
         from cactus.analyzer import AnalysisError
         with pytest.raises(AnalysisError, match="not as asked"):  # "{}" is not a report
             report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config)
@@ -116,28 +127,75 @@ class TestNovaAnalyses:
 
 class TestSession:
     def test_bedrock_session(self, monkeypatch, quiet_host, layout, workspace):
-        """Invoke-only credentials for Claude Code, apart from the session's AWS access; no claude.ai login copied."""
+        """The Claude profile is copied into the container's config, apart from the session's AWS access; no claude.ai login."""
         aws, _ = stubbed_sts()
-        bedrock, _ = stubbed_sts(account="999999999999")
-        use_aws(monkeypatch, lambda profile: {"sts": bedrock if profile == "ai" else aws})
+        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
+                else {"sts": aws})
         (layout.claude_auth).mkdir(parents=True, exist_ok=True)
         (layout.claude_auth / ".credentials.json").write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": 1}}')
 
-        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai", "region": "us-west-2"}})
-        session = make_session(config, workspace, layout)
+        session = make_session(Config._from_dict({"auth": {**BEDROCK, "region": "us-west-2"}}), workspace, layout)
         session.start()
         try:
-            auth_file = layout.agent_auth_dir(session.session_id) / "bedrock.json"
-            assert json.loads(auth_file.read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+            auth_file = session.aws_dir / "claude.json"
+            assert json.loads(auth_file.read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
+            aws_config = (session.aws_dir / "config").read_text()
+            assert f"[profile claude]\ncredential_process = cat {AWS_MOUNT}/claude.json\nregion = us-west-2" in aws_config
+            assert "[profile default]" in aws_config  # the session's own profile, unchanged
             settings = json.loads((layout.context_dir(session.session_id) / "managed-settings.json").read_text())
-            assert settings["env"]["AWS_REGION"] == "us-west-2"
-            inline = json.loads(session._agent_state.params.inline_policy)
-            assert inline["Statement"][0]["Action"][0] == "bedrock:InvokeModel"
-            assert session._agent_state.params.role_arn == "arn:aws:iam::999999999999:role/CactusAgentRole"
+            assert settings["env"]["AWS_PROFILE"] == "claude" and settings["env"]["AWS_REGION"] == "us-west-2"
+            assert "`claude`, also in `~/.aws/config`" in (layout.context_dir(session.session_id) / "CLAUDE.md").read_text()
             meta = load_metadata(session.session_dir)
-            assert meta.agent_auth["mode"] == "bedrock" and len(meta.agent_auth["access_keys"]) == 1
+            assert meta.agent_auth["mode"] == "bedrock" and meta.agent_auth["account_id"] == "999999999999"
+            assert meta.agent_auth["access_keys"] == ["ASIACLAUDE0000001"]
             assert list(meta.access_keys) == ["default"] and len(meta.access_key_ids) == 1  # the session's own only
             assert not (layout.claude_data_dir(session.ws_hash) / ".credentials.json").exists()
+
+            monkeypatch.setattr(session, "_revoke_older_credentials", lambda state, cutoff: None)  # IAM not under test
+            session.revoke_credentials()
+            assert auth_file.exists() and not (session.aws_dir / "default.json").exists()  # Claude keeps its model
         finally:
             session.stop()
         assert not auth_file.exists()
+
+    def test_renewal_follows_botocore_refresh(self, monkeypatch, quiet_host, layout, workspace):
+        aws, _ = stubbed_sts()
+        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        refreshed = lambda: {"access_key": "ASIACLAUDE0000002", "secret_key": "s" * 40, "token": "t" * 40,  # noqa: E731
+                             "expiry_time": later}
+        credentials = refreshable(minutes=20, refreshed=refreshed)
+        use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": credentials} if profile == "claude"
+                else {"sts": aws})
+        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": []}), workspace, layout)
+        session.start()
+        try:
+            assert session._renew_credentials() is None  # not due yet
+            # Fifteen minutes later: inside both the rotator's and botocore's refresh windows.
+            soon = datetime.now(timezone.utc) + timedelta(minutes=5)
+            credentials._expiry_time = session._claude.credentials.expiration = soon
+            assert session._renew_credentials() is not None
+            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000002"
+            assert load_metadata(session.session_dir).agent_auth["access_keys"][-1] == "ASIACLAUDE0000002"
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("credentials", [None, Credentials("AKIAEXAMPLE", "s" * 40)])
+    def test_long_term_or_missing_credentials_are_refused(self, monkeypatch, quiet_host, layout, workspace,
+                                                          credentials):
+        from cactus.session import SessionError
+        use_aws(monkeypatch, lambda profile: {"sts": None, "credentials": credentials})
+        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": []}), workspace, layout)
+        with pytest.raises(SessionError, match="auth.claude_profile 'claude'"):
+            session.start()
+        session.stop()
+
+    def test_the_claude_profile_cannot_be_a_session_profile(self, monkeypatch, quiet_host, layout, workspace):
+        from cactus.session import SessionError
+        from cactus.session import Session
+        monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["claude", "dev"]))
+        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": ["claude"]}), workspace, layout)
+        with pytest.raises(SessionError, match="cannot also be a session profile"):
+            session.start()
+        session.stop()

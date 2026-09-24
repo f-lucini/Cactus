@@ -149,11 +149,14 @@ def write_credential_file(credentials: SessionCredentials, path: Path) -> None:
     atomic_write(path, json.dumps(credentials.to_credential_process_json(), indent=2), 0o600)
 
 
-def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Optional[str] = None) -> Path:
+def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Optional[str] = None,
+                     claude_profile: Optional[tuple[str, str]] = None) -> Path:
     """
     Write the AWS config the container sees: one credential_process profile per
     session profile. Each profile keeps its exact name. An optional default_profile
     is also written as [default] (aliasing to that profile's credentials).
+    `claude_profile` (name, region) is the profile Claude Code signs in to
+    Bedrock with (auth `bedrock`), written the same way with its region.
     """
     lines = []
     for profile in profiles:
@@ -167,9 +170,37 @@ def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Option
         lines.append(f"credential_process = cat {AWS_MOUNT}/{default_profile}.json")
         lines.append("")
 
+    if claude_profile:
+        name, region = claude_profile
+        lines += [f"[profile {name}]", f"credential_process = cat {AWS_MOUNT}/{name}.json", f"region = {region}", ""]
+
     config_path = aws_dir / "config"
     atomic_write(config_path, "\n".join(lines), 0o644)
     return config_path
+
+
+def profile_credentials(boto_session: Any) -> SessionCredentials:
+    """
+    The temporary credentials a host profile resolves to right now (SSO, a
+    role, a credential_process with an expiration), refreshed by botocore when
+    they are close to expiring. Long-term access keys are refused: whatever is
+    written for the container must expire on its own.
+
+    Raises:
+        ValueError: the profile has no credentials, or only long-term ones.
+    """
+    credentials = boto_session.get_credentials()
+    if credentials is None:
+        raise ValueError("it resolves to no credentials")
+    frozen = credentials.get_frozen_credentials()
+    # botocore keeps the expiration of refreshable credentials only in this
+    # attribute; static ones (access keys, or a token pasted in a file) have none.
+    expiration = getattr(credentials, "_expiry_time", None)
+    if not frozen.token or not isinstance(expiration, datetime):
+        raise ValueError("it resolves to long-term or non-expiring credentials; use an SSO, role "
+                         "(role_arn) or credential_process profile whose credentials expire")
+    return SessionCredentials(access_key_id=frozen.access_key, secret_access_key=frozen.secret_key,
+                              session_token=frozen.token, expiration=expiration)
 
 
 def delete_credential_files(aws_dir: Path) -> None:

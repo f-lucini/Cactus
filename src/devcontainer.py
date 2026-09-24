@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .agents import AGENT_AUTH_MOUNT, CLAUDE_CODE
+from .agents import CLAUDE_CODE
 from .config import BASE_DIR_NAME, BUILTIN_EXTENSIONS
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
@@ -122,10 +122,11 @@ def generate_devcontainer_json(
         tools: extra packages baked into the tools image (they pick its name).
         aws_credentials: mount this session's ~/.aws. False for a session
             started with no AWS access at all (`-p none`): there is no
-            credential file to mount.
-        bedrock: the agent signs in to Amazon Bedrock (auth `bedrock`): the
-            session's managed settings and its Bedrock credential file are
-            mounted, and the extension's login prompt is turned off.
+            credential file to mount, unless Claude Code's own (bedrock).
+        bedrock: the agent signs in to Amazon Bedrock (auth `bedrock`) with
+            the Claude profile of the session's ~/.aws: ~/.aws and the
+            session's managed settings are mounted, and the extension's login
+            prompt is turned off.
         proxy_env: the egress proxy's variables (egress: allowlist); the
             network is then an internal one whose only way out is that proxy.
 
@@ -138,7 +139,7 @@ def generate_devcontainer_json(
     git_dir = workspace_path / ".git"
 
     mounts = []
-    if aws_credentials:
+    if aws_credentials or bedrock:
         # This session's credentials at the AWS default location, read-only: the
         # container can neither rewrite them nor add a credentials file.
         mounts.append(f"source={session}/aws,target={AWS_MOUNT},type=bind,readonly")
@@ -153,8 +154,6 @@ def generate_devcontainer_json(
     if ask_access or bedrock:
         # Managed instructions (ask_access) and managed settings (bedrock).
         mounts.append(f"source={session}/context,target={CONTEXT_MOUNT},type=bind,readonly")
-    if bedrock:
-        mounts.append(f"source={session}/agent-auth,target={AGENT_AUTH_MOUNT},type=bind,readonly")
     if ask_access:
         mounts += [
             f"source={session}/bin/{PERM_COMMAND},target={PERM_COMMAND_MOUNT},type=bind,readonly",

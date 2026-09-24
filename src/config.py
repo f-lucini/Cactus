@@ -315,13 +315,16 @@ class AuthConfig:
 
     `login` (default): the claude.ai sign-in (Pro, Max, Team, Enterprise) or a
     Claude Console account, made once with /login in a container. `bedrock`:
-    Amazon Bedrock in the account of the host `profile`, through short-lived
-    invoke-only credentials the host renews; `region` defaults to the
-    profile's, `model` (optional) pins ANTHROPIC_MODEL.
+    Claude Code on Amazon Bedrock through `claude_profile`, a host profile
+    prepared for it beforehand and copied into the container's AWS config
+    (temporary credentials only, renewed by the host); `profile` is the host
+    profile the analyses run on (Amazon Nova), never copied. `region` defaults
+    to the Claude profile's, `model` (optional) pins ANTHROPIC_MODEL.
     """
 
     mode: str = AUTH_LOGIN
     profile: Optional[str] = None
+    claude_profile: Optional[str] = None
     region: Optional[str] = None
     model: Optional[str] = None
 
@@ -947,20 +950,21 @@ BEDROCK_AGENT_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:/_-]{1,255}(\
 
 
 def _parse_auth(value: Any) -> AuthConfig:
-    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, profile, region, model}."""
+    """`auth:` - `login`, `bedrock` (needs profiles, so only as a mapping), or {mode, profile, claude_profile, region, model}."""
     if value is None:
         return AuthConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"auth must be one of {', '.join(AUTH_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "profile", "region", "model"})
+    unknown = sorted(set(value) - {"mode", "profile", "claude_profile", "region", "model"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
     auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
     for key, pattern, what in (("profile", PROFILE_PATTERN, "a host profile name"),
+                               ("claude_profile", PROFILE_PATTERN, "a host profile name"),
                                ("region", REGION_PATTERN, "an AWS region name"),
                                ("model", BEDROCK_AGENT_MODEL_PATTERN, "a Bedrock model or inference profile id")):
         if value.get(key) is not None:
@@ -968,9 +972,17 @@ def _parse_auth(value: Any) -> AuthConfig:
                 raise ValueError(f"auth.{key} must be {what}")
             setattr(auth, key, value[key])
     if auth.bedrock and not auth.profile:
-        raise ValueError("auth.mode bedrock needs auth.profile: the host profile of the account that serves Bedrock")
-    if not auth.bedrock and (auth.profile or auth.region or auth.model):
-        raise ValueError("auth.profile, auth.region and auth.model apply to auth.mode bedrock only")
+        raise ValueError("auth.mode bedrock needs auth.profile: the host profile the analyses run on (Amazon Nova)")
+    if auth.bedrock and not auth.claude_profile:
+        raise ValueError("auth.mode bedrock needs auth.claude_profile: the host profile prepared for Claude Code "
+                         "on Bedrock, which is copied into the container")
+    # The Claude profile reaches the container with its full permissions; the
+    # analysis profile is the host's own and must not.
+    if auth.bedrock and auth.claude_profile == auth.profile:
+        raise ValueError("auth.claude_profile must be a profile dedicated to Claude Code, not auth.profile: "
+                         "it is copied into the container")
+    if not auth.bedrock and (auth.profile or auth.claude_profile or auth.region or auth.model):
+        raise ValueError("auth.profile, auth.claude_profile, auth.region and auth.model apply to auth.mode bedrock only")
     return auth
 
 
@@ -1346,12 +1358,11 @@ class Layout:
     Host directory layout under ~/.cactus.
 
         sessions/<session-id>/meta.json        audit record, host only
-        sessions/<session-id>/aws/             credential_process files, mounted read-only
-        sessions/<session-id>/context/         CLAUDE.md for the container (ask_access), mounted read-only
+        sessions/<session-id>/aws/             credential_process files (and the Claude profile's, auth bedrock), mounted read-only
+        sessions/<session-id>/context/         CLAUDE.md (ask_access) and managed settings (auth bedrock), mounted read-only
         sessions/<session-id>/bin/cactus-perm  the request command (ask_access), mounted read-only
         sessions/<session-id>/requests/        permission requests written by the container, mounted read-write
         sessions/<session-id>/responses/       answers written by the tool, mounted read-only
-        sessions/<session-id>/agent-auth/      Bedrock credentials of the agent (auth bedrock), mounted read-only
         sessions/<session-id>/git/             git config and tokens for the container (git:), mounted read-only
         sessions/<session-id>/egress/          egress proxy allowlist and log (egress: allowlist), proxy only
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
@@ -1406,10 +1417,6 @@ class Layout:
 
     def responses_dir(self, session_id: str) -> Path:
         return self.session_dir(session_id) / "responses"
-
-    def agent_auth_dir(self, session_id: str) -> Path:
-        """The agent's own model credentials (auth `bedrock`), mounted read-only."""
-        return self.session_dir(session_id) / "agent-auth"
 
     def egress_dir(self, session_id: str) -> Path:
         """The egress proxy's allowlist and decision log (egress.py); never mounted into the work container."""

@@ -65,6 +65,6 @@ npx tsc --noEmit -p ui/vscode-extension
 | To add | Where | What it takes |
 |---|---|---|
 | A coding agent | An `Agent` record in [src/agents.py](../src/agents.py) | Its VS Code extension, state directory, where it reads managed instructions and settings, its sign-in. The AWS side is agent-independent; the instructions file and the transcript parser (`report.collect_chat`) are Claude-specific |
-| A sign-in mode | `AUTH_MODES` and the Bedrock pattern in `agents.py`, `_start_agent_auth` in `session.py` | Short-lived credentials with a minimal policy, delivered read-only and renewed; never a copy of host credential files |
+| A sign-in mode | `AUTH_MODES` and the Bedrock pattern in `agents.py`, `_start_agent_auth` in `session.py` | Short-lived credentials, delivered read-only and renewed; never a copy of host credential files. What the user prepared outside Cactus (accounts, model access) is expected ready, not set up by the tool |
 | An editor | An `Editor` record in [src/launcher.py](../src/launcher.py) | Its command, remote URI scheme and window handling |
 | A platform | [src/host.py](../src/host.py) | Detection, and anything that differs: paths the editor sees, the time zone, window handling. Add its checks to `tests/e2e/test_platform_e2e.py` |
