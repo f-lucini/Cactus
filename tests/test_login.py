@@ -132,6 +132,7 @@ class TestSyncLogin:
 class TestAdoptNewestLogin:
     def test_host_paths_follow_claude_config_dir(self, monkeypatch, tmp_path):
         monkeypatch.setattr(login_module.Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(login_module, "windows_home", lambda: None)  # not the real Windows login on WSL
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
         assert host_login_paths() == [tmp_path / ".claude" / CREDENTIALS_FILE]
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom"))
