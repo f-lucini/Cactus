@@ -47,6 +47,7 @@ The first start also creates a desktop shortcut with the Cactus icon: on WSL a W
 | `cactus-ui --port 9000` | Use another port |
 | `cactus-ui --status` | Is the server running? |
 | `cactus-ui --stop` | Stop the server; every session it started is stopped too |
+| `cactus-ui --url` | Print an address that opens the Web UI signed in, for a browser the launcher cannot open (valid once, for two minutes) |
 | `cactus-ui --create-shortcut` | Create the desktop shortcut again |
 | `cactus-ui --foreground` | Run in the foreground, for troubleshooting |
 
@@ -91,7 +92,7 @@ code --install-extension cactus-*.vsix
 
 `npm run package` needs Node 20 or later. With an older Node (Ubuntu 24.04 ships 18), run it through a newer one without installing it: `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`.
 
-The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
+The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`), with the token from `~/.cactus/api-token` (with VS Code on Windows and the server in WSL, from the distro through `\\wsl.localhost`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
 
 | View | What it does |
 |---|---|
@@ -104,6 +105,7 @@ Notifications from reports and from live monitoring appear as VS Code messages; 
 ## Design notes
 
 - The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page, another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded, is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
-- Local programs are trusted like the terminal: the API has no password, so any process of your user on this machine (on WSL, on the Windows side too) can use it. Do not run the Web UI on a machine you share with people you do not trust.
+- Every call needs a token, with nothing to type: the first start writes 32 random bytes to `~/.cactus/api-token` (readable by you only). The shortcut, `cactus-ui` and the extension open the page with a one-time sign-in code in the address, which the page trades for the token and keeps for that address only; the extension reads the file. So a program that merely reaches `127.0.0.1`, such as a container on Docker Desktop, colima or podman (they can reach the host's loopback), or another user of the machine, cannot answer your permission requests. Opening `http://127.0.0.1:8420` by hand in a browser that was never signed in shows how to open it signed in. Deleting the file and restarting the server signs every browser out.
+- Programs running as you on the host can still read the token file, as they can read your AWS SSO cache: the token keeps out containers, other users and web pages, not malware in your own account. Do not run the Web UI on a machine you share with people you do not trust.
 - The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
 - Stopping the server stops every session it started.

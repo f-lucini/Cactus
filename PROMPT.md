@@ -142,6 +142,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ✅ **E8. Sessions without AWS**; extra VS Code extensions and image tools.
 - ✅ **E9. Agent sign-in modes**: claude.ai login (default) or Amazon Bedrock through a dedicated, ready-made Claude profile copied into the container; on Bedrock the analyses run on the cheapest Nova models that do the job, with the tool's own profile and nothing to enable (was L8). With `analysis.engine: bedrock` they run on Nova with the claude.ai login too, instead of Claude: no Claude tokens spent on analyses.
 - ✅ **E10. Host time zone in the container**; the package in `src/`; terminal banner; orientation file for coding agents (`AGENTS.md`).
+- ✅ **E11. API token**: every `/api/` call needs a token (32 random bytes in `~/.cactus/api-token`, 0600, host only), with nothing to type: the extension reads the file, the launcher, the shortcut and the extension open the Web UI with a one-time HMAC login code in the fragment that the page trades for the token and keeps in its origin's localStorage (not a cookie: cookies ignore the port, so a container's forwarded web server would receive it). Keeps out containers that reach the host's loopback (Docker Desktop, colima, podman), other users and web pages; not other programs of the same user, which can read the file as they can read the SSO cache. Public: the health check, the code exchange and the repository documentation.
 
 ### Low priority (future work, only on explicit request, one item at a time)
 

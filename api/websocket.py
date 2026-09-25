@@ -6,6 +6,7 @@ from typing import Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from .auth import WS_PROTOCOL
 from .models import WSEvent
 from .security import is_allowed_origin
 from .session_manager import SessionManager
@@ -26,8 +27,13 @@ class WebSocketManager:
         self._loop = loop
     
     async def connect(self, websocket: WebSocket) -> None:
-        """Accept a new WebSocket connection."""
-        await websocket.accept()
+        """
+        Accept a new WebSocket connection. A browser sends the token as a
+        subprotocol (auth.py) and fails the handshake unless the server picks
+        one of those it offered: the plain `cactus` one, never the token.
+        """
+        offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+        await websocket.accept(subprotocol=WS_PROTOCOL if WS_PROTOCOL in offered else None)
         async with self._lock:
             self._connections.append(websocket)
             self._subscriptions[websocket] = set()

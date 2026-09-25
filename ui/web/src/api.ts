@@ -25,6 +25,7 @@ import type {
   SessionSummary,
   StartSessionOptions,
 } from './types';
+import { authHeaders } from './auth';
 
 const BASE_URL = '';
 
@@ -34,6 +35,7 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders(),
       ...options.headers,
     },
   });

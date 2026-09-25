@@ -16,6 +16,7 @@ import { DocsPage } from './pages/DocsPage';
 import { NotificationBanner } from './components/NotificationBanner';
 import { useNotifications, useWebSocket } from './hooks';
 import { getSession, getSessions } from './api';
+import { authHeaders } from './auth';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
@@ -24,7 +25,7 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
 // The API revision this build relies on (api/main.py API_REVISION). A server
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send.
-const REQUIRED_API_REVISION = 3;
+const REQUIRED_API_REVISION = 4;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
@@ -46,7 +47,7 @@ function pageFromHash(): Page {
 
 export function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
-  const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline' | 'signed-out'>('checking');
   const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   // Bumped by a live-monitor alert, so the banner reloads at once instead of at its next poll.
@@ -73,13 +74,20 @@ export function App() {
   useEffect(() => {
     const checkHealth = async () => {
       try {
-        const response = await fetch('/api/health');
-        setServerStatus(response.ok ? 'online' : 'offline');
-        if (response.ok) {
-          const health = await response.json();
-          setApiRevision(typeof health.api_revision === 'number' ? health.api_revision : 0);
-          setPendingCount(await countPending());
+        const response = await fetch('/api/health', { headers: authHeaders() });
+        if (!response.ok) {
+          setServerStatus('offline');
+          return;
         }
+        const health = await response.json();
+        setApiRevision(typeof health.api_revision === 'number' ? health.api_revision : 0);
+        // An older server has no token to ask for (and no `authenticated` field).
+        if (health.authenticated === false) {
+          setServerStatus('signed-out');
+          return;
+        }
+        setServerStatus('online');
+        setPendingCount(await countPending());
       } catch {
         setServerStatus('offline');
       }
@@ -139,6 +147,19 @@ export function App() {
         </p>
         <p style={{ marginTop: 16, fontSize: 14, color: colors.faint }}>
           Start it with: <code style={styles.code}>cactus-ui</code>
+        </p>
+      </div>
+    );
+  }
+
+  if (serverStatus === 'signed-out') {
+    return (
+      <div style={styles.loading}>
+        <Logo size={40} />
+        <h2 style={{ marginTop: 16, color: colors.text }}>Open Cactus from its shortcut</h2>
+        <p style={{ marginTop: 8, color: colors.muted, maxWidth: 520, textAlign: 'center' }}>
+          This browser is not signed in to the Cactus API. The desktop shortcut, <code style={styles.code}>cactus-ui</code>{' '}
+          and <em>Cactus: Open Web UI</em> in VS Code open this page signed in, with nothing to type.
         </p>
       </div>
     );

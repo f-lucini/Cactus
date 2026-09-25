@@ -10,12 +10,14 @@ from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
 
-from api import launcher, session_manager as sm_module
+from api import auth, launcher, session_manager as sm_module
 from api.launcher import _is_our_server, get_running_pid, start_server_background
 from api.models import SessionStatus, WSEventType
 from api.security import is_allowed_origin
 from api.session_manager import SessionManager
 from cactus.session import SessionError, load_metadata
+
+from .conftest import api_headers, requires_posix
 
 from .conftest import stubbed_sts
 from .test_session import (  # noqa: F401  (fixtures)
@@ -137,7 +139,11 @@ class TestLauncher:
         opened = []
         monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
         assert launcher.main(["--port", "8420"]) == 0
-        assert opened == ["http://127.0.0.1:8420"]
+        # Signed in: a one-time code in the fragment, never the token itself.
+        assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8420/#/?login=")
+        code = opened[0].split("login=", 1)[1]
+        assert auth.load_token() not in opened[0]
+        assert auth.LoginCodes().redeem(auth.load_token(), code)
 
 
 # --- browser-side guards ----------------------------------------------------
@@ -151,8 +157,71 @@ def client(monkeypatch, layout):
     from api.main import app
 
     # The default base URL sends `Host: testserver`, which the host guard refuses.
-    with TestClient(app, base_url="http://127.0.0.1:8420") as client:
+    with TestClient(app, base_url="http://127.0.0.1:8420", headers=api_headers()) as client:
         yield client
+
+
+class TestToken:
+    """Every /api/ call needs the token; the browser gets it from a one-time code."""
+
+    @pytest.fixture
+    def anonymous(self, client):
+        # Same app and session manager as `client`, without the token (and without
+        # a second lifespan: `client` runs it).
+        return TestClient(client.app, base_url="http://127.0.0.1:8420")
+
+    def test_calls_without_the_token_are_refused(self, anonymous):
+        r = anonymous.get("/api/sessions")
+        assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+        assert anonymous.post("/api/sessions/cactus-abc/permissions/1", json={"action": "approve"}).status_code == 401
+        assert anonymous.get("/api/sessions", headers={"Authorization": "Bearer " + "0" * 64}).status_code == 401
+        assert anonymous.get("/api/sessions", headers={"Authorization": "Basic x"}).status_code == 401
+
+    def test_the_health_check_and_the_docs_stay_public_and_say_who_is_signed_in(self, anonymous, client):
+        assert anonymous.get("/api/health").json()["authenticated"] is False
+        assert client.get("/api/health").json()["authenticated"] is True
+        assert anonymous.get("/api/documentation/file", params={"path": "README.md"}).status_code == 200
+        assert anonymous.get("/api/documentation").status_code == 401  # the page list is fetched with the token
+
+    def test_a_login_code_is_traded_for_the_token_once(self, anonymous):
+        token = auth.load_token()
+        code = auth.mint_login_code(token)
+        r = anonymous.post("/api/auth/exchange", json={"code": code})
+        assert r.status_code == 200 and r.json() == {"token": token}
+        assert anonymous.get("/api/sessions", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert anonymous.post("/api/auth/exchange", json={"code": code}).status_code == 401  # used
+
+    def test_forged_stale_and_foreign_codes_are_refused(self, anonymous):
+        token = auth.load_token()
+        stale = auth.mint_login_code(token, now=time.time() - auth.LOGIN_CODE_TTL - 10)
+        forged = auth.mint_login_code("f" * 64)
+        stamp, nonce, _ = auth.mint_login_code(token).split(".")
+        for code in (stale, forged, f"{stamp}.{nonce}.{'0' * 64}", "garbage", ""):
+            assert anonymous.post("/api/auth/exchange", json={"code": code}).status_code == 401, code
+        # The exchange is the page's own: another page cannot trade a code it saw.
+        code = auth.mint_login_code(token)
+        assert anonymous.post("/api/auth/exchange", json={"code": code},
+                              headers={"origin": "http://localhost:3000"}).status_code == 403
+
+    def test_websocket_needs_the_token_and_a_browser_sends_it_as_a_subprotocol(self, anonymous):
+        host = {"host": "127.0.0.1:8420", "origin": "http://127.0.0.1:8420"}
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):
+            with anonymous.websocket_connect("/api/ws", headers=host):
+                pass
+        protocols = ["cactus", auth.WS_TOKEN_PREFIX + auth.load_token()]
+        with anonymous.websocket_connect("/api/ws", headers=host, subprotocols=protocols) as ws:
+            assert ws.accepted_subprotocol == "cactus"  # never the token echoed back
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert ws.receive_json() == {"type": "pong"}
+
+    @requires_posix
+    def test_the_token_file_is_private_random_and_kept(self, api_token_file):
+        token = auth.load_token()
+        assert len(token) == 64 and api_token_file.stat().st_mode & 0o777 == 0o600
+        assert auth.load_token() == token
+        api_token_file.write_text("tampered")
+        replaced = auth.load_token()
+        assert replaced != token and len(replaced) == 64 and api_token_file.stat().st_mode & 0o777 == 0o600
 
 
 class TestOriginAndHost:
@@ -431,14 +500,17 @@ class TestOriginAndHost:
         r = client.get("/api/documentation/file", params={"path": "src/escalation.py"})
         assert r.status_code == 200 and "LEVEL_BUDGETS" in r.text and r.headers["content-type"].startswith("text/plain")
         assert client.get("/api/documentation/file", params={"path": "examples/cactus.yaml"}).status_code == 200
-        for bad in ("../etc/passwd", "src/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus"):
+        # Backslashes and colons are separators or drives on Windows: never past the "/" checks.
+        for bad in ("../etc/passwd", "src/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus",
+                    "src\\..\\..\\x", "src/x\\..\\..\\..\\Users\\me\\.aws\\credentials", "src/C:x", "docs/a.md:stream"):
             assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
 
         # The images the pages embed, from docs/images only, served so an SVG cannot run anything
         r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-teams.png"})
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert "default-src 'none'" in r.headers["content-security-policy"]
-        for bad in ("docs/images/../../README.md", "docs/cli.md", "api/assets/cactus.png", "docs/images/nope.svg"):
+        for bad in ("docs/images/../../README.md", "docs/cli.md", "api/assets/cactus.png", "docs/images/nope.svg",
+                    "docs/images\\..\\..\\README.md.png", "docs/images/C:x.png"):
             assert client.get("/api/documentation/image", params={"path": bad}).status_code == 404, bad
 
     def test_config_file_read_write_and_validation(self, client, monkeypatch, tmp_path):

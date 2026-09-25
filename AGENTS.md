@@ -21,7 +21,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | AWS side (roles, Athena) | `deploy.py`, `iam/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Network allowlist (egress proxy container) | `egress.py`, `egress-proxy/` |
-| Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |
+| Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `auth.py` the token, `security.py` the browser guards; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |
 
 ## Working on it
 

@@ -15,23 +15,49 @@ import type {
   SessionSummary,
   StartSessionOptions,
 } from './types';
+import { readToken, type ServerInfo } from './auth';
 
 export class ApiClient {
+  private token: string | undefined;
+  private server: ServerInfo | undefined;
+
   get baseUrl(): string {
     const config = vscode.workspace.getConfiguration('cactus');
     return config.get('apiUrl', 'http://127.0.0.1:8420');
   }
 
-  private async fetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  /** The API token, read again when the server refused the one held (a new token file). */
+  async getToken(refresh = false): Promise<string | undefined> {
+    if (refresh || !this.token) {
+      if (!this.server) {
+        try {
+          this.server = (await (await fetch(`${this.baseUrl}/api/health`)).json()) as ServerInfo;
+        } catch {
+          return undefined;
+        }
+      }
+      this.token = await readToken(this.server);
+    }
+    return this.token;
+  }
+
+  private async fetch<T>(path: string, options: RequestInit = {}, retried = false): Promise<T> {
     const url = `${this.baseUrl}/api${path}`;
+    const token = path === '/health' ? undefined : await this.getToken(retried);
 
     const response = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers,
       },
     });
+
+    if (response.status === 401 && !retried) {
+      this.server = undefined;
+      return this.fetch(path, options, true);
+    }
 
     if (!response.ok) {
       let detail = `API error: ${response.status}`;
@@ -54,7 +80,7 @@ export class ApiClient {
     return (await response.json()) as T;
   }
 
-  async checkHealth(): Promise<{ status: string; version: string; sessions_active: number; platform?: string }> {
+  async checkHealth(): Promise<{ status: string; version: string; sessions_active: number; platform?: string; authenticated?: boolean }> {
     return this.fetch('/health');
   }
 

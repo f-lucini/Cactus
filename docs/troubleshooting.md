@@ -97,6 +97,8 @@
 
 **`No module named 'cactus'` in `~/.cactus/api.log`**: The package is not installed in that virtual environment, or was installed before the code moved to `src/`: run `pip install -e '.[ui]'` again from the repository root.
 
-**The browser does not open (WSL)**: Install `wslu` (`sudo apt install wslu`), or open `http://127.0.0.1:8420` yourself.
+**The browser does not open (WSL)**: Install `wslu` (`sudo apt install wslu`), or open the address `cactus-ui --url` prints yourself.
+
+**The Web UI says "Open Cactus from its shortcut"**: This browser was never signed in, its storage was cleared, or `~/.cactus/api-token` changed. Open it from the desktop shortcut, `cactus-ui`, or **Cactus: Open Web UI** in VS Code; in another browser, paste the address `cactus-ui --url` prints (it works once, for two minutes).
 
 **"Could not revoke" on a monitor alert**: Sessions started from a terminal are revoked there: the terminal asks when the alert arrives.

@@ -9,6 +9,7 @@
 
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
+import { mintLoginCode, withLoginCode } from './auth';
 import { WebSocketClient } from './websocket';
 import { SessionTreeProvider, SessionTreeItem, describePermissions } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
@@ -30,7 +31,8 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(outputChannel);
 
   const api = new ApiClient();
-  const ws = new WebSocketClient();
+  // Read the token file on every (re)connect: a new token then needs no reload.
+  const ws = new WebSocketClient(() => api.getToken(true));
 
   // Tree providers
   const sessionProvider = new SessionTreeProvider(api);
@@ -57,11 +59,14 @@ export async function activate(context: vscode.ExtensionContext) {
   const register = (command: string, handler: (...args: unknown[]) => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(command, handler));
 
-  // Open the Web UI with a `?theme=` hint so its "auto" theme matches VS Code's
-  const openWebUI = (hash = '') => {
+  // Open the Web UI with a `?theme=` hint so its "auto" theme matches VS Code's,
+  // signed in with a one-time login code (auth.ts): nothing to type in the browser.
+  const openWebUI = async (hash = '') => {
     const kind = vscode.window.activeColorTheme.kind;
     const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
-    return vscode.env.openExternal(vscode.Uri.parse(`${api.baseUrl}/?theme=${light ? 'light' : 'dark'}${hash}`));
+    const token = await api.getToken(true);
+    const fragment = token ? withLoginCode(hash, mintLoginCode(token)) : hash;
+    return vscode.env.openExternal(vscode.Uri.parse(`${api.baseUrl}/?theme=${light ? 'light' : 'dark'}${fragment}`, true));
   };
 
   // Resolve a permission reference from a tree item, a notification payload, or a picker

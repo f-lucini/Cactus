@@ -104,13 +104,14 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
     relative = path.strip().lstrip("/")
     parts = relative.split("/")
     allowed = (
-        (relative in FILE_NAMES or any(relative == r or relative.startswith(r + "/") for r in FILE_ROOTS))
+        _plain_relative(relative)
+        and (relative in FILE_NAMES or any(relative == r or relative.startswith(r + "/") for r in FILE_ROOTS))
         and ".." not in parts
         and not any(p.startswith(".") for p in parts)
         and Path(relative).suffix in FILE_SUFFIXES
     )
     target = (REPO_ROOT / relative) if allowed else None
-    if target is None or not target.is_file() or target.is_symlink():
+    if target is None or not _inside_repo(target) or not target.is_file() or target.is_symlink():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not a file the documentation can show: {path}")
     try:
         if target.stat().st_size > MAX_FILE_BYTES:
@@ -119,6 +120,22 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
     except (OSError, UnicodeDecodeError) as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}")
     return PlainTextResponse(text)
+
+
+def _plain_relative(relative: str) -> bool:
+    """
+    Forward slashes only: on Windows a backslash is a separator too, and a drive
+    or stream colon changes what the path names, so neither may get past the
+    checks on the "/"-split parts. These endpoints answer without the token.
+    """
+    return "\\" not in relative and ":" not in relative and "\0" not in relative
+
+
+def _inside_repo(target: Path) -> bool:
+    try:
+        return REPO_ROOT.resolve() in target.resolve().parents
+    except (OSError, ValueError):
+        return False
 
 
 # Images the pages embed (the architecture diagram): only these, only from here.
@@ -136,7 +153,8 @@ def get_image(path: str = Query(..., max_length=256, description="Path relative 
     parts = relative.split("/")
     suffix = Path(relative).suffix.lower()
     target = REPO_ROOT / relative
-    if (not relative.startswith(IMAGE_DIR) or ".." in parts or any(p.startswith(".") for p in parts)
+    if (not _plain_relative(relative) or not _inside_repo(target)
+            or not relative.startswith(IMAGE_DIR) or ".." in parts or any(p.startswith(".") for p in parts)
             or suffix not in IMAGE_TYPES or not target.is_file() or target.is_symlink()):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not an image the documentation embeds: {path}")
     # An SVG opened on its own is a document: no scripts, nothing fetched.

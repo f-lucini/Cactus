@@ -19,7 +19,7 @@ export class WebSocketClient {
   private maxReconnectInterval = 30000;
   private outputChannel: vscode.OutputChannel | null = null;
 
-  constructor() {
+  constructor(private readonly getToken: () => Promise<string | undefined>) {
     this.outputChannel = vscode.window.createOutputChannel('Cactus WebSocket');
   }
 
@@ -44,16 +44,17 @@ export class WebSocketClient {
     return Math.floor(baseDelay + jitter);
   }
 
-  connect(): void {
+  async connect(): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) {
       return;
     }
 
     const wsUrl = this.getWsUrl();
     this.log(`Connecting to ${wsUrl}`);
+    const token = await this.getToken();
 
     try {
-      this.ws = new WebSocket(wsUrl);
+      this.ws = new WebSocket(wsUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
 
       this.ws.on('open', () => {
         this.log('Connected');

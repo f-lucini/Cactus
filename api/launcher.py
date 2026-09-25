@@ -129,6 +129,16 @@ def open_browser(url: str) -> bool:
         return False
 
 
+def signed_in_url(port: int) -> str:
+    """
+    The UI's address with a fresh one-time login code (auth.py), so the browser
+    is signed in without asking. The code sits in the fragment, which the
+    browser never sends in a request, and expires in a couple of minutes.
+    """
+    from .auth import load_token, mint_login_code
+    return f"http://127.0.0.1:{port}/#/?login={mint_login_code(load_token())}"
+
+
 def wait_for_server(port: int, timeout: float = 10.0, pid: Optional[int] = None) -> bool:
     """Wait for the server to become available; give up at once if `pid` died (an import error, say)."""
     start = time.time()
@@ -573,6 +583,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Check if the server is running",
     )
     parser.add_argument(
+        "--url",
+        action="store_true",
+        help="Print an address that opens the Web UI signed in (a one-time code, valid for two minutes)",
+    )
+    parser.add_argument(
         "--create-shortcut",
         action="store_true",
         help="Create a desktop shortcut/launcher",
@@ -611,6 +626,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             print("Server was not running")
             return 1
     
+    if args.url:
+        print(signed_in_url(args.port))
+        return 0
+
     if args.create_shortcut:
         try:
             path = create_shortcut(args.port)
@@ -634,7 +653,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if existing_pid:
             print(f"Server already running (PID {existing_pid})")
             if not args.no_browser:
-                open_browser(url)
+                open_browser(signed_in_url(args.port))
             return 0
         # Something else owns the port: opening the browser on it would
         # show whatever that is, not this UI.
@@ -650,7 +669,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             import threading
             def open_later():
                 time.sleep(2)
-                open_browser(url)
+                open_browser(signed_in_url(args.port))
             threading.Thread(target=open_later, daemon=True).start()
         run(port=args.port)
         return 0
@@ -671,7 +690,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Server started (PID {pid})")
 
     if not args.no_browser:
-        open_browser(url)
+        open_browser(signed_in_url(args.port))
 
     return 0
 

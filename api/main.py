@@ -6,16 +6,20 @@ and serves the static Web UI files.
 """
 
 import asyncio
+import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from .models import HealthResponse
+from cactus.host import WSL, detect_platform
+
+from . import auth
+from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse
 from .routes import config, docs, fs, notifications, reports, sessions
 from .security import ALLOWED_HOSTS, OriginGuardMiddleware
 from .session_manager import get_session_manager
@@ -30,7 +34,7 @@ except ImportError:
 
 
 # See HealthResponse.api_revision; the Web UI requires the value it was built for.
-API_REVISION = 3
+API_REVISION = 4
 
 # Static files directory (built Web UI)
 STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
@@ -68,10 +72,12 @@ app = FastAPI(
 )
 
 
-# The API binds to 127.0.0.1 only; what is left to guard against is the
-# user's own browser being driven by a foreign page (see security.py). No CORS:
-# only the server's own page may call it. Middleware order: the last one added
-# is the outermost.
+# The API binds to 127.0.0.1 only. Every call needs the token (auth.py): other
+# local programs, and containers on engines that reach the host's loopback, are
+# kept out. The user's own browser driven by a foreign page is guarded against
+# too (security.py). No CORS: only the server's own page may call it.
+# Middleware order: the last one added is the outermost.
+app.add_middleware(auth.TokenAuthMiddleware)
 app.add_middleware(OriginGuardMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
@@ -86,16 +92,34 @@ app.include_router(notifications.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])
-async def health_check() -> HealthResponse:
-    """Health check endpoint."""
+async def health_check(request: Request) -> HealthResponse:
+    """Health check endpoint: answered without the token, and says whether the caller has it."""
     manager = get_session_manager()
+    headers = {k.lower(): v for k, v in request.headers.raw}
     return HealthResponse(
         status="ok",
         version=__version__,
         sessions_active=manager.get_active_count(),
         platform=sys.platform,
         api_revision=API_REVISION,
+        authenticated=auth.is_valid(auth.presented_token(headers), auth.load_token()),
+        token_file=str(auth.token_file()),
+        wsl_distro=os.environ.get("WSL_DISTRO_NAME") if detect_platform() == WSL else None,
     )
+
+
+_login_codes = auth.LoginCodes()
+
+
+@app.post("/api/auth/exchange", response_model=LoginExchangeResponse, tags=["auth"],
+          responses={401: {"description": "The code is not genuine, has expired or was used already"}})
+async def exchange_login_code(body: LoginExchangeRequest) -> LoginExchangeResponse:
+    """The Web UI trades the one-time code in its address for the API token."""
+    token = auth.load_token()
+    if not _login_codes.redeem(token, body.code):
+        raise HTTPException(status_code=401, detail="This sign-in link has expired or was used already: "
+                                                    "open Cactus again from its shortcut, cactus-ui or VS Code")
+    return LoginExchangeResponse(token=token)
 
 
 @app.websocket("/api/ws")

@@ -7,6 +7,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from api.main import app
+
+from .conftest import api_headers
 from cactus.notify import Notification, publish
 
 
@@ -31,7 +33,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def client(home):
     # The default base URL sends `Host: testserver`, which the host guard refuses.
-    with TestClient(app, base_url="http://127.0.0.1:8420") as test_client:
+    with TestClient(app, base_url="http://127.0.0.1:8420", headers=api_headers()) as test_client:
         yield test_client
 
 

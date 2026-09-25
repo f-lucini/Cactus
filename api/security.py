@@ -1,5 +1,5 @@
 """
-Browser-side hardening for a loopback API without authentication.
+Browser-side hardening for the loopback API (the token is auth.py's).
 
 The server binds to 127.0.0.1 only, so the threats left are the ones a web
 page in the user's own browser can mount against localhost:
@@ -20,8 +20,8 @@ page in the user's own browser can mount against localhost:
   UI is same-origin, and so is the Vite dev server through its proxy (its
   origin is allowed only when named in CACTUS_DEV_ORIGIN).
 
-Requests without an `Origin` header (curl, the VS Code extension, the CLI)
-are local processes of the same user and are trusted, like the terminal.
+Requests without an `Origin` header (curl, the VS Code extension) are not
+browsers: they pass this guard, and the token (auth.py) decides.
 """
 
 import os

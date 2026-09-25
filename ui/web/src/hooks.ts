@@ -3,6 +3,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getToken } from './auth';
 import type { WSEvent } from './types';
 
 // --- WebSocket Hook ---
@@ -35,7 +36,9 @@ export function useWebSocket({ onEvent }: UseWebSocketOptions = {}) {
     const wsUrl = `${protocol}//${window.location.host}/api/ws`;
 
     try {
-      const ws = new WebSocket(wsUrl);
+      // A browser WebSocket cannot set headers: the token goes as a subprotocol.
+      const token = getToken();
+      const ws = token ? new WebSocket(wsUrl, ['cactus', `cactus.token.${token}`]) : new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {

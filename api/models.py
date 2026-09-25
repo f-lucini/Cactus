@@ -441,6 +441,20 @@ class HealthResponse(BaseModel):
     # on: a client newer than the server it talks to asks for a restart
     # instead of failing on a missing field.
     api_revision: int = 0
+    authenticated: bool = Field(False, description="Whether this request carried the API token")
+    # Where the extension reads the token: its own ~/.cactus, or with VS Code on
+    # Windows and the server in WSL this path inside `wsl_distro`.
+    token_file: str = ""
+    wsl_distro: Optional[str] = None
+
+
+class LoginExchangeRequest(BaseModel):
+    """A one-time login code from the page's address."""
+    code: str = Field(..., max_length=200)
+
+
+class LoginExchangeResponse(BaseModel):
+    token: str
 
 
 class ErrorResponse(BaseModel):

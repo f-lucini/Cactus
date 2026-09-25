@@ -59,6 +59,24 @@ def no_host_active_org(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "active_org_path", path)
 
 
+@pytest.fixture(autouse=True)
+def api_token_file(monkeypatch, tmp_path_factory):
+    """The API token lives in the test's own directory, never in the real ~/.cactus."""
+    try:
+        from api import auth
+    except ImportError:  # the UI extras are not installed
+        return None
+    path = tmp_path_factory.mktemp("api-auth") / "api-token"
+    monkeypatch.setattr(auth, "token_file", lambda: path)
+    return path
+
+
+def api_headers() -> dict:
+    """What the extension sends: the API token as a bearer."""
+    from api import auth
+    return {"Authorization": f"Bearer {auth.load_token()}"}
+
+
 @pytest.fixture
 def fake_docker(monkeypatch):
     """
