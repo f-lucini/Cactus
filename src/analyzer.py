@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 
 from .config import restrict
 from .credentials import atomic_write
+from .devcontainer import bind_mount
 from .login import CREDENTIALS_FILE, has_login, sync_login
 
 
@@ -67,7 +68,8 @@ def _run(
     timeout: killing the docker client does not stop the container.
     """
     try:
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", env=env)
     except OSError as e:
         return subprocess.CompletedProcess(command, returncode=1, stdout="", stderr=str(e))
     deadline = time.monotonic() + timeout
@@ -263,11 +265,11 @@ def docker_run_command(
     if auth.env_var:
         command += ["-e", auth.env_var]
     else:
-        command += ["-v", f"{auth.login_dir}:{LOGIN_MOUNT}"]
+        command += bind_mount(auth.login_dir, LOGIN_MOUNT)
     if debug_dir is not None:
-        command += ["-v", f"{debug_dir}:{DEBUG_MOUNT}"]
+        command += bind_mount(debug_dir, DEBUG_MOUNT)
     return command + [
-        "-v", f"{prompt_file}:{PROMPT_MOUNT}:ro",
+        *bind_mount(prompt_file, PROMPT_MOUNT, readonly=True),
         "--entrypoint", "sh",
         image,
         "-c", f'exec claude "$@" < {PROMPT_MOUNT}', "sh",

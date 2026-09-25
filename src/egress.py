@@ -217,8 +217,8 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
         "--pids-limit", "128", "--memory", "256m", "--cpus", "1",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
         "--label", f"cactus.egress={key}",
-        "-v", f"{config_dir / CONFIG_FILE}:{CONFIG_MOUNT}:ro",
-        "-v", f"{log_dir}:{LOG_MOUNT}",
+        *devcontainer.bind_mount(config_dir / CONFIG_FILE, CONFIG_MOUNT, readonly=True),
+        *devcontainer.bind_mount(log_dir, LOG_MOUNT),
     ]
     if hasattr(os, "getuid"):
         command += ["--user", f"{os.getuid()}:{os.getgid()}"]  # owns the log directory

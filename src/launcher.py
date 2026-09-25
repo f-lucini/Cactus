@@ -56,11 +56,15 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE) -> tuple[
     """Open the editor on the container. Returns (ok, message); the message on failure is the manual recipe."""
     uri = devcontainer_uri(workspace_path, editor)
 
-    if shutil.which(editor.command) is None:
+    # The full path: on Windows the command is code.cmd, which CreateProcess
+    # finds only when named with its extension.
+    command = shutil.which(editor.command)
+    if command is None:
         return False, _manual_instructions(uri, reason=f"'{editor.command}' command not found")
 
     try:
-        result = subprocess.run([editor.command, "--folder-uri", uri], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([command, "--folder-uri", uri], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30)
     except (subprocess.TimeoutExpired, OSError) as e:
         return False, _manual_instructions(uri, reason=str(e))
 
@@ -125,12 +129,15 @@ def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None, edit
     """
     Close the VS Code window attached to this workspace's container, and only that one.
 
-    Implemented on WSL only, through PowerShell on the Windows side. A window
+    A fallback: on every platform the session window's extension in the
+    container closes the window before the container goes (session.py,
+    teardown_container). This one, through PowerShell on the Windows side, is
+    for WSL only, where a window that outlived its container is still found. A window
     qualifies when it belongs to VS Code and its title carries "Dev Container"
     plus the workspace name; when the devcontainer name (which holds `ws_hash`)
     shows up in a title, that is preferred, so two workspaces with the same
     directory name are told apart. Elsewhere VS Code just shows a
-    "disconnected" dialog.
+    "disconnected" dialog if the extension did not close it.
     """
     if detect_platform() != WSL:
         return False

@@ -38,10 +38,12 @@ class TestDetectPlatform:
                 patch.object(host, "_proc_version", return_value="... microsoft ..."):
             assert detect_platform() == "wsl"
 
-    def test_macos_and_other(self):
+    def test_macos_windows_and_other(self):
         with patch("platform.system", return_value="Darwin"):
             assert detect_platform() == "macos"
         with patch("platform.system", return_value="Windows"):
+            assert detect_platform() == "windows"
+        with patch("platform.system", return_value="FreeBSD"):
             assert detect_platform() == "other"
 
 
@@ -86,7 +88,7 @@ class TestOpen:
         monkeypatch.setattr(subprocess, "run", fake_run)
         ok, _ = open_in_devcontainer("/home/u/p")
         assert ok
-        assert calls[0][:2] == ["code", "--folder-uri"]
+        assert calls[0][:2] == ["/usr/bin/code", "--folder-uri"]  # the resolved path: code.cmd on Windows
         assert decode_uri(calls[0][2])[0] == {"hostPath": "/home/u/p"}
 
     def test_code_failure_reports_stderr(self, monkeypatch):

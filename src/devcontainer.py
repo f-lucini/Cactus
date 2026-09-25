@@ -8,6 +8,7 @@ by the host (see login.py), not through the container.
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,7 @@ MANAGED_SETTINGS_FILE = AGENT.managed_settings_file
 REQUESTS_MOUNT = "/run/cactus/requests"
 RESPONSES_MOUNT = "/run/cactus/responses"
 PERM_COMMAND = "cactus-perm"
+WORKSPACE_LABEL = "cactus.workspace"
 # Host-to-container signals, read-only in the container: the session window's
 # extension (devcontainer-image/session-window) closes the window when
 # STOP_MARKER appears, before the container is removed.
@@ -117,20 +119,27 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
         WorkspaceSafetyError: with the reason, for the terminal or the UI.
     """
     parts = workspace.parts
-    windows_home = len(parts) <= 5 and parts[:2] == ("/", "mnt") and (len(parts) < 4 or parts[3].lower() == "users")
-    if workspace == home or workspace in home.parents or windows_home:
+    lowered = [p.lower() for p in parts]
+    # A Windows user's home seen from WSL, and anyone's home on this machine:
+    # /home/x, /Users/x (macOS), C:\\Users\\x.
+    windows_home = len(parts) <= 5 and parts[:2] == ("/", "mnt") and (len(parts) < 4 or lowered[3] == "users")
+    someones_home = len(parts) <= 3 and len(parts) >= 2 and lowered[1] in ("home", "users")
+    if len(parts) <= 1 or workspace == home or workspace in home.parents or windows_home or someones_home:
         raise WorkspaceSafetyError(
             f"{workspace} is or contains a home directory, and the workspace is mounted read-write into the "
             f"container: your AWS, SSH and cactus files would be exposed to the agent. Pick a project directory.")
-    if set(parts) & set(PROTECTED_HOME_DIRS):
+    if set(lowered) & set(PROTECTED_HOME_DIRS):
         raise WorkspaceSafetyError(
             f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
             f"container. Pick a project directory.")
 
 
 def workspace_hash(workspace_path: str) -> str:
-    """Stable 12-hex-character id for a workspace path."""
-    return hashlib.sha256(workspace_path.encode()).hexdigest()[:12]
+    """
+    Stable 12-hex-character id for a workspace path. On Windows paths are
+    case-insensitive: C:\\Proj and c:\\proj are one workspace, with one lock.
+    """
+    return hashlib.sha256(os.path.normcase(workspace_path).encode()).hexdigest()[:12]
 
 
 def generate_devcontainer_json(
@@ -145,6 +154,7 @@ def generate_devcontainer_json(
     aws_credentials: bool = True,
     bedrock: bool = False,
     proxy_env: Optional[dict[str, str]] = None,
+    cactus_home: Optional[Path] = None,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -170,10 +180,15 @@ def generate_devcontainer_json(
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never needs.
     """
-    base = f"${{localEnv:HOME}}/{BASE_DIR_NAME}"
+    # Absolute host paths, written by the tool that knows them: VS Code's
+    # ${localEnv:HOME} is unset on Windows, and ${localWorkspaceFolder} plus a
+    # "/suffix" mixes separators there. Forward slashes work for Docker on
+    # every platform (C:/Users/me/.cactus).
+    base = (cactus_home or Path.home() / BASE_DIR_NAME).as_posix()
     session = f"{base}/sessions/{session_id}"
     in_container = "/workspaces/${localWorkspaceFolderBasename}"
     git_dir = workspace_path / ".git"
+    workspace_source = workspace_path.as_posix()
 
     mounts = []
     if aws_credentials or bedrock:
@@ -186,7 +201,7 @@ def generate_devcontainer_json(
         # login token inside it is kept in step with the shared copy by the host.
         f"source={base}/workspaces/{ws_hash}/claude-data,target={CLAUDE_HOME},type=bind",
         # The container must not edit its own confinement rules.
-        f"source=${{localWorkspaceFolder}}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly",
+        f"source={workspace_source}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly",
     ]
     if ask_access or bedrock:
         # Managed instructions (ask_access) and managed settings (bedrock).
@@ -209,10 +224,14 @@ def generate_devcontainer_json(
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
             mounts.append(
-                f"source=${{localWorkspaceFolder}}/.git/{git_path},target={in_container}/.git/{git_path},type=bind,readonly"
+                f"source={workspace_source}/.git/{git_path},target={in_container}/.git/{git_path},type=bind,readonly"
             )
 
     run_args = [
+        # How the tool finds this container again: Dev Containers' own
+        # local_folder label holds the path as the editor spells it (a UNC path
+        # on WSL, a lower-case drive letter on Windows).
+        f"--label={WORKSPACE_LABEL}={ws_hash}",
         "--cap-drop=ALL",
         "--cap-add=CHOWN",
         "--cap-add=DAC_OVERRIDE",
@@ -319,6 +338,7 @@ def write_devcontainer_json(
     aws_credentials: bool = True,
     bedrock: bool = False,
     proxy_env: Optional[dict[str, str]] = None,
+    cactus_home: Optional[Path] = None,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -340,7 +360,7 @@ def write_devcontainer_json(
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions, tools,
-        aws_credentials, bedrock, proxy_env,
+        aws_credentials, bedrock, proxy_env, cactus_home,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -420,17 +440,17 @@ def remove_network(name: str) -> bool:
 
 def find_container_by_workspace(workspace_path: str) -> Optional[str]:
     """
-    Find the devcontainer by its `devcontainer.local_folder` label.
-
-    Dev Containers labels the container with the path as the *editor* sees it, so
-    on WSL that is the Windows UNC path rather than the Linux one. Both are tried.
+    Find the devcontainer by the tool's own WORKSPACE_LABEL, or else (a
+    container from before that label) by Dev Containers' `local_folder` one,
+    which holds the path as the *editor* sees it: on WSL the Windows UNC path.
     """
-    candidates = [workspace_path]
+    filters = [f"label={WORKSPACE_LABEL}={workspace_hash(workspace_path)}",
+               f"label=devcontainer.local_folder={workspace_path}"]
     if detect_platform() == WSL:
-        candidates.append(wsl_path_to_unc(workspace_path))
+        filters.append(f"label=devcontainer.local_folder={wsl_path_to_unc(workspace_path)}")
 
-    for candidate in candidates:
-        result = _docker("ps", "-aq", "--filter", f"label=devcontainer.local_folder={candidate}")
+    for label in filters:
+        result = _docker("ps", "-aq", "--filter", label)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.split()[0]
     return None
@@ -440,9 +460,18 @@ def remove_container(container_id: str) -> bool:
     return _docker("rm", "-f", container_id).returncode == 0
 
 
+def bind_mount(source: Path, target: str, readonly: bool = False) -> list[str]:
+    """
+    `docker run` arguments for a bind mount. --mount, not -v: a Windows
+    source (C:/Users/...) has a colon, which -v reads as its separator.
+    """
+    return ["--mount", f"type=bind,source={Path(source).as_posix()},target={target}" + (",readonly" if readonly else "")]
+
+
 def _docker(*args: str, timeout: int = DOCKER_TIMEOUT) -> subprocess.CompletedProcess:
     """Run a docker command; a missing or hung docker CLI looks like a failure."""
     try:
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout)
     except (subprocess.TimeoutExpired, OSError) as e:
         return subprocess.CompletedProcess(["docker", *args], returncode=1, stdout="", stderr=str(e))

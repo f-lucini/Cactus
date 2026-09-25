@@ -47,6 +47,11 @@ GOOD = {
 }
 
 
+
+def bind(source, target, ro=False):
+    """A --mount value as docker_run_command writes it."""
+    return f"type=bind,source={Path(source).as_posix()},target={target}" + (",readonly" if ro else "")
+
 class FakeRunner:
     def __init__(self, results=None):
         self.calls = []
@@ -199,7 +204,7 @@ class TestDockerCommand:
         assert "type=tmpfs,destination=/home/analyzer" in text and "/tmp:rw,noexec,nosuid" in text
         assert cmd[cmd.index("-e") + 1] == "ANTHROPIC_API_KEY"  # name only: the value stays in the environment
         assert "k" not in cmd
-        assert cmd[cmd.index("-v") + 1] == f"{tmp_path / 'p.txt'}:{PROMPT_MOUNT}:ro"
+        assert bind(tmp_path / "p.txt", PROMPT_MOUNT, ro=True) in cmd
         assert LOGIN_MOUNT not in text
         assert not any("docker.sock" in a or ".aws" in a for a in cmd)
         claude_args = cmd[cmd.index("sh", cmd.index("-c")) + 1:]
@@ -213,18 +218,17 @@ class TestDockerCommand:
     def test_debug_log_is_mounted_from_the_host(self, tmp_path):
         cmd = docker_run_command("img", tmp_path / "p.txt", Auth(env_var="ANTHROPIC_API_KEY", token="k"), "SYS", "{}",
                                  debug_dir=tmp_path / "dbg")
-        assert f"{tmp_path / 'dbg'}:{LOGIN_MOUNT}/debug" in cmd
+        assert bind(tmp_path / "dbg", f"{LOGIN_MOUNT}/debug") in cmd
         assert cmd[-1] == "--debug"
 
     def test_shared_login_is_mounted_as_the_config_dir(self, tmp_path):
         """Read-write (a refreshed token must come back) and as the host user, who owns the copy."""
         cmd = docker_run_command("img", tmp_path / "p.txt", Auth(login_dir=tmp_path / "login"), "SYS", "{}")
         assert "-e" not in cmd
-        assert f"{tmp_path / 'login'}:{LOGIN_MOUNT}" in cmd
-        assert not any(a.startswith(f"{tmp_path / 'login'}:") and a.endswith(":ro") for a in cmd)
+        assert bind(tmp_path / "login", LOGIN_MOUNT) in cmd
         if hasattr(os, "getuid"):
             assert cmd[cmd.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
-        assert f"{tmp_path / 'p.txt'}:{PROMPT_MOUNT}:ro" in cmd
+        assert bind(tmp_path / "p.txt", PROMPT_MOUNT, ro=True) in cmd
 
     def test_run_analysis_end_to_end_with_fake_docker(self, tmp_path):
         token = tmp_path / "tok"
@@ -281,7 +285,7 @@ class TestDockerCommand:
 
         assert run_analysis("P", work / "prompt.txt", "img", tmp_path / "no-token", login, runner=runner) == GOOD
 
-        assert f"{work / 'analysis-login'}:{LOGIN_MOUNT}" in seen["command"]
+        assert bind(work / "analysis-login", LOGIN_MOUNT) in seen["command"]
         assert seen["env"] is None  # nothing to add to the environment
         assert login.read_text() == '{"claudeAiOauth": {"refreshToken": "refreshed by the sandbox"}}'
         assert not (work / "analysis-login").exists()
@@ -311,7 +315,7 @@ class TestDockerCommand:
         work.mkdir()
 
         def runner(command, env, timeout):
-            debug = Path(command[command.index("--entrypoint") - 3].split(":")[0])  # the mount before the prompt's
+            debug = Path(command[command.index("--entrypoint") - 3].split(",")[1].removeprefix("source="))  # before the prompt's
             assert debug == work / "analysis-debug"
             (debug / "abc.txt").write_text(
                 "[DEBUG] start\n[ERROR] API error (attempt 1/11): 401 OAuth access token has been revoked.\n[DEBUG] end\n"

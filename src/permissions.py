@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .credentials import atomic_write
+from .credentials import atomic_write, same_file
 
 
 REQUEST_NAME = re.compile(r"^req-(\d{1,20})\.json$")
@@ -159,7 +159,8 @@ class RequestChannel:
             # what was opened is checked again on the descriptor itself.
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                # Windows has no O_NOFOLLOW: what was opened must be what lstat saw.
+                if not same_file(st, os.fstat(f.fileno())):
                     return Incoming(request_id, path, error="not a regular file")
                 raw = f.read(MAX_REQUEST_BYTES + 1)
         except OSError as e:
@@ -477,7 +478,8 @@ def ask(prompt_input=input) -> str:
 # request could. Nothing else in the request is editable: the reason and the
 # expected calls are the agent's words and stay on record as such.
 
-FALLBACK_EDITORS = ("nano", "vi")
+# Notepad on Windows: it blocks until closed, like the terminal editors.
+FALLBACK_EDITORS = ("notepad",) if os.name == "nt" else ("nano", "vi")
 
 
 @dataclass
@@ -499,13 +501,14 @@ def editor_command(preferred: Optional[str] = None) -> list[str]:
     """
     for value in (preferred, os.environ.get("VISUAL", ""), os.environ.get("EDITOR", "")):
         if value and value.strip():
-            argv = shlex.split(value)
+            # POSIX splitting would eat the backslashes of C:\\Program Files\\...
+            argv = [a.strip('"') for a in shlex.split(value, posix=os.name != "nt")]
             if argv:
                 return argv
     for name in FALLBACK_EDITORS:
         if shutil.which(name):
             return [name]
-    raise EditorError("no editor found: set `editor` in the config, $EDITOR, or install nano or vi")
+    raise EditorError(f"no editor found: set `editor` in the config, $EDITOR, or install {' or '.join(FALLBACK_EDITORS)}")
 
 
 def run_editor(path: Path, preferred: Optional[str] = None) -> None:
@@ -514,7 +517,8 @@ def run_editor(path: Path, preferred: Optional[str] = None) -> None:
     if not sys.stdin.isatty():
         raise EditorError("no terminal to open an editor on")
     try:
-        result = subprocess.run([*argv, str(path)])
+        # The resolved path: an editor installed as a .cmd is found only with its extension on Windows.
+        result = subprocess.run([shutil.which(argv[0]) or argv[0], *argv[1:], str(path)])
     except OSError as e:
         raise EditorError(f"cannot run {argv[0]}: {e.strerror or e}") from e
     if result.returncode != 0:

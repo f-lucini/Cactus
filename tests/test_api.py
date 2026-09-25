@@ -149,6 +149,20 @@ class TestLauncher:
         assert launcher._shortcut_exists_macos()
         launcher._create_shortcut_macos(8420)  # again: the alias is kept, nothing fails
 
+    def test_stop_asks_the_server_first_and_signals_only_if_it_cannot(self, monkeypatch):
+        monkeypatch.setattr(launcher, "get_running_pid", lambda: 4242)
+        alive = iter([True, False])
+        monkeypatch.setattr(launcher, "process_alive", lambda pid: next(alive, False))
+        monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
+        signals = []
+        monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: signals.append(sig))
+        monkeypatch.setattr(launcher, "_request_shutdown", lambda port: True)
+        assert launcher.stop_server(8420) and signals == []  # the server stops its sessions on its way out
+        if launcher.platform.system() != "Windows":
+            alive = iter([True, False])
+            monkeypatch.setattr(launcher, "_request_shutdown", lambda port: False)
+            assert launcher.stop_server(8420) and signals == [launcher.signal.SIGTERM]
+
     def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
         monkeypatch.setattr(launcher, "get_running_pid", lambda: None)
@@ -240,6 +254,15 @@ class TestToken:
             assert ws.accepted_subprotocol == "cactus"  # never the token echoed back
             ws.send_text(json.dumps({"type": "ping"}))
             assert ws.receive_json() == {"type": "pong"}
+
+    def test_shutdown_needs_the_token_and_stops_like_ctrl_c(self, anonymous, client, monkeypatch):
+        import signal as signal_module
+        raised = []
+        monkeypatch.setattr(signal_module, "raise_signal", lambda sig: raised.append(sig))
+        assert anonymous.post("/api/shutdown").status_code == 401
+        assert client.post("/api/shutdown").status_code == 202
+        time.sleep(0.4)  # scheduled after the answer
+        assert raised == [signal_module.SIGINT]
 
     @requires_posix
     def test_the_token_file_is_private_random_and_kept(self, api_token_file):

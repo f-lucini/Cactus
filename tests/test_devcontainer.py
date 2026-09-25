@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -107,7 +108,8 @@ class TestGenerate:
         assert not any(CONTEXT_MOUNT in m or REQUESTS_MOUNT in m or PERM_COMMAND_MOUNT in m for m in plain)
 
         config = generate_devcontainer_json(tmp_path, "h", ask_access=True)
-        assert mount_for(config, CONTEXT_MOUNT) == f"source=${{localEnv:HOME}}/.cactus/sessions/cactus-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
+        base = (Path.home() / ".cactus").as_posix()
+        assert mount_for(config, CONTEXT_MOUNT) == f"source={base}/sessions/cactus-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
         assert mount_for(config, PERM_COMMAND_MOUNT).endswith("readonly")
         assert mount_for(config, RESPONSES_MOUNT).endswith("readonly")
         requests = mount_for(config, REQUESTS_MOUNT)
@@ -154,7 +156,17 @@ class TestGenerate:
         sources = [m.split(",")[0].removeprefix("source=") for m in mounts]
         for forbidden in ("/.aws", "docker.sock", "/.ssh", "/.gitconfig", "claude-auth"):
             assert not any(forbidden in s for s in sources), forbidden
-        assert all(s.startswith(("${localEnv:HOME}/.cactus/", "${localWorkspaceFolder}")) for s in sources)
+        assert all(s.startswith(((Path.home() / ".cactus").as_posix() + "/", tmp_path.as_posix() + "/")) for s in sources)
+
+    def test_mount_sources_are_absolute_host_paths_under_the_tools_own_directory(self, tmp_path):
+        """No ${localEnv:HOME}: VS Code on Windows has no HOME, and the layout may live elsewhere."""
+        mounts = generate_devcontainer_json(tmp_path / "ws", "h", cactus_home=tmp_path / "cactus-home")["mounts"]
+        assert not any("${localEnv" in m or "${localWorkspaceFolder}" in m for m in mounts)
+        assert any(m.startswith(f"source={(tmp_path / 'cactus-home').as_posix()}/sessions/") for m in mounts)
+
+    def test_the_container_carries_the_tools_own_workspace_label(self, tmp_path):
+        run_args = generate_devcontainer_json(tmp_path, "abc123def456")["runArgs"]
+        assert f"--label={devcontainer.WORKSPACE_LABEL}=abc123def456" in run_args
 
 
 class TestForwardedSockets:

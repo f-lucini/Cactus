@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -129,6 +130,27 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
     )
 
 
+def replace(source, dest) -> None:
+    """
+    os.replace, retried briefly on Windows: there a file another process has
+    open (the container reading it through the engine's share, the Web UI
+    reading the notifications) cannot be replaced for that moment.
+    """
+    for attempt in range(10):
+        try:
+            os.replace(source, dest)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def same_file(before: os.stat_result, after: os.stat_result) -> bool:
+    """Whether a descriptor opened after an lstat is that same file (no symlink swapped in)."""
+    return (before.st_ino, before.st_dev) == (after.st_ino, after.st_dev) and stat.S_ISREG(before.st_mode)
+
+
 def atomic_write(path: Path, content: str, mode: int) -> None:
     """Write via temp file + rename, so readers never see a partial file."""
     fd, temp_path = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
@@ -136,7 +158,7 @@ def atomic_write(path: Path, content: str, mode: int) -> None:
         os.write(fd, content.encode("utf-8"))
         os.close(fd)
         os.chmod(temp_path, mode)
-        os.replace(temp_path, path)
+        replace(temp_path, path)
     except Exception:
         try:
             os.unlink(temp_path)

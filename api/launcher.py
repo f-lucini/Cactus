@@ -19,6 +19,8 @@ import webbrowser
 from pathlib import Path
 from typing import Optional
 
+from cactus.host import detached, process_alive
+
 
 DEFAULT_PORT = 8420
 PID_FILE = Path.home() / ".cactus" / "api.pid"
@@ -53,13 +55,9 @@ def _is_our_server(pid: int) -> bool:
     Unixes `ps` is asked; if neither answers, being alive is all we know.
     """
     if platform.system() == "Windows":
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION
-        if not handle:
-            return False
-        kernel32.CloseHandle(handle)
-        return True
+        # No /proc and no `ps`: the image path at least says it is a Python,
+        # so a stale pid file does not make --stop end an unrelated program.
+        return process_alive(pid) and "python" in _windows_image_name(pid).lower()
 
     try:
         os.kill(pid, 0)  # Doesn't kill, just checks
@@ -78,6 +76,26 @@ def _is_our_server(pid: int) -> bool:
         except (OSError, subprocess.SubprocessError):
             return True
     return SERVER_MODULE in cmdline
+
+
+def _windows_image_name(pid: int) -> str:
+    """The executable of a Windows process, or "" when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return buffer.value
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def get_running_pid() -> Optional[int]:
@@ -177,36 +195,20 @@ def start_server_background(port: int) -> int:
     # Ensure PID file directory exists (private, like the rest of ~/.cactus)
     PID_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    if system == "Windows":
-        # Windows: use CREATE_NO_WINDOW flag
-        CREATE_NO_WINDOW = 0x08000000
-        DETACHED_PROCESS = 0x00000008
-
+    # Detached from this terminal: setsid() on Unix (a preexec_fn calling
+    # setpgrp() on top of that fails: a session leader cannot change its
+    # process group), a new process group without a console on Windows. The
+    # log is where a failed start is explained, on every platform.
+    log_file = PID_FILE.parent / "api.log"
+    with open(log_file, "w", encoding="utf-8") as log:
         process = subprocess.Popen(
             command,
-            creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            **detached(),
         )
-        pid = process.pid
-
-    else:
-        # Unix (Linux, macOS, WSL): start_new_session=True calls setsid() in
-        # the child, which detaches it from this terminal. (A preexec_fn
-        # calling setpgrp() on top of that fails: a session leader cannot
-        # change its process group.)
-        log_file = PID_FILE.parent / "api.log"
-
-        with open(log_file, "w") as log:
-            process = subprocess.Popen(
-                command,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        pid = process.pid
+    pid = process.pid
 
     # Save PID
     PID_FILE.write_text(str(pid))
@@ -214,35 +216,53 @@ def start_server_background(port: int) -> int:
     return pid
 
 
-def stop_server() -> bool:
-    """Stop a running server."""
+# How long a stopping server gets to stop the sessions it runs (each removes a
+# container and its network) before it is ended by force.
+STOP_TIMEOUT = 60.0
+
+
+def stop_server(port: int = DEFAULT_PORT) -> bool:
+    """
+    Stop a running server, gracefully: it is asked through the API (every
+    platform), or on Unix sent SIGTERM, and stops the sessions it runs on its
+    way out. Only a server still running after STOP_TIMEOUT is ended by force
+    (on Windows a signal would be that force from the start).
+    """
     pid = get_running_pid()
     if pid is None:
         return False
-    
-    system = platform.system()
-    
+
+    asked = _request_shutdown(port)
     try:
-        if system == "Windows":
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], 
-                         capture_output=True)
-        else:
+        if not asked and platform.system() != "Windows":
             os.kill(pid, signal.SIGTERM)
-            # Give it time to shut down gracefully
-            for _ in range(10):
-                time.sleep(0.5)
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
+        deadline = time.time() + STOP_TIMEOUT
+        while process_alive(pid) and time.time() < deadline:
+            time.sleep(0.5)
+        if process_alive(pid):
+            if platform.system() == "Windows":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
             else:
-                # Force kill if still running
                 os.kill(pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+    except OSError:
         pass
-    
+
     PID_FILE.unlink(missing_ok=True)
     return True
+
+
+def _request_shutdown(port: int) -> bool:
+    """POST /api/shutdown with the API token; False when the server cannot be asked."""
+    import urllib.request
+    from .auth import load_token
+
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/shutdown", data=b"", method="POST",
+                                     headers={"Authorization": f"Bearer {load_token()}"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status == 202
+    except (OSError, ValueError):
+        return False
 
 
 # =============================================================================
@@ -405,16 +425,31 @@ def _write_lnk(*, lnk_path: str, target: str, arguments: str, workdir: str, icon
         raise RuntimeError(f"PowerShell could not create the shortcut: {result.stderr.strip() or result.stdout.strip()}")
 
 
+def _windows_desktop() -> Path:
+    """The Desktop folder, wherever it is: OneDrive and group policy often move it out of the profile."""
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        folder = result.stdout.strip()
+        if result.returncode == 0 and folder and Path(folder).is_dir():
+            return Path(folder)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return Path.home() / "Desktop"
+
+
 def _create_shortcut_windows(port: int) -> str:
     """Create a `.lnk` (with icon) on the native Windows Desktop; `.bat` fallback."""
-    desktop = Path.home() / "Desktop"
+    desktop = _windows_desktop()
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
+    target = pythonw if pythonw.exists() else exe  # pythonw: no console window
     try:
         lnk_path = desktop / f"{SHORTCUT_NAME}.lnk"
         _write_lnk(
             lnk_path=str(lnk_path),
-            target=str(pythonw if pythonw.exists() else exe),
+            target=str(target),
             arguments=f"-m api.launcher --port {port}",
             workdir=str(Path.home()),
             icon=str(ICON_ICO),
@@ -422,14 +457,14 @@ def _create_shortcut_windows(port: int) -> str:
         return str(lnk_path)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         bat_path = desktop / "cactus-ui.bat"
-        bat_path.write_text(f'@echo off\r\nstart "" pythonw -m api.launcher --port {port}\r\n', newline="")
+        bat_path.write_text(f'@echo off\r\nstart "" "{target}" -m api.launcher --port {port}\r\n', newline="")
         return str(bat_path)
 
 
 def _shortcut_exists_windows() -> bool:
     """Check if shortcut exists on native Windows."""
-    return (Path.home() / "Desktop" / "cactus-ui.bat").exists() or \
-           (Path.home() / "Desktop" / f"{SHORTCUT_NAME}.lnk").exists()
+    desktop = _windows_desktop()
+    return (desktop / "cactus-ui.bat").exists() or (desktop / f"{SHORTCUT_NAME}.lnk").exists()
 
 
 # =============================================================================
@@ -687,7 +722,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 1
     
     if args.stop:
-        if stop_server():
+        if stop_server(args.port):
             print("Server stopped")
             return 0
         else:

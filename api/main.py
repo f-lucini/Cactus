@@ -7,6 +7,7 @@ and serves the static Web UI files.
 
 import asyncio
 import os
+import signal
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -106,6 +107,17 @@ async def health_check(request: Request) -> HealthResponse:
         token_file=str(auth.token_file()),
         wsl_distro=os.environ.get("WSL_DISTRO_NAME") if detect_platform() == WSL else None,
     )
+
+
+@app.post("/api/shutdown", status_code=202, tags=["health"])
+async def shutdown() -> dict:
+    """
+    Stop the server as Ctrl+C would: the lifespan stops every session it runs.
+    `cactus-ui --stop` asks here first, because on Windows a signal from
+    another process can only terminate, and that skips the teardown.
+    """
+    asyncio.get_running_loop().call_later(0.2, signal.raise_signal, signal.SIGINT)
+    return {"status": "stopping"}
 
 
 _login_codes = auth.LoginCodes()

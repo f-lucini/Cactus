@@ -1500,7 +1500,7 @@ class Layout:
         return self.session_dir(session_id) / "responses"
 
     def stop_request_file(self, session_id: str) -> Path:
-        """Written by `cactus stop` for a session the Web UI's server runs; host only."""
+        """Written by `cactus stop`, read by the session's process (or the Web UI's server); host only."""
         return self.session_dir(session_id) / "stop-requested"
 
     def egress_dir(self, session_id: str) -> Path:

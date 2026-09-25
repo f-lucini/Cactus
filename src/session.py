@@ -66,6 +66,7 @@ from .egress import (
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitguard import describe_findings, snapshot_git_state
+from .host import detached, process_alive
 from .monitor import Monitor
 from .notify import Notification, desktop_hint
 from .launcher import close_vscode_window, open_in_devcontainer
@@ -327,16 +328,6 @@ def read_active(active_file: Path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) and "pid" in data else None
 
 
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _one_change_at_a_time(method: Callable) -> Callable:
     """Run a Session method that changes the session's policies under its _changes lock."""
     @functools.wraps(method)
@@ -518,7 +509,7 @@ class Session:
         """
         check_workspace_location(Path(self.workspace_path).resolve(), Path.home().resolve())
         active = read_active(self.layout.active_file(self.ws_hash))
-        if active and pid_alive(int(active["pid"])):
+        if active and process_alive(int(active["pid"])):
             raise SessionError(
                 f"session {active['session_id']} is already active on this workspace (pid {active['pid']}).\n"
                 f"Stop it with: cactus stop {self.workspace_path}"
@@ -636,6 +627,7 @@ class Session:
             tools=self.config.tools,
             bedrock=self.config.auth.bedrock,
             proxy_env=self.egress.env() if self.egress else None,
+            cactus_home=self.layout.base,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -689,6 +681,7 @@ class Session:
             aws_credentials=False,
             bedrock=self.config.auth.bedrock,
             proxy_env=self.egress.env() if self.egress else None,
+            cactus_home=self.layout.base,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
 
@@ -709,14 +702,18 @@ class Session:
             print(message)
 
     def wait(self) -> None:
-        """Block until Ctrl+C or SIGTERM (which `cactus stop` sends)."""
+        """Block until Ctrl+C, SIGTERM, or the stop request `cactus stop` writes."""
         def on_sigterm(_sig, _frame):
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, on_sigterm)
+        stop_request = self.layout.stop_request_file(self.session_id)
         print("\nSession active. Press Ctrl+C to stop.")
         try:
             while True:
+                if stop_request.exists():
+                    stop_request.unlink(missing_ok=True)
+                    break
                 if self._channel:
                     self.handle_requests()
                 self.handle_alerts()
@@ -1707,7 +1704,7 @@ class Session:
         try:
             subprocess.Popen(
                 cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,  # survive this process exiting
+                **detached(),  # survive this process exiting
             )
         except OSError as e:
             print(f"Could not start the automatic analysis ({e}); run it yourself: "
@@ -1791,14 +1788,12 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     active_file = layout.active_file(ws_hash)
     active = read_active(active_file)
 
-    if active and pid_alive(int(active["pid"])):
+    if active and process_alive(int(active["pid"])):
         print(f"Stopping session {active['session_id']} (pid {active['pid']})...")
-        if active.get("api"):
-            # The pid is the Web UI's server, which runs other sessions too: a
-            # signal would stop them all. Its poll loop stops this one on request.
-            atomic_write(layout.stop_request_file(active["session_id"]), "", 0o600)
-        else:
-            os.kill(int(active["pid"]), signal.SIGTERM)
+        # A request file, not a signal: the Web UI's server runs other sessions
+        # too, and on Windows a signal is TerminateProcess, which would skip
+        # the teardown. The session's loop (or the server's) picks it up.
+        atomic_write(layout.stop_request_file(active["session_id"]), "", 0o600)
         deadline = time.time() + timeout
         while active_file.exists() and time.time() < deadline:
             time.sleep(0.5)

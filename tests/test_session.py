@@ -1685,23 +1685,18 @@ class TestStopWorkspace:
         assert quiet_host.networks == set()
         assert load_metadata(layout.session_dir("claude-dead")).end_time is not None
 
-    @requires_posix
-    def test_signals_live_session(self, quiet_host, layout, workspace, monkeypatch):
+    def test_a_terminal_session_is_asked_to_stop_not_signalled(self, quiet_host, layout, workspace, monkeypatch):
+        """No signal: on Windows it would be TerminateProcess, and the teardown would never run."""
         ws_hash = workspace_hash(str(workspace))
-        layout.ensure(ws_hash)
+        layout.ensure(ws_hash, "claude-live")
         active = layout.active_file(ws_hash)
         active.write_text(json.dumps({"session_id": "claude-live", "pid": os.getpid()}))
         sent = []
-
-        def fake_kill(pid, sig):
-            if sig == 0:  # liveness probe
-                return
-            sent.append((pid, sig))
-            active.unlink()  # the session removes the file when it stops
-
-        monkeypatch.setattr(os, "kill", fake_kill)
+        monkeypatch.setattr(os, "kill", lambda pid, sig: sig and sent.append(sig))
+        monkeypatch.setattr(time, "sleep", lambda s: active.unlink(missing_ok=True))  # the session stops
         assert stop_workspace(str(workspace), layout, timeout=2) is True
-        assert sent == [(os.getpid(), signal.SIGTERM)]
+        assert sent == []
+        assert layout.stop_request_file("claude-live").exists()
 
     @requires_posix
     def test_a_web_ui_session_is_asked_to_stop_not_its_server(self, quiet_host, layout, workspace, monkeypatch):
@@ -1744,3 +1739,35 @@ def test_the_window_is_asked_to_close_before_the_container_goes(fake_docker, tmp
                         lambda cid: seen.append((session_dir / CONTROL_DIR / STOP_MARKER).exists()) or True)
     session_module.teardown_container(str(workspace), "abc123", session_dir)
     assert seen == [True]
+
+
+def test_wait_returns_on_a_stop_request(layout, monkeypatch):
+    """`cactus stop` on a terminal session: the loop sees the request and the teardown runs."""
+    fake = SimpleNamespace(layout=layout, session_id="claude-x", _channel=None,
+                           handle_alerts=lambda: None, _sync_login=lambda: None)
+    layout.session_dir("claude-x").mkdir(parents=True)
+    layout.stop_request_file("claude-x").write_text("")
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    session_module.Session.wait(fake)
+    assert not layout.stop_request_file("claude-x").exists()
+
+
+class TestWorkspaceLocationEverywhere:
+    @pytest.mark.parametrize("path", ["/home/someone", "/Users/someone", "/Users"])
+    def test_anyones_home_is_refused(self, path):
+        with pytest.raises(WorkspaceSafetyError):
+            check_workspace_location(Path(path), Path("/home/me"))
+
+    def test_protected_directories_match_whatever_the_case(self):
+        with pytest.raises(WorkspaceSafetyError):
+            check_workspace_location(Path("/srv/x/.AWS/y"), Path("/home/me"))
+
+    @pytest.mark.parametrize("path", ["C:/Users/other", "c:/users/me", "D:/", "C:/"])
+    def test_windows_homes_and_drive_roots_are_refused(self, path):
+        from pathlib import PureWindowsPath
+        with pytest.raises(WorkspaceSafetyError):
+            check_workspace_location(PureWindowsPath(path), PureWindowsPath("C:/Users/me"))
+
+    def test_a_windows_project_is_fine(self):
+        from pathlib import PureWindowsPath
+        check_workspace_location(PureWindowsPath("C:/Users/me/src/app"), PureWindowsPath("C:/Users/me"))

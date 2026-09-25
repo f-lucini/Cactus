@@ -1,0 +1,8 @@
+# What runs or is read inside the Linux containers keeps LF line endings on
+# every checkout: a Windows clone with core.autocrlf would otherwise turn a
+# script's "#!/bin/bash" into "#!/bin/bash\r", which does not run.
+src/container-bin/** text eol=lf
+src/devcontainer-image/** text eol=lf
+src/egress-proxy/** text eol=lf
+src/sandbox/** text eol=lf
+*.sh text eol=lf

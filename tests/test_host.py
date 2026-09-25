@@ -1,5 +1,6 @@
 """The machine the tool runs on: platform, WSL helpers, time zone (src/host.py)."""
 
+import os
 from pathlib import Path
 
 from cactus import devcontainer, host
@@ -40,3 +41,21 @@ class TestWindowsHome:
         monkeypatch.setenv("USERPROFILE", "C:\\Users\\me")
         monkeypatch.setattr(host, "_run", lambda cmd: "/mnt/c/Users/me" if cmd[0] == "wslpath" else "")
         assert host.windows_home() == Path("/mnt/c/Users/me")
+
+
+class TestProcesses:
+    def test_a_running_process_is_alive_and_a_finished_one_is_not(self):
+        import subprocess
+        import sys
+        assert host.process_alive(os.getpid())
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        assert not host.process_alive(child.pid)
+        assert not host.process_alive(0) and not host.process_alive(-1)
+
+    def test_a_detached_child_leaves_the_terminal(self):
+        kwargs = host.detached()
+        if os.name == "nt":
+            assert kwargs["creationflags"] & 0x00000008  # DETACHED_PROCESS
+        else:
+            assert kwargs == {"start_new_session": True}

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from .agents import CLAUDE_CODE
+from .credentials import replace, same_file
 from .host import windows_home
 
 CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
@@ -227,12 +228,14 @@ def _read(path: Path) -> Optional[_Login]:
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
+        before = os.lstat(path)
         fd = os.open(path, flags)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_LOGIN_BYTES:
+        # Windows has no O_NOFOLLOW: what was opened must be what lstat saw.
+        if not same_file(before, st) or not stat.S_ISREG(st.st_mode) or st.st_size > MAX_LOGIN_BYTES:
             return None
         chunks, size = [], 0
         while size <= MAX_LOGIN_BYTES:
@@ -256,7 +259,8 @@ def _copy(source: _Login, dest: Path) -> bool:
     times = (source.stat.st_atime_ns, source.stat.st_mtime_ns)
     current = _read(dest)
     if current is not None and current.content == source.content:
-        os.utime(dest, ns=times, follow_symlinks=False)
+        # Windows cannot skip symlinks here; `dest` was just read as a regular file.
+        os.utime(dest, ns=times, follow_symlinks=os.utime not in os.supports_follow_symlinks)
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}-", suffix=".tmp")
@@ -265,7 +269,7 @@ def _copy(source: _Login, dest: Path) -> bool:
         os.close(fd)
         os.chmod(temp_path, 0o600)
         os.utime(temp_path, ns=times)
-        os.replace(temp_path, dest)  # replaces a symlink at `dest` too, never follows it
+        replace(temp_path, dest)  # replaces a symlink at `dest` too, never follows it
     except Exception:
         try:
             os.unlink(temp_path)

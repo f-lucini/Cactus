@@ -103,7 +103,8 @@ def host_identity(run: Callable[..., subprocess.CompletedProcess] = subprocess.r
     values = []
     for key in ("user.name", "user.email"):
         try:
-            result = run(["git", "config", "--global", "--get", key], capture_output=True, text=True, timeout=10)
+            result = run(["git", "config", "--global", "--get", key], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             return None, None
         values.append(_clean(result.stdout, 254) if result.returncode == 0 else None)
@@ -125,7 +126,7 @@ def host_config_values(keys: list[str],
     for key in keys:
         try:
             result = run(["git", "config", "--global", "--get-all", key],
-                         capture_output=True, text=True, timeout=10)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             return pairs
         if result.returncode != 0:
