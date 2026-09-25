@@ -28,6 +28,7 @@ DOCS_DIR = REPO_ROOT / "docs"
 PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
+    "container-engines": ("Get started", "Container engines", DOCS_DIR / "container-engines.md"),
     "aws-setup": ("Get started", "Setting up AWS", DOCS_DIR / "aws-setup.md"),
     "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
     "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),

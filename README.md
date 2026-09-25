@@ -67,13 +67,13 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 
 ## Requirements
 
-- Python 3.10 or later, Docker, VS Code with the Dev Containers extension, AWS CLI v2.
+- Python 3.10 or later, a Docker-compatible container engine with the `docker` CLI (Docker Engine, colima, Podman or Docker Desktop), VS Code with the Dev Containers extension, AWS CLI v2.
 - An IAM Identity Center (SSO) profile that can assume the Cactus role.
-- Platforms: Windows with WSL 2 (tested), native Linux, and macOS with Docker Desktop.
+- Platforms: Windows with WSL 2, native Linux (tested on Ubuntu 24.04 LTS), native Windows (tested on Windows Server 2025 with Podman) and macOS (with colima or Docker Desktop). See [Platform notes](docs/getting-started.md#platform-notes) and [Container engines](docs/container-engines.md).
 
 ## Documentation
 
-1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
+1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session; [Container engines](docs/container-engines.md) for your platform.
 2. [Setting up AWS](docs/aws-setup.md): roles for one account or a whole organization, and the Athena table.
 3. [Using the terminal](docs/cli.md): commands, options and the configuration file.
 4. [Web UI and VS Code](docs/ui.md): install and use the graphical front ends.

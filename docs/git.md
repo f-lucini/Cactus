@@ -79,6 +79,8 @@ The key is read on the host when the session starts, delivered read-only at the 
 
 **Whatever runs in the container can read that key**, so use a key made for this: a deploy key on the one repository that needs it, write access only where required, never your personal key. A key cannot be narrowed to a list of repositories the way `credentials.remotes` narrows a token, and the agent is not stopped from using it on any host that accepts it.
 
+On native Windows, files mounted into the container appear with mode `0777`, and SSH refuses a private key that others can read: use `credentials` (HTTPS tokens) there.
+
 ## What VS Code would otherwise bring in
 
 The Dev Containers extension is helpful in ways a session does not want, and Cactus switches each of them off:

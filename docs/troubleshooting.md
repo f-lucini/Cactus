@@ -2,12 +2,33 @@
 
 **Topics**
 
+- [Container engine and platform](#container-engine-and-platform)
 - [Starting a session](#starting-a-session)
 - [Inside the container](#inside-the-container)
 - [Permission requests](#permission-requests)
 - [Network and git](#network-and-git)
 - [Reports and monitoring](#reports-and-monitoring)
 - [Web UI](#web-ui)
+
+## Container engine and platform
+
+Start with `docker version` in the shell you run Cactus in: it must show a client and a server ([Container engines](container-engines.md#checking-the-engine)).
+
+**`permission denied while trying to connect to the Docker daemon socket` (Linux, WSL)**: Your user is not in the `docker` group: `sudo usermod -aG docker $USER`, then sign out and in again (on WSL, `wsl --shutdown` from PowerShell).
+
+**`failed to connect to the docker API at npipe:////./pipe/docker_engine` (Windows)**: The engine is not running. Run `podman machine start` (after every restart of Windows), or start Docker Desktop.
+
+**`docker` is not recognized as the name of a cmdlet (Windows)**: The Docker CLI is not on your `PATH`: put the static `docker.exe` in a folder on your `PATH` ([Platform notes](getting-started.md#windows-native)) and open a new PowerShell.
+
+**The Podman installer fails with error 1625 (Windows Server)**: The installer is refused by system policy when it is not elevated. Run it from an elevated PowerShell or with *Run as administrator*.
+
+**`podman machine init` fails (Windows)**: The machine runs in WSL 2. Run `wsl --install` from an elevated PowerShell and restart; in a virtual machine, turn on nested virtualization first.
+
+**"An error occurred setting up the container" in VS Code (Windows)**: Look at the Dev Containers log (*Show Log*) for `Copy ...\.ssh\known_hosts` failing with `Aborted`: Dev Containers cannot copy an *empty* `known_hosts`, which `podman machine ssh` may leave in `%USERPROFILE%\.ssh`. Delete the empty file (or put a host in it) and start the session again.
+
+**`WARNING: UNPROTECTED PRIVATE KEY FILE!` on `git push` (Windows)**: Files mounted into the container appear with mode `0777` on Windows, and SSH refuses such a key. Use an HTTPS token (`git.credentials`) instead of `git.ssh_key` ([Git security](git.md)).
+
+**`Cannot connect to the Docker daemon at unix://…/.colima/…/docker.sock` (macOS)**: colima is not running: `colima start --vm-type vz --mount-type virtiofs`. TODO(mac): confirm the message and add what the macOS test finds.
 
 ## Starting a session
 
@@ -94,6 +115,8 @@
 **Port already in use**: `cactus-ui --port 9000`.
 
 **The desktop shortcut does nothing (WSL)**: Recreate it from the active virtual environment: `cactus-ui --create-shortcut`. When the server cannot start, the shortcut's console window stays open (minimized, in the taskbar) with the end of `~/.cactus/api.log`.
+
+**The desktop shortcut does nothing (Windows)**: It runs the Python of the virtual environment it was created from. Activate that environment and run `cactus-ui --create-shortcut`; if the server still does not start, the reason is at the end of `~/.cactus/api.log`.
 
 **`No module named 'cactus'` in `~/.cactus/api.log`**: The package is not installed in that virtual environment, or was installed before the code moved to `src/`: run `pip install -e '.[ui]'` again from the repository root.
 

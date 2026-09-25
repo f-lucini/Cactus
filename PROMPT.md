@@ -22,22 +22,30 @@ Everything runs locally on the user's machine. In AWS the tool only needs the IA
 
 ## 3. Prerequisites and environment
 
-- AWS CLI v2, Docker, VS Code with the Dev Containers extension.
+- AWS CLI v2, a Docker-compatible container engine reached with the `docker` CLI (Docker Engine, colima, Podman, Docker Desktop), VS Code with the Dev Containers extension.
 - The user runs `aws sso login` **manually** on the host, with an IAM Identity Center permission set allowed to assume the cactus role.
 - The cactus role exists in each target account (`cactus setup` deploys it, as a stack or as StackSets on OUs).
 
-The tested environment is **Windows with WSL Ubuntu** (Docker Engine inside WSL, VS Code on Windows). The implementation must not depend on it: native Linux and macOS with Docker Desktop must work the same way. Hence:
+Tested environments:
+
+- **Windows with WSL Ubuntu** (Docker Engine inside WSL, VS Code on Windows), the longest tested;
+- **native Linux**: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1;
+- **native Windows**: Windows Server 2025 (build 26100, the Windows 11 24H2 code base), Python 3.13 in PowerShell, Podman 6.1.2 (its WSL 2 machine, rootful) with the static Docker CLI 29.8.1, VS Code 1.139.1;
+- **macOS** with colima: being validated (TODO(mac): versions).
+
+The recommended engines are licence-free (Docker Engine, colima, Podman); Docker Desktop works where the organization is licensed. The implementation must not depend on any one platform or engine. Hence:
 
 - only paths under the user's home directory on the host, bind mounts only;
 - no host network listener for the session (the optional Web UI binds to 127.0.0.1 only and answers only its own page, never another localhost port a container's server may be forwarded to), no `host.docker.internal`;
-- everything platform-specific in one module (`host.py`); WSL notes in the documentation.
+- everything platform-specific in one module (`host.py`), the shortcut in `api/launcher.py`; platform notes in the documentation;
+- containers only through the `docker` CLI, so any engine behind it works.
 
 ## 4. Architecture (decided)
 
 ### 4.1 Overview
 
 ```
-host (Linux / WSL / macOS)                              devcontainer
+host (Linux / WSL / macOS / Windows)                    devcontainer
 ────────────────────────────────────────────────        ───────────────────────────────────────
 aws sso login  (manual)
 cactus start <workspace>   (or the Web UI / VS Code extension)
@@ -154,7 +162,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ☐ **L9. Other coding agents** (e.g. OpenAI Codex, Gemini CLI): an agent record with its extension, state, instructions and sign-in. The AWS side is already agent-independent; the managed instructions follow each agent's convention (e.g. `AGENTS.md`) and the report reads its transcript.
 - ☐ **L10. Other editors** (e.g. Cursor and other VS Code forks with Dev Containers, JetBrains Gateway): an editor record with its command and remote scheme.
 - ☐ **L11. More sign-in modes**: Google Vertex AI / Agent Platform, Microsoft Foundry, an Anthropic API key through a key helper, an LLM gateway, Bedrock's Mantle endpoint. Same rule as Bedrock: short-lived, delivered read-only, never a copy of host credential files.
-- ☐ **L12. Native Linux and macOS validated**: the end-to-end test run there, and the editor window closed at stop outside WSL.
+- ◐ **L12. Native Linux, Windows and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine) and native Windows (Windows Server 2025, Podman with the Docker CLI, cactus run from PowerShell); on both, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, a `.lnk` on the Desktop wherever it is on Windows) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Windows limits: mounted files show mode 0777 (read-only mounts still hold), so `git.ssh_key` is not for Windows. Not done: macOS with colima (TODO(mac)).
 
 ## 6. Non-goals
 
@@ -175,8 +183,8 @@ api/                   local API for the Web UI and the VS Code extension
 ui/web, ui/vscode-extension
 iam/                   CloudFormation: the cactus role, the Athena audit table
 examples/              annotated cactus.yaml, setup files, policies
-docs/                  user guide: getting started, AWS setup, CLI, UI, one page per feature, reference; development.md
-tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end scenarios by need and platform
+docs/                  user guide: getting started (platform notes), container engines, AWS setup, CLI, UI, one page per feature, reference; development.md
+tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end scenarios by need and platform (WSL, Linux, macOS, Windows)
 AGENTS.md              orientation for coding agents working on this repository
 ```
 

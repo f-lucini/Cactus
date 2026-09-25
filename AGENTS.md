@@ -35,5 +35,5 @@ Read this first; it saves reading the whole repository. The details are in the c
 - **KISS, but secure.** No new services, listeners or dependencies without a story that needs them.
 - **Security invariants** (PROMPT.md §4.6): host credentials and config never reach the container; everything the container writes is hostile input to the host; policies are decided on the host and only the user approves a change; model calls on session data (report, request review, live monitoring) run only in the analysis sandbox or as one tool-less Bedrock call, and only when the user enabled them.
 - **The tool warns, the user decides**: checks and reviews are advice, never an automatic approval or denial.
-- **Platform-neutral**: WSL is the tested platform, Linux and macOS must keep working; platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py`.
+- **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py`. Test campaign notes: `platform-tests/` (local, not in git).
 - Style: comments and docstrings explain *why*; user-facing text is plain English; match the surrounding code.

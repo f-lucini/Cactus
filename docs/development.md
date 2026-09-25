@@ -17,13 +17,21 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev,ui]'          # the package `cactus` is the src/ directory itself
 ```
 
+On Windows, from PowerShell:
+
+```powershell
+python -m venv venv
+venv\Scripts\activate
+pip install -e ".[dev,ui]"
+```
+
 ## Unit tests
 
 ```bash
 pytest
 ```
 
-No Docker, AWS or model is needed: AWS is stubbed with `botocore.stub.Stubber`, Docker with an in-memory fake (`tests/conftest.py`), the model calls with fixed answers. The egress proxy and the git credential helper are exercised for real (local sockets, `bash`). The suite runs in seconds.
+The same command on every platform (WSL, Linux, macOS, Windows). No Docker, AWS or model is needed: AWS is stubbed with `botocore.stub.Stubber`, Docker with an in-memory fake (`tests/conftest.py`), the model calls with fixed answers. The egress proxy and the git credential helper are exercised for real (local sockets, `bash`). The suite runs in seconds.
 
 ## End-to-end tests
 
@@ -35,6 +43,15 @@ CACTUS_E2E=1 pytest tests/e2e -m "not aws" -v -s           # without an AWS logi
 CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 ```
 
+On Windows, set the variable in PowerShell first:
+
+```powershell
+$env:CACTUS_E2E = "1"
+pytest tests/e2e -m "not aws" -v -s
+```
+
+The Dev Containers CLI needs Node.js (`npm install -g @devcontainers/cli`, or let the tests run it through `npx`).
+
 | File | Checks | Needs |
 |---|---|---|
 | `test_platform_e2e.py` | The platform premises, with plain `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable in a container, the time zone exists; on WSL, UNC paths and PowerShell | Docker |
@@ -43,7 +60,18 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 | `test_devcontainer_e2e.py` | The default AWS session: identity, profiles, read-only mounts, rotation, `cactus-perm` round trip, stop | + `aws sso login` (`aws` marker) |
 | `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login, `CACTUS_E2E_MODEL=1` |
 
-Environment: `CACTUS_E2E_PROFILE` (default `default`) and `CACTUS_E2E_ROLE` (default `CactusAgentRole`). AWS calls are limited to `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is created in AWS. Markers `wsl`, `macos` and `linux` select platform-specific tests; run the whole set on each platform you ship to. WSL is the tested platform; native Linux and macOS are expected to pass the same set.
+Environment: `CACTUS_E2E_PROFILE` (default `default`) and `CACTUS_E2E_ROLE` (default `CactusAgentRole`). AWS calls are limited to `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is created in AWS. Markers `wsl`, `macos` and `linux` select platform-specific tests; native Windows runs the platform-neutral ones. Run the whole set on each platform you ship to.
+
+The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
+
+| Platform | Tested on |
+|---|---|
+| WSL | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
+| Linux | Ubuntu 24.04 LTS, Docker Engine 29.8.1, Python 3.12 |
+| Windows | Windows Server 2025 (build 26100), Podman 6.1.2 with the Docker CLI 29.8.1, Python 3.13 |
+| macOS | TODO(mac): versions (colima) |
+
+On Podman the confinement checks read the capability set as the kernel sees it in the container, since Podman reports dropped capabilities differently from Docker ([Container engines](container-engines.md#known-differences)).
 
 ## Working on the Web UI and the extension
 
