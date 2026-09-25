@@ -18,7 +18,7 @@ import pytest
 
 from cactus.config import Layout
 
-from .conftest import new_workspace, running_session, stop
+from .conftest import ALLOWED_CAPABILITIES, new_workspace, running_session, stop
 
 pytestmark = pytest.mark.e2e
 
@@ -57,8 +57,7 @@ class TestWithoutAws:
     def test_still_confined(self, session):
         container = session["container"]
         assert container.sh("sudo -n true", check=False).returncode != 0
-        host_config = container.inspect()["HostConfig"]
-        assert "ALL" in host_config["CapDrop"] and "no-new-privileges:true" in host_config["SecurityOpt"]
+        assert container.confinement() == (ALLOWED_CAPABILITIES, True)
         workspace = f"/workspaces/{session['workspace'].name}"
         assert container.sh(f"touch {workspace}/.devcontainer/x", check=False).returncode != 0
 

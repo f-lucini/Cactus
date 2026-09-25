@@ -31,7 +31,7 @@ from cactus.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name
 from cactus.login import CREDENTIALS_FILE
 from cactus.session import load_metadata
 
-from .conftest import PROFILE, ROLE_NAME, new_workspace, run, running_session, wait_for
+from .conftest import ALLOWED_CAPABILITIES, PROFILE, ROLE_NAME, new_workspace, run, running_session, wait_for
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
@@ -200,8 +200,7 @@ class TestConfinement:
     def test_docker_hardening_and_labels(self, session):
         info = session["container"].inspect()
         host_config = info["HostConfig"]
-        assert "ALL" in host_config["CapDrop"]
-        assert any("no-new-privileges" in opt for opt in host_config["SecurityOpt"])
+        assert session["container"].confinement() == (ALLOWED_CAPABILITIES, True)
         assert host_config["NetworkMode"] == network_name(session["ws_hash"])
         assert not host_config["Privileged"]
         assert info["Config"]["Labels"]["devcontainer.local_folder"] == str(session["workspace"])
@@ -210,10 +209,8 @@ class TestConfinement:
 
     def test_effective_capabilities_are_minimal(self, session):
         cap_eff = session["container"].sh("grep CapEff /proc/self/status").stdout.split()[-1]
-        # CHOWN(0) DAC_OVERRIDE(1) FOWNER(3) SETGID(6) SETUID(7) AUDIT_WRITE(29) as a bounding set;
-        # the exec'd process must not carry anything else.
-        allowed = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 29)
-        assert int(cap_eff, 16) & ~allowed == 0, cap_eff
+        # The exec'd process must not carry anything beyond the bounding set.
+        assert int(cap_eff, 16) & ~ALLOWED_CAPABILITIES == 0, cap_eff
 
 
 class TestSandboxContextAndPermissionRequests:

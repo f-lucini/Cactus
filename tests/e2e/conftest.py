@@ -84,20 +84,34 @@ class Container:
     def inspect(self) -> dict:
         return json.loads(run(["docker", "inspect", self.id]).stdout)[0]
 
+    def confinement(self) -> tuple[int, bool]:
+        """
+        The capability bounding set and no_new_privs of the container's first
+        process, as the kernel enforces them: engines report --cap-drop=ALL
+        differently (Docker "ALL", podman the list it removed from its default).
+        """
+        status = self.sh("cat /proc/1/status").stdout
+        fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+        return int(fields["CapBnd"].strip(), 16), fields["NoNewPrivs"].strip() == "1"
+
+
+# What devcontainer.py adds back after --cap-drop=ALL: CHOWN, DAC_OVERRIDE,
+# FOWNER, SETGID, SETUID, AUDIT_WRITE.
+ALLOWED_CAPABILITIES = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 29)
+
 
 @pytest.fixture(scope="session")
 def docker_env() -> dict:
     """Docker and the Dev Containers CLI: what every session scenario needs."""
     if os.environ.get("CACTUS_E2E") != "1":
         pytest.skip("set CACTUS_E2E=1 to run the end-to-end tests")
-    if sys.platform == "win32":
-        pytest.skip("runs on Linux, WSL or macOS")
     if shutil.which("docker") is None or run(["docker", "info"], check=False).returncode != 0:
         pytest.skip("Docker is not reachable")
+    # Full paths: on Windows these are .cmd files, found only with their extension.
     if shutil.which("devcontainer"):
-        cli = ["devcontainer"]
+        cli = [shutil.which("devcontainer")]
     elif shutil.which("npx"):
-        cli = ["npx", "-y", "@devcontainers/cli"]
+        cli = [shutil.which("npx"), "-y", "@devcontainers/cli"]
     else:
         pytest.skip("neither `devcontainer` nor `npx` is available")
     return {"cli": cli}
