@@ -437,27 +437,63 @@ def _shortcut_exists_windows() -> bool:
 # =============================================================================
 
 def _create_shortcut_linux(port: int) -> str:
-    """Create a .desktop file on Linux."""
-    python = sys.executable
+    """
+    An application entry (menu, launcher search) and the same file on the
+    desktop, where the desktop has a folder (xdg-user-dir; ~/Desktop when it
+    exists). GNOME runs a desktop file only once it is marked trusted, which
+    `gio` does for the user's own file.
+    """
     applications_dir = Path.home() / ".local" / "share" / "applications"
     applications_dir.mkdir(parents=True, exist_ok=True)
-    
+    entry = _linux_desktop_entry(port)
+
     desktop_path = applications_dir / "cactus-ui.desktop"
-    desktop_content = f"""[Desktop Entry]
+    desktop_path.write_text(entry)
+    desktop_path.chmod(0o755)
+
+    desktop_dir = _linux_desktop_dir()
+    if desktop_dir is None:
+        return str(desktop_path)
+    on_desktop = desktop_dir / "cactus-ui.desktop"
+    on_desktop.write_text(entry)
+    on_desktop.chmod(0o755)
+    if shutil.which("gio"):
+        try:
+            subprocess.run(["gio", "set", str(on_desktop), "metadata::trusted", "true"],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return str(on_desktop)
+
+
+def _linux_desktop_entry(port: int) -> str:
+    # Exec quoting is the desktop-entry spec's (double quotes), not a shell's.
+    python = sys.executable.replace("\\", "\\\\").replace('"', '\\"')
+    return f"""[Desktop Entry]
 Version=1.0
 Type=Application
-Name=Cactus UI
+Name={SHORTCUT_NAME}
 Comment=Web UI for Cactus
-Exec={shlex.quote(python)} -m api.launcher --port {port}
+Exec="{python}" -m api.launcher --port {port}
 Icon={ICON_PNG}
 Terminal=false
 Categories=Development;
 StartupNotify=true
 """
-    desktop_path.write_text(desktop_content)
-    desktop_path.chmod(0o755)
-    
-    return str(desktop_path)
+
+
+def _linux_desktop_dir() -> Optional[Path]:
+    """The desktop folder (localized names included), or None when the desktop has none."""
+    name = ""
+    if shutil.which("xdg-user-dir"):
+        try:
+            name = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+    # xdg-user-dir answers $HOME itself when no desktop folder is configured.
+    home = Path.home()
+    candidate = Path(name) if name and Path(name) != home else home / "Desktop"
+    return candidate if candidate.is_dir() and candidate.is_relative_to(home) else None
 
 
 def _shortcut_exists_linux() -> bool:
@@ -470,24 +506,56 @@ def _shortcut_exists_linux() -> bool:
 # =============================================================================
 
 def _create_shortcut_macos(port: int) -> str:
-    """Create launcher script on macOS."""
-    python = sys.executable
-    applications_dir = Path.home() / "Applications"
-    applications_dir.mkdir(parents=True, exist_ok=True)
-    
-    script_path = applications_dir / "cactus-ui"
-    script_content = f"""#!/bin/bash
-{shlex.quote(python)} -m api.launcher --port {port}
-"""
-    script_path.write_text(script_content)
-    script_path.chmod(0o755)
-    
-    return str(script_path)
+    """
+    `~/Applications/Cactus UI.app` (Launchpad, Spotlight, the Dock) with the
+    Cactus icon, and an alias of it on the Desktop.
+
+    The app runs the launcher through a login shell: an app started from the
+    Finder gets only the system PATH, without Homebrew's, so docker, colima
+    and VS Code's `code` would not be found.
+    """
+    app = Path.home() / "Applications" / f"{SHORTCUT_NAME}.app"
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True, exist_ok=True)
+    (contents / "Resources").mkdir(parents=True, exist_ok=True)
+    (contents / "Info.plist").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>{SHORTCUT_NAME}</string>
+  <key>CFBundleIdentifier</key><string>dev.cactus.ui</string>
+  <key>CFBundleExecutable</key><string>cactus-ui</string>
+  <key>CFBundleIconFile</key><string>cactus</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+""")
+    script = contents / "MacOS" / "cactus-ui"
+    command = f"{shlex.quote(sys.executable)} -m api.launcher --port {port}"
+    script.write_text(f"#!/bin/zsh\nexec /bin/zsh -lc {shlex.quote(command)}\n")
+    script.chmod(0o755)
+    icns = contents / "Resources" / "cactus.icns"
+    if not icns.exists() and shutil.which("sips"):
+        try:
+            subprocess.run(["sips", "-s", "format", "icns", str(ICON_PNG), "--out", str(icns)],
+                           capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass  # the app keeps the generic icon
+
+    alias = Path.home() / "Desktop" / SHORTCUT_NAME
+    if alias.parent.is_dir() and not alias.exists() and not alias.is_symlink():
+        try:
+            alias.symlink_to(app)
+        except OSError:
+            pass
+    return str(app)
 
 
 def _shortcut_exists_macos() -> bool:
-    """Check if launcher exists on macOS."""
-    return (Path.home() / "Applications" / "cactus-ui").exists()
+    """Check if the app exists on macOS."""
+    return (Path.home() / "Applications" / f"{SHORTCUT_NAME}.app" / "Contents" / "MacOS" / "cactus-ui").exists()
 
 
 # =============================================================================

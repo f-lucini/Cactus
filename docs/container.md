@@ -20,7 +20,7 @@ Every session runs in a container built from a **tools image** that Cactus build
 | git, curl, Python 3 with pip | Ubuntu |
 | IAM Policy Autopilot | A pinned release; see [below](#generating-iam-policies) |
 | Claude Code CLI (`claude` in the terminal) | Only with `claude_cli: true`; the VS Code extension does not need it |
-| VS Code extensions | Claude Code and Live Preview, plus yours |
+| VS Code extensions | Claude Code and Live Preview, plus yours; *Cactus session window*, which closes the window when the session stops |
 
 Everything in the image comes from the vendor that publishes it, over a verified channel: Microsoft's devcontainers base image, the AWS CLI installer checked against the AWS CLI team's published GPG key, Terraform from HashiCorp's signed repository, the rest from Ubuntu's own repositories through APT. The same goes for the hosts an allowlist session may reach ([Network access](egress.md#adding-and-removing-hosts)), and both lists can be cut down: `tools` adds, `egress.deny` and `egress.packages: false` take away.
 

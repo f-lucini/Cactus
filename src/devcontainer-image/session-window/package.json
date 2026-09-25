@@ -1,0 +1,12 @@
+{
+  "name": "session-window",
+  "displayName": "Cactus session window",
+  "description": "Closes this window when its cactus session ends, before the container goes away.",
+  "publisher": "cactus",
+  "version": "1.0.0",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js"
+}

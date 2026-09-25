@@ -38,13 +38,15 @@ from .credentials import (
 from .devcontainer import (
     CONTAINER_BIN_DIR,
     CONTEXT_FILE,
+    CONTROL_DIR,
+    STOP_MARKER,
     MANAGED_SETTINGS_FILE,
     PERM_COMMAND,
     devcontainer_image,
     ensure_devcontainer_image,
     ensure_network,
     check_workspace_location,
-    ensure_socket_block,
+    ensure_mount_sources,
     find_container_by_workspace,
     network_name,
     remove_container,
@@ -625,7 +627,7 @@ class Session:
             print(f"{PERM_COMMAND}: disabled (no managed CLAUDE.md, no permission requests)")
         self._start_claude_profile()
 
-        ensure_socket_block(self.session_dir)
+        ensure_mount_sources(self.session_dir)
         protected = write_devcontainer_json(
             Path(self.workspace_path), self.ws_hash, self.session_id, self.network,
             ask_access=self.config.ask_access,
@@ -677,7 +679,7 @@ class Session:
         print(f"{PERM_COMMAND}: disabled (no AWS access in this session, so there is nothing to ask for)")
         self._start_claude_profile()
 
-        ensure_socket_block(self.session_dir)
+        ensure_mount_sources(self.session_dir)
         protected = write_devcontainer_json(
             Path(self.workspace_path), self.ws_hash, self.session_id, self.network,
             ask_access=False,
@@ -749,7 +751,7 @@ class Session:
         self._sync_login()  # a refresh in the last second must reach the shared copy
 
         self._report_git_findings()
-        teardown_container(self.workspace_path, self.ws_hash)
+        teardown_container(self.workspace_path, self.ws_hash, self.session_dir)
         close_vscode_window(self.workspace_path, self.ws_hash)
 
         self.metadata.end_time = _now()
@@ -1747,10 +1749,27 @@ def _clip_raw(data: Any) -> Optional[str]:
         return str(data)[:2000]
 
 
-def teardown_container(workspace_path: str, ws_hash: str) -> None:
-    """Remove the workspace's container (so the next start rebuilds) and its network."""
+# How long the session window's extension gets to close the window (it looks
+# every half second) before the container it runs in is removed.
+WINDOW_CLOSE_GRACE = 2.0
+
+
+def teardown_container(workspace_path: str, ws_hash: str, session_dir: Optional[Path] = None) -> None:
+    """
+    Remove the workspace's container (so the next start rebuilds) and its network.
+
+    With the session's directory, the editor window is asked to close first
+    (STOP_MARKER, read by the session window's extension in the container), so
+    it closes instead of showing a lost connection. The same on every platform.
+    """
     container_id = find_container_by_workspace(workspace_path)
     if container_id:
+        if session_dir is not None and (session_dir / CONTROL_DIR).is_dir():
+            try:
+                atomic_write(session_dir / CONTROL_DIR / STOP_MARKER, "", 0o644)
+                time.sleep(WINDOW_CLOSE_GRACE)
+            except OSError:
+                pass  # the window then shows the lost connection instead
         if remove_container(container_id):
             print(f"Container {container_id[:12]} removed.")
         else:
@@ -1791,7 +1810,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     # No live process: clean up whatever a crashed session left behind.
     active_file.unlink(missing_ok=True)
-    teardown_container(workspace_path, ws_hash)
+    teardown_container(workspace_path, ws_hash, layout.session_dir(active["session_id"]) if active else None)
     try:  # a login refreshed after the crash is still worth keeping
         sync_login(layout.claude_auth / CREDENTIALS_FILE, layout.claude_data_dir(ws_hash) / CREDENTIALS_FILE)
     except Exception as e:  # the workspace's copy was written by the container

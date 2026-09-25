@@ -170,12 +170,20 @@ class TestForwardedSockets:
             assert f"/sessions/cactus-s1/{SOCKET_BLOCK_FILE}" in mount
             assert mount.endswith("readonly")
 
-    def test_ensure_socket_block_creates_a_file_not_a_directory(self, tmp_path):
+    def test_ensure_mount_sources_creates_a_file_not_a_directory(self, tmp_path):
         """Docker turns a missing bind source into a directory, which shadows nothing."""
-        devcontainer.ensure_socket_block(tmp_path)
+        devcontainer.ensure_mount_sources(tmp_path)
         path = tmp_path / SOCKET_BLOCK_FILE
         assert path.is_file() and path.stat().st_size == 0
-        devcontainer.ensure_socket_block(tmp_path)  # idempotent
+        assert (tmp_path / devcontainer.CONTROL_DIR).is_dir()  # the host writes the stop marker there
+        devcontainer.ensure_mount_sources(tmp_path)  # idempotent
+
+    def test_the_control_directory_is_mounted_read_only_in_every_session(self, tmp_path):
+        for kwargs in ({}, {"ask_access": True}, {"aws_credentials": False}):
+            config = devcontainer.generate_devcontainer_json(tmp_path, "abc123", "cactus-s1", **kwargs)
+            control = [m for m in config["mounts"] if f"target={devcontainer.CONTROL_MOUNT}," in m]
+            assert len(control) == 1 and control[0].endswith(",readonly")
+            assert f"/sessions/cactus-s1/{devcontainer.CONTROL_DIR}," in control[0]
 
 
 class TestNoAwsCredentials:

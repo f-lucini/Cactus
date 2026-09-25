@@ -122,6 +122,33 @@ class TestLauncher:
         assert f"Icon={launcher.ICON_PNG}" in text
         assert launcher.ICON_PNG.exists()
 
+    def test_linux_shortcut_is_also_on_the_desktop_when_there_is_one(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no xdg-user-dir, no gio
+        assert launcher._create_shortcut_linux(8420).endswith(".local/share/applications/cactus-ui.desktop")
+        (tmp_path / "Desktop").mkdir()
+        monkeypatch.setattr(launcher.sys, "executable", '/opt/my "py"/bin/python')
+        path = Path(launcher._create_shortcut_linux(8420))
+        assert path == tmp_path / "Desktop" / "cactus-ui.desktop" and path.stat().st_mode & 0o111
+        # The desktop-entry spec's quoting, not a shell's.
+        assert 'Exec="/opt/my \\"py\\"/bin/python" -m api.launcher --port 8420' in path.read_text()
+        assert launcher._shortcut_exists_linux()
+
+    def test_macos_shortcut_is_an_app_that_runs_the_launcher_in_a_login_shell(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no sips: generic icon
+        (tmp_path / "Desktop").mkdir()
+        monkeypatch.setattr(launcher.sys, "executable", "/Users/me/venv/bin/python")
+        app = Path(launcher._create_shortcut_macos(8420))
+        assert app == tmp_path / "Applications" / "Cactus UI.app"
+        script = app / "Contents" / "MacOS" / "cactus-ui"
+        assert script.stat().st_mode & 0o111
+        assert "exec /bin/zsh -lc '/Users/me/venv/bin/python -m api.launcher --port 8420'" in script.read_text()
+        assert "<string>cactus-ui</string>" in (app / "Contents" / "Info.plist").read_text()
+        assert (tmp_path / "Desktop" / "Cactus UI").resolve() == app.resolve()
+        assert launcher._shortcut_exists_macos()
+        launcher._create_shortcut_macos(8420)  # again: the alias is kept, nothing fails
+
     def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
         monkeypatch.setattr(launcher, "get_running_pid", lambda: None)

@@ -115,6 +115,12 @@ ENV PATH=/home/vscode/.local/bin:${PATH}
 # here as well as in devcontainer.json's containerEnv.
 ENV DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true
 
+# --- The session window's own extension --------------------------------------
+# Closes the VS Code window when the session stops (session-window/extension.js).
+# Placed where the VS Code server keeps its extensions: with no extensions.json
+# there yet, the server adopts the folders it finds on its first start.
+COPY --chown=vscode:vscode session-window /home/vscode/.vscode-server/extensions/cactus.session-window-1.0.0
+
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
 # Dev Containers CLI drives it exactly as it would the plain base image.
 RUN apt-get clean; rm -rf /var/lib/apt/lists/*

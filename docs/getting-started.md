@@ -134,11 +134,13 @@ See [Reports and monitoring](reports.md).
 - Enable systemd in `/etc/wsl.conf` (`[boot]`, `systemd=true`), then run `wsl --shutdown` from PowerShell.
 - Install Docker Engine inside WSL (`sudo apt-get install docker.io`, and add yourself to the `docker` group), or use Docker Desktop.
 - Keep projects on the WSL file system (`/home/...`), not under `/mnt/c`.
-- Run `aws sso login` and `cactus` from the WSL shell. `code` is the Windows VS Code; Cactus opens it on the `\\wsl.localhost\...` path and closes that window when the session stops.
+- Run `aws sso login` and `cactus` from the WSL shell. `code` is the Windows VS Code; Cactus opens it on the `\\wsl.localhost\...` path.
 
-**Linux**: Docker Engine and VS Code on the same machine. When a session stops, VS Code shows a "disconnected" dialog instead of closing the window.
+**Linux** (tested on Ubuntu 24.04 LTS with Docker Engine 29, VS Code 1.139): Docker Engine and VS Code on the same machine, your user in the `docker` group. The desktop shortcut is an application entry, also placed on the desktop when it has a folder.
 
-**macOS**: Docker Desktop, with your home directory shared (the default). As on Linux, the VS Code window is not closed at stop.
+**macOS**: Docker Desktop, with your home directory shared (the default).
+
+On every platform the session's VS Code window closes by itself when the session stops (an extension baked into the tools image closes it just before the container goes away); a window with unsaved files asks first.
 
 ## Next steps
 

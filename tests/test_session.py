@@ -1728,3 +1728,19 @@ class TestWorkspaceLocation:
     @pytest.mark.parametrize("path", ["/home/me/projects/app", "/mnt/c/Users/me/src/app", "/mnt/c/work", "/srv/app"])
     def test_project_directories_are_fine(self, path):
         check_workspace_location(Path(path), Path("/home/me"))
+
+
+def test_the_window_is_asked_to_close_before_the_container_goes(fake_docker, tmp_path, monkeypatch):
+    """The session window's extension sees the marker while its container still runs."""
+    from cactus.devcontainer import CONTROL_DIR, STOP_MARKER, ensure_mount_sources
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    fake_docker.container_for(str(workspace))
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    ensure_mount_sources(session_dir)
+    seen = []
+    monkeypatch.setattr(session_module, "remove_container",
+                        lambda cid: seen.append((session_dir / CONTROL_DIR / STOP_MARKER).exists()) or True)
+    session_module.teardown_container(str(workspace), "abc123", session_dir)
+    assert seen == [True]

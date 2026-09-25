@@ -38,7 +38,7 @@ Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), a
 cactus-ui
 ```
 
-The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Linux an application entry, on macOS a script in `~/Applications`. It starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
+The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Linux an application entry (also on the desktop, when it has a folder), on macOS a `Cactus UI` app in `~/Applications` with an alias on the Desktop. It starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
 
 | Command | What it does |
 |---|---|

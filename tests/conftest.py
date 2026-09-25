@@ -60,6 +60,13 @@ def no_host_active_org(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def no_window_close_wait(monkeypatch):
+    """The grace the session window gets to close itself is real time: none in tests."""
+    from cactus import session
+    monkeypatch.setattr(session, "WINDOW_CLOSE_GRACE", 0)
+
+
+@pytest.fixture(autouse=True)
 def api_token_file(monkeypatch, tmp_path_factory):
     """The API token lives in the test's own directory, never in the real ~/.cactus."""
     try:

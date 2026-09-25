@@ -31,6 +31,12 @@ MANAGED_SETTINGS_FILE = AGENT.managed_settings_file
 REQUESTS_MOUNT = "/run/cactus/requests"
 RESPONSES_MOUNT = "/run/cactus/responses"
 PERM_COMMAND = "cactus-perm"
+# Host-to-container signals, read-only in the container: the session window's
+# extension (devcontainer-image/session-window) closes the window when
+# STOP_MARKER appears, before the container is removed.
+CONTROL_MOUNT = "/run/cactus/control"
+CONTROL_DIR = "control"
+STOP_MARKER = "stopping"
 PERM_COMMAND_MOUNT = f"/usr/local/bin/{PERM_COMMAND}"
 CONTAINER_BIN_DIR = Path(__file__).resolve().parent / "container-bin"
 
@@ -62,18 +68,22 @@ CLAUDE_CODE_EXTENSION = AGENT.vscode_extension
 DOCKER_TIMEOUT = 30
 IMAGE_BUILD_TIMEOUT = 20 * 60
 
-# The image carries the digest of the Dockerfile it was built from, so a tool
-# upgrade that changes the Dockerfile rebuilds it instead of silently reusing an
-# image that is missing the new layers.
+# The image carries the digest of the build context it was built from (the
+# Dockerfile and the files it copies), so a tool upgrade that changes either
+# rebuilds it instead of silently reusing an image that is missing the new layers.
 DOCKERFILE_LABEL = "cactus.dockerfile-sha256"
 
 
 def dockerfile_digest() -> str:
-    """sha256 of the tools-image Dockerfile, or "" if it cannot be read."""
+    """sha256 over the tools-image build context (names and contents), or "" if it cannot be read."""
+    digest = hashlib.sha256()
     try:
-        return hashlib.sha256((DEVCONTAINER_IMAGE_DIR / "Dockerfile").read_bytes()).hexdigest()
+        for path in sorted(p for p in DEVCONTAINER_IMAGE_DIR.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+            digest.update(path.relative_to(DEVCONTAINER_IMAGE_DIR).as_posix().encode() + b"\0")
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     except OSError:
         return ""
+    return digest.hexdigest()
 
 
 def devcontainer_image(claude_cli: bool = False, tools: Optional[list[str]] = None) -> str:
@@ -191,6 +201,7 @@ def generate_devcontainer_json(
         ]
     for socket_path in FORWARDED_SOCKETS:
         mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
+    mounts.append(f"source={session}/{CONTROL_DIR},target={CONTROL_MOUNT},type=bind,readonly")
     # The only git config git reads in the container (gitaccess.py): identity,
     # and the session's HTTPS tokens with their helper when there are any.
     mounts.append(f"source={session}/git,target={GIT_MOUNT},type=bind,readonly")
@@ -278,15 +289,22 @@ def generate_devcontainer_json(
     }
 
 
-def ensure_socket_block(session_dir: Path) -> None:
+def ensure_mount_sources(session_dir: Path) -> None:
     """
-    Create the empty file bind-mounted over the sockets VS Code forwards (see
-    FORWARDED_SOCKETS). It must exist before the container starts: Docker makes
-    a missing bind source into a *directory*, which would not shadow a socket.
+    Create the session's bind sources that are not written later: the empty
+    file mounted over the sockets VS Code forwards (see FORWARDED_SOCKETS), and
+    the control directory. They must exist before the container starts: Docker
+    makes a missing bind source into a *directory*, which would not shadow a
+    socket.
     """
     path = session_dir / SOCKET_BLOCK_FILE
     if not path.exists():
         path.touch(mode=0o400)
+    # The control directory too, for the same reason: a directory Docker
+    # created would belong to root, and the host could not write the marker.
+    # Readable by anyone: it holds no secret, and the container user may not
+    # map to the host user (colima, podman).
+    (session_dir / CONTROL_DIR).mkdir(mode=0o755, exist_ok=True)
 
 
 def write_devcontainer_json(

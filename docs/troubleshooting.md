@@ -35,7 +35,7 @@
 
 **VS Code tries to reopen a container that is gone**: VS Code restores the windows open when it last quit. Set `"window.restoreWindows": "none"` in your VS Code user settings, or open folders directly (`code .`).
 
-**`Ctrl+C` does not close the VS Code window (WSL)**: Cactus closes the window whose title has the workspace name and "Dev Container". A custom `window.title` without them defeats the match. On Linux and macOS the window is never closed automatically.
+**`Ctrl+C` does not close the VS Code window**: The window is closed from inside the container by the *Cactus session window* extension of the tools image; a tools image built before it existed is rebuilt at the next start. With unsaved files VS Code asks first, and the container is removed two seconds later anyway. On WSL, Cactus also closes a window whose title has the workspace name and "Dev Container" (a custom `window.title` without them defeats that match).
 
 ## Inside the container
 
