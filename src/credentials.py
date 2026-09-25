@@ -16,7 +16,8 @@ if TYPE_CHECKING:  # only for the type hint: botocore stays out of this module's
     from botocore.exceptions import ClientError
 
 
-# Renew when this many seconds remain before expiration.
+# Renew when this many seconds remain before expiration: with the one-hour
+# credentials of role chaining, every 45 minutes.
 DEFAULT_RENEWAL_THRESHOLD = 15 * 60
 
 # Maximum duration for role chaining.
@@ -243,7 +244,8 @@ def delete_credential_files(aws_dir: Path) -> None:
 
 class CredentialRotator:
     """
-    Background thread that calls `renew` when credentials approach expiration.
+    Background thread that calls `renew` when credentials approach expiration,
+    and `on_tick` (the SSO login watch) on every round.
 
     `renew` returns the new expiration, or None if the attempt failed (it is
     retried on the next tick). Short sleeps keep the loop responsive after a
@@ -257,8 +259,10 @@ class CredentialRotator:
         renew: Callable[[], Optional[datetime]],
         expiration: datetime,
         renewal_threshold: int = DEFAULT_RENEWAL_THRESHOLD,
+        on_tick: Optional[Callable[[], None]] = None,
     ):
         self._renew = renew
+        self._on_tick = on_tick
         self._expiration = expiration
         self._renewal_threshold = renewal_threshold
         self._stop_event = threading.Event()
@@ -282,4 +286,9 @@ class CredentialRotator:
                     new_expiration = None
                 if new_expiration:
                     self._expiration = new_expiration
+            if self._on_tick:
+                try:
+                    self._on_tick()
+                except Exception as e:  # the watch is advice: the rotation goes on without it
+                    print(f"\nLogin check error: {e}")
             self._stop_event.wait(self.SLEEP_INTERVAL)

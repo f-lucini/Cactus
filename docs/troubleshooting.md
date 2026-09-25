@@ -32,7 +32,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 ## Starting a session
 
-**"your AWS SSO session has expired"**: Run `aws sso login` on your machine. A running session retries renewal on its own.
+**"your AWS SSO session has expired"**, or **"AWS SSO login for ... ends in N min"**: Run the `aws sso login --profile <name>` the message names, on your machine. A running session renews its credentials as soon as you have signed in (at the latest within 30 seconds).
 
 **"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: The role `X` does not exist in that account, or does not trust your permission set. Check that the account is in one of the role's OUs and that your permission set is the role's `permission_set` ([Setting up AWS](aws-setup.md)), or map the account's role name in `roles`. If you passed `-r PowerUserAccess` expecting a permission level: `-r` names a role; use `-p <profile>=poweruser`.
 

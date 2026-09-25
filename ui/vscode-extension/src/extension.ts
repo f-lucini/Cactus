@@ -516,15 +516,20 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
     );
     const show = notification.severity === 'critical' || notification.severity === 'high'
       ? vscode.window.showErrorMessage
-      : vscode.window.showWarningMessage;
+      : notification.severity === 'info' ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
     const detail = notification.reasons[0] ?? '';
     // A live-monitor alert is about a running session: the action it may call
     // for is revoking that session's AWS credentials (the container keeps running).
     const monitor = notification.kind === 'monitor';
+    // An SSO login about to end: its first reason is "Run: aws sso login --profile ...".
+    const command = notification.kind === 'login' && detail.startsWith('Run: ') ? detail.slice(5) : '';
     const actions = monitor ? ['Revoke AWS session', 'Dismiss']
+      : command ? ['Copy command', 'Dismiss']
       : notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
     void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
-      if (choice === 'Open report' && notification.report_path) {
+      if (choice === 'Copy command') {
+        await vscode.env.clipboard.writeText(command);
+      } else if (choice === 'Open report' && notification.report_path) {
         await openReportFile(notification.report_path);
       } else if (choice === 'Revoke AWS session') {
         try {

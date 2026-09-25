@@ -1,0 +1,174 @@
+"""
+The host's AWS SSO logins behind a session's profiles: when each ends, a
+warning half an hour before, and a renewal of the session's credentials as
+soon as the user has signed in again.
+
+The session's credentials are renewed every 45 minutes from the host
+profiles, and that works only while the user's IAM Identity Center login
+lasts (8 or 12 hours, typically). When it ends, renewal fails and the agent's
+credentials lapse within the hour; warned in time, the user runs
+`aws sso login` and nothing lapses.
+
+What the host's SSO cache (~/.aws/sso/cache, read on the host only, never
+copied) says about a login:
+
+- A profile with `sso_start_url` of its own (the legacy form): the cached
+  token's `expiresAt` is the end of the login.
+- A profile with `sso_session`: the access token lasts about an hour and
+  botocore refreshes it (in its last 15 minutes) while the login is valid, so
+  its `expiresAt` says little. Half an hour before it, the refresh is asked
+  for early: when it succeeds the time moves on and no warning is due; when
+  it fails the login is really ending.
+
+Profiles that do not come from SSO (a role, a credential_process) have no
+such end here and are left alone.
+"""
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+WARN_BEFORE = 30 * 60
+# A token further in the future than the one warned about by more than this
+# is a new login, not the hourly refresh drifting by a few seconds.
+NEW_LOGIN_MARGIN = 5 * 60
+MAX_SOURCE_PROFILE_HOPS = 5
+SSO_CACHE_DIR = Path.home() / ".aws" / "sso" / "cache"
+
+
+@dataclass(frozen=True)
+class SsoLogin:
+    """One IAM Identity Center login, as the cache has it."""
+
+    key: str  # the sso-session name, or the start URL of a legacy profile
+    profile: str  # the profile that carries the SSO settings (after source_profile)
+    sso_session: Optional[str]
+    expires_at: datetime
+    refreshable: bool
+
+
+def sso_login(profile: str, full_config: dict[str, Any], cache_dir: Optional[Path] = None,
+              now: Optional[datetime] = None) -> Optional[SsoLogin]:
+    """The SSO login `profile` depends on, or None (not an SSO profile, or never signed in)."""
+    profiles = full_config.get("profiles", {})
+    name, hops = profile, 0
+    settings = profiles.get(name, {})
+    while "source_profile" in settings and hops < MAX_SOURCE_PROFILE_HOPS:
+        name, hops = settings["source_profile"], hops + 1
+        settings = profiles.get(name, {})
+    session_name = settings.get("sso_session")
+    if session_name:
+        start_url = full_config.get("sso_sessions", {}).get(session_name, {}).get("sso_start_url")
+        cache_key = session_name
+    else:
+        start_url = settings.get("sso_start_url")
+        cache_key = start_url
+    if not start_url:
+        return None
+    token = _cached_token(cache_dir or SSO_CACHE_DIR, cache_key)
+    expires_at = _parse_time(token.get("expiresAt")) if token else None
+    if expires_at is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    registration = _parse_time(token.get("registrationExpiresAt"))
+    refreshable = bool(session_name and token.get("refreshToken") and token.get("clientId")
+                       and token.get("clientSecret") and registration and registration > now)
+    return SsoLogin(key=session_name or start_url, profile=name, sso_session=session_name,
+                    expires_at=expires_at, refreshable=refreshable)
+
+
+def _cached_token(cache_dir: Path, key: str) -> Optional[dict[str, Any]]:
+    """The cache file botocore and the AWS CLI write for this key (sha1 of it, as JSON)."""
+    path = cache_dir / (hashlib.sha1(key.encode("utf-8")).hexdigest() + ".json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00").replace("UTC", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def refresh_early(botocore_session: Any, profile: str) -> None:
+    """
+    Ask botocore to refresh an sso-session token now, half an hour before it
+    runs out rather than in its last 15 minutes: while the login is valid the
+    token then moves on, and only a login that is really ending is left.
+    Best effort: any failure just leaves the token as it was.
+    """
+    try:
+        from botocore.tokens import SSOTokenProvider
+
+        class EarlyRefresh(SSOTokenProvider):
+            _REFRESH_WINDOW = WARN_BEFORE + 5 * 60
+
+        token = EarlyRefresh(botocore_session, profile_name=profile).load_token()
+        if token is not None:
+            token.get_frozen_token()
+    except Exception:
+        pass
+
+
+@dataclass
+class _Seen:
+    expires_at: datetime
+    warned: bool = False
+    refresh_tried_for: Optional[datetime] = None
+
+
+@dataclass
+class LoginWatch:
+    """
+    Called on every tick of the credential rotator: warns once per login,
+    WARN_BEFORE its end, and calls `renewed` when a login that was warned
+    about has been replaced by a new one (the user ran `aws sso login`).
+
+    `warn(profiles, command, expires_at)` and `renewed(profiles)` are the
+    session's: the terminal, the UI's notifications, the rotation.
+    """
+
+    profiles: list[str]
+    config: Callable[[], dict[str, Any]]  # the host's AWS config, read again each time
+    warn: Callable[[list[str], str, datetime], None]
+    renewed: Callable[[list[str]], None]
+    botocore_session: Callable[[str], Any]
+    cache_dir: Optional[Path] = None
+    _seen: dict[str, _Seen] = field(default_factory=dict)
+
+    def check(self, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        config = self.config()
+        groups: dict[str, tuple[SsoLogin, list[str]]] = {}
+        for profile in self.profiles:
+            login = sso_login(profile, config, self.cache_dir, now)
+            if login:
+                groups.setdefault(login.key, (login, []))[1].append(profile)
+        for key, (login, names) in groups.items():
+            seen = self._seen.setdefault(key, _Seen(expires_at=login.expires_at))
+            if (login.refreshable and _left(login, now) < WARN_BEFORE
+                    and seen.refresh_tried_for != login.expires_at):
+                seen.refresh_tried_for = login.expires_at  # once per token: a failed refresh is not retried
+                refresh_early(self.botocore_session(login.profile), login.profile)
+                login = sso_login(names[0], config, self.cache_dir, now) or login
+            if seen.warned and (login.expires_at - seen.expires_at).total_seconds() > NEW_LOGIN_MARGIN:
+                seen.warned = False
+                self.renewed(names)
+            seen.expires_at = login.expires_at
+            if not seen.warned and _left(login, now) < WARN_BEFORE:
+                seen.warned = True
+                self.warn(names, f"aws sso login --profile {names[0]}", login.expires_at)
+
+
+def _left(login: SsoLogin, now: datetime) -> float:
+    return (login.expires_at - now).total_seconds()

@@ -106,6 +106,8 @@ Cactus then:
 
 Leave the terminal open: it renews the credentials, and it is where you answer the agent's permission requests.
 
+The agent's credentials last one hour and are renewed every 45 minutes from your SSO login, for as long as that lasts (usually 8 or 12 hours, as your organization set it). Half an hour before your login ends, the terminal, the Web UI and VS Code tell you so, with the command to run, `aws sso login --profile <name>`; as soon as you have signed in again the session's credentials are renewed, and the agent never notices.
+
 Profiles are the ones in your `~/.aws/config`; `-p` takes a name or a glob, and repeats. Whatever you ask for stays within the role's ceiling from step 3: it narrows, never widens. See [Session policies](session-policies.md).
 
 ## Step 5: Sign in to Claude Code

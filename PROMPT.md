@@ -71,7 +71,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 ### 4.3 Credentials
 
 - **Delivery**: one `credential_process` file per profile in a per-session directory, mounted read-only as `~/.aws`, with a generated config listing only the session profiles. No HTTP server, no token, no `~/.aws/credentials`.
-- **Rotation**: renewed about 20 minutes before expiry (one hour is the role-chaining maximum), atomic writes, a clear message when the SSO login has expired.
+- **Rotation**: renewed every 45 minutes (15 minutes before the one-hour role-chaining maximum), atomic writes. Half an hour before the SSO login behind a profile ends (the cache's `expiresAt`; for an `sso_session` profile only once an early token refresh fails), the terminal and the UI say so with the `aws sso login --profile` to run; the new login is noticed within 30 s and the credentials are renewed at once.
 - **Traceability**: `RoleSessionName = claude-<session-id>` identifies the session, never the user; the user comes from `sts:SourceIdentity` (bound to the caller by the trust policy) or from the AssumeRole event in CloudTrail. `meta.json` records every key issued.
 - **Session end** (Ctrl-C, `cactus stop`, the UI): credential files deleted, container and network removed, end time recorded.
 - **Revocation**: taking a grant back or revoking the session also denies the credentials issued before, from the host, with the user's own credentials.

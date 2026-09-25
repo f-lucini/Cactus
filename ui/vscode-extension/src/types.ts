@@ -119,7 +119,7 @@ export interface NotificationRecord {
   id: string;
   session_id: string;
   /** report: a finished analysis; monitor: an anomaly in a running session. */
-  kind?: 'report' | 'monitor';
+  kind?: 'report' | 'monitor' | 'login';
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
   title: string;
   reasons: string[];

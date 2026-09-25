@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import boto3
+import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
 from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, BUILTIN_EXTENSIONS, Config, Layout, restrict
@@ -68,7 +69,7 @@ from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_
 from .gitguard import describe_findings, snapshot_git_state
 from .host import detached, process_alive
 from .monitor import Monitor
-from .notify import Notification, desktop_hint
+from .notify import Notification, desktop_hint, publish
 from .launcher import close_vscode_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
 from .permissions import (
@@ -89,6 +90,7 @@ from .permissions import (
     statements_diff,
 )
 from .policycheck import CheckOutcome, client_for_profile, run_checks
+from .ssologin import LoginWatch
 from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, prune_expired, revoke_older_credentials
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
@@ -964,12 +966,46 @@ class Session:
         return [s.credentials.expiration for s in states] + ([self._claude.credentials.expiration] if self._claude else [])
 
     def _start_rotation(self) -> None:
+        profiles = [s.name for s in self._states] + ([self._claude.name] if self._claude else [])
+        watch = LoginWatch(profiles=profiles, config=lambda: botocore.session.get_session().full_config,
+                           warn=self._login_ending, renewed=self._login_renewed,
+                           botocore_session=lambda name: botocore.session.Session(profile=name))
         self._rotator = CredentialRotator(
             renew=self._renew_credentials,
             expiration=min(self._expirations()),
             renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
+            on_tick=watch.check,
         )
         self._rotator.start()
+
+    def _login_ending(self, profiles: list[str], command: str, expires_at: datetime) -> None:
+        """LoginWatch: the SSO login behind these profiles ends within half an hour."""
+        minutes = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds() // 60))
+        local = expires_at.astimezone().strftime("%H:%M")
+        title = f"AWS SSO login for {', '.join(profiles)} ends in {minutes} min ({local})"
+        print(f"\n{title}. Run `{command}`: the session's credentials are renewed as soon as you do; "
+              f"otherwise they stop renewing and lapse within the hour.")
+        publish(Notification(session_id=self.session_id, severity="medium", kind="login", title=title,
+                             reasons=[f"Run: {command}", "The session's credentials are renewed as soon as you do."],
+                             workspace=self.workspace_path), self.layout.notifications)
+
+    def _login_renewed(self, profiles: list[str]) -> None:
+        """LoginWatch: the user signed in again; renew these profiles' credentials now, not in up to 45 minutes."""
+        with self._lock:
+            if self._stopped or self.credentials_revoked:
+                return
+            for state in self._states:
+                if state.name in profiles:
+                    self._assume(state)
+            if self._claude and self._claude.name in profiles:
+                self._renew_claude_profile()
+            save_metadata(self.metadata, self.session_dir)
+            self._write_credentials()
+        print(f"\nAWS SSO login renewed for {', '.join(profiles)}: the session's credentials were rotated.")
+        publish(Notification(session_id=self.session_id, severity="info", kind="login",
+                             title=f"AWS SSO login renewed for {', '.join(profiles)}",
+                             reasons=["The session's credentials were rotated."], workspace=self.workspace_path),
+                self.layout.notifications)
 
     def _start_claude_profile(self) -> None:
         """
