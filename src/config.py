@@ -161,7 +161,7 @@ MAX_TOOLS = 30
 # Claude Code and Microsoft's Live Preview (a local web server for static pages
 # from the editor); the AWS CLI, Terraform and git in the tools image.
 BUILTIN_EXTENSIONS = ("anthropic.claude-code", "ms-vscode.live-server")
-BUILTIN_TOOLS = ("aws-cli", "terraform", "git")
+BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",

@@ -75,26 +75,40 @@ RUN set -eux; \
       apt-get install -y --no-install-recommends ${EXTRA_APT_PACKAGES}; \
     fi
 
-# --- IAM Policy Autopilot (awslabs, Apache-2.0) ------------------------------
-# The tool the managed CLAUDE.md tells Claude to use for a least-privilege
-# baseline before asking for a permission (see src/context.py), so it has to
-# be on PATH inside the container. The wheel ships one self-contained binary; the
-# virtualenv is only the vehicle that installs it, and `python3` stays available
-# in the image (the base image has none, and a missing python3 is a surprise in a
-# container that has the AWS CLI and Terraform).
+# --- Python, pip, and IAM Policy Autopilot (awslabs, Apache-2.0) -------------
+# Python is part of the toolset: a container with the AWS CLI and Terraform and
+# no python3 is a surprise, and the agent writes scripts. pip comes with it, so
+# a session can add a library without waiting for a new image.
 #
-# The version is pinned: the image is rebuilt when this file changes, so an
-# unpinned install would move under the user without a rebuild.
+# The EXTERNALLY-MANAGED marker is removed on purpose (PEP 668). Without it pip
+# refuses every install in this image, `pip install --user` included, and the
+# advice is to pass --break-system-packages, which is worse. Removed, pip does
+# what it does in any container: the system location is not writable by the
+# `vscode` user, so pip falls back to a user install under ~/.local, which is on
+# PATH below. The system packages stay as apt put them, and the container is
+# thrown away at the end of the session anyway.
+#
+# Autopilot is the tool the managed CLAUDE.md tells Claude to use for a
+# least-privilege baseline before asking for a permission (see src/context.py),
+# so it has to be on PATH. Its wheel ships one self-contained binary and the
+# virtualenv is only the vehicle that installs it, out of the way of whatever
+# the session installs later. The version is pinned: the image is rebuilt when
+# this file changes, so an unpinned install would move under the user without
+# a rebuild.
 ARG IAM_POLICY_AUTOPILOT_VERSION=0.3.0
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends python3 python3-venv; \
+    apt-get install -y --no-install-recommends python3 python3-pip python3-venv; \
+    rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED; \
     python3 -m venv /opt/iam-policy-autopilot; \
     /opt/iam-policy-autopilot/bin/pip install --no-cache-dir --no-input \
       "iam-policy-autopilot==${IAM_POLICY_AUTOPILOT_VERSION}"; \
     ln -s /opt/iam-policy-autopilot/bin/iam-policy-autopilot /usr/local/bin/iam-policy-autopilot; \
     apt-get clean; rm -rf /var/lib/apt/lists/*; \
-    iam-policy-autopilot version
+    python3 --version; pip --version; iam-policy-autopilot version
+
+# Commands installed by `pip install --user` are runnable without a full path.
+ENV PATH=/home/vscode/.local/bin:${PATH}
 
 # The tool sends anonymous usage telemetry from 0.2.0 unless it is opted out.
 # A cactus session is meant to make no unnecessary outbound calls, so it is off

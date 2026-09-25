@@ -43,7 +43,7 @@
 
 **`Unable to locate credentials`**: Name the profile (`--profile <name>` or `AWS_PROFILE`), or set `default_profile` in the configuration.
 
-**`sudo` does not work**: By design. Install into your home (`pip install --user`), or add the tool to the image ([Container tools](container.md)).
+**`sudo` does not work**: By design. `pip install <package>` still works (it lands in `~/.local`), or add the tool to the image ([Container tools](container.md)).
 
 **Claude Code asks to sign in again, or "Failed to refresh OAuth token"**: The login is stale. Sign in once more in any session; the new login is shared with every workspace. Check that the terminal running Cactus is alive: it keeps the copies in step.
 

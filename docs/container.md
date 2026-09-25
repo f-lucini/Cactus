@@ -17,14 +17,14 @@ Every session runs in a container built from a **tools image** that Cactus build
 |---|---|
 | AWS CLI v2 | The official installer, signature-verified |
 | Terraform | HashiCorp's APT repository, signature-verified |
-| git, curl, Python 3 | Ubuntu |
+| git, curl, Python 3 with pip | Ubuntu |
 | IAM Policy Autopilot | A pinned release; see [below](#generating-iam-policies) |
 | Claude Code CLI (`claude` in the terminal) | Only with `claude_cli: true`; the VS Code extension does not need it |
 | VS Code extensions | Claude Code and Live Preview, plus yours |
 
 Everything in the image comes from the vendor that publishes it, over a verified channel: Microsoft's devcontainers base image, the AWS CLI installer checked against the AWS CLI team's published GPG key, Terraform from HashiCorp's signed repository, the rest from Ubuntu's own repositories through APT. The same goes for the hosts an allowlist session may reach ([Network access](egress.md#adding-and-removing-hosts)), and both lists can be cut down: `tools` adds, `egress.deny` and `egress.packages: false` take away.
 
-The container runs as the non-root user `vscode`. `sudo` does not work, by design, so nothing is installed system-wide while a session runs: that is what the image is for. To install something for a moment, use your home (`pip install --user <tool>`); it is lost when the container is recreated.
+The container runs as the non-root user `vscode`. `sudo` does not work, by design, so nothing is installed system-wide while a session runs: that is what the image is for. For a library a task needs once, `pip install <package>` works as it is: the system location is not writable, so pip installs under `~/.local` (which is on `PATH`) and it is gone when the container is recreated. Put what you need in every session in `tools` instead.
 
 ## VS Code extensions
 
@@ -39,7 +39,7 @@ For one session: `cactus ~/proj -e ms-python.python`. Find an extension's id on 
 ## Ubuntu packages
 
 ```yaml
-tools: [jq, ripgrep, python3-pip]
+tools: [jq, ripgrep, postgresql-client]
 ```
 
 For one session: `cactus ~/proj -t jq -t ripgrep`. Each distinct set of packages gets its own image, built once, a few minutes, on the first session that uses it. Packages come from Ubuntu's repositories, verified by APT.

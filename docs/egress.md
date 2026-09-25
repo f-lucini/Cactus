@@ -40,7 +40,7 @@ HTTPS only (port 443), to:
 
 Plain HTTP, other ports, and IP addresses are refused. Built-in names must resolve to public addresses: a name that points to your local network or the instance metadata service is refused.
 
-**Nothing to configure.** The AWS CLI and the SDKs, git, curl, Terraform and Python's HTTP clients all pick the proxy up from the container's environment, and so does anything you install later with pip or npm. Claude Code's telemetry and Terraform's version check are switched off, so they cost you no allowlist entry.
+**Nothing to configure.** The AWS CLI and the SDKs, git, curl, Terraform, pip and Python's HTTP clients all pick the proxy up from the container's environment, and so does anything you install later. Claude Code's telemetry and Terraform's version check are switched off, so they cost you no allowlist entry.
 
 ## Adding and removing hosts
 

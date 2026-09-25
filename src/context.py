@@ -218,10 +218,10 @@ def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[li
                      f"Reachable hosts: {', '.join(f'`{h}`' for h in egress_hosts)}. A blocked host answers "
                      "`403` from the proxy: tell the user which host the task needs, do not try to get around it.")
         lines.append("- Every tool here already uses that proxy: the AWS CLI and the SDKs, git, curl, Terraform, "
-                     "Python's own HTTP clients, and anything you install later (pip, npm) read it from the "
-                     "environment. Do not set proxy variables, write `.npmrc`, `pip.conf` or `git config "
-                     "http.proxy`, or try a direct connection: the network has no route out except the proxy, so "
-                     "a `403` means the host is not on the list, never that a tool is misconfigured.")
+                     "pip and Python's own HTTP clients read it from the environment. Do not set proxy variables, "
+                     "write `.npmrc`, `pip.conf` or `git config http.proxy`, or try a direct connection: the "
+                     "network has no route out except the proxy, so a `403` means the host is not on the list, "
+                     "never that a tool is misconfigured.")
     return lines + [""]
 
 

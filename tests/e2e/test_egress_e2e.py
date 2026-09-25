@@ -91,6 +91,12 @@ class TestPreinstalledToolsUseTheProxy:
                                          check=False)
         assert result.returncode == 0 and "HEAD" in result.stdout, result.stderr[-400:]
 
+    def test_pip_installs_through_the_proxy(self, session):
+        """pip is preinstalled; the system location is not writable, so it lands in ~/.local."""
+        result = session["container"].sh("pip install --no-input --quiet six && python3 -c "
+                                         "'import six; print(six.__file__)'", check=False)
+        assert result.returncode == 0 and "/home/vscode/.local/" in result.stdout, result.stderr[-400:]
+
     def test_python_reaches_an_allowed_host(self, session):
         """Python's own HTTP client reads the same variables, so a script the agent writes works too."""
         result = session["container"].sh(

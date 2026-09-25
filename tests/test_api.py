@@ -453,7 +453,7 @@ class TestOriginAndHost:
         assert body["role_name"] == "CactusAgentRole" and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
         assert body["defaults"]["escalation_costs"]["high"] <= body["defaults"]["escalation_budgets"]["high"] == 1024
         assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
-        assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git"]
+        assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git", "python3", "pip"]
         assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
         assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])
 
