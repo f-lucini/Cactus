@@ -99,6 +99,6 @@
 
 **The browser does not open (WSL)**: Install `wslu` (`sudo apt install wslu`), or open the address `cactus-ui --url` prints yourself.
 
-**The Web UI says "Open Cactus from its shortcut"**: This browser was never signed in, its storage was cleared, or `~/.cactus/api-token` changed. Open it from the desktop shortcut, `cactus-ui`, or **Cactus: Open Web UI** in VS Code; in another browser, paste the address `cactus-ui --url` prints (it works once, for two minutes).
+**The Web UI says "Open Cactus from its shortcut"**: This browser was never signed in, its storage was cleared, or `~/.cactus/api-token` changed. Open it from the desktop shortcut, `cactus-ui`, or **Cactus: Open Web UI** in VS Code; in another browser, paste the address `cactus-ui --url` prints (it works once, for five minutes).
 
 **"Could not revoke" on a monitor alert**: Sessions started from a terminal are revoked there: the terminal asks when the alert arrives.

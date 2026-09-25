@@ -688,7 +688,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--url",
         action="store_true",
-        help="Print an address that opens the Web UI signed in (a one-time code, valid for two minutes)",
+        help="Print an address that opens the Web UI signed in (a one-time code, valid for five minutes)",
     )
     parser.add_argument(
         "--create-shortcut",

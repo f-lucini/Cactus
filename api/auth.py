@@ -46,9 +46,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 TOKEN_FILE_NAME = "api-token"
 TOKEN_BYTES = 32
-# Long enough for a browser to start and load the page, short enough that a
-# code read from a process list is stale.
-LOGIN_CODE_TTL = 120
+# Long enough for a browser to start and load the page (a first start can
+# show its own welcome pages before loading it), short enough that a code read
+# from a process list is stale; each code works once anyway.
+LOGIN_CODE_TTL = 300
 WS_PROTOCOL = "cactus"
 WS_TOKEN_PREFIX = "cactus.token."
 

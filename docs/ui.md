@@ -47,7 +47,7 @@ The first start also creates a desktop shortcut with the Cactus icon: on WSL a W
 | `cactus-ui --port 9000` | Use another port |
 | `cactus-ui --status` | Is the server running? |
 | `cactus-ui --stop` | Stop the server; every session it started is stopped too |
-| `cactus-ui --url` | Print an address that opens the Web UI signed in, for a browser the launcher cannot open (valid once, for two minutes) |
+| `cactus-ui --url` | Print an address that opens the Web UI signed in, for a browser the launcher cannot open (valid once, for five minutes) |
 | `cactus-ui --create-shortcut` | Create the desktop shortcut again |
 | `cactus-ui --foreground` | Run in the foreground, for troubleshooting |
 
