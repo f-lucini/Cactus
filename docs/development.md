@@ -84,7 +84,7 @@ npx tsc --noEmit -p ui/vscode-extension
 
 **Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API; start the server with `CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser`, since the API accepts only its own page otherwise, and sign the dev page in with the address from `cactus-ui --url`, port changed to 3000.
 
-**API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health` (public), and call the rest with the token: `curl -H "Authorization: Bearer $(cat ~/.cactus/api-token)" http://127.0.0.1:8420/api/sessions`. The API is documented at `http://127.0.0.1:8420/api/docs`.
+**API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health` (public), and call the rest with the token: `curl -H "Authorization: Bearer $(cat ~/.cactus/api-token)" http://127.0.0.1:8420/api/sessions`. The token changes at every server start. The API's OpenAPI schema is at `http://127.0.0.1:8420/api/openapi.json` (no Swagger page: it would load scripts from a CDN into the origin that holds the token).
 
 **Extension** (`ui/vscode-extension/src`): `npm run compile`, or `npm run package` and `code --install-extension cactus-*.vsix --force`, then **Developer: Reload Window**. For debugging, open `ui/vscode-extension` in VS Code and press F5.
 

@@ -185,7 +185,7 @@ export function App() {
             {isConnected ? 'Connected' : 'Disconnected'}
           </div>
           <ThemeSwitch current={theme} onChange={setThemeMode} />
-          <a href="/api/docs" target="_blank" rel="noopener" style={styles.link}>API Docs</a>
+          <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
         </div>
       </aside>
 

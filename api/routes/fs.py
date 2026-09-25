@@ -82,7 +82,18 @@ def list_directory(
             break
     entries.sort(key=lambda e: (e.type != "dir", e.name.lower()))
     parent = str(directory.parent) if directory.parent != directory else None
+    if parent is None and os.name == "nt":
+        # A drive root has no parent: the other drives are listed first, so
+        # the dialog can reach them.
+        entries[:0] = [DirEntry(name=drive, path=drive, type="dir") for drive in _other_drives(directory)]
     return DirListing(path=str(directory), parent=parent, entries=entries)
+
+
+def _other_drives(current: Path) -> list[str]:
+    """The Windows drives other than `current`'s, as roots (D:\\)."""
+    drives = os.listdrives() if hasattr(os, "listdrives") else [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                                                  if os.path.exists(f"{c}:\\")]
+    return [d for d in drives if d.upper() != current.anchor.upper()]
 
 
 @router.get(

@@ -1754,6 +1754,9 @@ def _clip_raw(data: Any) -> Optional[str]:
 # How long the session window's extension gets to close the window (it looks
 # every half second) before the container it runs in is removed.
 WINDOW_CLOSE_GRACE = 2.0
+# How long `cactus stop` waits for a terminal session to see its stop request
+# before interrupting it with SIGTERM (Unix).
+STOP_SIGNAL_AFTER = 3.0
 
 
 def teardown_container(workspace_path: str, ws_hash: str, session_dir: Optional[Path] = None) -> None:
@@ -1795,18 +1798,33 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     if active and process_alive(int(active["pid"])):
         print(f"Stopping session {active['session_id']} (pid {active['pid']})...")
-        # A request file, not a signal: the Web UI's server runs other sessions
-        # too, and on Windows a signal is TerminateProcess, which would skip
-        # the teardown. The session's loop (or the server's) picks it up.
+        # A request file first: the Web UI's server runs other sessions too,
+        # and on Windows a signal is TerminateProcess, which would skip the
+        # teardown. A terminal session waiting at a prompt (a permission
+        # request, the revoke offer) does not look at the file until it is
+        # answered: on Unix SIGTERM interrupts the prompt after a moment.
         atomic_write(layout.stop_request_file(active["session_id"]), "", 0o600)
+        pid = int(active["pid"])
+        signal_at = time.time() + STOP_SIGNAL_AFTER
         deadline = time.time() + timeout
         while active_file.exists() and time.time() < deadline:
+            if signal_at and time.time() >= signal_at and not active.get("api") and os.name != "nt":
+                signal_at = 0
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
             time.sleep(0.5)
-        if active_file.exists():
-            print("Warning: the session did not stop in time; cleaning up anyway.")
-        else:
+        if not active_file.exists():
             print(f"Session {active['session_id']} stopped.")
             return True
+        if process_alive(pid):
+            # Cleaning up under a live session would let its renewals write
+            # credentials again after "stopped": leave everything to it.
+            print("Warning: the session has not stopped yet: it may be waiting for an answer in its terminal. "
+                  "Answer there (or press Ctrl+C there); it stops right after.")
+            return False
+        print("Warning: the session did not stop in time; cleaning up anyway.")
 
     # No live process: clean up whatever a crashed session left behind.
     active_file.unlink(missing_ok=True)

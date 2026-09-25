@@ -44,7 +44,8 @@ STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan: startup and shutdown hooks."""
-    # Startup
+    # Startup: a new API token first (auth.rotate_token), before the port opens.
+    auth.rotate_token()
     session_manager = get_session_manager()
     # Session threads broadcast from outside the event loop; the WS manager
     # needs to know which loop owns the connections.
@@ -67,8 +68,10 @@ app = FastAPI(
     description="Coding Agents Cloud Temporary User Sessions — API for managing Cactus sessions, permissions, and reports.",
     version=__version__,
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
+    # No Swagger UI or ReDoc pages: they load their scripts from a CDN, and any
+    # script running on this origin can read the token the Web UI keeps.
+    docs_url=None,
+    redoc_url=None,
     openapi_url="/api/openapi.json",
 )
 
@@ -97,6 +100,7 @@ async def health_check(request: Request) -> HealthResponse:
     """Health check endpoint: answered without the token, and says whether the caller has it."""
     manager = get_session_manager()
     headers = {k.lower(): v for k, v in request.headers.raw}
+    on_wsl = detect_platform() == WSL
     return HealthResponse(
         status="ok",
         version=__version__,
@@ -104,8 +108,9 @@ async def health_check(request: Request) -> HealthResponse:
         platform=sys.platform,
         api_revision=API_REVISION,
         authenticated=auth.is_valid(auth.presented_token(headers), auth.load_token()),
-        token_file=str(auth.token_file()),
-        wsl_distro=os.environ.get("WSL_DISTRO_NAME") if detect_platform() == WSL else None,
+        # Only where a client on the Windows side needs them to find the file.
+        token_file=str(auth.token_file()) if on_wsl else "",
+        wsl_distro=os.environ.get("WSL_DISTRO_NAME") if on_wsl else None,
     )
 
 
@@ -146,7 +151,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 NOT_BUILT = {
     "message": "Cactus API is running",
     "web_ui": "not built (cd ui/web && npm install && npm run build)",
-    "docs": "/api/docs",
+    "schema": "/api/openapi.json",
     "health": "/api/health",
 }
 

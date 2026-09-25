@@ -259,8 +259,11 @@ def _copy(source: _Login, dest: Path) -> bool:
     times = (source.stat.st_atime_ns, source.stat.st_mtime_ns)
     current = _read(dest)
     if current is not None and current.content == source.content:
-        # Windows cannot skip symlinks here; `dest` was just read as a regular file.
-        os.utime(dest, ns=times, follow_symlinks=os.utime not in os.supports_follow_symlinks)
+        # `dest` is in a directory the container writes. Where utime cannot
+        # refuse a symlink (Windows), the timestamp is left alone rather than
+        # risk setting it on whatever a link swapped in points to.
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(dest, ns=times, follow_symlinks=False)
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}-", suffix=".tmp")

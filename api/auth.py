@@ -7,11 +7,11 @@ container (host.docker.internal and its kin lead to the host's loopback). The
 agent must not be able to answer its own permission requests, so every call
 carries a token:
 
-- The token is 32 random bytes (`secrets`), created on the first start in
-  `~/.cactus/api-token` with mode 0600 (on Windows the profile's ACL). It is
-  never in the repository, a URL, a command line or a log; the container never
-  sees `~/.cactus`. Deleting the file (and restarting the server) signs out
-  every browser.
+- The token is 32 random bytes (`secrets`), written at every server start
+  to `~/.cactus/api-token` with mode 0600 (on Windows the profile's ACL). It
+  is never in the repository, a URL, a command line or a log; the container
+  never sees `~/.cactus`. A restart signs every browser out: the launcher,
+  the shortcut and the extension sign it in again.
 - The VS Code extension and the launcher read the file: they run as the user,
   on the host.
 - The browser gets it without a prompt: the launcher, the desktop shortcut and
@@ -36,7 +36,9 @@ compromised account is not something a local API can defend against.
 import hashlib
 import hmac
 import os
+import re
 import secrets
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -50,20 +52,18 @@ TOKEN_BYTES = 32
 # show its own welcome pages before loading it), short enough that a code read
 # from a process list is stale; each code works once anyway.
 LOGIN_CODE_TTL = 300
+LOGIN_CODE_RE = re.compile(r"[0-9]{1,12}\.[0-9a-f]{32}\.[0-9a-f]{64}")
 WS_PROTOCOL = "cactus"
 WS_TOKEN_PREFIX = "cactus.token."
 
 # Paths answered without the token: the health check (clients use it to find
 # the server, and it says whether the caller is signed in), the code exchange
-# itself, and the repository documentation the pages link and embed (plain
+# itself, the API's schema, and the repository documentation the pages link and embed (plain
 # navigations and <img> cannot carry a header). Everything else under /api/
 # needs the token; the static Web UI outside /api/ holds nothing secret.
 PUBLIC_PATHS = frozenset({
     "/api/health",
     "/api/auth/exchange",
-    "/api/docs",
-    "/api/docs/oauth2-redirect",
-    "/api/redoc",
     "/api/openapi.json",
     "/api/documentation/file",
     "/api/documentation/image",
@@ -75,27 +75,51 @@ def token_file() -> Path:
 
 
 def load_token(path: Optional[Path] = None) -> str:
-    """The API token, created on first use. Several processes may race here: O_EXCL decides."""
+    """The API token, created on first use (an unreadable or edited file is replaced)."""
     path = path or token_file()
     existing = _read_token(path)
     if existing:
         return existing
+    return _install_token(path, replace=False)
+
+
+def rotate_token(path: Optional[Path] = None) -> str:
+    """
+    A new token, at every server start. Whatever listened on the port while
+    the server was down (a web server in a dev container that VS Code
+    forwarded to 127.0.0.1:8420, say) may have been handed the old one by the
+    extension or read it from a page on that origin: it is worthless now.
+    """
+    return _install_token(path or token_file(), replace=True)
+
+
+def _install_token(path: Path, replace: bool) -> str:
+    """
+    Write a fresh token next to `path` and move it into place, so no reader
+    ever sees a half-written file. Without `replace`, a token another process
+    installed first wins (os.link fails on an existing file).
+    """
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = secrets.token_hex(TOKEN_BYTES)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        existing = _read_token(path)
-        if existing:
-            return existing
-        # Present but unusable (empty, truncated, edited): replace it.
-        path.unlink(missing_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")  # 0600
     try:
         os.write(fd, token.encode("ascii"))
-    finally:
         os.close(fd)
-    return token
+        if not replace:
+            try:
+                os.link(temp, path)
+                return token
+            except FileExistsError:
+                existing = _read_token(path)
+                if existing:
+                    return existing
+        os.replace(temp, path)
+        return token
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
 
 
 def _read_token(path: Path) -> Optional[str]:
@@ -128,10 +152,9 @@ class LoginCodes:
 
     def redeem(self, token: str, code: str, now: Optional[float] = None) -> bool:
         now = now if now is not None else time.time()
-        parts = code.split(".") if isinstance(code, str) and len(code) <= 200 else []
-        if len(parts) != 3 or not parts[0].isdigit():
+        if not isinstance(code, str) or not LOGIN_CODE_RE.fullmatch(code):
             return False
-        stamp, nonce, mac = parts
+        stamp, nonce, mac = code.split(".")
         if not hmac.compare_digest(mac, _mac(token, f"login:{stamp}.{nonce}")):
             return False
         age = now - int(stamp)

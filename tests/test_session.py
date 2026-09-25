@@ -1698,6 +1698,34 @@ class TestStopWorkspace:
         assert sent == []
         assert layout.stop_request_file("claude-live").exists()
 
+    def test_a_live_session_that_does_not_stop_is_left_alone(self, quiet_host, layout, workspace, monkeypatch):
+        """Waiting at a prompt: cleaning up under it would let its renewals write credentials again."""
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-busy")
+        active = layout.active_file(ws_hash)
+        active.write_text(json.dumps({"session_id": "claude-busy", "pid": os.getpid(), "api": True}))
+        monkeypatch.setattr(time, "sleep", lambda s: None)
+        assert stop_workspace(str(workspace), layout, timeout=0.01) is False
+        assert active.exists()
+
+    @requires_posix
+    def test_a_terminal_session_at_a_prompt_gets_sigterm_after_a_moment(self, quiet_host, layout, workspace, monkeypatch):
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-prompt")
+        active = layout.active_file(ws_hash)
+        active.write_text(json.dumps({"session_id": "claude-prompt", "pid": os.getpid()}))
+        monkeypatch.setattr(session_module, "STOP_SIGNAL_AFTER", 0)
+        sent = []
+
+        def fake_kill(pid, sig):
+            if sig:
+                sent.append(sig)
+                active.unlink()  # interrupted at its prompt, the session stops
+        monkeypatch.setattr(os, "kill", fake_kill)
+        monkeypatch.setattr(time, "sleep", lambda s: None)
+        assert stop_workspace(str(workspace), layout, timeout=2) is True
+        assert sent == [signal.SIGTERM]
+
     @requires_posix
     def test_a_web_ui_session_is_asked_to_stop_not_its_server(self, quiet_host, layout, workspace, monkeypatch):
         """The pid is the UI server's, which runs other sessions too: no signal, a stop request instead."""

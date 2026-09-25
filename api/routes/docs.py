@@ -3,7 +3,6 @@ The project's documentation, served to the Web UI's Documentation page.
 
 The pages are the repository's own Markdown files (README.md and docs/*.md),
 read from the checkout the API runs from; nothing is copied or generated.
-`/api/docs` is taken by the OpenAPI page, hence `/api/documentation`.
 """
 
 import re

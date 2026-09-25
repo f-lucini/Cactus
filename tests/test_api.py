@@ -202,7 +202,8 @@ def client(monkeypatch, layout):
     from api.main import app
 
     # The default base URL sends `Host: testserver`, which the host guard refuses.
-    with TestClient(app, base_url="http://127.0.0.1:8420", headers=api_headers()) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8420") as client:
+        client.headers.update(api_headers())  # after the lifespan, which makes a new token
         yield client
 
 
@@ -276,6 +277,33 @@ class TestToken:
         api_token_file.write_text("tampered")
         replaced = auth.load_token()
         assert replaced != token and len(replaced) == 64 and api_token_file.stat().st_mode & 0o777 == 0o600
+        assert not [p for p in api_token_file.parent.iterdir() if p != api_token_file]  # no temp file left
+
+    def test_every_server_start_makes_a_new_token(self, monkeypatch, layout):
+        """A token handed to whatever held the port while the server was down is worthless."""
+        monkeypatch.setattr(sm_module, "_manager", SessionManager(layout=layout))
+        stale = auth.load_token()
+        from api.main import app
+        with TestClient(app, base_url="http://127.0.0.1:8420") as started:
+            assert auth.load_token() != stale
+            assert started.get("/api/sessions", headers={"Authorization": f"Bearer {stale}"}).status_code == 401
+
+    def test_a_code_that_is_not_ascii_hex_is_refused_not_a_crash(self, anonymous):
+        for code in ("1.é.abc", "١٢.aa.bb", "1." + "a" * 32 + "." + "g" * 64):
+            assert anonymous.post("/api/auth/exchange", json={"code": code}).status_code == 401
+
+    def test_the_health_check_names_the_token_file_only_for_a_windows_client_of_wsl(self, anonymous, monkeypatch):
+        from api import main
+        monkeypatch.setattr(main, "detect_platform", lambda: "linux")
+        assert anonymous.get("/api/health").json()["token_file"] == ""
+        monkeypatch.setattr(main, "detect_platform", lambda: "wsl")
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+        body = anonymous.get("/api/health").json()
+        assert body["token_file"].endswith("api-token") and body["wsl_distro"] == "Ubuntu"
+
+    def test_no_swagger_pages_on_the_tokens_origin(self, client):
+        assert client.get("/api/docs").status_code in (401, 404)
+        assert client.get("/api/openapi.json").status_code == 200
 
 
 class TestOriginAndHost:

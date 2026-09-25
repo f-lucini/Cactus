@@ -33,7 +33,8 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def client(home):
     # The default base URL sends `Host: testserver`, which the host guard refuses.
-    with TestClient(app, base_url="http://127.0.0.1:8420", headers=api_headers()) as test_client:
+    with TestClient(app, base_url="http://127.0.0.1:8420") as test_client:
+        test_client.headers.update(api_headers())  # after the lifespan, which makes a new token
         yield test_client
 
 
