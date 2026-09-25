@@ -4,7 +4,7 @@
 #   cactus setup -p my-sandbox=poweruser
 #
 # which reads the permission set from the profile you are signed in with (the
-# ceiling after = is always yours to say). Write it out here instead when you
+# policy after = is always yours to say). Write it out here instead when you
 # want it in version control, or when the permission set is not the one you
 # sign in with:
 #

@@ -119,7 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
     start.add_argument(
         "--permission", "-p", action="append", metavar="PROFILE[=POLICY]",
-        help="host AWS profile (name or glob) to include, with the managed policy for its session: "
+        help="host AWS profile (name or glob) to include, with the managed policy this session gets there, within "
+             "the role's own (`cactus setup -p` sets that one): "
              "a short form (readonly, poweruser), a policy name or an ARN. Without =POLICY the profile gets the "
              "policy from the config (ReadOnlyAccess by default). Repeat for several profiles or policies. "
              f"-p {'|'.join(NO_AWS_TOKENS)} (alone) starts the session with no AWS access at all, like --no-aws",
@@ -197,14 +198,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "the changes.",
         epilog="Examples: -p my-sandbox=poweruser   (one account);  -m org-management -o ou-abcd-dev00000=poweruser "
                "-o ou-abcd-prod0000=readonly -a org-logging=my-org-trail   (an organization, with Athena);  "
-               "examples/setup/teams.yaml   (a file). The ceiling after = is never optional. See docs/aws-setup.md.",
+               "examples/setup/teams.yaml   (a file). The policy after = is never optional. See docs/aws-setup.md.",
     )
     setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the flags below")
     setup.add_argument(
-        "--permission", "-p", metavar="PROFILE=CEILING",
-        help="deploy the role in this profile's own account, with CEILING as the ceiling of every session there - "
-             "the most one will ever be able to do: a short form (readonly, poweruser, viewonly, admin), a managed "
-             "policy name or an ARN. It is always spelled out; there is no default ceiling",
+        "--permission", "-p", metavar="PROFILE=POLICY",
+        help="deploy the role in this profile's own account. POLICY becomes the role's own managed policy, so it is "
+             "the ceiling of every session in that account: the most one will ever be able to do, whatever policy it "
+             "is started with. A short form (readonly, poweruser, viewonly, admin), a managed policy name or an ARN; "
+             "always spelled out, there is no default",
     )
     setup.add_argument(
         "--management", "-m", metavar="PROFILE",
@@ -213,9 +215,10 @@ def build_parser() -> argparse.ArgumentParser:
              "units come from -o",
     )
     setup.add_argument(
-        "--ou", "-o", action="append", metavar="OU=CEILING",
-        help="organizational unit (ou-..., or the root r-... for the whole organization) to deploy to, with its "
-             "ceiling; repeatable. OUs sharing a ceiling share one role; different ceilings get a role each",
+        "--ou", "-o", action="append", metavar="OU=POLICY",
+        help="organizational unit (ou-..., or the root r-... for the whole organization) to deploy to, with the "
+             "policy the role gets there; repeatable. OUs sharing a policy share one role, a different one gets "
+             "a role of its own",
     )
     setup.add_argument(
         "--athena", "-a", metavar="[PROFILE=]BUCKET",

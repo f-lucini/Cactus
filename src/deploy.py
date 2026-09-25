@@ -5,10 +5,11 @@ each account, and optionally the Athena table over the organization trail.
 Two ways in, the same plan underneath:
 
 - flags, for the common cases and no file to write (`plan_from_flags`):
-  `-p PROFILE[=CEILING]` for one account, `-m PROFILE -o OU[=CEILING]` for an
-  organization, `-a [PROFILE=]BUCKET` for Athena. What the flags leave out is
-  read from the deploying profile itself: the permission set it is signed in
-  with, its region, its organization id;
+  `-p PROFILE=POLICY` for one account, `-m PROFILE -o OU=POLICY` for an
+  organization, `-a [PROFILE=]BUCKET` for Athena. The policy is the role's own,
+  which every session there is capped by. What the flags leave out is read from
+  the deploying profile itself: the permission set it is signed in with, its
+  region, its organization id;
 - a setup file (see examples/setup/), for everything else.
 
 Either way it says which roles to create, with which ceiling policy, for which
@@ -347,7 +348,7 @@ def _no_unknown(data: dict[str, Any], known: set[str], where: str) -> None:
 # --- without a file: the flags ----------------------------------------------
 
 
-# The short forms of `cactus start -p`, so a ceiling can be written the same way.
+# The short forms of `cactus start -p`, so a role's policy is written the same way.
 POLICY_SHORT_FORMS = {
     "readonly": "ReadOnlyAccess",
     "poweruser": "PowerUserAccess",
@@ -389,14 +390,14 @@ def plan_from_flags(
     """
     The plan of a `cactus setup` without a setup file:
 
-        -p PROFILE=CEILING                one role in that profile's own account (a stack)
-        -m PROFILE -o OU=CEILING ...      one role per ceiling, on those OUs (StackSets)
-        -a [PROFILE=]BUCKET               the Athena table on the organization trail
-        -r NAME                           the role's name, instead of the default
+        -p PROFILE=POLICY               one role in that profile's own account (a stack)
+        -m PROFILE -o OU=POLICY ...     one role per policy, on those OUs (StackSets)
+        -a [PROFILE=]BUCKET             the Athena table on the organization trail
+        -r NAME                         the role's name, instead of the default
 
-    The ceiling is always spelled out: it is the most each session in those
-    accounts will ever be able to do, and a default for it would be a guess
-    nobody reads. What can be read from AWS instead of asked for is: the
+    The policy is always spelled out. It becomes the role's own managed policy
+    and its permissions boundary, so it is the ceiling of every session in those
+    accounts, and a default for that would be a guess nobody reads. What can be read from AWS instead of asked for is: the
     permission set the deploying profile is signed in with (the only one the
     role will trust), its region, and, with `-m`, the organization it belongs
     to - which also says whether it is the management account or a delegated
@@ -418,11 +419,11 @@ def plan_from_flags(
     if ous and not management:
         raise SetupError("-o names organizational units, which are deployed with -m <management profile>")
     if not permission and not management:
-        raise SetupError("nothing to deploy: give a setup file, -p PROFILE=CEILING for one account, "
-                         "or -m PROFILE -o OU=CEILING for an organization")
+        raise SetupError("nothing to deploy: give a setup file, -p PROFILE=POLICY for one account, "
+                         "or -m PROFILE -o OU=POLICY for an organization")
     if management and not ous:
-        raise SetupError("-m needs at least one -o OU[=CEILING]: the organizational units to deploy to "
-                         "(-o r-xxxx=CEILING for the whole organization)")
+        raise SetupError("-m needs at least one -o OU=POLICY: the organizational units to deploy to "
+                         "(-o r-xxxx=POLICY for the whole organization)")
 
     if role is not None and not ROLE_NAME_PATTERN.match(role):
         raise SetupError("-r must be an IAM role name (the client config then needs role_name: <name>)")
@@ -506,13 +507,16 @@ def _flag_key(value: str, flag: str, pattern: Any, what: str) -> str:
 
 
 def _ceiling(value: str, flag: str) -> str:
-    """The part after `=`, short forms expanded. There is no default: it has to be said."""
+    """
+    The policy after `=`, short forms expanded: the role's own, and so the
+    ceiling of its sessions. There is no default; it has to be said.
+    """
     key, _, ref = value.partition("=")
     ref = ref.strip()
     if not ref:
-        raise SetupError(f"{flag} {key} does not say a ceiling: write {flag} {key}=CEILING, the most a session "
-                         f"there will ever be able to do (readonly, poweruser, viewonly, admin, a managed policy "
-                         f"name such as AWSLambda_FullAccess, or a policy ARN)")
+        raise SetupError(f"{flag} {key} does not say a policy: write {flag} {key}=POLICY, the role's own policy "
+                         f"and so the most a session there will ever be able to do (readonly, poweruser, viewonly, "
+                         f"admin, a managed policy name such as AWSLambda_FullAccess, or a policy ARN)")
     ref = POLICY_SHORT_FORMS.get(ref.lower(), ref)
     policy_arn(ref, f"{flag} {value}: the ceiling")  # checked here, resolved in _role
     return ref

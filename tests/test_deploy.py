@@ -264,9 +264,9 @@ class TestFlags:
         ({"management": "b", "ous": ["r-abcd=readonly", "r-abcd=poweruser"]}, "two ceilings"),
         ({"permission": "my sandbox=readonly"}, "AWS profile name"),
         ({"permission": "a=Not A Policy!"}, "the ceiling"),
-        # The ceiling is never guessed: it is the most a session there will ever be able to do.
-        ({"permission": "my-sandbox"}, "-p my-sandbox=CEILING"),
-        ({"management": "b", "ous": ["r-abcd"]}, "-o r-abcd=CEILING"),
+        # The policy is never guessed: it is the role's own, the most a session there can ever do.
+        ({"permission": "my-sandbox"}, "-p my-sandbox=POLICY"),
+        ({"management": "b", "ous": ["r-abcd"]}, "-o r-abcd=POLICY"),
         ({"permission": "a=readonly", "permission_set": "x" * 40}, "--permission-set"),
         ({"permission": "a=readonly", "org": "../acme"}, "--org"),
         ({"permission": "a=readonly", "athena": "UPPER"}, "the bucket"),

@@ -47,14 +47,14 @@ The `Arn` looks like `arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<Permis
 
 ## Step 3: Deploy the Cactus role
 
-The role is the only thing Cactus needs in AWS. Its managed policy is the **ceiling** of every session: the most a session in that account will ever be able to do, whatever policy it is started with. One command deploys it, no file to write:
+The role is the only thing Cactus needs in AWS. The policy you give it here is the role's own, so it is the **ceiling** of every session in that account: the most one will ever be able to do, whatever policy it is started with (step 4 picks that one). It deploys with a single command, no file to write:
 
 ```bash
 # One account: a CloudFormation stack in the account your profile signs in to.
 cactus setup -p <your profile>=poweruser
 
 # A whole organization, from the management account: one CloudFormation StackSet
-# per ceiling, on the organizational units you name (r-<root id> is all of them).
+# per policy, on the organizational units you name (r-<root id> is all of them).
 cactus setup -m <management profile> -o <ou-id>=poweruser -o <ou-id>=readonly
 
 # ... and, optional, the Athena table the activity reports query, over the bucket

@@ -17,7 +17,7 @@ Everything Cactus does is available from the `cactus` command; the [Web UI](ui.m
 | `cactus start <workspace>`, or just `cactus <workspace>` | Starts a session: resolves profiles, roles and policies, asks you to confirm them, assumes the roles, opens VS Code in the container, renews the credentials and answers permission requests until you stop it |
 | `cactus stop <workspace>` | Stops the session running on that workspace, from any terminal. Also cleans up after a session whose process died |
 | `cactus report [<session id>]` | The activity report of a session; without an id, lists the recent sessions. See [Reports and monitoring](reports.md) |
-| `cactus setup -p <profile>=<ceiling>` | Deploys the role in that profile's own account, with that ceiling (always spelled out). With `-m <management profile> -o <ou>=<ceiling>` (repeatable), as StackSets on organizational units; `-a [<profile>=]<bucket>` adds the Athena table, `<file>` deploys a setup file instead. See [Setting up AWS](aws-setup.md) |
+| `cactus setup -p <profile>=<policy>` | Deploys the role in that profile's own account, with that policy on the role (always spelled out, and it caps every session there). With `-m <management profile> -o <ou>=<policy>` (repeatable), as StackSets on organizational units; `-a [<profile>=]<bucket>` adds the Athena table, `<file>` deploys a setup file instead. See [Setting up AWS](aws-setup.md) |
 
 One session per workspace runs at a time. Stop a session with `Ctrl+C` in its terminal, with `cactus stop`, or from the Web UI.
 
@@ -38,7 +38,7 @@ cactus ~/proj --report-after 5 --monitor-every 15   # an automatic report, and a
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[=POLICY]` | A host profile (name or glob from `~/.aws/config`) to include, and optionally the managed policy for its session: a short form (`readonly`, `poweruser`, `viewonly`), a policy name, or an ARN. Repeat for several profiles, or several policies for one profile. Without `=POLICY`, the profile gets the policy the configuration maps to it |
+| `-p`, `--permission PROFILE[=POLICY]` | A host profile (name or glob from `~/.aws/config`) to include, and optionally the managed policy **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`), a policy name, or an ARN. It applies inside the role's own policy, which `cactus setup -p` set and which no session can exceed. Repeat for several profiles, or several policies for one profile. Without `=POLICY`, the profile gets the policy the configuration maps to it |
 | `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws` (with `auth: bedrock`, only Claude Code's own profile). The container, git and the editor work as usual |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy added to the session policy of the matching profiles (every profile without `PROFILE=`) |
 | `-r`, `--role [PROFILE=]ROLE` | The name of the IAM role to assume (default `CactusAgentRole`). This is *which* role, not a permission level |

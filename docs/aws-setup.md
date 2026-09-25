@@ -20,7 +20,7 @@ Cactus needs one IAM role in every account the agent works in, and, optionally, 
 # One account: a stack in the account that profile signs in to.
 cactus setup -p my-sandbox=poweruser
 
-# An organization, from the management account: a StackSet per ceiling on those OUs.
+# An organization, from the management account: a StackSet per policy on those OUs.
 cactus setup -m org-management -o ou-abcd-dev00000=poweruser -o ou-abcd-prod0000=readonly
 
 # ... and, optional, the Athena table the reports query, in the log archive account.
@@ -30,21 +30,28 @@ cactus setup -m org-management -o r-abcd=readonly \
 
 | Flag | Meaning |
 |---|---|
-| `-p PROFILE=CEILING` | Deploy one stack, with that ceiling, in the profile's own account |
+| `-p PROFILE=POLICY` | Deploy one stack in the profile's own account, with that policy on the role |
 | `-m PROFILE` | Deploy StackSets from this profile: the management account, or an account registered as a delegated CloudFormation administrator |
-| `-o OU=CEILING` | An organizational unit to deploy to (`ou-…`, or `r-…` for the whole organization); repeatable |
+| `-o OU=POLICY` | An organizational unit to deploy to (`ou-…`, or `r-…` for the whole organization), with the policy the role gets there; repeatable |
 | `-a [PROFILE=]BUCKET` | Also deploy the Athena table in the log archive account, over the bucket the organization trail delivers to |
 | `--permission-set NAME` | The permission set allowed to assume the role (default: the one the deploying profile is signed in with) |
-| `-r NAME` | The role's name (default `CactusAgentRole`; with several ceilings each role is named after its own) |
+| `-r NAME` | The role's name (default `CactusAgentRole`; with several policies each role is named after its own) |
 | `--region REGION` | Where the stacks, or the StackSet instances, live (default: the deploying profile's own region; without one, setup asks) |
 | `--org NAME` | Write the matching client settings to `~/.cactus/orgs/NAME.yaml` |
 | `--dry-run`, `--yes` | Show the plan and deploy nothing; deploy without the confirmation |
 
-**The ceiling is never guessed.** Every `-p` and every `-o` says its own, after `=`: it is the most a session in those accounts will ever be able to do. It is a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`) or a policy ARN.
+**The policy is never guessed.** Every `-p` and every `-o` says one, after `=`. It is a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`) or a policy ARN.
+
+The same word means two different things in the two commands, and it is worth being clear about which:
+
+| Where | What `=POLICY` sets |
+|---|---|
+| `cactus setup -p prod=readonly` | The **role's** policy, attached and set as its permissions boundary. It is the ceiling: the most any session in that account will ever be able to do, and it changes only when you deploy again |
+| `cactus start -p prod=readonly` | The **session's** policy, for that one session, inside the ceiling above. It can be narrower, never wider, and each session chooses its own |
 
 What is *read* rather than asked for comes from the deploying profile: the IAM Identity Center **permission set** it is signed in with (the only one the role will trust), its **region**, and, with `-m`, the **organization** it belongs to. The organization also says whether the profile is the management account or a delegated administrator, which is the one difference StackSets have to be told about. All of it is printed above the plan, and nothing is deployed until you answer `y`. A profile with no region configured is asked about, not given one.
 
-**How the roles are named.** One ceiling for everything keeps the default name `CactusAgentRole`, and the client then needs no setting at all. With several ceilings, each role is named after its own (`CactusPowerUserAccess`, `CactusReadOnlyAccess`), and OUs sharing a ceiling share one role and one StackSet.
+**How the roles are named.** One policy for everything keeps the default name `CactusAgentRole`, and the client then needs no setting at all. With several, each role is named after its own (`CactusPowerUserAccess`, `CactusReadOnlyAccess`), and OUs sharing a policy share one role and one StackSet.
 
 What the flags cannot say, a file can: a role per team, single accounts of an OU, `require_source_identity`, chosen role or stack names, other Athena names, and which of your host profiles reaches which role (`profiles:`).
 
@@ -63,7 +70,7 @@ A setup file has one of two targets:
 | `organization` | The management account's profile, or a delegated CloudFormation administrator (`call_as: DELEGATED_ADMIN`) | One service-managed StackSet per role, with instances in the OUs listed for it. Accounts that join those OUs later get the role automatically |
 | `account` | The profile of the account itself | One CloudFormation stack per role in that account |
 
-Setup is idempotent: edit the file and run it again to change a ceiling or a permission set, or to add an OU. OUs you remove from the file are reported and left alone. StackSets never deploy to the management account itself; if an agent must work there, deploy that role with `target: account`.
+Setup is idempotent: edit the file and run it again to change a role's policy or permission set, or to add an OU. OUs you remove from the file are reported and left alone. StackSets never deploy to the management account itself; if an agent must work there, deploy that role with `target: account`.
 
 With `--org <name>` (or `client.org` in the file), the matching client settings are written to `~/.cactus/orgs/<name>.yaml`. The name is only the file's: it is what you then select in the Web UI's **Settings**, or pass as `--org <name>` to `cactus start` and `cactus report`. It is no AWS identifier, so `acme`, `work` or `prod-org` all do.
 
@@ -161,7 +168,7 @@ Four identities are involved; none needs more than listed here.
 | `call_as` | no | `SELF` (default) or `DELEGATED_ADMIN` |
 | `stack_prefix` | no | Stack and StackSet names are `<prefix>-<role name>` (default `cactus`) |
 | `roles[].name` | yes | The IAM role name; start it with `Cactus` |
-| `roles[].policy` | yes | The ceiling: an AWS managed policy name (`PowerUserAccess`, `job-function/ViewOnlyAccess`) or a policy ARN |
+| `roles[].policy` | yes | The role's policy, and so the ceiling of its sessions: an AWS managed policy name (`PowerUserAccess`, `job-function/ViewOnlyAccess`) or a policy ARN |
 | `roles[].permission_set` | yes | The IAM Identity Center permission set allowed to assume the role |
 | `roles[].ous` | organization | OU ids (`ou-…`) or the root (`r-…`) |
 | `roles[].accounts` | no | Only these accounts of the OUs (12-digit ids, quoted) |
@@ -202,7 +209,7 @@ Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml); setup
 4. **Deployment targets**: the organizational units, with automatic deployment enabled so accounts that join them later get the role.
 5. **Regions**: one, and one only. IAM is global, and a second region would collide on the role name.
 
-One StackSet per ceiling, exactly as `-o OU=CEILING` does; the same screen updates an existing one. Trusted access has to be enabled once either way ([Permissions](#permissions)).
+One StackSet per policy, exactly as `-o OU=POLICY` does; the same screen updates an existing one. Trusted access has to be enabled once either way ([Permissions](#permissions)).
 
 **A single account, from the CLI**:
 

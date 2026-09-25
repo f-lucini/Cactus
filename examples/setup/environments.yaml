@@ -1,4 +1,4 @@
-# One ceiling per environment, deployed from the management account.
+# One role policy per environment, deployed from the management account.
 #
 #   dev      developers build:                 PowerUserAccess
 #   preprod  developers read everything:       ReadOnlyAccess
@@ -6,14 +6,14 @@
 #            not the data (no s3:GetObject, no secrets, no logs content)
 #
 # Everyone signs in with the same Identity Center permission set (Developers);
-# the OU an account sits in decides which role, and so which ceiling, a session
-# gets there. Sessions still start with the session policy of the client config
+# the OU an account sits in decides which role, and so what a session can do
+# there at most. Sessions still start with the session policy of the client config
 # (read-only) on top, and ask for more with cactus-perm.
 #
 #   cactus setup examples/setup/environments.yaml --dry-run    # the plan, deploys nothing
 #   cactus setup examples/setup/environments.yaml              # asks before deploying
 #
-# Nearly the same without a file (the roles are then named after their ceiling,
+# Nearly the same without a file (the roles are then named after their policy,
 # prod does not require a source identity, and the org file lists the roles in a
 # comment instead of mapping the profiles below):
 #

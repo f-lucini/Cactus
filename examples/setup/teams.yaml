@@ -6,7 +6,7 @@
 #   SecurityTeam  the Security account          SecurityAudit, source identity required
 #
 # This is what a setup file is for: one role per team in one account of an OU.
-# The flags of `cactus setup` deploy a whole OU at a time (-o OU=CEILING).
+# The flags of `cactus setup` deploy a whole OU at a time (-o OU=POLICY).
 #
 # `accounts` narrows an OU to some of its accounts: the Infrastructure OU holds
 # both Network and Shared Services, and each team gets a role in its own only.
