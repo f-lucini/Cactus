@@ -241,7 +241,9 @@ def stop_server(port: int = DEFAULT_PORT) -> bool:
             time.sleep(0.5)
         if process_alive(pid):
             if platform.system() == "Windows":
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                # /T: a venv's python.exe is a launcher that runs the real
+                # interpreter as its child, which would outlive it.
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
             else:
                 os.kill(pid, signal.SIGKILL)
     except OSError:
