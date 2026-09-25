@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -113,6 +114,39 @@ class TestGitDirectory:
         assert copied.read_text().endswith("KEY-----\n") and copied.stat().st_mode & 0o077 == 0
         # Revoking a session takes the key away with the tokens.
         assert gitaccess.remove_tokens(tmp_path / "git") is True and not copied.exists()
+
+    def test_chosen_settings_are_carried_from_the_host_config(self, tmp_path):
+        """git.host_config: the settings the user works with, as real git sections."""
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            values = {"user.name": "Jane", "user.email": "jane@example.com",
+                      "pull.rebase": "true", "core.autocrlf": "input\n"}
+            key = cmd[-1]
+            return SimpleNamespace(returncode=0 if key in values else 1, stdout=values.get(key, ""))
+
+        git = Config._from_dict({"git": {"host_config": ["pull.rebase", "core.autocrlf", "fetch.prune"]}}).git
+        setup = gitaccess.prepare(git, tmp_path / "git", run=fake_run)
+        text = (tmp_path / "git" / gitaccess.GITCONFIG_FILE).read_text()
+        assert "[pull]\n\trebase = \"true\"" in text and "[core]\n\tautocrlf = \"input\"" in text
+        assert "fetch" not in text  # not set on the host: left out, not written empty
+        assert setup.host_config == ["pull.rebase", "core.autocrlf"]
+        assert "2 setting(s) from your git config" in setup.describe()
+        # The session's own values come after, so they win over anything carried over.
+        assert text.index("IdentityAgent=none") > text.index("autocrlf")
+        assert ["git", "config", "--global", "--get-all", "pull.rebase"] in calls
+        # And real git reads the file: a key outside a section header would be a fatal error.
+        if shutil.which("git"):
+            read = subprocess.run(["git", "config", "-f", str(tmp_path / "git" / gitaccess.GITCONFIG_FILE),
+                                   "--get", "pull.rebase"], capture_output=True, text=True)
+            assert read.returncode == 0 and read.stdout.strip() == "true"
+
+    @pytest.mark.parametrize("key", ["credential.helper", "core.sshCommand", "alias.st", "include.path",
+                                     "url.https://x/.insteadOf", "core.pager", "not a key"])
+    def test_settings_that_would_run_a_command_or_hand_out_credentials_are_refused(self, key):
+        with pytest.raises(ValueError, match="git.host_config"):
+            Config._from_dict({"git": {"host_config": [key]}})
 
     def test_a_public_key_or_an_unreadable_one_stops_the_session(self, tmp_path):
         from cactus.config import GitConfig

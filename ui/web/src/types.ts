@@ -284,6 +284,8 @@ export interface EgressConfig {
   allow: string[];
   /** allowlist: also PyPI, npm and the Terraform registry. */
   packages: boolean;
+  /** Never reachable, built-in entries included. */
+  deny?: string[];
   /** Also confine the analysis sandbox to the model's API. */
   analysis: boolean;
 }
@@ -301,6 +303,10 @@ export interface GitConfig {
   name?: string | null;
   email?: string | null;
   credentials: GitCredential[];
+  /** A private key copied into the session for SSH remotes; null (the default) is none. */
+  ssh_key?: string | null;
+  /** Keys of the host's git config carried into the session. */
+  host_config?: string[];
 }
 
 export interface ConfigResponse {

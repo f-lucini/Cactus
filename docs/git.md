@@ -9,6 +9,7 @@ Git works in the container for everyday use (commits, branches, diffs) and, when
 - [Pushing and private repositories](#pushing-and-private-repositories)
 - [SSH keys](#ssh-keys)
 - [What VS Code would otherwise bring in](#what-vs-code-would-otherwise-bring-in)
+- [Settings from your own git config](#settings-from-your-own-git-config)
 - [Protecting your machine's git](#protecting-your-machines-git)
 - [Limits](#limits)
 - [Design notes](#design-notes)
@@ -32,7 +33,7 @@ git:
 #   email: jane@example.com
 ```
 
-With `host`, only the name and e-mail are copied, nothing else of your git configuration.
+With `host`, only the name and e-mail are copied; [`host_config`](#settings-from-your-own-git-config) carries over any other settings you name.
 
 ## Pushing and private repositories
 
@@ -87,9 +88,33 @@ The Dev Containers extension is helpful in ways a session does not want, and Cac
 | Copies your `~/.gitconfig` into the container | Not read: git reads the session's file (`GIT_CONFIG_GLOBAL`), and the system file is off |
 | Installs a credential helper that forwards your machine's git credentials | Not read, and no helper is inherited from anywhere else either |
 | Answers credential prompts in container terminals from the account you signed in with (`GIT_ASKPASS`, the GitHub account) | Off: `git.terminalAuthentication` and `github.gitAuthentication` are false, and `GIT_TERMINAL_PROMPT=0`, so a push uses this session's own token or fails |
+| Nothing brings your other git settings over | `git.host_config` names the ones you want ([below](#settings-from-your-own-git-config)) |
 | Forwards the gpg-agent and X11 sockets | Blocked with an empty file over each socket |
 
-One path stays open by design: a **VS Code extension you add yourself** (`--extension`, or `extensions` in the configuration) runs in the container and can ask VS Code for the GitHub session signed in on your machine. Add only extensions you would trust with that account.
+One path stays open by design. A **VS Code extension you add yourself** (`--extension`, or `extensions` in the configuration) runs in the container, and the accounts you are signed in to live in the VS Code on your machine: an extension can ask for one of them, and VS Code will ask you to allow it. The answer is remembered, so a later session with the same extension needs no new approval; **Accounts → Manage Trusted Extensions** on your machine is where you take it back.
+
+Cactus names the extensions a session adds when it starts, so the decision is in front of you before the dialog is:
+
+```
+VS Code extensions added to this session: github.vscode-pull-request-github. One can ask your VS Code
+for the GitHub account you are signed in with (it asks you to allow it once); add only extensions you
+would trust with it.
+```
+
+Nothing else in the session can reach that account: it is VS Code's, not git's, and git in the container has no way to it.
+
+## Settings from your own git config
+
+Only `user.name` and `user.email` are copied by default. If you work with a few others, name them:
+
+```yaml
+git:
+  host_config: [pull.rebase, core.autocrlf, fetch.prune, rebase.autostash]
+```
+
+Each key is read from your global git config when the session starts and written into the session's file. A key you have not set is left out, and the session's own settings are applied after them, so nothing you carry over can change how Cactus wires git.
+
+Keys that let a repository run a command or redirect credentials are refused, with the reason: `credential.*`, `core.sshCommand`, `core.pager`, `alias.*`, `include.path`, `url.*.insteadOf`, `filter.*`, `diff.*`, `merge.*`, `gpg.*` and the rest of the list the [git review](#protecting-your-machines-git) flags. Carrying those over is what the session's own configuration exists to prevent; for access, use `credentials` or `ssh_key` above.
 
 ## Protecting your machine's git
 

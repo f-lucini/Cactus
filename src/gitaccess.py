@@ -71,14 +71,17 @@ class GitSetup:
     remotes: dict[str, list[str]] = field(default_factory=dict)
     # Whether this session carries a private key for SSH remotes (git.ssh_key).
     ssh_key: bool = False
+    # The keys of the host's git config carried over (git.host_config).
+    host_config: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"identity": {"name": self.name, "email": self.email} if self.name or self.email else None,
-                "remotes": self.remotes, "ssh_key": self.ssh_key}
+                "remotes": self.remotes, "ssh_key": self.ssh_key, "host_config": self.host_config}
 
     def describe(self) -> str:
         who = f"{self.name} <{self.email}>" if self.name and self.email else "no identity"
         key = "; an SSH key for its remotes" if self.ssh_key else ""
+        key += f"; {len(self.host_config)} setting(s) from your git config" if self.host_config else ""
         if not self.remotes:
             return f"Git: {who}; no token (pushes and private clones need git.credentials){key}"
         where = "; ".join(f"{host} ({', '.join(globs)})" for host, globs in self.remotes.items())
@@ -105,6 +108,33 @@ def host_identity(run: Callable[..., subprocess.CompletedProcess] = subprocess.r
             return None, None
         values.append(_clean(result.stdout, 254) if result.returncode == 0 else None)
     return values[0], values[1]
+
+
+def host_config_values(keys: list[str],
+                       run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[tuple[str, str]]:
+    """
+    The values of `git.host_config` keys in the host's global git config, as
+    (key, value) pairs in the order asked for; a key that is not set is left
+    out, and a key with several values contributes one pair each.
+
+    The keys were checked when the config was read (`_git_config_key`): nothing
+    here can make git run a command. Values are cleaned like the identity is,
+    because they end up in a file the container reads.
+    """
+    pairs: list[tuple[str, str]] = []
+    for key in keys:
+        try:
+            result = run(["git", "config", "--global", "--get-all", key],
+                         capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return pairs
+        if result.returncode != 0:
+            continue
+        for line in (result.stdout or "").splitlines():
+            value = _clean(line, 512)
+            if value:
+                pairs.append((key, value))
+    return pairs
 
 
 def read_token(path: Path) -> str:
@@ -136,7 +166,8 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str], ssh_key: bool = False) -> str:
+def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str], ssh_key: bool = False,
+                     host_config: Optional[list[tuple[str, str]]] = None) -> str:
     """The only git config the container reads (GIT_CONFIG_GLOBAL)."""
     lines = [
         "# Written by cactus on the host and mounted read-only: git in this container reads",
@@ -148,6 +179,7 @@ def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str]
             lines.append(f"\tname = {_quote(name)}")
         if email:
             lines.append(f"\temail = {_quote(email)}")
+    lines += _host_config_lines(host_config or [])
     # git's ssh must not use an SSH agent VS Code may have forwarded from the host,
     # and uses this session's key only, when there is one (git.ssh_key).
     identity = f" -i {GIT_MOUNT}/{SSH_KEY_FILE}" if ssh_key else ""
@@ -162,6 +194,22 @@ def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str]
                 continue  # a custom port: its SSH form cannot be derived
             lines += [f'[url "https://{host}/"]', f"\tinsteadOf = git@{host}:", f"\tinsteadOf = ssh://git@{host}/"]
     return "\n".join(lines) + "\n"
+
+
+def _host_config_lines(pairs: list[tuple[str, str]]) -> list[str]:
+    """
+    `git.host_config` values as git config sections: `pull.rebase` becomes
+    `[pull] rebase = ...`, `url.https://x/.insteadof` becomes
+    `[url "https://x/"] insteadof = ...`. A key outside a section header is not
+    valid git config, so the grouping is not cosmetic.
+    """
+    sections: dict[str, list[str]] = {}
+    for key, value in pairs:
+        section, _, name = key.rpartition(".")
+        head, _, subsection = section.partition(".")
+        header = f'[{head} {_quote(subsection)}]' if subsection else f"[{head}]"
+        sections.setdefault(header, []).append(f"\t{name} = {_quote(value)}")
+    return [line for header, entries in sections.items() for line in (header, *entries)]
 
 
 def prepare(git: GitConfig, git_dir: Path,
@@ -181,6 +229,8 @@ def prepare(git: GitConfig, git_dir: Path,
         setup.name, setup.email = git.name, git.email
 
     key = _read_ssh_key(git.ssh_key)
+    carried = host_config_values(git.host_config, run) if git.host_config else []
+    setup.host_config = [key for key, _ in carried]
     entries = []
     for credential in git.credentials:
         token = read_token(credential.token_file)
@@ -189,7 +239,8 @@ def prepare(git: GitConfig, git_dir: Path,
 
     git_dir.mkdir(parents=True, exist_ok=True)
     restrict(git_dir)
-    atomic_write(git_dir / GITCONFIG_FILE, render_gitconfig(setup.name, setup.email, git.hosts, bool(key)), 0o600)
+    atomic_write(git_dir / GITCONFIG_FILE,
+                 render_gitconfig(setup.name, setup.email, git.hosts, bool(key), carried), 0o600)
     if key:
         atomic_write(git_dir / SSH_KEY_FILE, key, 0o600)
         setup.ssh_key = True

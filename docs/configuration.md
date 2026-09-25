@@ -65,6 +65,7 @@ The keys are grouped in the same seven sections here, in the example file and on
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. See [Git security](git.md) |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs) |
 | `git.ssh_key` | none | A private key copied into the session for SSH remotes; whatever runs in the container can read it. See [SSH keys](git.md#ssh-keys) |
+| `git.host_config` | `[]` | Keys of your global git config to carry into the session (`pull.rebase`, `core.autocrlf`). Keys that run commands or hand out credentials are refused. See [Settings from your own git config](git.md#settings-from-your-own-git-config) |
 
 ## 6. Reports and monitoring
 

@@ -27,6 +27,7 @@ const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
 const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
+const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$/;
 const MAIN = '';          // the selector's value for the main config
 const NEW_ORG = '__new__'; // ... and for "+ New organization" (never an org name: those start with a letter or digit)
 
@@ -520,6 +521,19 @@ function ConfigForm({ config, data, org, set }: {
             <ListEditor fixed={[...d.egress_builtin.aws, ...d.egress_builtin.claude, ...d.egress_builtin.editor]} fixedTitle="Always reachable in allowlist mode"
               value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
               placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
+          </Field>
+          <Field label="egress.deny" hint="Never reachable, checked first: this is how a built-in host or one of your own is taken back.">
+            <ListEditor fixed={d.egress_builtin.denied} fixedTitle="Never reachable in allowlist mode" value={asList(getPath(data, ['egress', 'deny']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), deny: v })}
+              placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
+          </Field>
+        </More>
+        <More title="More git">
+          <Field label="git.host_config" hint="Keys of your global git config to carry into the session. Keys that run a command or hand out credentials (credential.*, aliases, core.sshCommand…) are refused.">
+            <ListEditor fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host" value={asList(getPath(data, ['git', 'host_config']))} onChange={(v) => set(['git', 'host_config'], v)}
+              placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />
+          </Field>
+          <Field label="git.ssh_key" hint="A private key copied into the session for SSH-only remotes. Whatever runs in the container can read it: use a deploy key, never your own.">
+            {text(['git', 'ssh_key'], config.git.ssh_key || 'none (tokens are preferred)', { mono: true })}
           </Field>
         </More>
       </Section>

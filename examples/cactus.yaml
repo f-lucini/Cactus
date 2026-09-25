@@ -135,6 +135,9 @@ egress:
 #     use a fine-grained, repository-scoped token.
 git:
   identity: host
+  host_config: []           # other keys of your git config to carry over, by name:
+  #   [pull.rebase, core.autocrlf]      (credential.*, aliases, core.sshCommand
+  #                                      and the like are refused)
   credentials: []
   #   - host: github.com
   #     token_file: ~/.cactus/git/github.token

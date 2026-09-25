@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
+from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, BUILTIN_EXTENSIONS, Config, Layout, restrict
 from .context import render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -1165,6 +1165,23 @@ class Session:
             raise SessionError(f"git: {e}") from e
         self.metadata.git = self.git.to_dict()
         print(self.git.describe())
+        self._note_extensions()
+
+    def _note_extensions(self) -> None:
+        """
+        Extensions beyond the built-in ones, named at the start.
+
+        VS Code's git integration is off in the container (gitaccess.py), but an
+        extension running there can still ask the VS Code on this machine for
+        the account signed in here. VS Code asks the user to allow that the
+        first time and remembers the answer, so the moment to think about it is
+        when the session starts, not when the dialog appears.
+        """
+        extra = [e for e in self.config.extensions if e not in BUILTIN_EXTENSIONS]
+        if extra:
+            print(f"VS Code extensions added to this session: {', '.join(extra)}. One can ask your VS Code for the "
+                  f"GitHub account you are signed in with (it asks you to allow it once); add only extensions you "
+                  f"would trust with it.")
 
     def _open_channel(self) -> None:
         sid = self.session_id

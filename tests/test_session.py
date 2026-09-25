@@ -333,6 +333,20 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000003")
             session.stop()
 
+    def test_extra_extensions_are_named_with_what_they_can_reach(self, monkeypatch, quiet_host, layout, workspace,
+                                                                 capsys):
+        """An extension in the container can ask the host's VS Code for its GitHub account: said at the start."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(extensions=["github.vscode-pull-request-github"]), workspace, layout)
+        session.start()
+        try:
+            out = capsys.readouterr().out
+            assert "github.vscode-pull-request-github" in out and "GitHub account you are signed in with" in out
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000010")
+            session.stop()
+
     def test_a_level_chosen_for_the_session_is_left_alone(self, monkeypatch, quiet_host, layout, workspace):
         """`-g off`, or the UI's slider: the user was shown the guard before the start and answered."""
         sts, stubber = stubbed_sts()

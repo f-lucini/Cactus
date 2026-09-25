@@ -369,7 +369,10 @@ class GitConfig:
     {name, email} sets them. `credentials`: HTTPS tokens for pushes and private
     clones, none by default. `ssh_key`: the path of a private key to copy into
     the session for SSH remotes, off by default - a token is preferred, because
-    a key in the container can be read by whatever runs there.
+    a key in the container can be read by whatever runs there. `host_config`:
+    keys of your global git config to carry into the session (empty by
+    default), for the settings you actually work with; keys that would let a
+    repository run a command or redirect credentials are refused.
     """
 
     identity: str = GIT_IDENTITY_HOST
@@ -377,6 +380,7 @@ class GitConfig:
     email: Optional[str] = None
     credentials: list[GitCredential] = field(default_factory=list)
     ssh_key: Optional[Path] = None
+    host_config: list[str] = field(default_factory=list)
 
     @property
     def hosts(self) -> list[str]:
@@ -1034,13 +1038,38 @@ def _plain_text(value: Any, where: str, limit: int = 128) -> str:
     return value.strip()
 
 
+GIT_CONFIG_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\\"\[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$")
+
+
+def _git_config_key(key: Any) -> str:
+    """
+    One `git.host_config` key: `section.name` or `section.subsection.name`,
+    lower-cased as git itself reads it.
+
+    A key that lets a repository run a command or redirect credentials is
+    refused (the same list the git review flags, gitguard.py): carrying
+    `credential.helper` or `core.sshCommand` over from the host would undo what
+    the session's own git config is for.
+    """
+    from .gitguard import DANGEROUS_CONFIG_PREFIXES
+
+    name = str(key).strip()
+    if not GIT_CONFIG_KEY_PATTERN.match(name):
+        raise ValueError(f"git.host_config: {key!r} is not a git config key (pull.rebase, core.autocrlf)")
+    lowered = name.lower()
+    if any(lowered.startswith(prefix) for prefix in DANGEROUS_CONFIG_PREFIXES):
+        raise ValueError(f"git.host_config: {name} can make git run a command or hand out credentials, so it is "
+                         f"not carried into a session; use git.credentials or git.ssh_key for access")
+    return lowered
+
+
 def _parse_git(value: Any) -> GitConfig:
-    """`git:` - {identity, credentials: [{host, token_file, username, remotes}], ssh_key}."""
+    """`git:` - {identity, credentials: [{host, token_file, username, remotes}], ssh_key, host_config}."""
     if value is None:
         return GitConfig()
     if not isinstance(value, dict):
         raise ValueError("git must be a mapping with 'identity' and/or 'credentials'")
-    unknown = sorted(set(value) - {"identity", "credentials", "ssh_key"})
+    unknown = sorted(set(value) - {"identity", "credentials", "ssh_key", "host_config"})
     if unknown:
         raise ValueError(f"git: unknown keys {', '.join(unknown)}")
 
@@ -1061,6 +1090,13 @@ def _parse_git(value: Any) -> GitConfig:
         git.identity = identity
     else:
         raise ValueError("git.identity must be host, none, or a mapping with name and email")
+
+    host_config = value.get("host_config") or []
+    if isinstance(host_config, str):
+        host_config = [host_config]
+    if not isinstance(host_config, list) or not all(isinstance(k, str) for k in host_config):
+        raise ValueError("git.host_config must be a list of git config keys (pull.rebase, core.autocrlf)")
+    git.host_config = [_git_config_key(k) for k in dict.fromkeys(host_config)]
 
     if value.get("ssh_key") is not None:
         key = value["ssh_key"]

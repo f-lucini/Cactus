@@ -145,8 +145,8 @@ DEFAULTS: dict[str, Any] = {
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
     "auth": {"mode": AUTH_LOGIN, "claude_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
-    "git": {"identity": GIT_IDENTITY_HOST, "credentials": []},
-    "egress": {"mode": EGRESS_OPEN, "allow": [], "packages": True, "analysis": False},
+    "git": {"identity": GIT_IDENTITY_HOST, "credentials": [], "ssh_key": None, "host_config": []},
+    "egress": {"mode": EGRESS_OPEN, "allow": [], "deny": [], "packages": True, "analysis": False},
     "egress_modes": list(EGRESS_MODES),
     # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
     "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
@@ -298,12 +298,14 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "identity": config.git.identity,
             "name": config.git.name,
             "email": config.git.email,
-            # The token files' paths, never their content.
+            # The token files' and the key's path, never their content.
             "credentials": [{"host": c.host, "token_file": str(c.token_file), "username": c.username,
                              "remotes": c.remotes} for c in config.git.credentials],
+            "ssh_key": str(config.git.ssh_key) if config.git.ssh_key else None,
+            "host_config": config.git.host_config,
         },
-        egress={"mode": config.egress.mode, "allow": config.egress.allow, "packages": config.egress.packages,
-                "analysis": config.egress.analysis},
+        egress={"mode": config.egress.mode, "allow": config.egress.allow, "deny": config.egress.deny,
+                "packages": config.egress.packages, "analysis": config.egress.analysis},
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),
