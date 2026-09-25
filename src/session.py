@@ -743,13 +743,18 @@ class Session:
         with self._lock:
             delete_credential_files(self.aws_dir)
             remove_git_tokens(self.layout.git_dir(self.session_id))
-        self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
         print("Credential files deleted.")
-        self._sync_login()  # a refresh in the last second must reach the shared copy
-
-        self._report_git_findings()
-        teardown_container(self.workspace_path, self.ws_hash, self.session_dir)
-        close_vscode_window(self.workspace_path, self.ws_hash)
+        try:
+            self._sync_login()  # a refresh in the last second must reach the shared copy
+            self._report_git_findings()
+            teardown_container(self.workspace_path, self.ws_hash, self.session_dir)
+            close_vscode_window(self.workspace_path, self.ws_hash)
+        finally:
+            # Only now: `cactus stop` waits for this file to go, and a new start
+            # on this workspace is refused while it exists. Removed earlier, a
+            # start right after the stop reopened the editor on the window that
+            # was still closing, and no container came up.
+            self.layout.active_file(self.ws_hash).unlink(missing_ok=True)
 
         self.metadata.end_time = _now()
         if self.metadata.access_key_ids:
