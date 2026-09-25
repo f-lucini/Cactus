@@ -672,10 +672,10 @@ class Config:
             config.auth = _parse_auth(data["auth"])
 
         if "git" in data:
-            config.git = _parse_git(data["git"])
+            config.git = parse_git(data["git"])
 
         if "egress" in data:
-            config.egress = _parse_egress(data["egress"])
+            config.egress = parse_egress(data["egress"])
 
         analysis = data.get("analysis")
         _resolve_analysis_engine(config, explicit=isinstance(analysis, dict) and analysis.get("engine") is not None)
@@ -1063,7 +1063,7 @@ def _git_config_key(key: Any) -> str:
     return lowered
 
 
-def _parse_git(value: Any) -> GitConfig:
+def parse_git(value: Any) -> GitConfig:
     """`git:` - {identity, credentials: [{host, token_file, username, remotes}], ssh_key, host_config}."""
     if value is None:
         return GitConfig()
@@ -1138,7 +1138,7 @@ def _parse_git(value: Any) -> GitConfig:
     return git
 
 
-def _parse_egress(value: Any) -> EgressConfig:
+def parse_egress(value: Any) -> EgressConfig:
     """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, packages, analysis}."""
     if value is None:
         return EgressConfig()

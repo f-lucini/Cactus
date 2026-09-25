@@ -97,7 +97,6 @@ COMMON_POLICIES: list[dict[str, str]] = [
     # medium at start. The UI says so before the session is started; the check
     # itself runs then, against the role as well (escalation.py).
     {"value": "AdministratorAccess", "label": "AdministratorAccess", "group": "Admin", "escalates": True},
-    {"value": "IAMFullAccess", "label": "IAMFullAccess", "group": "Admin", "escalates": True},
 ]
 
 DEFAULTS: dict[str, Any] = {

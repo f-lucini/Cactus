@@ -475,6 +475,150 @@ class TestOriginAndHost:
         assert r.status_code == 202, r.text
         assert seen["config"].profiles == ["from-file"] and "no_aws" not in seen["options"]
 
+    def test_start_session_takes_the_analysis_flags(self, client, monkeypatch, tmp_path):
+        """--report-after / --monitor-every set their `analysis:` key, the file keeps the rest."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("analysis: {level: medium, monitor_minutes: 30}\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+
+        r = client.post("/api/sessions", json={**base, "report_after": 10, "monitor_every": 0})
+        assert r.status_code == 202, r.text
+        analysis = seen["config"].analysis
+        assert (analysis.auto_minutes, analysis.monitor_minutes, analysis.level) == (10, 0, "medium")
+        assert seen["options"]["report_after"] == 10 and seen["options"]["monitor_every"] == 0
+
+        r = client.post("/api/sessions", json=base)
+        assert r.status_code == 202 and seen["config"].analysis.monitor_minutes == 30
+        assert "report_after" not in seen["options"] and "monitor_every" not in seen["options"]
+
+        r = client.post("/api/sessions", json={**base, "monitor_every": 2})
+        assert r.status_code == 400 and "analysis.monitor_minutes must be 0 (off) or" in r.json()["detail"]
+        r = client.post("/api/sessions", json={**base, "report_after": -1})
+        assert r.status_code == 400 and "analysis.auto_minutes must be" in r.json()["detail"]
+        for bad in (True, "10"):  # never read as a number of minutes
+            assert client.post("/api/sessions", json={**base, "report_after": bad}).status_code == 422
+
+    def test_start_session_takes_the_egress_settings(self, client, monkeypatch, tmp_path):
+        """Extra allow / deny hosts are added to the config's, checked by the config's own parser."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("egress: {mode: allowlist, allow: [registry.example.com], deny: [bad.example.com], analysis: true}\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+
+        r = client.post("/api/sessions", json={**base, "egress_allow": ["*.Acme.io", "registry.example.com"],
+                                               "egress_deny": ["pypi.org"], "egress_packages": False})
+        assert r.status_code == 202, r.text
+        egress = seen["config"].egress
+        assert egress.mode == "allowlist" and egress.analysis is True
+        assert egress.allow == ["registry.example.com", "*.acme.io"]
+        assert egress.deny == ["bad.example.com", "pypi.org"] and egress.packages is False
+        assert seen["options"]["egress_allow"] == ["*.Acme.io", "registry.example.com"]
+        assert seen["options"]["egress_deny"] == ["pypi.org"] and seen["options"]["egress_packages"] is False
+
+        # With --egress too: the mode from the request, the hosts from both.
+        cfg.write_text("egress: {allow: [registry.example.com]}\n")
+        r = client.post("/api/sessions", json={**base, "egress": "allowlist", "egress_allow": ["acme.io"]})
+        assert r.status_code == 202, r.text
+        assert seen["config"].egress.mode == "allowlist"
+        assert seen["config"].egress.allow == ["registry.example.com", "acme.io"]
+        assert seen["config"].egress.packages is True and "egress_packages" not in seen["options"]
+
+        r = client.post("/api/sessions", json={**base, "egress_allow": ["https://acme.io/path"]})
+        assert r.status_code == 400 and "egress.allow: 'https://acme.io/path' is not a host name" in r.json()["detail"]
+        r = client.post("/api/sessions", json={**base, "egress_deny": ["acme.io:443"]})
+        assert r.status_code == 400 and "egress.deny" in r.json()["detail"]
+        assert client.post("/api/sessions", json={**base, "egress_allow": "acme.io"}).status_code == 422
+        assert client.post("/api/sessions", json={**base, "egress_packages": "no"}).status_code == 422
+
+    def test_start_session_takes_the_git_settings(self, client, monkeypatch, tmp_path):
+        """Identity and host_config as in the file; tokens and the key only chosen among the config's."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(
+            "egress: allowlist\n"
+            "git:\n"
+            "  identity: {name: File Name, email: file@example.com}\n"
+            "  host_config: [pull.rebase]\n"
+            f"  ssh_key: {tmp_path / 'id_ed25519'}\n"
+            "  credentials:\n"
+            f"    - {{host: github.com, token_file: {tmp_path / 'gh.token'}, remotes: [acme/*]}}\n"
+            f"    - {{host: gitlab.example.com, token_file: {tmp_path / 'gl.token'}}}\n"
+        )
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+
+        # Nothing given: the config's git, untouched.
+        r = client.post("/api/sessions", json=base)
+        assert r.status_code == 202, r.text
+        git = seen["config"].git
+        assert (git.identity, git.name, git.host_config) == ("set", "File Name", ["pull.rebase"])
+        assert git.hosts == ["github.com", "gitlab.example.com"] and git.ssh_key == tmp_path / "id_ed25519"
+
+        r = client.post("/api/sessions", json={
+            **base, "git_identity": {"name": "Client Dev", "email": "dev@client.example"},
+            "git_host_config": ["Core.AutoCRLF"], "git_credentials": ["GitHub.com"], "git_ssh_key": False,
+        })
+        assert r.status_code == 202, r.text
+        git = seen["config"].git
+        assert (git.identity, git.name, git.email) == ("set", "Client Dev", "dev@client.example")
+        assert git.host_config == ["pull.rebase", "core.autocrlf"]
+        assert git.hosts == ["github.com"] and git.credentials[0].remotes == ["acme/*"]
+        assert git.credentials[0].token_file == tmp_path / "gh.token" and git.ssh_key is None
+        assert seen["options"]["git_credentials"] == ["GitHub.com"] and seen["options"]["git_ssh_key"] is False
+        assert seen["options"]["git_identity"] == {"name": "Client Dev", "email": "dev@client.example"}
+
+        # host_config alone keeps the file's identity; no token at all is [].
+        r = client.post("/api/sessions", json={**base, "git_host_config": ["init.defaultBranch"], "git_credentials": []})
+        assert r.status_code == 202, r.text
+        git = seen["config"].git
+        assert (git.identity, git.email) == ("set", "file@example.com") and git.credentials == []
+        assert git.ssh_key == tmp_path / "id_ed25519"
+        r = client.post("/api/sessions", json={**base, "git_identity": "none", "git_ssh_key": True})
+        assert r.status_code == 202 and seen["config"].git.identity == "none"
+
+        for body, message in (
+            ({"git_identity": "someone"}, "git.identity must be host, none, or a mapping"),
+            ({"git_identity": {"name": "X"}}, "needs exactly 'name' and 'email'"),
+            ({"git_identity": {"name": "X", "email": "not-an-address"}}, "must be an e-mail address"),
+            ({"git_host_config": ["credential.helper"]}, "can make git run a command"),
+            ({"git_host_config": ["no-dot"]}, "is not a git config key"),
+            ({"git_credentials": ["bitbucket.org"]}, "the config has no token for bitbucket.org"),
+        ):
+            r = client.post("/api/sessions", json={**base, **body})
+            assert r.status_code == 400 and message in r.json()["detail"], (body, r.text)
+        # A token file or a key path is never taken from the request.
+        r = client.post("/api/sessions", json={**base, "git_credentials": [{"host": "x.com", "token_file": "/t"}]})
+        assert r.status_code == 422
+        assert client.post("/api/sessions", json={**base, "git_ssh_key": "/home/me/.ssh/id_rsa"}).status_code == 422
+
+        cfg.write_text("git: {identity: host}\n")
+        r = client.post("/api/sessions", json={**base, "git_ssh_key": True})
+        assert r.status_code == 400 and "sets no git.ssh_key" in r.json()["detail"]
+
     def test_start_session_uses_the_selected_org(self, client, monkeypatch, tmp_path):
         """The organization chosen in Settings applies to sessions started from the UI, as it does on the CLI."""
         from cactus.config import write_active_org
@@ -514,7 +658,8 @@ class TestOriginAndHost:
         ws = tmp_path / "proj"
         ws.mkdir()
 
-        recorded = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=poweruser"], "escalation_guard": "high"}
+        recorded = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=poweruser"], "escalation_guard": "high",
+                    "report_after": 5, "egress_allow": ["acme.io"], "git_identity": "none", "git_credentials": []}
         save_metadata(SessionMetadata(session_id="cactus-0000000000000001", start_time="2026-01-01T00:00:00+00:00",
                                       workspace_path=str(ws), start_options=recorded),
                       layout.session_dir("cactus-0000000000000001"))
@@ -610,6 +755,10 @@ class TestOriginAndHost:
         assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git", "python3", "pip"]
         assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
         assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])
+        # The form proposes one policy that rewrites IAM, in its Admin group; any other is still typed by name.
+        admin = [p["value"] for p in body["defaults"]["common_policies"] if p["group"] == "Admin"]
+        assert admin == ["AdministratorAccess"]
+        assert not any("IAMFullAccess" in p["value"] for p in body["defaults"]["common_policies"])
 
         r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}})
         assert r.status_code == 200, r.text

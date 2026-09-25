@@ -3,11 +3,17 @@
  *
  *   workspace, -p PROFILE[=POLICY] (repeatable), --policy-file [PROFILE=]PATH,
  *   --role [PROFILE=]ROLE, --region, --ask-access, --escalation-guard,
- *   --extension, --tool, --yes (create the directory), --config.
+ *   --egress, --extension, --tool, --report-after, --monitor-every,
+ *   --no-ide, --yes (create the directory), --config.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
  * CLI's own parsing and the "equivalent command" under Advanced is exact. A
  * workspace that does not exist is created only after a confirmation dialog.
+ *
+ * A few settings have no flag (extra egress hosts, the git identity, which
+ * git tokens): the backend lays them over the config's with the config's own
+ * checks, and the form lists them under the command. Tokens and keys stay in
+ * the config: here one only chooses among them.
  */
 
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
@@ -19,11 +25,17 @@ import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
-import { cliCommand } from '../cli';
+import { cliCommand, sessionSettings } from '../cli';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const SESSION_LEVELS: EscalationLevel[] = ['off', 'low', 'medium', 'high'];
+// The shapes the config file takes (the backend checks them with its own parser).
+const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/i;
+const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$/;
+
+/** A minutes field: empty is "from config". */
+const minutes = (v: string): number | null => (v.trim() === '' ? null : Number(v));
 
 interface NewSessionFormProps {
   onStarted: (sessionId: string) => void;
@@ -57,6 +69,24 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
+  const [reportAfter, setReportAfter] = useState(initialOptions?.report_after != null ? String(initialOptions.report_after) : '');
+  const [monitorEvery, setMonitorEvery] = useState(initialOptions?.monitor_every != null ? String(initialOptions.monitor_every) : '');
+  const [launchIde, setLaunchIde] = useState(initialOptions?.launch_ide !== false);
+  const [egressAllow, setEgressAllow] = useState<string[]>(initialOptions?.egress_allow || []);
+  const [egressDeny, setEgressDeny] = useState<string[]>(initialOptions?.egress_deny || []);
+  const [egressPackages, setEgressPackages] = useState<'' | 'true' | 'false'>(
+    initialOptions?.egress_packages == null ? '' : initialOptions.egress_packages ? 'true' : 'false'
+  );
+  const initialIdentity = initialOptions?.git_identity;
+  const [gitIdentity, setGitIdentity] = useState<'' | 'host' | 'none' | 'set'>(
+    initialIdentity == null ? '' : typeof initialIdentity === 'string' ? initialIdentity : 'set'
+  );
+  const [gitName, setGitName] = useState(typeof initialIdentity === 'object' && initialIdentity ? initialIdentity.name : '');
+  const [gitEmail, setGitEmail] = useState(typeof initialIdentity === 'object' && initialIdentity ? initialIdentity.email : '');
+  const [gitHostConfig, setGitHostConfig] = useState<string[]>(initialOptions?.git_host_config || []);
+  // null: every token the config has; a list: only these hosts.
+  const [gitCredentials, setGitCredentials] = useState<string[] | null>(initialOptions?.git_credentials ?? null);
+  const [gitSshKey, setGitSshKey] = useState(initialOptions?.git_ssh_key !== false);
   const [globalPolicyFile, setGlobalPolicyFile] = useState('');
   const [configPath, setConfigPath] = useState(initialOptions?.config_path || '');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -148,6 +178,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     }
     if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
     if (roleName.trim()) roles.unshift(roleName.trim());
+    // The allowlist's hosts mean nothing to an open session: not sent then.
+    const allowlist = (egress || config?.egress?.mode) === 'allowlist';
     return {
       workspace: workspace.trim(),
       permissions: noAws ? [] : permissions,
@@ -160,14 +192,36 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       egress: egress || null,
       extensions,
       tools,
+      report_after: minutes(reportAfter),
+      monitor_every: minutes(monitorEvery),
+      launch_ide: launchIde,
       create_workspace: false,
       config_path: configPath.trim() || null,
       // '' asks for the main config alone; null would mean "the one selected in Settings".
       org: org ?? null,
+      egress_allow: allowlist ? egressAllow : [],
+      egress_deny: allowlist ? egressDeny : [],
+      egress_packages: allowlist && egressPackages ? egressPackages === 'true' : null,
+      git_identity: gitIdentity === '' ? null : gitIdentity === 'set' ? { name: gitName.trim(), email: gitEmail.trim() } : gitIdentity,
+      git_host_config: gitHostConfig,
+      git_credentials: gitCredentials,
+      git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, extensions, tools, globalPolicyFile, configPath, org]);
+  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, extensions, tools, reportAfter, monitorEvery,
+      launchIde, egressAllow, egressDeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitSshKey,
+      globalPolicyFile, configPath, org, config]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
+  const noFlagSettings = useMemo(() => sessionSettings(options), [options]);
+
+  const tokenHosts = Array.from(new Set((config?.git?.credentials || []).map((c) => c.host)));
+  const chosenHosts = gitCredentials ?? tokenHosts;
+  const toggleToken = (host: string) => {
+    const next = chosenHosts.includes(host) ? chosenHosts.filter((h) => h !== host) : [...chosenHosts, host];
+    // Every token ticked again is "the config's", so a later token in Settings is included too.
+    setGitCredentials(tokenHosts.every((h) => next.includes(h)) ? null : next);
+  };
+  const configIdentity = config?.git?.identity === 'set' ? `${config.git.name} <${config.git.email}>` : config?.git?.identity || 'host';
 
   // Profiles whose session policy lets them rewrite IAM (AdministratorAccess
   // and the like). At start, cactus checks the role too and raises the guard to
@@ -354,6 +408,97 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
           </div>
 
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Field label="Report after the session, minutes (--report-after)" hint="0: off. The report sends the session's chat and AWS activity to a model; it also turns on the checks and the AI review of permission requests.">
+              <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
+            </Field>
+            <Field label="Live monitoring every, minutes (--monitor-every)" hint="0: off, or 5-240. Reviews the new AWS activity while the session runs and alerts only on anomalies.">
+              <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />
+            </Field>
+          </div>
+
+          {(egress || config?.egress?.mode) === 'allowlist' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. The built-in groups are always reachable.">
+                <ListEditor
+                  fixed={config?.egress?.allow || []}
+                  fixedTitle="From the config"
+                  value={egressAllow}
+                  onChange={setEgressAllow}
+                  placeholder="registry.example.com or *.example.com"
+                  pattern={EGRESS_HOST}
+                  hint="a host name or *.domain"
+                />
+              </Field>
+              <Field label="Extra denied hosts (egress.deny)" hint="No flag: never reachable in this session, built-in hosts included.">
+                <ListEditor
+                  fixed={config?.egress?.deny || []}
+                  fixedTitle="From the config"
+                  value={egressDeny}
+                  onChange={setEgressDeny}
+                  placeholder="marketplace.visualstudio.com"
+                  pattern={EGRESS_HOST}
+                  hint="a host name or *.domain"
+                />
+              </Field>
+              <Field label="Package registries (egress.packages)" hint="PyPI, npm and the Terraform registry.">
+                <select style={s.input} value={egressPackages} onChange={(e) => setEgressPackages(e.target.value as '' | 'true' | 'false')}>
+                  <option value="">From config ({config?.egress?.packages === false ? 'off' : 'on'})</option>
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </Field>
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Field label="Git identity (git.identity)" hint="No flag: for this session only. host copies user.name and user.email from your git config.">
+              <select style={s.input} value={gitIdentity} onChange={(e) => setGitIdentity(e.target.value as '' | 'host' | 'none' | 'set')}>
+                <option value="">From config ({configIdentity})</option>
+                <option value="host">host</option>
+                <option value="none">none</option>
+                <option value="set">set: name and email</option>
+              </select>
+              {gitIdentity === 'set' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                  <input style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
+                  <input style={{ ...s.input, ...s.mono }} placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
+                </div>
+              )}
+            </Field>
+            <Field label="Git config carried over (git.host_config)" hint="No flag: keys of your global git config added to the config's. Keys that run a command or hand out credentials are refused.">
+              <ListEditor
+                fixed={config?.git?.host_config || []}
+                fixedTitle="From the config"
+                value={gitHostConfig}
+                onChange={setGitHostConfig}
+                placeholder="pull.rebase"
+                pattern={GIT_CONFIG_KEY}
+                hint="a git config key, section.name"
+              />
+            </Field>
+          </div>
+          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets.">
+            {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
+            {tokenHosts.map((host) => (
+              <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
+                <span>HTTPS token for <code style={s.mono}>{host}</code></span>
+              </label>
+            ))}
+            {config?.git?.ssh_key && (
+              <label style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
+                <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code> (whatever runs in the container can read it)</span>
+              </label>
+            )}
+          </Field>
+
+          <label style={{ ...s.row, gap: 8, marginBottom: 12, cursor: 'pointer' }}>
+            <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
+            <span>Do not open VS Code (<code style={s.mono}>--no-ide</code>)</span>
+          </label>
+
           <Field label="Inline policy file for every profile (--policy-file PATH)">
             <InlinePolicyInput value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />
           </Field>
@@ -363,6 +508,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <Field label="Equivalent command">
             <pre style={s.pre}>{cliPreview}</pre>
+            {noFlagSettings.length > 0 && (
+              <>
+                <div style={{ ...s.muted, marginTop: 6 }}>Also set for this session, with no flag of cactus start:</div>
+                <pre style={s.pre}>{noFlagSettings.join('\n')}</pre>
+              </>
+            )}
           </Field>
         </div>
       )}

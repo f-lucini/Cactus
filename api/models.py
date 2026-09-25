@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -93,6 +93,34 @@ class StartSessionRequest(BaseModel):
     )
     extensions: list[str] = Field(default_factory=list, description="--extension ID: extra VS Code extensions, added to the config's")
     tools: list[str] = Field(default_factory=list, description="--tool PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
+    # Strict here and below: `true` must not pass as 1 minute, nor "no" as false.
+    report_after: Optional[int] = Field(
+        None, strict=True, description="--report-after MINUTES: the activity report that many minutes after the "
+                                       "session ends (0: off; default from analysis.auto_minutes)",
+    )
+    monitor_every: Optional[int] = Field(
+        None, strict=True, description="--monitor-every MINUTES: live monitoring of the session's AWS activity "
+                                       "(0: off; default from analysis.monitor_minutes)",
+    )
+    # Settings of this session that `cactus start` has no flag for, laid over
+    # the config's and checked by the same parsers as the file (routes/sessions.py).
+    egress_allow: list[str] = Field(default_factory=list, description="egress.allow: extra hosts for this session, added to the config's")
+    egress_deny: list[str] = Field(default_factory=list, description="egress.deny: extra hosts never reachable in this session, added to the config's")
+    egress_packages: Optional[bool] = Field(None, strict=True, description="egress.packages for this session (default from config)")
+    git_identity: Optional[Union[str, dict[str, str]]] = Field(
+        None, description="git.identity for this session: host, none, or {name, email} (default from config)",
+    )
+    git_host_config: list[str] = Field(
+        default_factory=list, description="git.host_config: extra keys of the host's git config, added to the config's",
+    )
+    # Only a choice among the tokens the config names: a token or a key path is
+    # never sent by a client, it stays in the config file.
+    git_credentials: Optional[list[str]] = Field(
+        None, description="Hosts of git.credentials this session gets a token for; null: all of the config's, [] none",
+    )
+    git_ssh_key: Optional[bool] = Field(
+        None, strict=True, description="false: the configured git.ssh_key is not copied into this session (default from config)",
+    )
     # Optional: clients send null for "not set" (and the recorded start options
     # leave it out), which must mean false rather than a validation error.
     no_aws: Optional[bool] = Field(
@@ -114,7 +142,8 @@ class StartSessionRequest(BaseModel):
     def validate_workspace(cls, v: str) -> str:
         return validate_workspace_path(v)
 
-    @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", mode="before")
+    @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", "egress_allow",
+                     "egress_deny", "git_host_config", "git_credentials", mode="before")
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v

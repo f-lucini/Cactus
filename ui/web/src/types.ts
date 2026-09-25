@@ -112,11 +112,26 @@ export interface StartSessionOptions {
   egress?: EgressMode | null; // --egress open|allowlist
   extensions?: string[];    // --extension ID
   tools?: string[];         // --tool PACKAGE
+  report_after?: number | null;  // --report-after MINUTES (0: off)
+  monitor_every?: number | null; // --monitor-every MINUTES (0: off)
   launch_ide?: boolean;     // --no-ide when false
   create_workspace?: boolean;
   config_path?: string | null;
   /** --org: the organization's settings laid over the config (default: the one selected in Settings). */
   org?: string | null;
+  // Settings of this session with no `cactus start` flag, laid over the config's.
+  /** egress.allow / egress.deny: hosts added to the config's. */
+  egress_allow?: string[];
+  egress_deny?: string[];
+  egress_packages?: boolean | null;
+  /** git.identity: host, none, or a name and email (null: the config's). */
+  git_identity?: 'host' | 'none' | { name: string; email: string } | null;
+  /** git.host_config: keys added to the config's. */
+  git_host_config?: string[];
+  /** Hosts of the config's git.credentials this session gets a token for (null: all, []: none). */
+  git_credentials?: string[] | null;
+  /** false: the configured git.ssh_key is not copied into this session. */
+  git_ssh_key?: boolean | null;
 }
 
 export interface SessionStarted {
@@ -255,7 +270,7 @@ export interface NotificationRecord {
   workspace: string | null;
   time: string;
   /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button). */
-  kind?: 'report' | 'monitor';
+  kind?: 'report' | 'monitor' | 'login';
   read: boolean;
 }
 

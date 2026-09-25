@@ -57,7 +57,15 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. *Advanced* holds the other options: role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, inline policy files, and it shows the equivalent command.
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
+
+*Advanced* also takes a few settings that have no `cactus start` flag. They apply to this session only and are added to the configuration's:
+
+- with the allowlist: extra allowed and denied hosts, and whether package registries are reachable (`egress.allow`, `egress.deny`, `egress.packages`);
+- the git identity, and extra git config keys to carry over (`git.identity`, `git.host_config`);
+- which of the configured git tokens and SSH key the session gets. The tokens and the key themselves are set in *Settings* only; the form never sends one.
+
+They are checked like the same keys in the configuration file, listed under the equivalent command, and kept for *Start again*.
 
 Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). A session's details show its profiles, the credential expiry, the git review, *Stop* and *Start again*. A yellow triangle marks a session whose escalation guard was raised automatically.
 

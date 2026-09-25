@@ -24,8 +24,28 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.egress) parts.push('--egress', options.egress);
   for (const e of options.extensions || []) parts.push('--extension', shellQuote(e));
   for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
+  if (options.report_after != null) parts.push('--report-after', String(options.report_after));
+  if (options.monitor_every != null) parts.push('--monitor-every', String(options.monitor_every));
   if (options.launch_ide === false) parts.push('--no-ide');
   if (createWorkspace) parts.push('--yes');
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');
+}
+
+/**
+ * The settings of a start that `cactus start` has no flag for (extra egress
+ * hosts, the git identity and tokens), spelled as the config keys they are
+ * laid over: shown next to the command, which cannot carry them.
+ */
+export function sessionSettings(options: Partial<StartSessionOptions>): string[] {
+  const lines: string[] = [];
+  if (options.egress_allow?.length) lines.push(`egress.allow: + ${options.egress_allow.join(', ')}`);
+  if (options.egress_deny?.length) lines.push(`egress.deny: + ${options.egress_deny.join(', ')}`);
+  if (options.egress_packages != null) lines.push(`egress.packages: ${options.egress_packages}`);
+  const identity = options.git_identity;
+  if (identity) lines.push(`git.identity: ${typeof identity === 'string' ? identity : `${identity.name} <${identity.email}>`}`);
+  if (options.git_host_config?.length) lines.push(`git.host_config: + ${options.git_host_config.join(', ')}`);
+  if (options.git_credentials) lines.push(`git.credentials: ${options.git_credentials.join(', ') || 'none'} only`);
+  if (options.git_ssh_key === false) lines.push('git.ssh_key: not copied');
+  return lines;
 }
