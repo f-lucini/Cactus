@@ -1,6 +1,6 @@
 # Getting started
 
-This guide takes you from nothing to a working session in one AWS account: you install Cactus, deploy the IAM role the agent assumes, start a session, and stop it. It takes about 20 minutes, most of it the first image build.
+This guide takes you from nothing to a working session in one AWS account: you install Cactus, deploy the IAM role the agent assumes, start a session, and stop it. About 5 minutes of work, plus the first image build (usually under 10).
 
 **Topics**
 
@@ -43,28 +43,38 @@ aws sso login                     # or: aws sso login --profile <name>
 aws sts get-caller-identity       # note the account and the permission set
 ```
 
-The `Arn` looks like `arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<PermissionSet>_<suffix>/<you>`. You need `<PermissionSet>` in the next step: only that permission set will be allowed to assume the Cactus role.
+The `Arn` looks like `arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<PermissionSet>_<suffix>/<you>`. The next step reads that `<PermissionSet>` by itself: only the permission set you are signed in with will be allowed to assume the Cactus role. To have the role trust another one instead, see [Setting up AWS](aws-setup.md#deploying-with-flags).
 
 ## Step 3: Deploy the Cactus role
 
-The role is the only thing Cactus needs in AWS. Its managed policy is the **ceiling** of every session: a session policy can narrow it, never widen it.
+The role is the only thing Cactus needs in AWS. Its managed policy is the **ceiling** of every session: the most a session in that account will ever be able to do, whatever policy it is started with. One command deploys it, no file to write:
 
-1. Copy [examples/setup/developer.yaml](../examples/setup/developer.yaml) and set `profile` (your SSO profile), `region`, and `permission_set` (the name you noted in step 2).
-2. Preview, then deploy:
+```bash
+# One account: a CloudFormation stack in the account your profile signs in to.
+cactus setup -p <your profile>=poweruser
 
-   ```bash
-   cactus setup developer.yaml --profile <your profile> --dry-run
-   cactus setup developer.yaml --profile <your profile>
-   ```
+# A whole organization, from the management account: one CloudFormation StackSet
+# per ceiling, on the organizational units you name (r-<root id> is all of them).
+cactus setup -m <management profile> -o <ou-id>=poweruser -o <ou-id>=readonly
 
-This deploys a role named `CactusAgentRole` with `PowerUserAccess` as its ceiling. Sessions still start read-only; you choose more per session.
+# ... and, optional, the Athena table the activity reports query, over the bucket
+# the organization trail delivers to, in the log archive account.
+cactus setup -m <management profile> -o <ou-id>=poweruser \
+  -a <log archive profile>=<trail bucket>
+```
 
-> **Note** For several accounts or a whole organization — one role per OU, deployed as StackSets — see [Setting up AWS](aws-setup.md).
+Cactus works out the permission set you are signed in with, the region and the organization from your profile, shows what it will deploy, and asks before it touches anything. Answer `y`: the stack creates a role named `CactusAgentRole`, which is what a session assumes. Sessions still start read-only; you choose more per session.
+
+Only the permission set you signed in with in step 2 may assume the role. To trust another one, to name the role, or for the setup file that covers the cases the flags do not, see [Setting up AWS](aws-setup.md#deploying-with-flags).
 
 ## Step 4: Start a session
 
 ```bash
-cactus ~/my-project
+cactus start ~/my-project                       # a session on that workspace: the `default` profile, read-only
+cactus ~/my-project                             # the same thing: `start` is implied
+cactus ~/my-project -p default=poweruser        # PowerUserAccess this session, within the role's ceiling
+cactus ~/my-project -p 'dev-*=poweruser'        # every profile whose name matches, in the one session
+cactus ~/my-project -p dev=poweruser -p prod    # two accounts at once; prod keeps the configured policy
 ```
 
 Cactus then:
@@ -84,11 +94,7 @@ Cactus then:
 
 Leave the terminal open: it renews the credentials, and it is where you answer the agent's permission requests.
 
-To give the session more than read-only access, name a policy for the profile:
-
-```bash
-cactus ~/my-project -p default=poweruser        # PowerUserAccess, within the role's ceiling
-```
+Profiles are the ones in your `~/.aws/config`; `-p` takes a name or a glob, and repeats. Whatever you ask for stays within the role's ceiling from step 3: it narrows, never widens. See [Session policies](session-policies.md).
 
 ## Step 5: Sign in to Claude Code
 
@@ -112,7 +118,7 @@ Press `Ctrl+C` in the terminal that runs Cactus, or from any other terminal:
 cactus stop ~/my-project
 ```
 
-The credential files are deleted, the container and its network are removed, and the session record is kept. About 15 minutes later, when CloudTrail has caught up, you can see what the session did:
+The credential files are deleted, the container and its network are removed, and the session record is kept. Once CloudTrail has caught up, usually within a few minutes, you can see what the session did:
 
 ```bash
 cactus report                  # lists recent sessions
@@ -138,5 +144,6 @@ See [Reports and monitoring](reports.md).
 
 - [Using the terminal](cli.md): every option, several accounts, the configuration file.
 - [Session policies](session-policies.md): choose what each session may do.
-- [Network access](egress.md) and [Git](git.md): what the container can reach.
+- [Permission requests](permission-requests.md): how the agent asks for more, and how you answer.
+- [Network access](egress.md) and [Git security](git.md): what the container can reach, and what stays on your machine.
 - [Troubleshooting](troubleshooting.md), if something did not work.

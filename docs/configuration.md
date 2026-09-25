@@ -39,7 +39,7 @@ The keys are grouped in the same seven sections here, in the example file and on
 |---|---|---|
 | `ask_access` | `true` | Managed instructions and `cactus-perm` for permission requests. CLI: `-a` |
 | `editor` | `$VISUAL`, `$EDITOR`, `nano`, `vi` | The editor for the `e` answer to a permission request, e.g. `vim` or `code --wait` |
-| `policy_validation.validate` | `true` | IAM Access Analyzer `ValidatePolicy` on requests (when `analysis.auto` is on) |
+| `policy_validation.validate` | `true` | IAM Access Analyzer `ValidatePolicy` on requests (when `analysis.auto_minutes` is set) |
 | `policy_validation.auto_fix` | `true` | Offer Access Analyzer's corrected statements first |
 | `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
 | `policy_validation.critical_actions` | IAM, STS, audit and KMS actions | What `check_access_not_granted` asks about |
@@ -48,7 +48,7 @@ The keys are grouped in the same seven sections here, in the example file and on
 
 | Key | Default | Meaning |
 |---|---|---|
-| `auth` | `login` | `login`, or `{mode: bedrock, claude_profile, profile, region, model}`: `claude_profile` is the host profile prepared for Claude Code and copied into the container, `profile` the one the analyses run on. See [Claude sign-in](sign-in.md) |
+| `auth` | `login` | `login`, or `{mode: bedrock, claude_profile, region, model}`: `claude_profile` is the host profile prepared for Claude Code and copied into the container; the analyses then run on Nova with `analysis.profile`. See [Claude sign-in](sign-in.md) |
 | `extensions` | `[]` | Extra VS Code extensions. CLI: `-e` |
 | `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
 | `claude_cli` | `false` | Also install the Claude Code CLI in the tools image |
@@ -59,20 +59,24 @@ The keys are grouped in the same seven sections here, in the example file and on
 |---|---|---|
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress`. See [Network access](egress.md) |
 | `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com` |
+| `egress.deny` | `[]` | Hosts never reachable, even when a built-in group or `allow` covers them |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry |
 | `egress.analysis` | `false` | Confine the analysis sandbox to the model's API |
-| `git.identity` | `host` | `host`, `none`, or `{name, email}`. See [Git](git.md) |
+| `git.identity` | `host` | `host`, `none`, or `{name, email}`. See [Git security](git.md) |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs) |
+| `git.ssh_key` | none | A private key copied into the session for SSH remotes; whatever runs in the container can read it. See [SSH keys](git.md#ssh-keys) |
 
 ## 6. Reports and monitoring
 
 | Key | Default | Meaning |
 |---|---|---|
-| `analysis.auto` | `false` | A report after every session, and the checks on permission requests |
-| `analysis.delay_minutes` | `5` | Wait before the automatic report, for CloudTrail to catch up |
+| `analysis.auto_minutes` | `0` (off) | A report that many minutes after each session ends (time for CloudTrail), and the checks on permission requests. CLI: `--report-after` |
 | `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
 | `analysis.notify` | `true` | Notify the Web UI and VS Code when a report or the monitor finds something |
-| `analysis.monitor_minutes` | `0` (off) | Live monitoring every N minutes, 5 to 240. See [Reports and monitoring](reports.md#live-monitoring) |
+| `analysis.monitor_minutes` | `0` (off) | Live monitoring every N minutes, 5 to 240. CLI: `--monitor-every`. See [Reports and monitoring](reports.md#live-monitoring) |
+| `analysis.engine` | `claude` (`bedrock` with `auth: bedrock`) | Where reports, request reviews and monitoring run: `claude` in the sandbox, or `bedrock`: Amazon Nova instead, no Claude tokens. CLI: `cactus report --engine`. See [Analyses on Bedrock](reports.md#analyses-on-bedrock-instead-of-claude) |
+| `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required); never copied into a container |
+| `analysis.region` | `region`, then the profile's | `bedrock`: the region Nova is called in |
 | `logging_account.profile` | none | Host profile of the organization's log archive account |
 | `logging_account.region` | the profile's | Its region |
 | `logging_account.athena.enabled` | `false` | Query the organization trail with Athena instead of LookupEvents. CLI: `cactus report --athena` |
@@ -80,9 +84,6 @@ The keys are grouped in the same seven sections here, in the example file and on
 | `logging_account.athena.output_location` | the workgroup's | An `s3://` URI for the results |
 | `logging_account.athena.timeout_seconds` | `300` | Query timeout, 10 to 3,600 |
 | `logging_account.athena.organization_id`, `.cloudtrail_bucket`, `.cloudtrail_prefix` | none | Descriptive; used by `cactus setup` |
-| `logging_account.bedrock.enabled` | `false` | The second opinion on Bedrock. CLI: `cactus report --bedrock` |
-| `logging_account.bedrock.model_id` | `eu.amazon.nova-micro-v1:0` | Model or inference profile |
-| `logging_account.bedrock.max_tokens` | `2000` | 100 to 10,000 |
 
 ## 7. Advanced
 

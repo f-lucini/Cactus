@@ -16,7 +16,19 @@ mounted read-only (`GIT_CONFIG_GLOBAL`, with the system file switched off by
 - with `git.credentials`, a dedicated HTTPS token per host is delivered in a
   read-only file next to a small credential helper (container-bin/
   cactus-git-credential), which hands it out only for the `owner/repo` globs
-  listed for it. SSH remotes on those hosts are rewritten to HTTPS.
+  listed for it. SSH remotes on those hosts are rewritten to HTTPS;
+- with `git.ssh_key` (off by default), one private key is copied into the
+  session for SSH remotes. Whatever runs in the container can read it, so it is
+  a deliberate, second-best choice: a deploy key with the narrowest access, not
+  a personal key.
+
+VS Code brings a second way to authenticate, and it is switched off too: its
+git extension can answer a credential prompt in a container terminal from the
+account signed in on the host (GIT_ASKPASS and the GitHub account). The
+devcontainer sets `git.terminalAuthentication` and `github.gitAuthentication`
+to false, and GIT_TERMINAL_PROMPT=0, so a push either uses this session's own
+token or fails. An extension the user adds (`-e`) can still ask for the host's
+GitHub session on its own.
 
 The helper's remote check keeps an honest agent and a careless command on the
 listed repositories; it is not a boundary, because a process that can use a
@@ -39,6 +51,7 @@ from .credentials import atomic_write
 GIT_MOUNT = "/run/cactus/git"
 GITCONFIG_FILE = "gitconfig"
 CREDENTIALS_FILE = "credentials"
+SSH_KEY_FILE = "ssh-key"
 HELPER = "cactus-git-credential"
 HELPER_SOURCE = Path(__file__).resolve().parent / "container-bin" / HELPER
 TOKEN_MAX_BYTES = 4096
@@ -56,17 +69,20 @@ class GitSetup:
     email: Optional[str] = None
     # host -> owner/repo globs the helper serves the token for
     remotes: dict[str, list[str]] = field(default_factory=dict)
+    # Whether this session carries a private key for SSH remotes (git.ssh_key).
+    ssh_key: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"identity": {"name": self.name, "email": self.email} if self.name or self.email else None,
-                "remotes": self.remotes}
+                "remotes": self.remotes, "ssh_key": self.ssh_key}
 
     def describe(self) -> str:
         who = f"{self.name} <{self.email}>" if self.name and self.email else "no identity"
+        key = "; an SSH key for its remotes" if self.ssh_key else ""
         if not self.remotes:
-            return f"Git: {who}; no token (pushes and private clones need git.credentials)"
+            return f"Git: {who}; no token (pushes and private clones need git.credentials){key}"
         where = "; ".join(f"{host} ({', '.join(globs)})" for host, globs in self.remotes.items())
-        return f"Git: {who}; HTTPS tokens for {where}"
+        return f"Git: {who}; HTTPS tokens for {where}{key}"
 
 
 def _clean(value: Optional[str], limit: int) -> Optional[str]:
@@ -120,7 +136,7 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str]) -> str:
+def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str], ssh_key: bool = False) -> str:
     """The only git config the container reads (GIT_CONFIG_GLOBAL)."""
     lines = [
         "# Written by cactus on the host and mounted read-only: git in this container reads",
@@ -132,10 +148,15 @@ def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str]
             lines.append(f"\tname = {_quote(name)}")
         if email:
             lines.append(f"\temail = {_quote(email)}")
-    # git's ssh must not use an SSH agent VS Code may have forwarded from the host.
-    lines += ["[core]", "\tsshCommand = ssh -o IdentityAgent=none -o IdentitiesOnly=yes"]
+    # git's ssh must not use an SSH agent VS Code may have forwarded from the host,
+    # and uses this session's key only, when there is one (git.ssh_key).
+    identity = f" -i {GIT_MOUNT}/{SSH_KEY_FILE}" if ssh_key else ""
+    lines += ["[core]", f"\tsshCommand = ssh -o IdentityAgent=none -o IdentitiesOnly=yes{identity}"]
+    # No inherited credential helper, whatever the container's environment says:
+    # a prompt must not be answered by the host's git or VS Code account.
+    lines += ["[credential]", "\thelper ="]
     if hosts:
-        lines += ["[credential]", "\thelper =", f"\thelper = {GIT_MOUNT}/{HELPER}", "\tuseHttpPath = true"]
+        lines += [f"\thelper = {GIT_MOUNT}/{HELPER}", "\tuseHttpPath = true"]
         for host in hosts:
             if ":" in host:
                 continue  # a custom port: its SSH form cannot be derived
@@ -159,6 +180,7 @@ def prepare(git: GitConfig, git_dir: Path,
     elif git.identity == GIT_IDENTITY_SET:
         setup.name, setup.email = git.name, git.email
 
+    key = _read_ssh_key(git.ssh_key)
     entries = []
     for credential in git.credentials:
         token = read_token(credential.token_file)
@@ -167,7 +189,10 @@ def prepare(git: GitConfig, git_dir: Path,
 
     git_dir.mkdir(parents=True, exist_ok=True)
     restrict(git_dir)
-    atomic_write(git_dir / GITCONFIG_FILE, render_gitconfig(setup.name, setup.email, git.hosts), 0o600)
+    atomic_write(git_dir / GITCONFIG_FILE, render_gitconfig(setup.name, setup.email, git.hosts, bool(key)), 0o600)
+    if key:
+        atomic_write(git_dir / SSH_KEY_FILE, key, 0o600)
+        setup.ssh_key = True
     if entries:
         atomic_write(git_dir / CREDENTIALS_FILE, "\n".join(entries) + "\n", 0o600)
         helper = git_dir / HELPER
@@ -176,9 +201,30 @@ def prepare(git: GitConfig, git_dir: Path,
     return setup
 
 
+def _read_ssh_key(path: Optional[Path]) -> Optional[str]:
+    """
+    The private key of `git.ssh_key`, or None. Read on the host so a missing or
+    unreadable file stops the session instead of failing at the first push.
+
+    Raises:
+        GitAccessError: the file cannot be read, or is not a private key.
+    """
+    if path is None:
+        return None
+    try:
+        key = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise GitAccessError(f"git.ssh_key: cannot read {path}: {e}") from e
+    if "PRIVATE KEY" not in key:
+        raise GitAccessError(f"git.ssh_key: {path} does not look like a private key (use the key, not the .pub)")
+    return key if key.endswith("\n") else key + "\n"
+
+
 def remove_tokens(git_dir: Path) -> bool:
-    """Delete the session's git tokens; True if there were any."""
-    path = git_dir / CREDENTIALS_FILE
-    existed = path.exists()
-    path.unlink(missing_ok=True)
+    """Delete the session's git tokens and key; True if there were any."""
+    existed = False
+    for name in (CREDENTIALS_FILE, SSH_KEY_FILE):
+        path = git_dir / name
+        existed = path.exists() or existed
+        path.unlink(missing_ok=True)
     return existed

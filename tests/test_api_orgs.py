@@ -49,7 +49,7 @@ class TestOrgs:
 
     def test_each_org_is_summarised_for_the_switcher(self, client, home):
         write_org(home, "acme", {"role_name": "AcmeRole", "profiles": ["acme-dev"],
-                                 "analysis": {"auto": True}})
+                                 "analysis": {"auto_minutes": 5}})
         write_org(home, "beta", {"role_name": "BetaRole"})
         orgs = {o["name"]: o for o in client.get("/api/config/orgs").json()["orgs"]}
         assert set(orgs) == {"acme", "beta"}
@@ -152,12 +152,12 @@ class TestOrgs:
 
     def test_the_config_route_reports_the_new_sections(self, client, home):
         body = client.get("/api/config").json()
-        assert body["analysis"]["auto"] is False  # off by default
+        assert body["analysis"]["auto_minutes"] == 0  # off by default
         assert body["analysis"]["notify"] is True
         assert body["policy_validation"]["validate"] is True
         assert body["policy_validation"]["check_access_not_granted"] is False
         assert body["logging_account"]["profile"] is None
-        assert "nova" in body["defaults"]["logging_account"]["bedrock"]["model_id"]
+        assert body["analysis"]["engine"] == "claude" and body["defaults"]["analysis_engines"] == ["claude", "bedrock"]
 
 
 class TestNotifications:

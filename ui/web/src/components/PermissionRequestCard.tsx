@@ -1,6 +1,6 @@
 /**
  * One pending `cactus-perm` request: what the agent asked, the tool's
- * warnings, and the answers of the terminal prompt (y / a / e / n).
+ * warnings, and the four answers (grant once, keep, edit, deny).
  */
 
 import { useState } from 'react';

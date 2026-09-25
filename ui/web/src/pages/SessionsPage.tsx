@@ -28,7 +28,7 @@ export function SessionsPage() {
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
-  // A finished session whose workspace is gone: asked before it is recreated, like the terminal asks
+  // A finished session whose workspace is gone: asked before it is recreated
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
   // Edit options before restarting a session
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
@@ -213,7 +213,7 @@ export function SessionsPage() {
             <code style={{ ...s.mono, wordBreak: 'break-all' }}>{confirmRestart.workspace}</code> does not exist any more.
           </p>
           <p style={{ ...s.muted, marginBottom: 16 }}>
-            It will be created empty (like answering <b>y</b> to the terminal's question, or passing <code style={s.mono}>--yes</code>) and the session starts on it with the same options.
+            It will be created empty, and the session starts on it with the same options.
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end' }}>
             <Button onClick={() => setConfirmRestart(null)} disabled={restarting !== null}>Cancel</Button>

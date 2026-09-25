@@ -145,6 +145,8 @@ class TestReview:
 
     def test_config(self):
         assert Config._from_dict({"analysis": {"monitor_minutes": 15}}).analysis.monitor_minutes == 15
+        # The same shape as analysis.auto_minutes: minutes, 0 is off.
+        assert Config._from_dict({"analysis": {"monitor_minutes": 0}}).analysis.monitor is False
         for bad in (2, -1, 1000, "15", True):
             with pytest.raises(ValueError, match="monitor_minutes"):
                 Config._from_dict({"analysis": {"monitor_minutes": bad}})

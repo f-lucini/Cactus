@@ -10,13 +10,13 @@
  * workspace that does not exist is created only after a confirmation dialog.
  */
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import * as api from '../api';
 import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, OrgList, StartSessionOptions } from '../types';
 import { Button, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
-import { EscalationSlider } from './EscalationSlider';
+import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { cliCommand } from '../cli';
@@ -169,6 +169,32 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
 
+  // Profiles whose session policy lets them rewrite IAM (AdministratorAccess
+  // and the like). At start, cactus checks the role too and raises the guard to
+  // medium; the form says so first, so the choice is made before the container
+  // runs, and a level set here is kept as it is.
+  const escalating = useMemo(() => {
+    const broad = new Set((config?.defaults.common_policies || []).filter((p) => p.escalates).map((p) => p.value));
+    return entries
+      .filter((e) => (e.policy === CUSTOM ? e.custom.split(/[\s,]+/).some((ref) => broad.has(ref)) : broad.has(e.policy)))
+      .map((e) => e.name);
+  }, [entries, config]);
+
+  // Raised once, when such a policy is first chosen: the slider then shows
+  // medium instead of off, and Advanced opens on it. Moving it back to off is
+  // the user's decision, and the start respects it.
+  const [guardNoticed, setGuardNoticed] = useState(false);
+  useEffect(() => {
+    if (noAws || escalating.length === 0) {
+      setGuardNoticed(false);
+      return;
+    }
+    if (guardNoticed) return;
+    setGuardNoticed(true);
+    setShowAdvanced(true);
+    setEscalation((current) => current ?? 'medium');
+  }, [escalating, noAws, guardNoticed]);
+
   const start = async (createWorkspace: boolean) => {
     setSubmitting(true);
     setError(null);
@@ -199,7 +225,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       return;
     }
     if (!stat.exists) {
-      setConfirmCreate(stat.path); // asked, like the terminal asks
+      setConfirmCreate(stat.path); // a missing directory is always confirmed first
       return;
     }
     await start(false);
@@ -283,6 +309,16 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           </div>
 
           <Field label="Escalation guard for this session's policy (--escalation-guard)">
+            {escalating.length > 0 && !noAws && (
+              <div style={styles.guardWarning}>
+                <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
+                <span>
+                  <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
+                  (roles, policies, <span style={s.mono}>iam:PassRole</span>), so the guard is set to{' '}
+                  <b>medium</b> for this session. Move it back to <b>off</b> to start without it.
+                </span>
+              </div>
+            )}
             <EscalationSlider
               value={escalation}
               onChange={setEscalation}
@@ -346,7 +382,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             <code style={{ ...s.mono, wordBreak: 'break-all' }}>{confirmCreate}</code> does not exist.
           </p>
           <p style={{ ...s.muted, marginBottom: 16 }}>
-            It will be created (like answering <b>y</b> to the terminal's question, or passing <code style={s.mono}>--yes</code>) and the session starts on it.
+            It will be created, and the session starts on it.
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end' }}>
             <Button onClick={() => setConfirmCreate(null)} disabled={submitting}>Cancel</Button>
@@ -357,3 +393,18 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     </form>
   );
 }
+
+const styles: Record<string, CSSProperties> = {
+  guardWarning: {
+    display: 'flex',
+    gap: 8,
+    alignItems: 'flex-start',
+    fontSize: 13,
+    lineHeight: 1.5,
+    padding: '8px 10px',
+    marginBottom: 10,
+    borderRadius: 6,
+    border: `1px solid ${LEVEL_COLORS.medium}`,
+    backgroundColor: 'rgba(249, 115, 22, 0.08)',
+  },
+};

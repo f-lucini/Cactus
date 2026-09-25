@@ -23,9 +23,9 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
   or credential_process), writes them to a file of the session's read-only
   ~/.aws and renews them; the profile's own configuration, SSO cache and keys
   stay on the host. Claude Code selects it with AWS_PROFILE in its managed
-  settings. It is a different profile from `auth.profile`, the host profile the
-  analyses (report, review of permission requests, monitoring) run on with
-  Amazon Nova (bedrock.py), which never reaches the container.
+  settings. It is a different profile from `analysis.profile`, the host
+  profile the analyses (report, review of permission requests, monitoring) run
+  on with Amazon Nova (bedrock.py), which never reaches the container.
 
 Not supported yet (documented, not implemented): Google Vertex AI / Agent
 Platform, Microsoft Foundry, an Anthropic API key through `apiKeyHelper`, an LLM

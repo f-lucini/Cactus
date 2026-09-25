@@ -56,7 +56,7 @@ policies:
 
 - an **ARN**, used as is;
 - a **name**, looked up as an AWS managed policy (paths such as `job-function/ViewOnlyAccess` included), then as a customer managed policy in that account;
-- a **short form**: compared with the existing policy names ignoring case and punctuation, with `Access` added when needed — `readonly` is `ReadOnlyAccess`, `poweruser` is `PowerUserAccess`, `viewonly` is `job-function/ViewOnlyAccess`. A short form that fits several policies is an error that names them.
+- a **short form**: compared with the existing policy names ignoring case and punctuation, with `Access` added when needed: `readonly` is `ReadOnlyAccess`, `poweruser` is `PowerUserAccess`, `viewonly` is `job-function/ViewOnlyAccess`. A short form that fits several policies is an error that names them.
 
 Name lookups use `iam:GetPolicy` and `iam:ListPolicies` with your own profile; with ARNs only, no IAM call is made.
 
@@ -79,7 +79,7 @@ The escalation guard adds graded denies against privilege escalation to the sess
 
 Set the default with `escalation_guard:` in the configuration, and override it per session with `--escalation-guard` or the slider under *Advanced* in the Web UI.
 
-**Automatic `medium`.** At start, Cactus checks whether a profile's session policy *and* its role both allow IAM escalation (`iam:PassRole`, `iam:CreateRole`, attaching or putting role policies, new policy versions, trust policy changes) — typically an `AdministratorAccess` session on an `AdministratorAccess` role. The terminal then asks whether to raise that profile to `medium` (Enter means yes); the Web UI raises it and marks the session with a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it.
+**Automatic `medium`.** At start, Cactus checks whether a profile's session policy *and* its role both allow IAM escalation (`iam:PassRole`, `iam:CreateRole`, attaching or putting role policies, new policy versions, trust policy changes), typically an `AdministratorAccess` session on an `AdministratorAccess` role. The terminal then asks whether to raise that profile to `medium` (Enter means yes); the Web UI raises it and marks the session with a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it.
 
 The guard focuses on privilege escalation. Turning off Config, GuardDuty or Security Hub is left to your organization's SCPs.
 

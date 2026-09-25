@@ -201,6 +201,8 @@ def start_options(
     config_path: Optional[str] = None,
     org: Optional[str] = None,
     egress: Optional[str] = None,
+    report_after: Optional[int] = None,
+    monitor_every: Optional[int] = None,
 ) -> dict[str, Any]:
     """
     The options of `cactus start`, spelled as on the command line, as the
@@ -218,6 +220,7 @@ def start_options(
     for key, value in (
         ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
+        ("report_after", report_after), ("monitor_every", monitor_every),
     ):
         if value is not None:
             record[key] = value
@@ -593,7 +596,7 @@ class Session:
                     f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
                     f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
                     f"(iam/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
-                    f"not a permission level: to change what the session may do, use --policy or `policies:`."
+                    f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or `policies:`."
                 ) from e
 
         # The tools image: aws + terraform (+ Claude CLI with claude_cli, + the
@@ -614,7 +617,7 @@ class Session:
             self.layout.ensure_dirs(self.layout.context_dir(self.session_id))
             self._write_context()
             self._open_channel()
-            if self.checks_enabled and not self.config.auth.bedrock:  # Nova needs no container
+            if self.checks_enabled and not self.config.analysis.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
             print(f"{PERM_COMMAND}: enabled (Claude gets {self.layout.context_dir(self.session_id) / CONTEXT_FILE}"
                   " and can ask for extra AWS permissions; you answer on this terminal)")
@@ -840,7 +843,13 @@ class Session:
         UI, --yes) it is applied, and recorded in meta.json so the UI can show
         it. A check that cannot run (no IAM permission on the host profile) is
         reported and changes nothing: the guard is a safety net, not a gate.
+
+        A level chosen for this session (`-g`, or the Web UI's slider) is the
+        user's own decision and is left alone: they were told what the session
+        can do before it started, and `-g off` means off.
         """
+        if (self.metadata.start_options or {}).get("escalation_guard"):
+            return
         if ESCALATION_LEVELS_ORDER.index(self.config.escalation_guard.session_level) >= \
                 ESCALATION_LEVELS_ORDER.index("medium"):
             return
@@ -1080,7 +1089,7 @@ class Session:
             return
         self.monitor = Monitor(self, minutes, self._alerts.put)
         self.monitor.start()
-        model = "Amazon Nova Micro" if self.config.auth.bedrock else "Claude Haiku in the analysis sandbox"
+        model = "Amazon Nova Micro" if self.config.analysis.bedrock else "Claude Haiku in the analysis sandbox"
         print(f"Live monitoring: every {minutes} min, windows with AWS activity, permission requests or refused "
               f"connections are checked by {model}; you are alerted only on anomalies.")
 
@@ -1590,7 +1599,7 @@ class Session:
         """
         Checks on permission requests - the AI review, and the Access Analyzer
         checks policy_validation turns on: only when the AI analysis is enabled
-        (analysis.auto, off by default).
+        (analysis.auto_minutes, off by default).
         """
         return self.config.analysis.auto
 
@@ -1602,7 +1611,7 @@ class Session:
         review can compare the request with the task the user actually gave.
         """
         from .analyzer import AnalysisError
-        from .bedrock import BedrockError, auth_client
+        from .bedrock import BedrockError, analysis_client
         from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
 
         policy = {"account": state.account_id, "role": state.params.role_arn.rsplit("/", 1)[-1],
@@ -1612,8 +1621,8 @@ class Session:
             chat = session_chat(self.layout.claude_data_dir(self.ws_hash), self.metadata.start_time)
             evidence = build_evidence(request, warnings, policy, chat)
             print(f"AI review of request {request.id} running (up to a few minutes)...")
-            if self.config.auth.bedrock:
-                return run_review_on_bedrock(evidence, *auth_client(self.config)), None
+            if self.config.analysis.bedrock:
+                return run_review_on_bedrock(evidence, *analysis_client(self.config)), None
             return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
                               ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE,
                               egress=analysis_policy(self.config)), None
@@ -1658,12 +1667,12 @@ class Session:
         """
         Optional O1: run `cactus report` on its own after the session ends.
 
-        A detached background process sleeps `analysis.delay_minutes` (to let
+        A detached background process sleeps `analysis.auto_minutes` (to let
         CloudTrail catch up) and then produces the report, so the foreground
         command returns at once. Its output goes to auto-report.log in the session
         directory. If it cannot be launched, the manual command is printed instead.
         """
-        delay = self.config.analysis.delay_minutes
+        delay = self.config.analysis.auto_minutes
         log_path = self.session_dir / "auto-report.log"
         cmd = [sys.executable, "-m", "cactus", "report", self.session_id, "--after", str(delay * 60)]
         if self.config_path is not None:
@@ -1686,9 +1695,8 @@ class Session:
         finally:
             if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
                 log.close()
-        when = "shortly" if delay == 0 else f"in ~{delay} min"
-        print(f"Automatic analysis scheduled {when} (analysis.auto). Result: {self.session_dir / 'report.md'}, "
-              f"log: {log_path}. Turn it off with analysis.auto: false.")
+        print(f"Automatic analysis scheduled in ~{delay} min (analysis.auto_minutes). Result: "
+              f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:
         """

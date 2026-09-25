@@ -229,6 +229,9 @@ def generate_devcontainer_json(
         # forward the host's git credentials (gitaccess.py).
         "GIT_CONFIG_GLOBAL": f"{GIT_MOUNT}/{GITCONFIG_FILE}",
         "GIT_CONFIG_NOSYSTEM": "1",
+        # A credential prompt must fail rather than be answered by the host: no
+        # terminal prompt, and no VS Code askpass (also off in the settings below).
+        "GIT_TERMINAL_PROMPT": "0",
     }
     timezone = host_timezone()
     if timezone:
@@ -257,8 +260,15 @@ def generate_devcontainer_json(
         "updateRemoteUserUID": True,
         "customizations": {"vscode": {
             "extensions": extension_ids,
-            # Bedrock needs no claude.ai sign-in; the extension must not ask for one.
-            **({"settings": {"claudeCode.disableLoginPrompt": True}} if bedrock else {}),
+            "settings": {
+                # VS Code must not answer git in the container with the account
+                # signed in on the host: no askpass in terminals, no GitHub
+                # session for git operations (gitaccess.py).
+                "git.terminalAuthentication": False,
+                "github.gitAuthentication": False,
+                # Bedrock needs no claude.ai sign-in; the extension must not ask for one.
+                **({"claudeCode.disableLoginPrompt": True} if bedrock else {}),
+            },
         }},
         "runArgs": run_args,
         "mounts": mounts,

@@ -16,7 +16,9 @@ from .conftest import stubbed_sts
 from .test_session import make_session, quiet_host, use_aws, workspace  # noqa: F401 (fixtures)
 
 
-BEDROCK = {"mode": "bedrock", "profile": "ai", "claude_profile": "claude"}
+BEDROCK = {"mode": "bedrock", "claude_profile": "claude"}
+# With auth bedrock the analyses run on Nova by default, on a profile of their own.
+NOVA = {"profile": "ai"}
 
 
 def refreshable(access_key="ASIACLAUDE0000001", minutes=60, refreshed=None):
@@ -33,27 +35,77 @@ class TestConfig:
         assert Config._from_dict({"auth": "login"}).auth.mode == "login"
 
     def test_bedrock_needs_both_profiles(self):
-        auth = Config._from_dict({"auth": {**BEDROCK, "region": "eu-west-1",
-                                           "model": "eu.anthropic.claude-sonnet-4-6"}}).auth
-        assert auth.bedrock and auth.profile == "ai" and auth.claude_profile == "claude"
+        config = Config._from_dict({"auth": {**BEDROCK, "region": "eu-west-1",
+                                             "model": "eu.anthropic.claude-sonnet-4-6"}, "analysis": NOVA})
+        auth = config.auth
+        assert auth.bedrock and auth.claude_profile == "claude"
         assert auth.model == "eu.anthropic.claude-sonnet-4-6"
-        with pytest.raises(ValueError, match="needs auth.profile"):
-            Config._from_dict({"auth": "bedrock"})
+        assert config.analysis.bedrock and config.analysis.profile == "ai"  # Nova by default on Bedrock
         with pytest.raises(ValueError, match="needs auth.claude_profile"):
-            Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai"}})
+            Config._from_dict({"auth": "bedrock"})
+        with pytest.raises(ValueError, match="needs analysis.profile"):
+            Config._from_dict({"auth": BEDROCK})
 
     @pytest.mark.parametrize("value, match", [
         ({"mode": "vertex"}, "auth.mode"),
-        ({"mode": "login", "profile": "x"}, "bedrock only"),
         ({"mode": "login", "claude_profile": "x"}, "bedrock only"),
-        ({"mode": "bedrock", "profile": "../x", "claude_profile": "c"}, "auth.profile"),
-        ({"mode": "bedrock", "profile": "x", "claude_profile": "c d"}, "auth.claude_profile"),
-        ({"mode": "bedrock", "profile": "x", "claude_profile": "x"}, "dedicated to Claude Code"),
+        ({"mode": "bedrock", "claude_profile": "c d"}, "auth.claude_profile"),
+        ({**BEDROCK, "profile": "ai"}, "now analysis.profile"),
         ({**BEDROCK, "token": "t"}, "unknown keys"),
     ])
     def test_invalid(self, value, match):
         with pytest.raises(ValueError, match=match):
-            Config._from_dict({"auth": value})
+            Config._from_dict({"auth": value, "analysis": NOVA})
+
+
+class TestAnalysisEngine:
+    """Where the analyses run: Claude in the sandbox, or Nova on Bedrock instead (no Claude tokens)."""
+
+    def test_claude_by_default_with_the_login(self):
+        config = Config._from_dict({})
+        assert config.analysis.engine == "claude" and not config.analysis.bedrock
+
+    def test_nova_with_the_login(self):
+        config = Config._from_dict({"analysis": {"engine": "bedrock", "profile": "ai", "region": "eu-west-1"}})
+        assert config.analysis.bedrock and config.analysis.profile == "ai" and config.analysis.region == "eu-west-1"
+
+    def test_claude_in_the_sandbox_with_auth_bedrock_when_asked(self):
+        config = Config._from_dict({"auth": BEDROCK, "analysis": {"engine": "claude"}})
+        assert not config.analysis.bedrock
+
+    @pytest.mark.parametrize("data, match", [
+        ({"analysis": {"engine": "bedrock"}}, "needs analysis.profile"),
+        ({"analysis": {"engine": "gpt"}}, "analysis.engine must be"),
+        ({"analysis": {"profile": "ai"}}, "engine bedrock only"),
+        ({"analysis": {"engine": "bedrock", "profile": "../x"}}, "analysis.profile must be"),
+        ({"auth": BEDROCK, "analysis": {"profile": "claude"}}, "dedicated to Claude Code"),
+        ({"logging_account": {"profile": "log", "bedrock": {"enabled": True}}}, "no longer a setting"),
+    ])
+    def test_invalid(self, data, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict(data)
+
+    def test_every_analysis_takes_the_nova_path(self, monkeypatch):
+        """With the engine on Bedrock no call goes to the Claude sandbox: report, request review, monitor."""
+        from cactus import bedrock, monitor, report
+        calls = []
+        monkeypatch.setattr(bedrock, "analysis_client", lambda config: (object(), "eu-west-1"))
+        monkeypatch.setattr(bedrock, "analyse_with_schema",
+                            lambda client, model, *a, **k: calls.append(model) or {"ok": True})
+        monkeypatch.setattr(monitor, "run_analysis", lambda *a, **k: pytest.fail("the Claude sandbox ran"))
+        config = Config._from_dict({"analysis": {"engine": "bedrock", "profile": "ai"}})
+
+        assert report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config) == ({"ok": True},
+                                                                                    "eu.amazon.nova-lite-v1:0")
+
+        class Session:
+            pass
+        session = Session()
+        session.config = config
+        review = monitor.Monitor.__new__(monitor.Monitor)
+        review.session = session
+        assert review._review("<evidence-1>{}</evidence-1>", 1) == ({"ok": True}, "eu.amazon.nova-micro-v1:0")
+        assert calls == ["eu.amazon.nova-lite-v1:0", "eu.amazon.nova-micro-v1:0"]
 
 
 class TestContainer:
@@ -68,16 +120,19 @@ class TestContainer:
         assert any(m.endswith(f"target={CLAUDE_CODE.managed_dir},type=bind,readonly") for m in mounts)
         assert any(m.endswith(f"target={AWS_MOUNT},type=bind,readonly") for m in mounts)  # even with -p none
         assert not any("cactus-perm" in m for m in mounts)  # ask_access is off: no request channel
-        assert config["customizations"]["vscode"]["settings"] == {"claudeCode.disableLoginPrompt": True}
+        assert config["customizations"]["vscode"]["settings"]["claudeCode.disableLoginPrompt"] is True
 
     def test_login_mode_mounts_no_managed_settings(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, aws_credentials=False)
         assert not any(AWS_MOUNT in m or CLAUDE_CODE.managed_dir in m for m in config["mounts"])
-        assert "settings" not in config["customizations"]["vscode"]
+        settings = config["customizations"]["vscode"]["settings"]
+        assert "claudeCode.disableLoginPrompt" not in settings  # the login prompt belongs in this mode
+        # VS Code never answers git in the container with the host's account (gitaccess.py).
+        assert settings == {"git.terminalAuthentication": False, "github.gitAuthentication": False}
 
 
 class TestNovaAnalyses:
-    """auth bedrock: the report and the review run on the cheapest Nova model that does the job."""
+    """analysis.engine bedrock: the report and the review run on the cheapest Nova model that does the job."""
 
     class Client:
         def __init__(self, answer):
@@ -117,8 +172,8 @@ class TestNovaAnalyses:
     def test_report_on_nova_lite(self, monkeypatch):
         from cactus import bedrock, report
         client = self.Client("{}")
-        monkeypatch.setattr(bedrock, "auth_client", lambda config: (client, "us-west-2"))
-        config = Config._from_dict({"auth": BEDROCK})
+        monkeypatch.setattr(bedrock, "analysis_client", lambda config: (client, "us-west-2"))
+        config = Config._from_dict({"auth": BEDROCK, "analysis": NOVA})
         from cactus.analyzer import AnalysisError
         with pytest.raises(AnalysisError, match="not as asked"):  # "{}" is not a report
             report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config)
@@ -135,7 +190,7 @@ class TestSession:
         (layout.claude_auth).mkdir(parents=True, exist_ok=True)
         (layout.claude_auth / ".credentials.json").write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": 1}}')
 
-        session = make_session(Config._from_dict({"auth": {**BEDROCK, "region": "us-west-2"}}), workspace, layout)
+        session = make_session(Config._from_dict({"auth": {**BEDROCK, "region": "us-west-2"}, "analysis": NOVA}), workspace, layout)
         session.start()
         try:
             auth_file = session.aws_dir / "claude.json"
@@ -168,7 +223,7 @@ class TestSession:
         credentials = refreshable(minutes=20, refreshed=refreshed)
         use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": credentials} if profile == "claude"
                 else {"sts": aws})
-        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": []}), workspace, layout)
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
         session.start()
         try:
             assert session._renew_credentials() is None  # not due yet
@@ -186,7 +241,7 @@ class TestSession:
                                                           credentials):
         from cactus.session import SessionError
         use_aws(monkeypatch, lambda profile: {"sts": None, "credentials": credentials})
-        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": []}), workspace, layout)
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
         with pytest.raises(SessionError, match="auth.claude_profile 'claude'"):
             session.start()
         session.stop()
@@ -195,7 +250,7 @@ class TestSession:
         from cactus.session import SessionError
         from cactus.session import Session
         monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["claude", "dev"]))
-        session = make_session(Config._from_dict({"auth": BEDROCK, "profiles": ["claude"]}), workspace, layout)
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": ["claude"]}), workspace, layout)
         with pytest.raises(SessionError, match="cannot also be a session profile"):
             session.start()
         session.stop()

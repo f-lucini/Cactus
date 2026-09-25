@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
@@ -52,8 +52,11 @@ const ORG_TEMPLATE = `# Settings for this organization, laid over ~/.cactus/cact
 #   region: eu-west-1
 #   athena:
 #     enabled: true
-#   bedrock:
-#     enabled: false
+
+# The analyses on Amazon Nova instead of Claude (no Claude tokens):
+# analysis:
+#   engine: bedrock
+#   profile: acme-ai
 `;
 
 /** The file's `escalation_guard` as a session level: a string, or the older {level, inline} mapping. */
@@ -312,6 +315,8 @@ function ConfigForm({ config, data, org, set }: {
   });
   const auth = asRecord(data.auth);
   const bedrockMode = (typeof data.auth === 'string' ? data.auth : auth.mode ?? config.auth.mode) === 'bedrock';
+  // With auth bedrock the analyses run on Nova unless the file says otherwise.
+  const analysisEngine = String(getPath(data, ['analysis', 'engine']) ?? (bedrockMode ? 'bedrock' : config.analysis.engine));
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
@@ -405,14 +410,14 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="ask_access" hint="cactus-perm in the container, and managed instructions describing the session.">
             {bool(['ask_access'], config.ask_access)}
           </Field>
-          <Field label="editor" hint="Editor for the terminal's `e` answer (the Web UI edits in the browser).">
+          <Field label="editor" hint="Editor that opens to edit a request from the terminal; here you edit in the browser.">
             {text(['editor'], config.editor || '$VISUAL / $EDITOR / nano / vi')}
           </Field>
         </div>
         <More title="IAM Access Analyzer checks">
           <div style={{ ...s.hint, marginBottom: 8 }}>
-            Advice shown with a request, never an approval or a denial. They run only when <span style={s.mono}>analysis.auto</span> is true.
-            {!config.analysis.auto && <strong> Currently off.</strong>}
+            Advice shown with a request, never an approval or a denial. They run only when <span style={s.mono}>analysis.auto_minutes</span> is not 0.
+            {!config.analysis.auto_minutes && <strong> Currently off.</strong>}
           </div>
           <div style={GRID}>
             <Field label="policy_validation.validate" hint="ValidatePolicy (free, read-only).">
@@ -455,9 +460,6 @@ function ConfigForm({ config, data, org, set }: {
           <div style={GRID}>
             <Field label="auth.claude_profile" hint="Host profile prepared for Claude Code; its temporary credentials are copied into the container.">
               {text(['auth', 'claude_profile'], config.auth.claude_profile || 'required', { mono: true })}
-            </Field>
-            <Field label="auth.profile" hint="Host profile the analyses run on (Amazon Nova); stays on your machine.">
-              {text(['auth', 'profile'], config.auth.profile || 'required', { mono: true })}
             </Field>
             <Field label="auth.region" hint="Empty = the Claude profile's.">
               {text(['auth', 'region'], config.auth.region || 'from profile')}
@@ -524,11 +526,27 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={6}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          The report and the live monitor send the session's chat and AWS activity to a model, in a locked-down sandbox: both are off by default.
+          The report and the live monitor send the session's chat and AWS activity to a model: Claude in a locked-down sandbox,
+          or Amazon Nova on Bedrock, which spends no Claude tokens. Both are off by default.
         </div>
         <div style={GRID}>
-          <Field label="analysis.auto" hint="A report after every session (and the checks on permission requests).">
-            {bool(['analysis', 'auto'], config.analysis.auto)}
+          <Field label="analysis.engine" hint="claude: the sandbox, on your Claude login. bedrock: Amazon Nova, cheaper and no Claude tokens (default with auth bedrock).">
+            <select style={s.input} value={analysisEngine} onChange={(e) => set(['analysis', 'engine'], e.target.value)}>
+              {d.analysis_engines.map((m: AnalysisEngine) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </Field>
+          {analysisEngine === 'bedrock' && <>
+            <Field label="analysis.profile" hint="Host profile Nova runs on (bedrock:InvokeModel); stays on your machine.">
+              {text(['analysis', 'profile'], config.analysis.profile || 'required', { mono: true })}
+            </Field>
+            <Field label="analysis.region" hint="Empty = region, then the profile's.">
+              {text(['analysis', 'region'], config.analysis.region || 'from profile')}
+            </Field>
+          </>}
+        </div>
+        <div style={GRID}>
+          <Field label="analysis.auto_minutes" hint="A report that many minutes after a session ends (and the checks on permission requests). 0 = off.">
+            {text(['analysis', 'auto_minutes'], config.analysis.auto_minutes || '0 (off)', { type: 'number' })}
           </Field>
           <Field label="analysis.monitor_minutes" hint="Live review every N minutes (5-240), alerting only on anomalies. 0 = off.">
             {text(['analysis', 'monitor_minutes'], config.analysis.monitor_minutes || '0 (off)', { type: 'number' })}
@@ -540,9 +558,6 @@ function ConfigForm({ config, data, org, set }: {
           </Field>
           <Field label="analysis.notify" hint="Tell the UI and VS Code when a finding is dangerous.">
             {bool(['analysis', 'notify'], config.analysis.notify)}
-          </Field>
-          <Field label="analysis.delay_minutes" hint="Wait for CloudTrail before the automatic report.">
-            {text(['analysis', 'delay_minutes'], config.analysis.delay_minutes, { type: 'number' })}
           </Field>
         </div>
         <More title="Logging account (organization trail)">
@@ -562,12 +577,6 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="athena.organization_id" hint="Used by cactus setup.">{text(['logging_account', 'athena', 'organization_id'], la.athena.organization_id || 'o-…', { mono: true })}</Field>
             <Field label="athena.cloudtrail_bucket" hint="Used by cactus setup.">{text(['logging_account', 'athena', 'cloudtrail_bucket'], la.athena.cloudtrail_bucket || '', { mono: true })}</Field>
             <Field label="athena.cloudtrail_prefix">{text(['logging_account', 'athena', 'cloudtrail_prefix'], la.athena.cloudtrail_prefix || 'none', { mono: true })}</Field>
-          </div>
-          <h4 style={s.h4}>Bedrock second opinion</h4>
-          <div style={GRID}>
-            <Field label="bedrock.enabled" hint="Needs logging_account.profile.">{bool(['logging_account', 'bedrock', 'enabled'], la.bedrock.enabled)}</Field>
-            <Field label="bedrock.model_id">{text(['logging_account', 'bedrock', 'model_id'], la.bedrock.model_id, { mono: true })}</Field>
-            <Field label="bedrock.max_tokens">{text(['logging_account', 'bedrock', 'max_tokens'], la.bedrock.max_tokens, { type: 'number' })}</Field>
           </div>
         </More>
       </Section>

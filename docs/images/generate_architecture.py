@@ -7,7 +7,15 @@ with the official AWS icons of draw.io's aws4 library:
 The PNGs next to it (cactus-developer, cactus-environments, cactus-teams) are
 exported from that file, one per page: in draw.io, File > Export as > PNG; or
 headless, with the draw.io viewer (viewer.diagrams.net/js/viewer-static.min.js)
-rendering each page in a browser and a screenshot of it at 2x.
+rendering each page in a browser and a screenshot of it at 2x. Passing the file
+to the viewer, in `data-mxgraph='{"xml": ..., "page": n}'`, the ampersands of
+the XML have to be escaped once more: the HTML parser unescapes the attribute
+before the viewer parses it, and a label's `&lt;br&gt;` would reach it as a tag
+and cut the diagram short.
+
+Labels are placed by hand here, so keep each one inside the box it belongs to:
+the account boxes are as wide as their longest label, and an icon whose label
+sits beside it is offset so that the label stays in.
 """
 
 import html
@@ -144,10 +152,11 @@ def environments():
     idc = p.icon("idc", 80, 320, f"IAM Identity Center{BR}permission set Developers")
     p.edge(dev, idc)
     envs = [(260, "Prod", "CactusProdViewOnly", "ViewOnlyAccess"),
-            (440, "PreProd", "CactusPreprodReadOnly", "ReadOnlyAccess"),
-            (620, "Dev", "CactusDevPowerUser", "PowerUserAccess")]
+            (450, "PreProd", "CactusPreprodReadOnly", "ReadOnlyAccess"),
+            (640, "Dev", "CactusDevPowerUser", "PowerUserAccess")]
     for cx, name, role_name, policy in envs:
-        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 75, 250, 150, 360)
+        # Wide enough for "ceiling PowerUserAccess", the longest line inside.
+        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 88, 250, 176, 360)
         ou = p.icon("ou", cx, 160, name.upper(), at="right")
         p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
         p.icon("account", cx, 264, f"{name} account")
@@ -164,25 +173,27 @@ def environments():
 
 def teams():
     """One role per team, in the foundation accounts where the team works."""
-    p = Page("Teams", 900, 700)
-    org = management(p, 640)
-    ous = [(340, "INFRASTRUCTURE", [(230, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
-                                    (450, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
-           (690, "SECURITY", [(690, "Security", "CactusSecurityAuditor", "SecurityAudit")])]
+    p = Page("Teams", 960, 700)
+    org = management(p, 700, cfn_x=560)
+    ous = [(340, "INFRASTRUCTURE", [(220, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
+                                    (460, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
+           (700, "SECURITY", [(700, "Security", "CactusSecurityAuditor", "SecurityAudit")])]
     roles = {}
     for ou_x, ou_name, accounts in ous:
         ou = p.icon("ou", ou_x, 160, ou_name, at="right")
         p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        # The account boxes hold the longest label they contain (CactusPlatformEngineer),
+        # so the role sits left of centre and its policy right of it, both inside.
         for cx, account, role_name, policy in accounts:
-            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 100, 250, 200, 280)
+            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 110, 250, 220, 280)
             p.icon("account", cx, 264, f"{account}{BR}account")
-            roles[role_name] = p.icon("role", cx - 40, 440, f"{role_name}{BR}{policy}", at="top")
-            p.icon("policy", cx + 50, 444, "session policy")
-    for cx, team, role_name in [(190, "NetworkTeam", "CactusNetworkAdmin"), (410, "PlatformTeam", "CactusPlatformEngineer"),
-                                (650, "SecurityTeam", "CactusSecurityAuditor")]:
+            roles[role_name] = p.icon("role", cx - 25, 440, f"{role_name}{BR}{policy}", at="top")
+            p.icon("policy", cx + 55, 444, "session policy")
+    for cx, team, role_name in [(195, "NetworkTeam", "CactusNetworkAdmin"), (435, "PlatformTeam", "CactusPlatformEngineer"),
+                                (675, "SecurityTeam", "CactusSecurityAuditor")]:
         t = p.icon("users", cx, 600, team)
         p.edge(t, roles[role_name], "", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
-    p.icon("idc", 50, 596, "IAM Identity Center")
+    p.icon("idc", 70, 596, "IAM Identity Center")
     return p
 
 

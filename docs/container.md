@@ -22,6 +22,8 @@ Every session runs in a container built from a **tools image** that Cactus build
 | Claude Code CLI (`claude` in the terminal) | Only with `claude_cli: true`; the VS Code extension does not need it |
 | VS Code extensions | Claude Code and Live Preview, plus yours |
 
+Everything in the image comes from the vendor that publishes it, over a verified channel: Microsoft's devcontainers base image, the AWS CLI installer checked against the AWS CLI team's published GPG key, Terraform from HashiCorp's signed repository, the rest from Ubuntu's own repositories through APT. The same goes for the hosts an allowlist session may reach ([Network access](egress.md#adding-and-removing-hosts)), and both lists can be cut down: `tools` adds, `egress.deny` and `egress.packages: false` take away.
+
 The container runs as the non-root user `vscode`. `sudo` does not work, by design, so nothing is installed system-wide while a session runs: that is what the image is for. To install something for a moment, use your home (`pip install --user <tool>`); it is lost when the container is recreated.
 
 ## VS Code extensions
@@ -40,7 +42,7 @@ For one session: `cactus ~/proj -e ms-python.python`. Find an extension's id on 
 tools: [jq, ripgrep, python3-pip]
 ```
 
-For one session: `cactus ~/proj -t jq -t ripgrep`. Each distinct set of packages gets its own image, built once — a few minutes — on the first session that uses it. Packages come from Ubuntu's repositories, verified by APT.
+For one session: `cactus ~/proj -t jq -t ripgrep`. Each distinct set of packages gets its own image, built once, a few minutes, on the first session that uses it. Packages come from Ubuntu's repositories, verified by APT.
 
 Both lists can be edited in the Web UI (**Settings → Container**, with the built-in entries shown locked) and extended for one session under *Advanced*.
 

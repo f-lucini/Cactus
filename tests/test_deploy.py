@@ -1,5 +1,6 @@
-"""`cactus setup FILE`: the setup file, the plan and the CloudFormation calls (deploy.py)."""
+"""`cactus setup`: the flags, the setup file, the plan and the CloudFormation calls (deploy.py)."""
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,8 @@ from botocore.exceptions import ClientError
 
 from cactus import cli, deploy
 from cactus.config import Config
-from cactus.deploy import SetupError, client_settings, describe_plan, load_setup, parse_setup, write_client_settings
+from cactus.deploy import (SetupError, client_settings, client_settings_text, describe_plan, load_setup,
+                           parse_setup, plan_from_flags, write_client_settings)
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "setup"
 
@@ -75,7 +77,8 @@ class TestSetupFile:
         ({"ous": []}, "ous"),
         ({"ous": ["ou-../../etc"]}, "ous"),
         ({"require_source_identity": "yes"}, "true or false"),
-        ({"session_policy": "ReadOnlyAccess"}, "needs profiles"),
+        # The policy a session starts with is the user's own, not the deployment's.
+        ({"session_policy": "ReadOnlyAccess"}, "unknown keys"),
         ({"profiles": ["../x"]}, "profiles"),
     ])
     def test_invalid_roles_are_refused(self, change, match):
@@ -108,16 +111,29 @@ class TestSetupFile:
 
 
 class TestClientSettings:
-    def test_environments_map_each_profile_glob_to_its_role_and_policy(self):
+    def test_the_file_can_map_profile_globs_to_the_roles(self):
         plan = load_setup(EXAMPLES / "environments.yaml")
         settings = client_settings(plan)
         assert settings["roles"] == {"dev-*": "CactusDevPowerUser", "preprod-*": "CactusPreprodReadOnly",
                                      "prod-*": "CactusProdViewOnly"}
-        assert settings["policies"]["rules"][2] == {"match": ["prod-*"], "managed": ["job-function/ViewOnlyAccess"]}
+        # The policy a session starts with is never decided by the deployment.
+        assert "policies" not in settings
         assert settings["logging_account"]["athena"]["enabled"] is True
         assert settings["logging_account"]["profile"] == "org-logging"
         # What setup writes is a valid organization file.
         Config._from_dict(settings)
+        assert yaml.safe_load(client_settings_text(plan)) == settings
+
+    def test_without_profiles_several_roles_leave_the_mapping_to_the_user(self):
+        plan = load_setup(EXAMPLES / "teams.yaml")
+        for role in plan.roles:
+            role.profiles = []
+        settings = client_settings(plan)
+        # Which local profile reaches which account is not something a deployment knows.
+        assert "roles" not in settings and "role_name" not in settings
+        text = client_settings_text(plan)
+        assert "#     \"profile-glob\": CactusSecurityAuditor    # ou-abcd-security" in text
+        assert (yaml.safe_load(text) or {}) == settings
 
     def test_one_role_everywhere_is_just_role_name(self):
         assert client_settings(load_setup(EXAMPLES / "developer.yaml")) == {"role_name": "CactusAgentRole"}
@@ -129,6 +145,160 @@ class TestClientSettings:
         path.write_text("edited: by hand\n")
         again, _ = write_client_settings(plan, tmp_path)
         assert again is None and path.read_text() == "edited: by hand\n"
+
+
+SSO_CALLER = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Developers_1a2b3c4d5e6f0789/jane.doe"
+
+
+class FakeSession:
+    """A boto3.Session stand-in for the flags: who the profile is, where it is, which organization."""
+
+    def __init__(self, arn=SSO_CALLER, region_name="eu-west-1", organization="o-abcdefghij",
+                 account="111122223333", management_account="111122223333"):
+        self.arn, self.region_name, self.organization = arn, region_name, organization
+        self.account, self.management_account = account, management_account
+
+    def client(self, service):
+        if service == "sts":
+            return SimpleNamespace(get_caller_identity=lambda: {"Arn": self.arn, "Account": self.account})
+        if service == "organizations":
+            if self.organization is None:
+                raise error("AccessDeniedException", "not part of an organization")
+            return SimpleNamespace(describe_organization=lambda: {"Organization": {
+                "Id": self.organization, "MasterAccountId": self.management_account}})
+        raise AssertionError(f"unexpected client {service}")
+
+
+def sessions(**kwargs):
+    """A session factory giving every profile the same identity."""
+    return lambda profile_name=None, region_name=None: FakeSession(**kwargs)
+
+
+class TestFlags:
+    """`cactus setup` without a file: the plan comes from the flags and the deploying profile."""
+
+    def test_one_account_is_the_default_role_with_the_ceiling_asked_for(self):
+        plan, notes = plan_from_flags(sessions(), permission="my-sandbox=poweruser")
+        assert (plan.target, plan.profile, plan.region) == ("account", "my-sandbox", "eu-west-1")
+        [role] = plan.roles
+        assert role.name == "CactusAgentRole" and role.stack_name == "cactus-CactusAgentRole" and role.ous == []
+        assert role.parameters() == {"RoleName": "CactusAgentRole", "PermissionSetName": "Developers",
+                                     "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess",
+                                     "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true"}
+        # The two lookups the user has to be able to check before confirming.
+        assert "Permission set Developers" in notes[0] and "--permission-set" in notes[0]
+        assert "Region eu-west-1, from profile my-sandbox." in notes
+        assert client_settings(plan) == {"role_name": "CactusAgentRole"}
+
+    @pytest.mark.parametrize("flag, expected", [
+        ("my-sandbox=poweruser", "arn:aws:iam::aws:policy/PowerUserAccess"),
+        ("my-sandbox=readonly", "arn:aws:iam::aws:policy/ReadOnlyAccess"),
+        ("my-sandbox=viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
+        ("my-sandbox=AWSLambda_FullAccess", "arn:aws:iam::aws:policy/AWSLambda_FullAccess"),
+        ("my-sandbox=arn:aws:iam::123456789012:policy/Own", "arn:aws:iam::123456789012:policy/Own"),
+    ])
+    def test_a_ceiling_is_a_short_form_a_name_or_an_arn(self, flag, expected):
+        plan, _ = plan_from_flags(sessions(), permission=flag)
+        assert plan.roles[0].policy_arn == expected
+
+    def test_organizational_units_sharing_a_ceiling_share_one_role(self):
+        plan, _ = plan_from_flags(sessions(), management="org-management", ous=[
+            "ou-abcd-dev00000=poweruser", "ou-abcd-preprod0=readonly", "ou-abcd-prod0000=readonly"])
+        assert plan.target == "organization" and plan.profile == "org-management" and plan.call_as == "SELF"
+        assert [(r.name, r.ous) for r in plan.roles] == [
+            ("CactusPowerUserAccess", ["ou-abcd-dev00000"]),
+            ("CactusReadOnlyAccess", ["ou-abcd-preprod0", "ou-abcd-prod0000"]),
+        ]
+        # Several roles: the client is told what to map its profiles to, and nothing is decided for it.
+        assert client_settings(plan) == {}
+        assert '"profile-glob": CactusReadOnlyAccess' in client_settings_text(plan)
+
+    def test_an_account_that_is_not_the_management_one_deploys_as_a_delegated_administrator(self):
+        """Nothing to pass: the caller's account against the organization's own says which it is."""
+        plan, notes = plan_from_flags(sessions(account="999988887777"), management="cfn-admin",
+                                      ous=["r-abcd=readonly"])
+        assert plan.call_as == "DELEGATED_ADMIN"
+        assert "delegated CloudFormation administrator" in notes[-1]
+        plan, notes = plan_from_flags(sessions(), management="org-management", ous=["r-abcd=readonly"])
+        assert plan.call_as == "SELF" and "Organization o-abcdefghij" in notes[-1]
+
+    def test_the_role_can_be_named(self):
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=readonly", role="AgentSandbox")
+        assert plan.roles[0].name == "AgentSandbox" and plan.roles[0].stack_name == "cactus-AgentSandbox"
+        assert client_settings(plan) == {"role_name": "AgentSandbox"}
+        with pytest.raises(SetupError, match="names one role"):
+            plan_from_flags(sessions(), management="m", ous=["r-abcd=readonly", "ou-abcd-dev00000=poweruser"],
+                            role="AgentSandbox")
+
+    def test_one_ceiling_everywhere_keeps_the_default_role_name(self):
+        plan, _ = plan_from_flags(sessions(), management="org-management",
+                                  ous=["r-abcd=poweruser"], org="acme")
+        assert [(r.name, r.ous) for r in plan.roles] == [("CactusAgentRole", ["r-abcd"])]
+        assert plan.client_org == "acme" and client_settings(plan) == {"role_name": "CactusAgentRole"}
+
+    def test_the_permission_set_can_be_named_when_it_is_not_the_one_signed_in_with(self):
+        plan, notes = plan_from_flags(sessions(arn="arn:aws:iam::111122223333:user/deployer"),
+                                      management="org-management", ous=["r-abcd=readonly"],
+                                      permission_set="Developers")
+        assert plan.roles[0].permission_set == "Developers"
+        assert not any("Permission set" in note for note in notes)  # nothing was guessed
+
+    def test_athena_reads_the_organization_id_from_the_deploying_profile(self):
+        plan, notes = plan_from_flags(sessions(), management="org-management", ous=["r-abcd=readonly"],
+                                      athena="org-logging=my-org-trail")
+        assert plan.athena.profile == "org-logging" and plan.athena.cloudtrail_bucket == "my-org-trail"
+        assert plan.athena.organization_id == "o-abcdefghij"
+        assert "Organization o-abcdefghij, from profile org-management." in notes
+        athena = client_settings(plan)["logging_account"]["athena"]
+        assert athena["enabled"] is True and athena["organization_id"] == "o-abcdefghij"
+        # Without a profile of its own, the trail's account is the deploying one.
+        plan, _ = plan_from_flags(sessions(), permission="solo=readonly", athena="my-trail")
+        assert plan.athena.profile == "solo"
+
+    @pytest.mark.parametrize("flags, match", [
+        ({}, "nothing to deploy"),
+        ({"permission": "a=readonly", "management": "b"}, "one or the other"),
+        ({"permission": "a=readonly", "ous": ["r-abcd=readonly"]}, "-m <management profile>"),
+        ({"management": "b"}, "needs at least one -o"),
+        ({"management": "b", "ous": ["ou-../../etc=readonly"]}, "organizational unit id"),
+        ({"management": "b", "ous": ["r-abcd=readonly", "r-abcd=poweruser"]}, "two ceilings"),
+        ({"permission": "my sandbox=readonly"}, "AWS profile name"),
+        ({"permission": "a=Not A Policy!"}, "the ceiling"),
+        # The ceiling is never guessed: it is the most a session there will ever be able to do.
+        ({"permission": "my-sandbox"}, "-p my-sandbox=CEILING"),
+        ({"management": "b", "ous": ["r-abcd"]}, "-o r-abcd=CEILING"),
+        ({"permission": "a=readonly", "permission_set": "x" * 40}, "--permission-set"),
+        ({"permission": "a=readonly", "org": "../acme"}, "--org"),
+        ({"permission": "a=readonly", "athena": "UPPER"}, "the bucket"),
+        ({"permission": "a=readonly", "role": "bad name"}, "-r must be an IAM role name"),
+    ])
+    def test_flags_that_contradict_each_other_or_are_invalid(self, flags, match):
+        with pytest.raises(SetupError, match=re.escape(match)):
+            plan_from_flags(sessions(), **flags)
+
+    def test_a_caller_that_is_not_an_identity_center_session_has_no_permission_set_to_trust(self):
+        with pytest.raises(SetupError, match="--permission-set"):
+            plan_from_flags(sessions(arn="arn:aws:iam::111122223333:user/deployer"),
+                            permission="my-sandbox=readonly")
+
+    def test_a_profile_without_a_region_is_asked_about_never_given_one(self):
+        asked = []
+        plan, _ = plan_from_flags(sessions(region_name=None), permission="my-sandbox=readonly",
+                                  ask=lambda q: asked.append(q) or "us-east-1")
+        assert plan.region == "us-east-1" and "my-sandbox has no region" in asked[0]
+        # Nothing to ask on (a script, --yes), or an answer that is not a region.
+        with pytest.raises(SetupError, match="no region for profile my-sandbox"):
+            plan_from_flags(sessions(region_name=None), permission="my-sandbox=readonly")
+        with pytest.raises(SetupError, match="not an AWS region"):
+            plan_from_flags(sessions(region_name=None), permission="my-sandbox=readonly", ask=lambda q: "Europe")
+        # --region says it outright, and then nothing is asked or reported.
+        plan, notes = plan_from_flags(sessions(region_name=None), permission="my-sandbox=readonly",
+                                      region="us-east-1", ask=lambda q: pytest.fail("--region was given"))
+        assert plan.region == "us-east-1" and not any("Region" in note for note in notes)
+
+    def test_athena_outside_an_organization_says_what_to_do(self):
+        with pytest.raises(SetupError, match="use a setup file"):
+            plan_from_flags(sessions(organization=None), permission="my-sandbox=readonly", athena="my-trail")
 
 
 class FakeCfn:
@@ -279,6 +449,29 @@ class TestCli:
         bad.write_text("target: account\nregion: eu-west-1\nroles: []\n")
         assert cli.main(["setup", str(bad), "--profile", "x"]) == 1
         assert "roles must be a non-empty list" in capsys.readouterr().err
+
+    def test_the_flags_deploy_without_a_file_after_the_user_confirms(self, monkeypatch, capsys):
+        monkeypatch.setattr("boto3.Session", lambda profile_name=None, region_name=None: FakeSession())
+        deployed = []
+        monkeypatch.setattr(deploy, "deploy", lambda plan, *a, **k: deployed.append(plan))
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        assert cli.main(["setup", "-p", "my-sandbox=readonly"]) == 0
+        [plan] = deployed
+        assert plan.target == "account" and plan.roles[0].policy_arn.endswith("/ReadOnlyAccess")
+        out = capsys.readouterr().out
+        assert "Permission set Developers" in out and "assumable from permission set Developers" in out
+
+    def test_a_file_and_the_flags_are_not_mixed(self, capsys):
+        assert cli.main(["setup", str(EXAMPLES / "developer.yaml"), "-p", "my-sandbox"]) == 1
+        assert "use the file or the flags" in capsys.readouterr().err
+
+    def test_org_is_the_one_flag_a_file_takes(self, tmp_path, monkeypatch, capsys):
+        """Where the client settings go is the reader's business, not the deployment's."""
+        monkeypatch.setattr(deploy, "deploy", lambda *a, **k: None)
+        monkeypatch.setattr(cli.Config, "load", lambda **k: SimpleNamespace(orgs_dir=tmp_path))
+        assert cli.main(["setup", str(EXAMPLES / "developer.yaml"), "--org", "acme", "--yes"]) == 0
+        assert (tmp_path / "acme.yaml").exists()
+        assert "acme" in capsys.readouterr().out
 
     def test_declining_the_plan_deploys_nothing(self, monkeypatch):
         monkeypatch.setattr(deploy, "deploy", lambda *a, **k: pytest.fail("declined"))

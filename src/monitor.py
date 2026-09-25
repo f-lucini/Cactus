@@ -17,7 +17,7 @@ Token use is kept down on purpose:
 - only the window's own chat and events go in, with the user's requests and
   one-line verdicts on the earlier windows for context;
 - a small model does the triage: Haiku through the analysis sandbox, Nova
-  Micro with `auth: bedrock`;
+  Micro with `analysis.engine: bedrock`;
 - the final report reuses the reviews: the windows already reviewed reach it
   as their verdicts, not as their chat and events again (report.py).
 
@@ -289,12 +289,12 @@ class Monitor:
         atomic_write(path, existing + json.dumps(record, ensure_ascii=False) + "\n", 0o600)
 
     def _review(self, prompt: str, index: int) -> tuple[dict[str, Any], str]:
-        """The model call: Nova Micro with auth bedrock, else Haiku in the analysis sandbox."""
+        """The model call: Nova Micro with analysis.engine bedrock, else Haiku in the analysis sandbox."""
         config = self.session.config
-        if config.auth.bedrock:
-            from .bedrock import REVIEW_MODEL, analyse_with_schema, auth_client, inference_profile
+        if config.analysis.bedrock:
+            from .bedrock import REVIEW_MODEL, analyse_with_schema, analysis_client, inference_profile
 
-            client, region = auth_client(config)
+            client, region = analysis_client(config)
             model = inference_profile(REVIEW_MODEL, region)
             return analyse_with_schema(client, model, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, prompt,
                                        validate_review, BEDROCK_MAX_TOKENS), model

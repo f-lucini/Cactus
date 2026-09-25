@@ -362,9 +362,9 @@ class ConfigResponse(BaseModel):
     # IAM Access Analyzer checks run before a permission request is approved.
     policy_validation: dict[str, Any] = {}
     # The organization's log archive account: Athena over the organizational
-    # trail, and the optional Bedrock cross-check. Absent unless configured.
+    # trail. Absent unless configured.
     logging_account: dict[str, Any] = {}
-    # How Claude Code signs in: {mode: login|bedrock, profile, region, model}.
+    # How Claude Code signs in: {mode: login|bedrock, claude_profile, region, model}.
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}

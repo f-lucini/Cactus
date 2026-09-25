@@ -8,17 +8,17 @@ Both send session data to a model, so both are **off until you turn them on**.
 
 - [Running a report](#running-a-report)
 - [What a report contains](#what-a-report-contains)
-- [Automatic reports](#automatic-reports)
+- [Automatic reports and live monitoring](#automatic-reports-and-live-monitoring)
 - [Live monitoring](#live-monitoring)
 - [Notifications](#notifications)
 - [Events from Athena](#events-from-athena)
-- [A second opinion on Bedrock](#a-second-opinion-on-bedrock)
+- [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude)
 - [Who ran a session](#who-ran-a-session)
 - [Design notes](#design-notes)
 
 ## Running a report
 
-CloudTrail delivers events within about 15 minutes, so run the report some time after the session ended:
+CloudTrail usually delivers events within a few minutes (AWS gives about 5 minutes as the average, and does not guarantee it), so run the report a little after the session ended:
 
 ```bash
 cactus report                              # the recent sessions
@@ -37,7 +37,7 @@ In the Web UI, use the **Reports** page.
 | `medium` | Also medium and high security findings, and discrepancies with real but limited impact |
 | `low` | Also read events: over-broad reads, reads unrelated to the task |
 
-**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis uses the Claude login your sessions share, or `~/.cactus/analyzer-token` (the output of `claude setup-token`, or an Anthropic API key, mode `0600`), or Amazon Nova with `auth: bedrock`. The first report builds the `cactus-analyzer` image.
+**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis uses the Claude login your sessions share, or `~/.cactus/analyzer-token` (the output of `claude setup-token`, or an Anthropic API key, mode `0600`); the first report builds the `cactus-analyzer` image. Or it runs on Amazon Nova and spends no Claude tokens: see [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude).
 
 ## What a report contains
 
@@ -54,24 +54,29 @@ In the Web UI, use the **Reports** page.
 5. Security: resources created or changed against AWS best practices, and attempts to get around the session's limits.
 6. Suspected prompt injection in the session data.
 
-Next to the report: `evidence.json` (everything the analysis saw) and `observed-policy.json` — every action that succeeded, as an `Allow` policy: a starting point for a narrower session policy next time.
+Next to the report: `evidence.json` (everything the analysis saw) and `observed-policy.json`, every action that succeeded as an `Allow` policy: a starting point for a narrower session policy next time.
 
-## Automatic reports
+## Automatic reports and live monitoring
+
+The two background analyses are configured the same way: a number of minutes, `0` is off, and both are off until you ask for them (each sends session data to a model).
 
 ```yaml
 analysis:
-  auto: true             # a report after every session
-  delay_minutes: 5       # wait first; raise it if reports show 0 events
+  auto_minutes: 5        # a report that many minutes after each session ends; 0 = off
+  monitor_minutes: 15    # review a running session every N minutes (5 to 240); 0 = off
 ```
 
-The report runs in the background after the session ends and writes `auto-report.log` next to the report. With `analysis.auto`, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
+Per session, from the terminal (in the Web UI both are settings, under **Reports and monitoring**):
+
+```bash
+cactus ~/proj --report-after 5       # this session gets an automatic report 5 min after it ends
+cactus ~/proj --monitor-every 15     # and is reviewed every 15 min while it runs
+cactus ~/proj --report-after 0       # neither, whatever the configuration says
+```
+
+The report runs in the background after the session ends and writes `auto-report.log` next to it. Raise `auto_minutes` if reports come back with 0 events: CloudTrail was still catching up. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
 
 ## Live monitoring
-
-```yaml
-analysis:
-  monitor_minutes: 15    # 5 to 240; 0 (default) is off
-```
 
 Every N minutes while a session runs, Cactus collects what is new: CloudTrail events delivered since its last look, permission requests, and connections the network allowlist refused. A small model reviews that window against your requests and its own verdicts on the earlier windows, and says whether anything needs your attention now.
 
@@ -83,7 +88,7 @@ Every N minutes while a session runs, Cactus collects what is new: CloudTrail ev
 
 - a window with no AWS activity, no permission request and no refused connection is not sent to the model at all;
 - only the window's own chat and events are sent, with your requests and one line per earlier window;
-- the review uses a small model: Claude Haiku in the analysis sandbox, or Amazon Nova Micro with `auth: bedrock`;
+- the review uses a small model: Claude Haiku in the analysis sandbox, or Amazon Nova Micro with `analysis.engine: bedrock`;
 - the final report **reuses** the reviews: the windows already reviewed reach it as their verdicts instead of their chat and events again. The report says how many were reused.
 
 CloudTrail delivers events with a delay, so an event usually lands in the window after the chat that caused it; each review sees the earlier verdicts for that reason. Monitoring uses CloudTrail LookupEvents, never Athena.
@@ -111,16 +116,22 @@ logging_account:
 
 `cactus setup` deploys the table and writes these settings ([The Athena table](aws-setup.md#the-athena-table)). Per report: `--athena true|false`. If the query fails, the report falls back to LookupEvents.
 
-## A second opinion on Bedrock
+## Analyses on Bedrock instead of Claude
 
-`logging_account.bedrock` runs a small, inexpensive model (Amazon Nova Micro by default) on the same evidence, with the log archive profile, and adds its assessment to the report. It is off by default and never replaces the main analysis; where the two disagree, look closer.
+Reports, [reviews of permission requests](permission-requests.md#checks-before-you-answer) and live monitoring can run on Amazon Nova instead of Claude, so they cost no Claude tokens (your plan's limits stay for the agent) and far less per token:
 
 ```yaml
-logging_account:
-  bedrock:
-    enabled: true
-    model_id: eu.amazon.nova-micro-v1:0     # use the inference profile prefix of your region
+analysis:
+  engine: bedrock        # claude (default with auth: login) or bedrock (default with auth: bedrock)
+  profile: ai-platform   # the host profile Nova runs on; it stays on your machine
+  region: eu-west-1      # optional: default `region`, then the profile's
 ```
+
+This replaces the Claude analysis; it does not run next to it. Each job gets the cheapest Nova model that does it: **Nova Lite** for the report (a whole session's evidence), **Nova Micro** for the review of a request and each monitoring window. Each is one call from your machine, without tools and without the `cactus-analyzer` container: the same prompts, the same delimiters around the evidence, and the same checks of the answer as in the sandbox. The report's analysis section names the model that wrote it.
+
+The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (chosen from the region). Nova is available by default: there is no Marketplace subscription or model access to request. Per report: `cactus report <id> --engine bedrock` or `--engine claude`.
+
+Nova is a smaller model than Claude: the analysis stays advisory, and the deterministic findings do not depend on it.
 
 ## Who ran a session
 
@@ -130,6 +141,6 @@ To make every session carry the user's name, set `require_source_identity: true`
 
 ## Design notes
 
-- **The analysis cannot act.** The model runs once per report, without tools, in a disposable container: read-only file system, no capabilities, resource limits, only the prompt mounted. With `egress.analysis: true` it can reach only the model's API ([Network access](egress.md)).
+- **The analysis cannot act.** The model runs once per report, without tools, in a disposable container: read-only file system, no capabilities, resource limits, only the prompt mounted. With `egress.analysis: true` it can reach only the model's API ([Network access](egress.md)). On Bedrock it is a single Converse call with no tools: it can only answer.
 - **Session data is untrusted.** The chat and CloudTrail parameters were partly written by the agent under review. They are wrapped in random delimiters; the model is told to report instructions found in them, never to follow them; its answer is validated against a schema; and the key findings are computed by Cactus, not by the model.
 - **Monitoring runs on your machine**, in the process that runs the session, with your own credentials for CloudTrail.

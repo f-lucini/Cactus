@@ -86,7 +86,7 @@ function inline(text: string): ReactNode[] {
   return out;
 }
 
-type ListItem = { text: string; indent: number; ordered: boolean };
+type ListItem = { text: string; indent: number; ordered: boolean; number: number };
 
 function renderList(items: ListItem[], key: number): ReactNode {
   // Group by indentation: an item deeper than the previous one starts a sublist.
@@ -106,11 +106,16 @@ function renderList(items: ListItem[], key: number): ReactNode {
     );
     i = j;
   }
-  const Tag = items[0].ordered ? 'ol' : 'ul';
-  return <Tag key={key} style={{ marginLeft: 22, marginBottom: base === 0 ? 10 : 2, fontSize: 14, lineHeight: 1.55 }}>{nodes}</Tag>;
+  const style = { marginLeft: 22, marginBottom: base === 0 ? 10 : 2, fontSize: 14, lineHeight: 1.55 };
+  // A code block between two items splits the list in two; `start` keeps the
+  // second half numbered from where the first left off.
+  return items[0].ordered
+    ? <ol key={key} start={items[0].number} style={style}>{nodes}</ol>
+    : <ul key={key} style={style}>{nodes}</ul>;
 }
 
 const LIST_LINE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const FENCE = /^\s*```/;
 
 /** Where an image is served from; null leaves only its alt text. */
 export type ImageResolver = (src: string) => string | null;
@@ -125,10 +130,13 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
   let key = 0;
   while (i < lines.length) {
     const line = lines[i];
-    if (line.startsWith('```')) {
+    // A fence may be indented, inside a list item; the block is then rendered
+    // on its own, with that indentation removed.
+    if (FENCE.test(line)) {
+      const pad = line.length - line.trimStart().length;
       const code: string[] = [];
       i++;
-      while (i < lines.length && !lines[i].startsWith('```')) code.push(lines[i++]);
+      while (i < lines.length && !FENCE.test(lines[i])) code.push(lines[i++].slice(pad));
       i++;
       blocks.push(<pre key={key++} style={{ ...s.pre, whiteSpace: 'pre', marginBottom: 12 }}>{code.join('\n')}</pre>);
       continue;
@@ -163,8 +171,10 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
       while (i < lines.length) {
         const m = LIST_LINE.exec(lines[i]);
         if (m) {
-          items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), text: m[3] });
+          items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), number: parseInt(m[2], 10) || 1, text: m[3] });
           i++;
+        } else if (FENCE.test(lines[i])) {
+          break;  // a code block under an item: its own block, and the list resumes after it
         } else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) {
           items[items.length - 1].text += ' ' + lines[i].trim(); // continuation line
           i++;
@@ -213,7 +223,7 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
     if (line.trim()) {
       // A paragraph runs until a blank line or the start of another block.
       const para: string[] = [];
-      while (i < lines.length && lines[i].trim() && !/^(```|\||>|#{1,6} )/.test(lines[i]) && !LIST_LINE.test(lines[i]) && !/^(-{3,}|\*{3,})\s*$/.test(lines[i])) {
+      while (i < lines.length && lines[i].trim() && !/^(\||>|#{1,6} )/.test(lines[i]) && !FENCE.test(lines[i]) && !LIST_LINE.test(lines[i]) && !/^(-{3,}|\*{3,})\s*$/.test(lines[i])) {
         para.push(lines[i++]);
       }
       blocks.push(<p key={key++} style={{ marginBottom: 10, fontSize: 14, lineHeight: 1.6 }}>{para.map((p, j) => <Fragment key={j}>{j > 0 && ' '}{inline(p)}</Fragment>)}</p>);

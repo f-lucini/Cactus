@@ -75,7 +75,7 @@ ask_access: true
 editor: null
 
 # IAM Access Analyzer checks on a request, shown with it as advice (they never
-# approve or deny). They run only when analysis.auto is true.
+# approve or deny). They run only when analysis.auto_minutes is set.
 policy_validation:
   validate: true                    # ValidatePolicy: free, read-only
   auto_fix: true                    # offer a corrected policy when a fix only removes something
@@ -90,12 +90,11 @@ policy_validation:
 #   login    the claude.ai sign-in (Pro, Max, Team, Enterprise) or a Claude
 #            Console account, made once with /login in a container
 #   bedrock  Amazon Bedrock through a host profile you prepared for Claude
-#            Code; the analyses run on Amazon Nova with another profile
+#            Code; the analyses run on Amazon Nova with analysis.profile
 auth: login
 # auth:
 #   mode: bedrock
 #   claude_profile: claude-bedrock  # copied into the container (temporary credentials only)
-#   profile: ai-platform            # for the analyses on Nova; stays on your machine
 #   region: us-east-1               # default: the Claude profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
 
@@ -124,6 +123,7 @@ claude_cli: false
 egress:
   mode: open
   allow: []                 # example.com, or *.example.com for every name below it
+  deny: []                  # never reachable, built-in entries included
   packages: true            # allowlist: also PyPI, npm and the Terraform registry
   analysis: false           # confine the analysis sandbox to the model's API too
 
@@ -139,19 +139,26 @@ git:
   #   - host: github.com
   #     token_file: ~/.cactus/git/github.token
   #     remotes: ["acme/*"]
+  # ssh_key: ~/.cactus/git/deploy_key   # off by default; only for SSH-only remotes.
+  #                                     # The container can read it: a deploy key, never yours.
 
 # ============================================================================
 # 6. Reports and monitoring                                     docs/reports.md
 # ============================================================================
 
 # The activity report and the live monitor send the session's chat and AWS
-# activity to a model, in a locked-down sandbox: both are off by default.
+# activity to a model: both are off by default. The model is Claude in a
+# locked-down sandbox, or with engine: bedrock Amazon Nova instead (no Claude
+# tokens; the default with auth: bedrock).
+# Both are minutes, and 0 is off. CLI: --report-after N, --monitor-every N
 analysis:
-  auto: false           # a report after every session (and the checks on requests)
-  delay_minutes: 5      # wait for CloudTrail first; raise it if a report shows 0 events
+  auto_minutes: 0       # a report N min after a session ends (and the checks on requests)
+  monitor_minutes: 0    # live review every N minutes (5-240)
   level: critical       # critical, medium, or low (also analyses read events)
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
-  monitor_minutes: 0    # live review every N minutes (5-240); 0 = off
+  # engine: bedrock     # claude (default) or bedrock
+  # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
+  # region: eu-west-1      # bedrock: default region, then the profile's
 
 # The organization's log archive account: with Athena the report runs one query
 # on the organizational trail instead of LookupEvents in every account. The
@@ -164,9 +171,6 @@ analysis:
 #     database: cactus_cloudtrail_db
 #     table: cloudtrail_logs
 #     workgroup: cactus-audit
-#   bedrock:              # a cheap second opinion on the same evidence
-#     enabled: false
-#     model_id: eu.amazon.nova-micro-v1:0
 
 # ============================================================================
 # 7. Advanced

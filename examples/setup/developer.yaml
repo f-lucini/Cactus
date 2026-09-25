@@ -1,5 +1,12 @@
-# One developer, one account, one role: what the Quick start deploys by hand,
-# from a file. The role is a plain stack in the profile's own account.
+# One developer, one account, one role: a plain stack in the profile's own
+# account. The same thing, without a file, is
+#
+#   cactus setup -p my-sandbox=poweruser
+#
+# which reads the permission set from the profile you are signed in with (the
+# ceiling after = is always yours to say). Write it out here instead when you
+# want it in version control, or when the permission set is not the one you
+# sign in with:
 #
 #   cactus setup examples/setup/developer.yaml --profile my-sandbox --dry-run
 #   cactus setup examples/setup/developer.yaml --profile my-sandbox

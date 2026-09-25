@@ -664,7 +664,7 @@ class TestSessionManager:
         events = []
         manager.add_event_callback(events.append)
         config = perm_config()
-        config.analysis.auto = True
+        config.analysis.auto_minutes = 5
         sid = manager.start_session(str(workspace), config=config, launch_ide=False)
         assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.RUNNING)
         try:

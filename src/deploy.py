@@ -1,8 +1,18 @@
 """
-`cactus setup FILE`: deploy the AWS side of cactus from one setup file.
+`cactus setup`: deploy the AWS side of cactus - the role the agent assumes in
+each account, and optionally the Athena table over the organization trail.
 
-The file (see examples/setup/) says which roles to create, with which ceiling
-policy, for which IAM Identity Center permission set, and where:
+Two ways in, the same plan underneath:
+
+- flags, for the common cases and no file to write (`plan_from_flags`):
+  `-p PROFILE[=CEILING]` for one account, `-m PROFILE -o OU[=CEILING]` for an
+  organization, `-a [PROFILE=]BUCKET` for Athena. What the flags leave out is
+  read from the deploying profile itself: the permission set it is signed in
+  with, its region, its organization id;
+- a setup file (see examples/setup/), for everything else.
+
+Either way it says which roles to create, with which ceiling policy, for which
+IAM Identity Center permission set, and where:
 
 - `target: organization`: from the management account (or a delegated
   CloudFormation administrator), one service-managed StackSet per role,
@@ -12,9 +22,11 @@ policy, for which IAM Identity Center permission set, and where:
 
 Optionally it also deploys the Athena table over the organizational trail into
 the log archive account (iam/cactus-athena-audit.yaml), and writes the matching
-client settings: an organization file under ~/.cactus/orgs with the role
-mapping, the session policies and the logging account, so a new user only has
-to select it in Settings.
+client settings: an organization file under ~/.cactus/orgs with the role name
+and the logging account, so a new user only has to select it in Settings. It
+writes no host profiles and no default session policy: profile names are each
+user's own, and a session starts with the client config's policy (read-only)
+and asks for more.
 
 Nothing here is clever on purpose: every role is iam/cactus-agent-role.yaml
 with its parameters filled in, deployed with plain CloudFormation calls that
@@ -35,6 +47,7 @@ from .config import (
     DEFAULT_ATHENA_DATABASE,
     DEFAULT_ATHENA_TABLE,
     DEFAULT_ATHENA_WORKGROUP,
+    DEFAULT_ROLE_NAME,
     ORG_ID_PATTERN,
     ORG_NAME_PATTERN,
     POLICY_REF_PATTERN,
@@ -43,6 +56,7 @@ from .config import (
     REGION_PATTERN,
     ROLE_NAME_PATTERN,
     atomic_write_text,
+    split_profile_prefix,
 )
 
 IAM_DIR = Path(__file__).resolve().parents[1] / "iam"
@@ -64,7 +78,7 @@ PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
 ROLE_KEYS = {"name", "policy", "permission_set", "require_source_identity",
-             "bind_source_identity", "ous", "accounts", "profiles", "session_policy", "stack_name"}
+             "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
                "kms_key_arn", "database", "table", "workgroup"}
@@ -94,10 +108,9 @@ class RoleSpec:
     # Only these accounts of the OUs (a foundation account such as Network in
     # an Infrastructure OU); empty = every account of the OUs.
     accounts: list[str] = field(default_factory=list)
-    # Client side: the host profiles that reach the accounts with this role,
-    # and the session policy they get by default (both optional).
+    # Client side, optional: the host profiles (names or globs) that reach the
+    # accounts with this role, written to the organization file.
     profiles: list[str] = field(default_factory=list)
-    session_policy: Optional[str] = None
 
     def parameters(self) -> dict[str, str]:
         """The parameters of iam/cactus-agent-role.yaml."""
@@ -279,12 +292,6 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         profiles = [profiles]
     if not isinstance(profiles, list) or not all(isinstance(p, str) and PROFILE_GLOB_PATTERN.match(p) for p in profiles):
         raise SetupError(f"{where}: profiles must be host profile names or globs")
-    session_policy = data.get("session_policy")
-    if session_policy is not None:
-        if not isinstance(session_policy, str) or not POLICY_REF_PATTERN.match(session_policy):
-            raise SetupError(f"{where}: session_policy must be a managed policy name or ARN")
-        if not profiles:
-            raise SetupError(f"{where}: session_policy needs profiles (the profiles it applies to)")
 
     stack_name = data.get("stack_name") or f"{prefix}-{name}"
     if not isinstance(stack_name, str) or not STACK_NAME_PATTERN.match(stack_name):
@@ -294,8 +301,7 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
 
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
                     ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
-                    profiles=list(dict.fromkeys(profiles)),
-                    session_policy=session_policy, **flags)
+                    profiles=list(dict.fromkeys(profiles)), **flags)
 
 
 def _parse_athena(data: Any) -> AthenaSpec:
@@ -338,6 +344,276 @@ def _no_unknown(data: dict[str, Any], known: set[str], where: str) -> None:
         raise SetupError(f"{where}: unknown keys {', '.join(unknown)}")
 
 
+# --- without a file: the flags ----------------------------------------------
+
+
+# The short forms of `cactus start -p`, so a ceiling can be written the same way.
+POLICY_SHORT_FORMS = {
+    "readonly": "ReadOnlyAccess",
+    "poweruser": "PowerUserAccess",
+    "viewonly": "job-function/ViewOnlyAccess",
+    "admin": "AdministratorAccess",
+    "administrator": "AdministratorAccess",
+    "securityaudit": "SecurityAudit",
+}
+# The roles IAM Identity Center creates in each account: AWSReservedSSO_<permission set>_<16 hex>.
+SSO_ROLE_PATTERN = re.compile(r"^AWSReservedSSO_(?P<name>.+)_[0-9a-f]{16}$")
+
+
+def permission_set_of(arn: str) -> Optional[str]:
+    """
+    The IAM Identity Center permission set an assumed-role ARN belongs to, or
+    None when the caller is not an Identity Center session.
+
+        arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Developers_1a2b3c4d5e6f0789/jane -> Developers
+    """
+    parts = str(arn or "").split("/")
+    if len(parts) < 3 or not parts[0].endswith(":assumed-role"):
+        return None
+    match = SSO_ROLE_PATTERN.match(parts[1])
+    return match.group("name") if match else None
+
+
+def plan_from_flags(
+    session_factory: Callable[..., Any],
+    permission: Optional[str] = None,
+    management: Optional[str] = None,
+    ous: Optional[list[str]] = None,
+    athena: Optional[str] = None,
+    region: Optional[str] = None,
+    permission_set: Optional[str] = None,
+    role: Optional[str] = None,
+    org: Optional[str] = None,
+    ask: Optional[Callable[[str], str]] = None,
+) -> tuple[SetupPlan, list[str]]:
+    """
+    The plan of a `cactus setup` without a setup file:
+
+        -p PROFILE=CEILING                one role in that profile's own account (a stack)
+        -m PROFILE -o OU=CEILING ...      one role per ceiling, on those OUs (StackSets)
+        -a [PROFILE=]BUCKET               the Athena table on the organization trail
+        -r NAME                           the role's name, instead of the default
+
+    The ceiling is always spelled out: it is the most each session in those
+    accounts will ever be able to do, and a default for it would be a guess
+    nobody reads. What can be read from AWS instead of asked for is: the
+    permission set the deploying profile is signed in with (the only one the
+    role will trust), its region, and, with `-m`, the organization it belongs
+    to - which also says whether it is the management account or a delegated
+    CloudFormation administrator, the one difference StackSets need to be told
+    about (CallAs). Each of those is returned as a note, because the user
+    confirms the plan before anything is deployed and a wrong permission set is
+    the one mistake that is hard to see afterwards. A profile with no region of
+    its own is asked about (`ask`, the terminal's input), never given one.
+
+    Returns the plan and those notes; `describe_plan` says the rest.
+
+    Raises:
+        SetupError: contradictory flags, an invalid value, or AWS refusing one
+            of the lookups.
+    """
+    ous = list(ous or [])
+    if permission and management:
+        raise SetupError("-p deploys in one account and -m in an organization: use one or the other")
+    if ous and not management:
+        raise SetupError("-o names organizational units, which are deployed with -m <management profile>")
+    if not permission and not management:
+        raise SetupError("nothing to deploy: give a setup file, -p PROFILE=CEILING for one account, "
+                         "or -m PROFILE -o OU=CEILING for an organization")
+    if management and not ous:
+        raise SetupError("-m needs at least one -o OU[=CEILING]: the organizational units to deploy to "
+                         "(-o r-xxxx=CEILING for the whole organization)")
+
+    if role is not None and not ROLE_NAME_PATTERN.match(role):
+        raise SetupError("-r must be an IAM role name (the client config then needs role_name: <name>)")
+
+    notes: list[str] = []
+    profile = management or _flag_key(permission, "-p", PROFILE_PATTERN, "an AWS profile name")
+    session = _session(session_factory, profile)
+    account, caller = _caller(session, profile)
+    permission_set = permission_set or _caller_permission_set(caller, profile, notes)
+    if not PERMISSION_SET_PATTERN.match(permission_set):
+        raise SetupError("--permission-set must be the name of an IAM Identity Center permission set")
+    region = _region(session, profile, region, notes, ask)
+
+    call_as, organization = "SELF", None
+    if management or athena:
+        organization, management_account = _organization(session, profile)
+        if management and account != management_account:
+            call_as = "DELEGATED_ADMIN"
+            notes.append(f"Profile {profile} is account {account}, not the management account "
+                         f"({management_account}), so the StackSets are deployed as a delegated CloudFormation "
+                         f"administrator. It has to be registered as one (docs/aws-setup.md).")
+        else:
+            notes.append(f"Organization {organization}, from profile {profile}.")
+
+    if permission:
+        target = "account"
+        roles = [_role(role or DEFAULT_ROLE_NAME, _ceiling(permission, "-p"), permission_set)]
+    else:
+        target, roles = "organization", _ou_roles(ous, permission_set, role)
+    plan = SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
+                     athena=_athena_spec(athena, organization, profile), client_org=org_name(org))
+    return plan, notes
+
+
+def _ou_roles(ous: list[str], permission_set: str, role: Optional[str] = None) -> list[RoleSpec]:
+    """
+    One role per distinct ceiling, deployed to every OU that asked for it: two
+    OUs with the same ceiling are one role in one StackSet. A single ceiling
+    everywhere keeps the default role name (or `-r`), so the client needs one
+    setting at most; several are named after their ceiling
+    (CactusReadOnlyAccess), which `-r` cannot rename apart.
+    """
+    by_ceiling: dict[str, list[str]] = {}
+    seen: dict[str, str] = {}
+    for value in ous:
+        ou = _flag_key(value, "-o", OU_PATTERN, "an organizational unit id (ou-...) or the root id (r-...)")
+        ceiling = _ceiling(value, "-o")
+        if ou in seen and seen[ou] != ceiling:
+            raise SetupError(f"-o {ou} is given two ceilings ({seen[ou]} and {ceiling}): an account can hold only "
+                             f"one role of a given name, so one OU gets one ceiling")
+        seen[ou] = ceiling
+        if ou not in by_ceiling.setdefault(ceiling, []):
+            by_ceiling[ceiling].append(ou)
+    single = len(by_ceiling) == 1
+    if role and not single:
+        raise SetupError(f"-r {role} names one role, but {len(by_ceiling)} ceilings were asked for: give one "
+                         f"ceiling, or a setup file, which names every role itself")
+    return [_role((role or DEFAULT_ROLE_NAME) if single else _role_name(ceiling), ceiling, permission_set, ous=ou_ids)
+            for ceiling, ou_ids in by_ceiling.items()]
+
+
+def _role(name: str, ceiling: str, permission_set: str, ous: Optional[list[str]] = None) -> RoleSpec:
+    return RoleSpec(name=name, policy_arn=policy_arn(ceiling, f"the ceiling of {name}"),
+                    permission_set=permission_set, stack_name=f"cactus-{name}", ous=list(ous or []))
+
+
+def _role_name(ceiling: str) -> str:
+    """`Cactus` + the policy's own name: job-function/ViewOnlyAccess -> CactusViewOnlyAccess."""
+    name = "Cactus" + re.sub(r"[^A-Za-z0-9]", "", ceiling.rsplit("/", 1)[-1])[:58]
+    if not ROLE_NAME_PATTERN.match(name):
+        raise SetupError(f"cannot name a role after the policy {ceiling}: use a setup file, which names roles itself")
+    return name
+
+
+def _flag_key(value: str, flag: str, pattern: Any, what: str) -> str:
+    """The part before `=` of `-p profile=ceiling` or `-o ou=ceiling`."""
+    key = value.partition("=")[0].strip()
+    if not pattern.match(key):
+        raise SetupError(f"{flag} {value}: {key!r} must be {what}")
+    return key
+
+
+def _ceiling(value: str, flag: str) -> str:
+    """The part after `=`, short forms expanded. There is no default: it has to be said."""
+    key, _, ref = value.partition("=")
+    ref = ref.strip()
+    if not ref:
+        raise SetupError(f"{flag} {key} does not say a ceiling: write {flag} {key}=CEILING, the most a session "
+                         f"there will ever be able to do (readonly, poweruser, viewonly, admin, a managed policy "
+                         f"name such as AWSLambda_FullAccess, or a policy ARN)")
+    ref = POLICY_SHORT_FORMS.get(ref.lower(), ref)
+    policy_arn(ref, f"{flag} {value}: the ceiling")  # checked here, resolved in _role
+    return ref
+
+
+def org_name(org: Optional[str]) -> Optional[str]:
+    """`--org NAME` checked: the organization file the client settings are written to."""
+    if org is not None and not ORG_NAME_PATTERN.match(org):
+        raise SetupError("--org must be an organization name (letters, digits, '.', '_' or '-')")
+    return org
+
+
+def _athena_spec(athena: Optional[str], organization_id: Optional[str], profile: str) -> Optional[AthenaSpec]:
+    """`-a [PROFILE=]BUCKET`: the trail's bucket, under the organization the deploying profile belongs to."""
+    if not athena:
+        return None
+    log_profile, bucket = split_profile_prefix(athena)
+    log_profile = log_profile or profile
+    if not PROFILE_PATTERN.match(log_profile):
+        raise SetupError(f"-a {athena}: {log_profile!r} must be an AWS profile name (the log archive account)")
+    if not BUCKET_PATTERN.match(bucket):
+        raise SetupError(f"-a {athena}: {bucket!r} must be the bucket the organization trail delivers to")
+    if not organization_id:
+        raise SetupError(f"-a needs the organization of profile {profile}, which could not be read")
+    return AthenaSpec(profile=log_profile, cloudtrail_bucket=bucket, organization_id=organization_id)
+
+
+def _session(session_factory: Callable[..., Any], profile: str) -> Any:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        return session_factory(profile_name=profile)
+    except (ClientError, BotoCoreError) as e:
+        raise SetupError(f"cannot use the profile {profile}: {e}") from e
+
+
+def _caller(session: Any, profile: str) -> tuple[str, str]:
+    """(account id, caller ARN) of the deploying profile."""
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        identity = session.client("sts").get_caller_identity()
+        return identity["Account"], identity["Arn"]
+    except (ClientError, BotoCoreError, KeyError) as e:
+        raise SetupError(f"cannot read who profile {profile} is ({e}). Sign in (aws sso login --profile {profile}), "
+                         f"or name the permission set with --permission-set") from e
+
+
+def _caller_permission_set(arn: str, profile: str, notes: list[str]) -> str:
+    """The permission set `profile` is signed in with: the one the role will trust."""
+    name = permission_set_of(arn)
+    if not name:
+        raise SetupError(f"profile {profile} is not an IAM Identity Center session ({arn}), so there is no permission "
+                         f"set to trust: name one with --permission-set")
+    notes.append(f"Permission set {name}, the one profile {profile} is signed in with; only it will be allowed to "
+                 f"assume the role. Pass --permission-set to trust another one.")
+    return name
+
+
+def _region(session: Any, profile: str, region: Optional[str], notes: list[str],
+            ask: Optional[Callable[[str], str]] = None) -> str:
+    """
+    --region, else the profile's own region, else the question. IAM is global,
+    but the stacks still live in one region, and picking it for the user would
+    put them where nobody expects to find them.
+    """
+    if not region:
+        region = getattr(session, "region_name", None)
+        if region:
+            notes.append(f"Region {region}, from profile {profile}.")
+        elif ask:
+            try:
+                region = ask(f"Profile {profile} has no region; where should the stacks live? ").strip()
+            except EOFError:
+                region = ""
+    if not region:
+        raise SetupError(f"no region for profile {profile}: pass --region, or set one in ~/.aws/config")
+    if not REGION_PATTERN.match(region):
+        raise SetupError(f"{region!r} is not an AWS region")
+    return region
+
+
+def _organization(session: Any, profile: str) -> tuple[str, str]:
+    """
+    (organization id, management account id) of the deploying profile. Both
+    come from one DescribeOrganization, which any account of the organization
+    may call: the id finds the trail's logs, the management account says
+    whether StackSets are deployed as SELF or as a delegated administrator.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        organization = session.client("organizations").describe_organization()["Organization"]
+        organization_id, management_account = organization["Id"], organization["MasterAccountId"]
+    except (ClientError, BotoCoreError, KeyError) as e:
+        raise SetupError(f"cannot read the organization of profile {profile} ({e}). Sign in to an account of the "
+                         f"organization, or use a setup file, which says the organization id and call_as itself") from e
+    if not ORG_ID_PATTERN.match(str(organization_id)):
+        raise SetupError(f"profile {profile} reported an unexpected organization id {organization_id!r}")
+    return organization_id, str(management_account)
+
 # --- what it amounts to -----------------------------------------------------
 
 
@@ -365,8 +641,14 @@ def describe_plan(plan: SetupPlan) -> list[str]:
 
 def client_settings(plan: SetupPlan) -> dict[str, Any]:
     """
-    The client settings matching the deployment, for an organization file:
-    which role each profile assumes, the session policies, the logging account.
+    The client settings matching the deployment, for an organization file: the
+    role to assume - one for everything, or one per host profile when the setup
+    file mapped them (`profiles:`, names or globs) - and the logging account.
+
+    The policy a session starts with is never written here: sessions start with
+    the client config's (read-only) and ask for more. Nor are profile names
+    invented: without `profiles:`, a deployment with several roles leaves the
+    mapping to the user, with `_roles_hint` to say what to map.
     """
     data: dict[str, Any] = {}
     role_names = list(dict.fromkeys(r.name for r in plan.roles))
@@ -375,10 +657,6 @@ def client_settings(plan: SetupPlan) -> dict[str, Any]:
         data["role_name"] = role_names[0]
     elif mapping:
         data["roles"] = mapping
-    rules = [{"match": role.profiles, "managed": [role.session_policy]}
-             for role in plan.roles if role.profiles and role.session_policy]
-    if rules:
-        data["policies"] = {"rules": rules}
     if plan.athena:
         a = plan.athena
         data["logging_account"] = {
@@ -392,10 +670,29 @@ def client_settings(plan: SetupPlan) -> dict[str, Any]:
 
 
 def client_settings_text(plan: SetupPlan) -> str:
-    """`client_settings` as the YAML of an organization file."""
+    """`client_settings` as the YAML of an organization file (comments only when it has nothing to say)."""
+    data = client_settings(plan)
     return ("# Written by `cactus setup` to match what it deployed. Select this organization in the Web UI's\n"
             "# Settings (or pass --org) and adjust freely: setup never overwrites this file.\n"
-            + yaml.safe_dump(client_settings(plan), default_flow_style=False, sort_keys=False))
+            + _roles_hint(plan)
+            + (yaml.safe_dump(data, default_flow_style=False, sort_keys=False) if data else ""))
+
+
+def _roles_hint(plan: SetupPlan) -> str:
+    """
+    With several role names, the commented `roles:` mapping to fill in: setup
+    knows the roles it deployed and where, but not what this machine calls the
+    profiles that reach those accounts.
+    """
+    names = list(dict.fromkeys(r.name for r in plan.roles))
+    if len(names) < 2 or any(role.profiles for role in plan.roles):
+        return ""
+    where = {r.name: ", ".join(r.ous) or "this account" for r in plan.roles}
+    width = max(len(name) for name in names)
+    lines = ["#\n# Deployed with more than one role. Map your own profiles (names or globs) to them:\n#\n",
+             "#   roles:\n"]
+    lines += [f'#     "profile-glob": {name.ljust(width)}   # {where[name]}\n' for name in names]
+    return "".join(lines)
 
 
 def write_client_settings(plan: SetupPlan, orgs_dir: Path) -> tuple[Optional[Path], str]:

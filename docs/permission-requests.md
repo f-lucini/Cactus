@@ -51,21 +51,21 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 | Answer | Effect |
 |---|---|
-| `y` — Approve | The statements are added to the profile's inline session policy for this session; new credentials are issued at once |
-| `a` — Always | The same, and the statements are saved for this workspace: every later session on it starts with them (the start table shows `N granted statement(s)`) |
-| `e` — Edit | The statements open in your editor (the `editor` setting, else `$VISUAL`, `$EDITOR`, `nano` or `vi`; in the Web UI, in the page). Narrow a resource, drop an action, add a condition; you see the diff and are asked again |
-| `n` — Deny, or no answer possible | Denied. The agent is told not to repeat the request |
+| `y` Approve | The statements are added to the profile's inline session policy for this session; new credentials are issued at once |
+| `a` Always | The same, and the statements are saved for this workspace: every later session on it starts with them (the start table shows `N granted statement(s)`) |
+| `e` Edit | The statements open in your editor (the `editor` setting, else `$VISUAL`, `$EDITOR`, `nano` or `vi`; in the Web UI, in the page). Narrow a resource, drop an action, add a condition; you see the diff and are asked again |
+| `n` Deny, or no answer possible | Denied. The agent is told not to repeat the request |
 
-Lines starting with `!` are warnings: wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls. They inform your decision; nothing is refused on your behalf. Only a request that cannot be applied as sent — not JSON, an unknown profile, a statement without `Action` or `Resource`, a result too large for the inline policy — goes back to the agent to be fixed and sent again.
+Lines starting with `!` are warnings: wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls. They inform your decision; nothing is refused on your behalf. Only a request that cannot be applied as sent (not JSON, an unknown profile, a statement without `Action` or `Resource`, a result too large for the inline policy) goes back to the agent to be fixed and sent again.
 
-The AWS CLI in the container uses a new permission immediately. SDK-based tools and MCP servers pick it up when they next refresh their credentials, or after a restart.
+The AWS CLI uses a new permission immediately: each command is a new process and reads the session's credentials file again. A process that resolved its credentials when it started, such as an MCP server, a notebook or anything holding an AWS SDK client, keeps the old session in memory until it expires; the agent is told to restart it before retrying, rather than report the grant as not working.
 
 ## Checks before you answer
 
-With the analysis enabled (`analysis.auto: true`; off by default, because it sends data to a model), two checks run on each request and appear next to it:
+With the analysis enabled (`analysis.auto_minutes`, off by default because it sends data to a model), two checks run on each request and appear next to it:
 
-- **AI review.** A model compares the request with what you actually asked in the session, and says whether it follows from your task, whether it is wider than needed, and what a narrower alternative would be. It goes into depth only for broad or risky permissions. It runs in the analysis sandbox, and is limited to three minutes.
-- **IAM Access Analyzer** (`policy_validation`, on by default when the analysis is on). `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action, and conditions that never apply. When a finding can be fixed by deleting exactly what it points at, you are offered the corrected statements first. `CheckAccessNotGranted` — whether the request would grant any of a list of critical actions — is billed per call, so it is opt-in (`policy_validation.check_access_not_granted: true`).
+- **AI review.** A model compares the request with what you actually asked in the session, and says whether it follows from your task, whether it is wider than needed, and what a narrower alternative would be. It goes into depth only for broad or risky permissions. It runs in the analysis sandbox, or on Amazon Nova Micro with `analysis.engine: bedrock` ([Analyses on Bedrock](reports.md#analyses-on-bedrock-instead-of-claude)), and is limited to three minutes.
+- **IAM Access Analyzer** (`policy_validation`, on by default when the analysis is on). `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action, and conditions that never apply. When a finding can be fixed by deleting exactly what it points at, you are offered the corrected statements first. `CheckAccessNotGranted`, which asks whether the request would grant any of a list of critical actions, is billed per call, so it is opt-in (`policy_validation.check_access_not_granted: true`).
 
 Both are advice. A check that fails or times out is reported, and you answer anyway.
 

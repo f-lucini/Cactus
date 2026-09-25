@@ -96,7 +96,33 @@ class TestGitDirectory:
         text = render_gitconfig('Jane "JD" Doe', "jane@example.com", [])
         assert 'name = "Jane \\"JD\\" Doe"' in text and 'email = "jane@example.com"' in text
         assert "IdentityAgent=none" in text  # a forwarded SSH agent is not used by git
-        assert "[credential]" not in text
+        # No token, but still no inherited helper: a prompt must not reach the host's git or VS Code.
+        assert "[credential]\n\thelper =\n" in text and HELPER not in text
+        assert " -i " not in text  # git.ssh_key is off
+
+    def test_an_ssh_key_is_the_only_identity_git_may_use(self, tmp_path):
+        from cactus.config import GitConfig
+
+        key = tmp_path / "id_deploy"
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")
+        setup = gitaccess.prepare(GitConfig(identity="none", ssh_key=key), tmp_path / "git")
+        text = (tmp_path / "git" / gitaccess.GITCONFIG_FILE).read_text()
+        assert setup.ssh_key is True and "ssh_key" in setup.to_dict()
+        assert f"-i {gitaccess.GIT_MOUNT}/{gitaccess.SSH_KEY_FILE}" in text and "IdentitiesOnly=yes" in text
+        copied = tmp_path / "git" / gitaccess.SSH_KEY_FILE
+        assert copied.read_text().endswith("KEY-----\n") and copied.stat().st_mode & 0o077 == 0
+        # Revoking a session takes the key away with the tokens.
+        assert gitaccess.remove_tokens(tmp_path / "git") is True and not copied.exists()
+
+    def test_a_public_key_or_an_unreadable_one_stops_the_session(self, tmp_path):
+        from cactus.config import GitConfig
+
+        pub = tmp_path / "id.pub"
+        pub.write_text("ssh-ed25519 AAAA...")
+        with pytest.raises(gitaccess.GitAccessError, match="private key"):
+            gitaccess.prepare(GitConfig(ssh_key=pub), tmp_path / "git")
+        with pytest.raises(gitaccess.GitAccessError, match="cannot read"):
+            gitaccess.prepare(GitConfig(ssh_key=tmp_path / "absent"), tmp_path / "git")
 
     def test_config_with_tokens_rewrites_ssh_remotes(self):
         text = render_gitconfig(None, None, ["github.com", "git.example.com:8443"])

@@ -54,6 +54,7 @@ export function DocsPage() {
   const [loading, setLoading] = useState(true);
   const [pageLoading, setPageLoading] = useState(false);
   const [currentName, setCurrentName] = useState('');
+  const [anchor, setAnchor] = useState(() => docRoute()[1]);
 
   // A reply that arrives after the page was left must not touch state.
   const mountedRef = useRef(true);
@@ -78,8 +79,11 @@ export function DocsPage() {
 
   useEffect(() => {
     const onHash = () => {
-      const [name] = docRoute();
+      const [name, target] = docRoute();
       if (name) setCurrentName(name);
+      setAnchor(target);
+      // Same page, another heading: the effect below would not see a change.
+      if (target) document.getElementById(target)?.scrollIntoView({ block: 'start' });
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -96,13 +100,12 @@ export function DocsPage() {
       .finally(() => { if (mountedRef.current) setPageLoading(false); });
   }, [currentName]);
 
-  // Scroll to anchor
+  // Scroll to the heading the route names, once the page that holds it is rendered.
   useEffect(() => {
     if (!page) return;
-    const [, anchor] = docRoute();
     if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
     else window.scrollTo({ top: 0 });
-  }, [page]);
+  }, [page, anchor]);
 
   const resolver: LinkResolver = (href) => page ? makeResolver(page)(href) : { href, external: false };
 

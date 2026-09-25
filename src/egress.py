@@ -20,9 +20,10 @@ Why this shape, over the alternatives:
 The allowlist is built here on the host: AWS endpoints (minus the host-name
 families anyone can own under amazonaws.com), the model's API for the sign-in
 mode, VS Code's download and marketplace hosts, optionally package registries,
-the hosts of `git.credentials`, and the user's `egress.allow`. Only the user's
-own entries may resolve to private addresses (a registry on the company
-network); built-in names must resolve to public ones.
+the hosts of `git.credentials`, and the user's `egress.allow`. `egress.deny`
+takes entries back, built-in ones included, and `egress.packages: false` drops
+that group. Only the user's own entries may resolve to private addresses (a
+registry on the company network); built-in names must resolve to public ones.
 
 What it does not do: inspect TLS. An allowed service is still a way out -
 anyone can own an S3 bucket - so the allowlist narrows where data can go, it
@@ -126,7 +127,9 @@ def session_policy(config: Config) -> dict[str, Any]:
     user = list(dict.fromkeys(config.egress.allow + git_hosts))
     return {
         "allow": list(dict.fromkeys(allow + user)),
-        "deny": list(AWS_DENY),
+        # The proxy checks the deny list first, so `egress.deny` takes back a
+        # built-in entry as well as one of the user's own.
+        "deny": list(dict.fromkeys(list(AWS_DENY) + config.egress.deny)),
         # Only what the user named may resolve to a private address.
         "allow_private": user,
         "ports": [443],

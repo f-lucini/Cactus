@@ -1,7 +1,7 @@
 """
 AI review of a permission request, before the user answers (Optional O6).
 
-Runs only when the AI analysis is enabled (`analysis.auto`): it sends the
+Runs only when the AI analysis is enabled (`analysis.auto_minutes`): it sends the
 request and the user's own chat messages to a model, which is what the user
 agreed to by turning the analysis on.
 
@@ -14,9 +14,9 @@ the agent claims are necessary.
 
 Same sandbox as the report (analyzer.py): tool-less Claude CLI in a disposable
 container, the evidence wrapped in nonce delimiters, a JSON answer validated
-against `sandbox/review-schema.json`. With `auth: bedrock` the same prompt and
-schema go to Amazon Nova Micro instead, in one tool-less Converse call
-(bedrock.py). Advisory only: it never answers for the user, and a review that
+against `sandbox/review-schema.json`. With `analysis.engine: bedrock` the same
+prompt and schema go to Amazon Nova Micro instead, in one tool-less Converse
+call (bedrock.py). Advisory only: it never answers for the user, and a review that
 fails or times out is reported and the user answers anyway.
 """
 
@@ -87,7 +87,7 @@ def review_prompt(evidence: dict[str, Any]) -> str:
 
 def run_review_on_bedrock(evidence: dict[str, Any], client: Any, region: str) -> dict[str, Any]:
     """
-    The review on Amazon Nova Micro (auth `bedrock`).
+    The review on Amazon Nova Micro (analysis.engine `bedrock`).
 
     Raises:
         BedrockError: the call failed or the answer is not the object asked for.

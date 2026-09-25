@@ -38,7 +38,7 @@ Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), a
 cactus-ui
 ```
 
-The first start also creates a desktop shortcut with the Cactus icon — on WSL a Windows shortcut, on Linux an application entry, on macOS a script in `~/Applications` — which starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
+The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Linux an application entry, on macOS a script in `~/Applications`. It starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
 
 | Command | What it does |
 |---|---|
@@ -56,7 +56,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. *Advanced* holds the other options — role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, inline policy files — and shows the equivalent command.
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. *Advanced* holds the other options: role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, inline policy files, and it shows the equivalent command.
 
 Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). A session's details show its profiles, the credential expiry, the git review, *Stop* and *Start again*. A yellow triangle marks a session whose escalation guard was raised automatically.
 
@@ -76,7 +76,7 @@ When a report or the live monitor finds something that needs a look, a banner ap
 
 ### Settings
 
-The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md) — AWS access, session policies, permission requests, Claude and the container, network and git, reports and monitoring, advanced — with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
+The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, Claude and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
 
 ## The VS Code extension
 
@@ -103,7 +103,7 @@ Notifications from reports and from live monitoring appear as VS Code messages; 
 
 ## Design notes
 
-- The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page — another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded — is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
+- The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page, another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded, is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
 - Local programs are trusted like the terminal: the API has no password, so any process of your user on this machine (on WSL, on the Windows side too) can use it. Do not run the Web UI on a machine you share with people you do not trust.
 - The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
 - Stopping the server stops every session it started.

@@ -47,13 +47,15 @@ class TestDefaults:
         and git gets an identity but no credential.
         """
         config = Config()
-        assert (config.analysis.auto, config.analysis.monitor_minutes, config.egress.mode) == (False, 0, "open")
-        assert (config.analysis.level, config.analysis.delay_minutes, config.analysis.notify) == ("critical", 5, True)
+        # The two background analyses are configured alike: minutes, 0 is off, off by default.
+        assert (config.analysis.auto_minutes, config.analysis.monitor_minutes) == (0, 0)
+        assert (config.analysis.auto, config.analysis.monitor, config.egress.mode) == (False, False, "open")
+        assert (config.analysis.level, config.analysis.notify) == ("critical", True)
         assert config.ask_access is True and config.escalation_guard.session_level == "off"
         assert (config.git.identity, config.git.credentials) == ("host", [])
         assert Config._from_dict({key: None for key in ("escalation_guard", "egress", "git", "analysis")}) == config
 
-    @pytest.mark.parametrize("path", [("ask_access",), ("claude_cli",), ("analysis", "auto"), ("analysis", "notify"),
+    @pytest.mark.parametrize("path", [("ask_access",), ("claude_cli",), ("analysis", "notify"),
                                       ("egress", "packages"), ("egress", "analysis")])
     def test_switches_take_true_or_false_only(self, path):
         def nest(value):
@@ -324,7 +326,7 @@ class TestPolicies:
 class TestAnalysis:
     @pytest.mark.parametrize(
         "section",
-        [{"auto": "yes"}, {"delay_minutes": -1},
+        [{"auto": "yes"}, {"auto_minutes": -1}, {"auto_minutes": 10 ** 6}, {"monitor_minutes": 2},
          {"level": "urgent"}, {"bogus": 1}, "x"],
     )
     def test_rejects_bad_analysis(self, section):
@@ -332,9 +334,12 @@ class TestAnalysis:
             Config._from_dict({"analysis": section})
 
     def test_analysis_o1_o3_values(self, tmp_path):
-        config = Config._from_dict({"analysis": {"auto": False, "delay_minutes": 12, "level": "low"}})
-        assert config.analysis.auto is False
-        assert config.analysis.delay_minutes == 12
+        config = Config._from_dict({"analysis": {"auto_minutes": 12, "level": "low"}})
+        assert config.analysis.auto is True
+        assert config.analysis.auto_minutes == 12
+        # The older `auto` + `delay_minutes` still read, as the one number.
+        assert Config._from_dict({"analysis": {"auto": True, "delay_minutes": 9}}).analysis.auto_minutes == 9
+        assert Config._from_dict({"analysis": {"auto": False, "delay_minutes": 9}}).analysis.auto_minutes == 0
         assert config.analysis.level == "low"
 
 

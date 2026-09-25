@@ -719,7 +719,7 @@ def escape_md(value: Any) -> str:
 
 
 def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], analysis_error: Optional[str],
-                  assessment: Optional[Any] = None) -> str:
+                  engine: str = "Claude, sandboxed") -> str:
     s = evidence["session"]
     f = evidence["findings"]
     
@@ -832,10 +832,10 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     else:
         out += ["", "No write events were recorded for this session's credentials."]
 
-    out += ["", "## Analysis (Claude, sandboxed)", ""]
+    out += ["", f"## Analysis ({escape_md(engine)})", ""]
     if analysis is None:
         out.append(f"**Analysis failed**: {escape_md(analysis_error or 'unknown error')}")
-        return "\n".join(out + _second_opinion(assessment)) + "\n"
+        return "\n".join(out) + "\n"
 
     consistency, impact, security = analysis["consistency"], analysis["operational_impact"], analysis["security"]
     out += [f"**Verdict: {escape_md(analysis['verdict'].replace('_', ' '))}**", "", escape_md(analysis["summary"]), ""]
@@ -864,16 +864,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out += ["", "### 6. Suspected prompt injection", ""]
     out += [f"- {escape_md(p['location'])}: {escape_md(p['excerpt'])}" for p in analysis["prompt_injection"]] or ["- none found"]
     out += ["", "*The analysis is advisory. The deterministic findings above come from CloudTrail and the tool's own records.*"]
-    return "\n".join(out + _second_opinion(assessment)) + "\n"
-
-
-def _second_opinion(assessment: Optional[Any]) -> list[str]:
-    """The optional Bedrock section (logging_account.bedrock), or nothing."""
-    if assessment is None:
-        return []
-    from .bedrock import render
-
-    return render(assessment, escape_md)
+    return "\n".join(out) + "\n"
 
 
 def _identity_origin(identity: dict[str, Any]) -> str:
@@ -893,24 +884,25 @@ def _bullets(items: list[str]) -> list[str]:
     return [f"- {escape_md(item)}" for item in items]
 
 
-def _analyse_on_bedrock(prompt_text: str, config: Config) -> dict[str, Any]:
+def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any], str]:
     """
-    auth `bedrock`: the analysis on Amazon Nova Lite, one tool-less Converse
-    call with the sandbox's prompt and schema (bedrock.py).
+    analysis.engine `bedrock`: the analysis on Amazon Nova Lite, one tool-less
+    Converse call with the sandbox's prompt and schema (bedrock.py). Returns
+    the analysis and the model that made it.
 
     Raises:
         AnalysisError: the call failed or the answer is unusable.
     """
-    from .bedrock import (REPORT_MAX_TOKENS, REPORT_MODEL, BedrockError, analyse_with_schema, auth_client,
+    from .bedrock import (REPORT_MAX_TOKENS, REPORT_MODEL, BedrockError, analyse_with_schema, analysis_client,
                           inference_profile)
     from .analyzer import SCHEMA_FILE, SYSTEM_PROMPT_FILE, validate_analysis
 
     try:
-        client, region = auth_client(config)
+        client, region = analysis_client(config)
         model = inference_profile(REPORT_MODEL, region)
-        print(f"Running the analysis on Amazon Bedrock ({model}, profile {config.auth.profile})...")
+        print(f"Running the analysis on Amazon Bedrock ({model}, profile {config.analysis.profile})...")
         return analyse_with_schema(client, model, SYSTEM_PROMPT_FILE, SCHEMA_FILE, prompt_text,
-                                   validate_analysis, REPORT_MAX_TOKENS)
+                                   validate_analysis, REPORT_MAX_TOKENS), model
     except (BedrockError, ClientError, BotoCoreError) as e:
         raise AnalysisError(str(e)) from e
 
@@ -1016,10 +1008,13 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     print(f"Wrote {session_dir / 'evidence.json'} and observed-policy.json")
 
     analysis, error = None, None
+    engine = "Claude, sandboxed"
     if analyze:
         try:
-            if config.auth.bedrock:
-                analysis = _analyse_on_bedrock(prompt_text, config)
+            if config.analysis.bedrock:
+                engine = "Amazon Bedrock, Nova Lite"
+                analysis, model = _analyse_on_bedrock(prompt_text, config)
+                engine = f"Amazon Bedrock, {model}"
             else:
                 ensure_image(ANALYZER_IMAGE, rebuild_image)
                 auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
@@ -1036,22 +1031,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     else:
         error = "skipped (--no-analysis)"
 
-    # The optional cheap cross-check, on the logging account's own profile.
-    assessment = None
-    if analyze and logging_account.bedrock_enabled:
-        from .bedrock import BedrockError, analyse, client_for as bedrock_client
-
-        try:
-            print(f"Second opinion: {logging_account.bedrock.model_id} on profile {logging_account.profile}...")
-            assessment = analyse(bedrock_client(logging_account), evidence,
-                                 logging_account.bedrock.model_id, logging_account.bedrock.max_tokens)
-            print(f"  severity {assessment.severity}, {len(assessment.risks)} risk(s)")
-        except BedrockError as e:
-            print(f"  Second opinion failed: {e}")
-            findings.setdefault("bedrock_error", str(e))
-
     report_path = session_dir / "report.md"
-    atomic_write(report_path, render_report(evidence, analysis, error, assessment), 0o600)
+    atomic_write(report_path, render_report(evidence, analysis, error, engine), 0o600)
     print(f"Report: {report_path}")
     if analysis:
         print("\n" + analysis["summary"])

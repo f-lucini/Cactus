@@ -16,15 +16,15 @@ from botocore.exceptions import BotoCoreError
 
 from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
 from cactus.config import (
+    ANALYSIS_ENGINE_CLAUDE,
+    ANALYSIS_ENGINES,
     ANALYSIS_LEVELS,
     BASE_DIR_NAME,
     BUILTIN_EXTENSIONS,
     BUILTIN_TOOLS,
-    DEFAULT_ANALYSIS_AUTO,
-    DEFAULT_ANALYSIS_DELAY_MINUTES,
+    DEFAULT_ANALYSIS_AUTO_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
     DEFAULT_ANALYSIS_NOTIFY,
-    DEFAULT_BEDROCK_MODEL,
     DEFAULT_CHECK_ACCESS_NOT_GRANTED,
     DEFAULT_CONFIG_PATH,
     DEFAULT_CRITICAL_ACTIONS,
@@ -92,7 +92,12 @@ COMMON_POLICIES: list[dict[str, str]] = [
     {"value": "AmazonEC2FullAccess", "label": "AmazonEC2FullAccess", "group": "Development"},
     {"value": "AWSCloudFormationFullAccess", "label": "AWSCloudFormationFullAccess", "group": "Development"},
     {"value": "AmazonAPIGatewayAdministrator", "label": "AmazonAPIGatewayAdministrator", "group": "Development"},
-    {"value": "AdministratorAccess", "label": "AdministratorAccess", "group": "Admin"},
+    # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
+    # creation, policy versions), which is what raises the escalation guard to
+    # medium at start. The UI says so before the session is started; the check
+    # itself runs then, against the role as well (escalation.py).
+    {"value": "AdministratorAccess", "label": "AdministratorAccess", "group": "Admin", "escalates": True},
+    {"value": "IAMFullAccess", "label": "IAMFullAccess", "group": "Admin", "escalates": True},
 ]
 
 DEFAULTS: dict[str, Any] = {
@@ -108,11 +113,13 @@ DEFAULTS: dict[str, Any] = {
     "builtin_tools": list(BUILTIN_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
-        "auto": DEFAULT_ANALYSIS_AUTO,
-        "delay_minutes": DEFAULT_ANALYSIS_DELAY_MINUTES,
+        "auto_minutes": DEFAULT_ANALYSIS_AUTO_MINUTES,
         "level": DEFAULT_ANALYSIS_LEVEL,
         "notify": DEFAULT_ANALYSIS_NOTIFY,
         "monitor_minutes": DEFAULT_MONITOR_MINUTES,
+        "engine": ANALYSIS_ENGINE_CLAUDE,
+        "profile": None,
+        "region": None,
     },
     "policy_validation": {
         "validate": True,
@@ -125,18 +132,18 @@ DEFAULTS: dict[str, Any] = {
         "region": None,
         "athena": {"enabled": False, "database": "cactus_cloudtrail_db", "table": "cloudtrail_logs",
                    "workgroup": "cactus-audit"},
-        "bedrock": {"enabled": False, "model_id": DEFAULT_BEDROCK_MODEL},
     },
     "orgs_dir": str(DEFAULT_ORGS_DIR),
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
     "analysis_levels": list(ANALYSIS_LEVELS),
+    "analysis_engines": list(ANALYSIS_ENGINES),
     # What a session policy can carry, and what each level costs of the 2048
     # inline characters (the deployed role only ever denies sts:AssumeRole*).
     "escalation_levels": list(SESSION_ESCALATION_LEVELS),
     "escalation_costs": level_costs(),
     "escalation_budgets": dict(LEVEL_BUDGETS),
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
-    "auth": {"mode": AUTH_LOGIN, "profile": None, "claude_profile": None, "region": None, "model": None},
+    "auth": {"mode": AUTH_LOGIN, "claude_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
     "git": {"identity": GIT_IDENTITY_HOST, "credentials": []},
     "egress": {"mode": EGRESS_OPEN, "allow": [], "packages": True, "analysis": False},
@@ -255,11 +262,13 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             ],
         },
         analysis={
-            "auto": config.analysis.auto,
-            "delay_minutes": config.analysis.delay_minutes,
+            "auto_minutes": config.analysis.auto_minutes,
             "level": config.analysis.level,
             "notify": config.analysis.notify,
             "monitor_minutes": config.analysis.monitor_minutes,
+            "engine": config.analysis.engine,
+            "profile": config.analysis.profile,
+            "region": config.analysis.region,
         },
         escalation_guard={"level": config.escalation_guard.session_level},
         policy_validation={
@@ -282,13 +291,8 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "cloudtrail_prefix": config.logging_account.athena.cloudtrail_prefix,
                 "timeout_seconds": config.logging_account.athena.timeout_seconds,
             },
-            "bedrock": {
-                "enabled": config.logging_account.bedrock.enabled,
-                "model_id": config.logging_account.bedrock.model_id,
-                "max_tokens": config.logging_account.bedrock.max_tokens,
-            },
         },
-        auth={"mode": config.auth.mode, "profile": config.auth.profile, "claude_profile": config.auth.claude_profile,
+        auth={"mode": config.auth.mode, "claude_profile": config.auth.claude_profile,
               "region": config.auth.region, "model": config.auth.model},
         git={
             "identity": config.git.identity,

@@ -2,7 +2,7 @@
 
 **C**oding **A**gents **C**loud **T**emporary **U**ser **S**essions.
 
-Cactus runs a coding agent — Claude Code in VS Code — inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
+Cactus runs a coding agent, Claude Code in VS Code, inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
@@ -11,7 +11,7 @@ Cactus runs a coding agent — Claude Code in VS Code — inside a dev container
 When you give a coding agent a shell and AWS credentials, it acts with whatever those credentials allow, steered by whatever it reads: your code, a web page, the output of a command. Cactus puts a boundary around that:
 
 - **Temporary credentials.** Each session assumes an IAM role with AWS STS. Credentials last at most one hour, are renewed automatically while the session runs, and are deleted when it stops.
-- **Restricted by a session policy.** Every session gets a session policy per AWS profile — `ReadOnlyAccess` unless you choose otherwise — within a ceiling set once on the role. You pick the policy per session: read-only today, power user tomorrow.
+- **Restricted by a session policy.** Every session gets a session policy per AWS profile, `ReadOnlyAccess` unless you choose otherwise, within a ceiling set once on the role. You pick the policy per session: read-only today, power user tomorrow.
 - **You approve anything more.** When the agent needs a permission it does not have, it sends you a request. You see exactly what it asks for and why, and you approve it for the session, approve it for the workspace, edit it, or deny it.
 - **Traceable.** Every session is recorded: which role and policies it had, every credential it received, every request and answer. An activity report compares what you asked the agent to do with what AWS CloudTrail shows it did.
 - **Contained.** The agent runs in a hardened container with only the workspace and its own session files. Your AWS configuration, your SSO login and your git credentials stay on your machine.
@@ -47,7 +47,7 @@ You work in VS Code as usual; the agent works in the container. The terminal (or
 | Activity reports | What was asked, what was done in AWS, and whether they match | [Reports and monitoring](docs/reports.md) |
 | Live monitoring | A running session is reviewed every few minutes; you are alerted only on anomalies | [Reports and monitoring](docs/reports.md#live-monitoring) |
 | Network allowlist | The container reaches only AWS, the model, and the hosts you list | [Network access](docs/egress.md) |
-| Git | Pushes with a dedicated, repository-scoped token; your own git credentials stay on the host | [Git](docs/git.md) |
+| Git security | Pushes with a dedicated, repository-scoped token; your own git credentials and VS Code account stay on the host | [Git security](docs/git.md) |
 | Claude sign-in | Your claude.ai plan, or Amazon Bedrock in your own account | [Claude sign-in](docs/sign-in.md) |
 | Web UI and VS Code extension | Start sessions, answer requests, read reports, edit settings | [Web UI and VS Code](docs/ui.md) |
 | Organizations | Roles deployed as StackSets on OUs; shared settings per organization | [Setting up AWS](docs/aws-setup.md) |
@@ -73,11 +73,11 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 
 ## Documentation
 
-1. [Getting started](docs/getting-started.md) — install, deploy the role, run a first session.
-2. [Setting up AWS](docs/aws-setup.md) — roles for one account or a whole organization, and the Athena table.
-3. [Using the terminal](docs/cli.md) — commands, options and the configuration file.
-4. [Web UI and VS Code](docs/ui.md) — install and use the graphical front ends.
-5. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Network access](docs/egress.md) · [Git](docs/git.md) · [Claude sign-in](docs/sign-in.md) · [Container tools](docs/container.md)
+1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
+2. [Setting up AWS](docs/aws-setup.md): roles for one account or a whole organization, and the Athena table.
+3. [Using the terminal](docs/cli.md): commands, options and the configuration file.
+4. [Web UI and VS Code](docs/ui.md): install and use the graphical front ends.
+5. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Claude sign-in](docs/sign-in.md) · [Container tools](docs/container.md) · [Network access](docs/egress.md) · [Git security](docs/git.md)
 6. Reference: [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md)
 
 Contributors: see [AGENTS.md](AGENTS.md) and [Development](docs/development.md).

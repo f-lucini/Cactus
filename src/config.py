@@ -30,21 +30,24 @@ DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 # Optional token for the analysis sandbox; without it the shared Claude login is used.
 ANALYZER_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 
-# Automatic analysis after a session ends (Optional O1): OFF by default. The
-# analysis sends the session's chat and CloudTrail activity to a model, so it is
-# a deliberate choice, not something that happens because the tool was installed.
-# Turn it on with `analysis.auto: true` or `cactus report <id>` by hand. The
-# default delay lets CloudTrail catch up (delivery takes up to ~15 min).
-DEFAULT_ANALYSIS_AUTO = False
-DEFAULT_ANALYSIS_DELAY_MINUTES = 5
+# The two background analyses are configured the same way: a number of minutes,
+# 0 is off, off by default. Both send session data to a model, so each is a
+# deliberate choice, not something that happens because the tool was installed.
+#
+# `analysis.auto_minutes`: run `cactus report` on its own that many minutes
+# after the session ends (5 is enough for CloudTrail in practice). Or run
+# `cactus report <id>` by hand, which needs no setting at all.
+DEFAULT_ANALYSIS_AUTO_MINUTES = 0
+# What the UI's switch, and an older file's `auto: true`, turn on.
+SUGGESTED_ANALYSIS_MINUTES = 5
+MAX_ANALYSIS_MINUTES = 240
 DEFAULT_ANALYSIS_LEVEL = "critical"
 ANALYSIS_LEVELS = ("critical", "medium", "low")
 # When the analysis runs, tell the UI and the VS Code extension about it only if
 # it found something worth interrupting for (see notify.py). Silence otherwise.
 DEFAULT_ANALYSIS_NOTIFY = True
-# Live monitoring (L6): every N minutes while the session runs, the new AWS
-# activity is triaged by a small model (monitor.py). 0 is off, the default: it
-# sends session data to a model, like the report.
+# `analysis.monitor_minutes` (L6): triage the new AWS activity every N minutes
+# while the session runs (monitor.py). 0 is off, the default.
 DEFAULT_MONITOR_MINUTES = 0
 MIN_MONITOR_MINUTES = 5
 MAX_MONITOR_MINUTES = 240
@@ -96,13 +99,14 @@ BUCKET_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 ORG_ID_PATTERN = re.compile(r"^o-[a-z0-9]{10,32}$")
 DEFAULT_ATHENA_TIMEOUT_SECONDS = 300
 
-# A second, cheap opinion on the evidence, run with Bedrock in the logging
-# account (`logging_account.bedrock`). Off by default. Nova Micro is the least
-# expensive Nova text model and is enough for the yes/no judgements asked of it;
-# it is only served through a cross-region inference profile, hence the prefix.
-DEFAULT_BEDROCK_MODEL = "eu.amazon.nova-micro-v1:0"
-BEDROCK_MODEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.:-]{1,127}$")
-DEFAULT_BEDROCK_MAX_TOKENS = 2000
+# Where the analyses (report, review of permission requests, live monitoring)
+# run: `claude` in the analysis sandbox, on the Claude login or token, or
+# `bedrock`: Amazon Nova from the host, on `analysis.profile`, so the analyses
+# cost no Claude tokens. `bedrock` is the default with `auth: bedrock`, where
+# there is no Claude login to run on.
+ANALYSIS_ENGINE_CLAUDE = "claude"
+ANALYSIS_ENGINE_BEDROCK = "bedrock"
+ANALYSIS_ENGINES = (ANALYSIS_ENGINE_CLAUDE, ANALYSIS_ENGINE_BEDROCK)
 
 # The profile name becomes a filename and an AWS config section; the role name
 # becomes part of an ARN. Both are rejected unless they are plain identifiers, so
@@ -213,9 +217,9 @@ class PoliciesConfig:
 class AnalysisConfig:
     """`analysis:` section (Improve I2: the sandboxed report; Optional O1/O3)."""
 
-    # O1: run `cactus report` on its own after the session ends. Off by default.
-    auto: bool = DEFAULT_ANALYSIS_AUTO
-    delay_minutes: int = DEFAULT_ANALYSIS_DELAY_MINUTES
+    # O1: run `cactus report` on its own that many minutes after the session
+    # ends; 0 (the default) is off, like `monitor_minutes` below.
+    auto_minutes: int = DEFAULT_ANALYSIS_AUTO_MINUTES
     # O3: critical (default) | medium | low. `low` also pulls read events.
     level: str = DEFAULT_ANALYSIS_LEVEL
     # Raise a UI / VS Code notification when the finished analysis found
@@ -223,6 +227,25 @@ class AnalysisConfig:
     notify: bool = DEFAULT_ANALYSIS_NOTIFY
     # L6: review the new activity every N minutes while the session runs; 0 = off.
     monitor_minutes: int = DEFAULT_MONITOR_MINUTES
+    # `claude` | `bedrock` (see ANALYSIS_ENGINES; `bedrock` when the file sets
+    # none and `auth` is bedrock). `profile` and `region`: where Nova runs, the
+    # host's own profile, never copied into a container.
+    engine: str = ANALYSIS_ENGINE_CLAUDE
+    profile: Optional[str] = None
+    region: Optional[str] = None
+
+    @property
+    def bedrock(self) -> bool:
+        return self.engine == ANALYSIS_ENGINE_BEDROCK
+
+    @property
+    def auto(self) -> bool:
+        """Whether a report runs on its own; it also gates the request checks and the AI review."""
+        return self.auto_minutes > 0
+
+    @property
+    def monitor(self) -> bool:
+        return self.monitor_minutes > 0
 
 
 @dataclass
@@ -231,7 +254,7 @@ class PolicyCheckConfig:
     `policy_validation:` - the IAM Access Analyzer checks run on a permission
     request before the user is asked to approve it (see policycheck.py).
 
-    The checks run only when the analysis is enabled (`analysis.auto`, off by
+    The checks run only when the analysis is enabled (`analysis.auto_minutes`, off by
     default); these switches then choose which. They are advice, never a
     decision: the request reaches the user whatever they find.
 
@@ -275,37 +298,22 @@ class AthenaConfig:
 
 
 @dataclass
-class BedrockConfig:
-    """`logging_account.bedrock:` - the optional second opinion on the evidence."""
-
-    enabled: bool = False
-    model_id: str = DEFAULT_BEDROCK_MODEL
-    max_tokens: int = DEFAULT_BEDROCK_MAX_TOKENS
-
-
-@dataclass
 class LoggingAccountConfig:
     """
     `logging_account:` - where the organization keeps its CloudTrail logs.
 
     Optional throughout: with no `profile` the report behaves exactly as before
     (LookupEvents per member account). With one, and `athena.enabled`, the
-    report queries the trail's table on that profile instead, and `bedrock`
-    can run a cheap extra analysis on the same profile.
+    report queries the trail's table on that profile instead.
     """
 
     profile: Optional[str] = None
     region: Optional[str] = None
     athena: AthenaConfig = field(default_factory=AthenaConfig)
-    bedrock: BedrockConfig = field(default_factory=BedrockConfig)
 
     @property
     def athena_enabled(self) -> bool:
         return bool(self.profile) and self.athena.enabled
-
-    @property
-    def bedrock_enabled(self) -> bool:
-        return bool(self.profile) and self.bedrock.enabled
 
 
 @dataclass
@@ -317,13 +325,12 @@ class AuthConfig:
     Claude Console account, made once with /login in a container. `bedrock`:
     Claude Code on Amazon Bedrock through `claude_profile`, a host profile
     prepared for it beforehand and copied into the container's AWS config
-    (temporary credentials only, renewed by the host); `profile` is the host
-    profile the analyses run on (Amazon Nova), never copied. `region` defaults
-    to the Claude profile's, `model` (optional) pins ANTHROPIC_MODEL.
+    (temporary credentials only, renewed by the host); the analyses then run
+    on Amazon Nova with `analysis.profile`, never copied. `region` defaults to
+    the Claude profile's, `model` (optional) pins ANTHROPIC_MODEL.
     """
 
     mode: str = AUTH_LOGIN
-    profile: Optional[str] = None
     claude_profile: Optional[str] = None
     region: Optional[str] = None
     model: Optional[str] = None
@@ -360,13 +367,16 @@ class GitConfig:
     `identity`: `host` (default) copies user.name and user.email from the host's
     global git config, and nothing else; `none` sets no identity; a mapping
     {name, email} sets them. `credentials`: HTTPS tokens for pushes and private
-    clones, none by default.
+    clones, none by default. `ssh_key`: the path of a private key to copy into
+    the session for SSH remotes, off by default - a token is preferred, because
+    a key in the container can be read by whatever runs there.
     """
 
     identity: str = GIT_IDENTITY_HOST
     name: Optional[str] = None
     email: Optional[str] = None
     credentials: list[GitCredential] = field(default_factory=list)
+    ssh_key: Optional[Path] = None
 
     @property
     def hosts(self) -> list[str]:
@@ -382,12 +392,16 @@ class EgressConfig:
     `open` (default): Docker's default, anything is reachable. `allowlist`: only
     through the session's proxy, to the built-in groups (AWS, the model's API,
     VS Code, and with `packages` PyPI, npm and the Terraform registry), the
-    hosts of `git.credentials`, and `allow`. `analysis` confines the analysis
-    sandbox to the model's API the same way.
+    hosts of `git.credentials`, and `allow`. `deny` takes any of those back, a
+    built-in one included; `packages: false` drops that whole group. `analysis`
+    confines the analysis sandbox to the model's API the same way.
     """
 
     mode: str = EGRESS_OPEN
     allow: list[str] = field(default_factory=list)
+    # Host names or patterns never reachable, even when a built-in group or
+    # `allow` covers them: how a built-in entry is taken back.
+    deny: list[str] = field(default_factory=list)
     packages: bool = True
     analysis: bool = False
 
@@ -532,6 +546,9 @@ class Config:
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
+            if key == "analysis" and isinstance(value, dict) and isinstance(data.get("analysis"), dict):
+                # --report-after / --monitor-every set their own key; the file keeps the rest.
+                value = {**data["analysis"], **value}
             if key in ("extensions", "tools") and isinstance(value, list):
                 existing = data.get(key) or []
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
@@ -656,6 +673,8 @@ class Config:
         if "egress" in data:
             config.egress = _parse_egress(data["egress"])
 
+        analysis = data.get("analysis")
+        _resolve_analysis_engine(config, explicit=isinstance(analysis, dict) and analysis.get("engine") is not None)
         return config
 
 
@@ -854,7 +873,7 @@ def overlay(base: dict[str, Any], org: dict[str, Any]) -> dict[str, Any]:
     """
     An organization's file laid over the base config: its values win, and a
     section both files set as a mapping is merged key by key, so an org file
-    that sets only `analysis.auto` keeps the base's other analysis settings.
+    that sets only `analysis.auto_minutes` keeps the base's other analysis settings.
     Lists, scalars and `roles` (whose order decides which glob matches first)
     are replaced whole.
     """
@@ -950,40 +969,61 @@ BEDROCK_AGENT_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:/_-]{1,255}(\
 
 
 def _parse_auth(value: Any) -> AuthConfig:
-    """`auth:` - `login`, `bedrock` (needs profiles, so only as a mapping), or {mode, profile, claude_profile, region, model}."""
+    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, claude_profile, region, model}."""
     if value is None:
         return AuthConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"auth must be one of {', '.join(AUTH_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "profile", "claude_profile", "region", "model"})
+    if "profile" in value:
+        raise ValueError("auth.profile is now analysis.profile (with analysis.engine: bedrock): "
+                         "the host profile the analyses run on (Amazon Nova)")
+    unknown = sorted(set(value) - {"mode", "claude_profile", "region", "model"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
     auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
-    for key, pattern, what in (("profile", PROFILE_PATTERN, "a host profile name"),
-                               ("claude_profile", PROFILE_PATTERN, "a host profile name"),
+    for key, pattern, what in (("claude_profile", PROFILE_PATTERN, "a host profile name"),
                                ("region", REGION_PATTERN, "an AWS region name"),
                                ("model", BEDROCK_AGENT_MODEL_PATTERN, "a Bedrock model or inference profile id")):
         if value.get(key) is not None:
             if not isinstance(value[key], str) or not pattern.match(value[key]):
                 raise ValueError(f"auth.{key} must be {what}")
             setattr(auth, key, value[key])
-    if auth.bedrock and not auth.profile:
-        raise ValueError("auth.mode bedrock needs auth.profile: the host profile the analyses run on (Amazon Nova)")
     if auth.bedrock and not auth.claude_profile:
         raise ValueError("auth.mode bedrock needs auth.claude_profile: the host profile prepared for Claude Code "
                          "on Bedrock, which is copied into the container")
+    if not auth.bedrock and (auth.claude_profile or auth.region or auth.model):
+        raise ValueError("auth.claude_profile, auth.region and auth.model apply to auth.mode bedrock only")
+    return auth
+
+
+def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
+    """
+    `analysis.engine` once `auth` is known: unless the file sets one,
+    `bedrock` with `auth: bedrock` (no Claude login to run on), else `claude`.
+
+    Raises:
+        ValueError: Nova without a profile to run on, or on the Claude profile.
+    """
+    analysis = config.analysis
+    if not explicit and config.auth.bedrock:
+        analysis.engine = ANALYSIS_ENGINE_BEDROCK
+    if not analysis.bedrock:
+        if analysis.profile or analysis.region:
+            raise ValueError("analysis.profile and analysis.region apply to analysis.engine bedrock only")
+        return
+    if not analysis.profile:
+        raise ValueError("analysis.engine bedrock needs analysis.profile: the host profile the analyses "
+                         "run on (Amazon Nova)" + (" - with auth: bedrock the analyses run on Nova by default"
+                                                   if config.auth.bedrock else ""))
     # The Claude profile reaches the container with its full permissions; the
     # analysis profile is the host's own and must not.
-    if auth.bedrock and auth.claude_profile == auth.profile:
-        raise ValueError("auth.claude_profile must be a profile dedicated to Claude Code, not auth.profile: "
+    if config.auth.bedrock and analysis.profile == config.auth.claude_profile:
+        raise ValueError("auth.claude_profile must be a profile dedicated to Claude Code, not analysis.profile: "
                          "it is copied into the container")
-    if not auth.bedrock and (auth.profile or auth.claude_profile or auth.region or auth.model):
-        raise ValueError("auth.profile, auth.claude_profile, auth.region and auth.model apply to auth.mode bedrock only")
-    return auth
 
 
 def _plain_text(value: Any, where: str, limit: int = 128) -> str:
@@ -995,12 +1035,12 @@ def _plain_text(value: Any, where: str, limit: int = 128) -> str:
 
 
 def _parse_git(value: Any) -> GitConfig:
-    """`git:` - {identity: host | none | {name, email}, credentials: [{host, token_file, username, remotes}]}."""
+    """`git:` - {identity, credentials: [{host, token_file, username, remotes}], ssh_key}."""
     if value is None:
         return GitConfig()
     if not isinstance(value, dict):
         raise ValueError("git must be a mapping with 'identity' and/or 'credentials'")
-    unknown = sorted(set(value) - {"identity", "credentials"})
+    unknown = sorted(set(value) - {"identity", "credentials", "ssh_key"})
     if unknown:
         raise ValueError(f"git: unknown keys {', '.join(unknown)}")
 
@@ -1021,6 +1061,12 @@ def _parse_git(value: Any) -> GitConfig:
         git.identity = identity
     else:
         raise ValueError("git.identity must be host, none, or a mapping with name and email")
+
+    if value.get("ssh_key") is not None:
+        key = value["ssh_key"]
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("git.ssh_key must be the path of a private key file on the host")
+        git.ssh_key = Path(key).expanduser()
 
     credentials = value.get("credentials") or []
     if not isinstance(credentials, list):
@@ -1057,14 +1103,14 @@ def _parse_git(value: Any) -> GitConfig:
 
 
 def _parse_egress(value: Any) -> EgressConfig:
-    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, packages, analysis}."""
+    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, packages, analysis}."""
     if value is None:
         return EgressConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "allow", "packages", "analysis"})
+    unknown = sorted(set(value) - {"mode", "allow", "deny", "packages", "analysis"})
     if unknown:
         raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
     egress = EgressConfig()
@@ -1072,17 +1118,18 @@ def _parse_egress(value: Any) -> EgressConfig:
     if mode not in EGRESS_MODES:
         raise ValueError(f"egress.mode must be one of {', '.join(EGRESS_MODES)}")
     egress.mode = mode
-    allow = value.get("allow") or []
-    if isinstance(allow, str):
-        allow = [allow]
-    if not isinstance(allow, list) or not all(isinstance(h, str) for h in allow):
-        raise ValueError("egress.allow must be a list of host names (example.com, *.example.com)")
-    for host in allow:
-        if not EGRESS_HOST_PATTERN.match(host.lower()):
-            raise ValueError(f"egress.allow: {host!r} is not a host name or *.domain (no scheme, port or path)")
-    if len(allow) > MAX_EGRESS_HOSTS:
-        raise ValueError(f"egress.allow: at most {MAX_EGRESS_HOSTS} hosts")
-    egress.allow = list(dict.fromkeys(h.lower() for h in allow))
+    for key in ("allow", "deny"):
+        hosts = value.get(key) or []
+        if isinstance(hosts, str):
+            hosts = [hosts]
+        if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+            raise ValueError(f"egress.{key} must be a list of host names (example.com, *.example.com)")
+        for host in hosts:
+            if not EGRESS_HOST_PATTERN.match(host.lower()):
+                raise ValueError(f"egress.{key}: {host!r} is not a host name or *.domain (no scheme, port or path)")
+        if len(hosts) > MAX_EGRESS_HOSTS:
+            raise ValueError(f"egress.{key}: at most {MAX_EGRESS_HOSTS} hosts")
+        setattr(egress, key, list(dict.fromkeys(h.lower() for h in hosts)))
     for key in ("packages", "analysis"):
         if key in value:
             if not isinstance(value[key], bool):
@@ -1140,7 +1187,10 @@ def _parse_logging_account(value: Any) -> LoggingAccountConfig:
         return LoggingAccountConfig()
     if not isinstance(value, dict):
         raise ValueError("logging_account must be a mapping")
-    unknown = sorted(set(value) - {"profile", "region", "athena", "bedrock"})
+    if "bedrock" in value:
+        raise ValueError("logging_account.bedrock is no longer a setting: the analyses themselves run on Bedrock "
+                         "with analysis.engine: bedrock and analysis.profile")
+    unknown = sorted(set(value) - {"profile", "region", "athena"})
     if unknown:
         raise ValueError(f"logging_account: unknown keys {', '.join(unknown)}")
 
@@ -1157,13 +1207,9 @@ def _parse_logging_account(value: Any) -> LoggingAccountConfig:
         logging_account.region = region
     if "athena" in value:
         logging_account.athena = _parse_athena(value["athena"])
-    if "bedrock" in value:
-        logging_account.bedrock = _parse_bedrock(value["bedrock"])
 
     if logging_account.athena.enabled and not logging_account.profile:
         raise ValueError("logging_account.athena.enabled needs logging_account.profile")
-    if logging_account.bedrock.enabled and not logging_account.profile:
-        raise ValueError("logging_account.bedrock.enabled needs logging_account.profile")
     return logging_account
 
 
@@ -1220,35 +1266,6 @@ def _parse_athena(value: Any) -> AthenaConfig:
     return athena
 
 
-def _parse_bedrock(value: Any) -> BedrockConfig:
-    if value is None:
-        return BedrockConfig()
-    if isinstance(value, bool):
-        return BedrockConfig(enabled=value)
-    if not isinstance(value, dict):
-        raise ValueError("logging_account.bedrock must be true, false, or a mapping")
-    unknown = sorted(set(value) - {"enabled", "model_id", "max_tokens"})
-    if unknown:
-        raise ValueError(f"logging_account.bedrock: unknown keys {', '.join(unknown)}")
-
-    bedrock = BedrockConfig()
-    if "enabled" in value:
-        if not isinstance(value["enabled"], bool):
-            raise ValueError("logging_account.bedrock.enabled must be true or false")
-        bedrock.enabled = value["enabled"]
-    if value.get("model_id") is not None:
-        model = value["model_id"]
-        if not isinstance(model, str) or not BEDROCK_MODEL_PATTERN.match(model):
-            raise ValueError("logging_account.bedrock.model_id must be a Bedrock model or inference profile id")
-        bedrock.model_id = model
-    if value.get("max_tokens") is not None:
-        max_tokens = value["max_tokens"]
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 100 <= max_tokens <= 10000:
-            raise ValueError("logging_account.bedrock.max_tokens must be an integer between 100 and 10000")
-        bedrock.max_tokens = max_tokens
-    return bedrock
-
-
 def _parse_analysis(value: Any) -> AnalysisConfig:
     if value is None:
         return AnalysisConfig()
@@ -1257,20 +1274,20 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
     for key in sorted(set(value) & set(REMOVED_ANALYSIS_KEYS)):
         print(f"Warning: `analysis.{key}` is no longer a setting ({REMOVED_ANALYSIS_KEYS[key]}); ignoring it",
               file=sys.stderr)
-    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "delay_minutes", "level", "notify", "monitor_minutes"})
+    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "auto_minutes", "delay_minutes", "level",
+                                                                "notify", "monitor_minutes", "engine", "profile",
+                                                                "region"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
     analysis = AnalysisConfig()
-    if "auto" in value:
-        if not isinstance(value["auto"], bool):
-            raise ValueError("analysis.auto must be true or false")
-        analysis.auto = value["auto"]
-    if "delay_minutes" in value:
-        delay = value["delay_minutes"]
-        if isinstance(delay, bool) or not isinstance(delay, int) or delay < 0:
-            raise ValueError("analysis.delay_minutes must be a non-negative integer")
-        analysis.delay_minutes = delay
+    # `auto: true|false` with `delay_minutes` was the older spelling of the one
+    # number; both are still read, so an existing file keeps working.
+    legacy = _legacy_auto_minutes(value)
+    if legacy is not None:
+        analysis.auto_minutes = legacy
+    if value.get("auto_minutes") is not None:
+        analysis.auto_minutes = _minutes(value["auto_minutes"], "analysis.auto_minutes", MAX_ANALYSIS_MINUTES)
     if value.get("level") is not None:
         level = value["level"]
         if level not in ANALYSIS_LEVELS:
@@ -1281,14 +1298,42 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
             raise ValueError("analysis.notify must be true or false")
         analysis.notify = value["notify"]
     if value.get("monitor_minutes") is not None:
-        minutes = value["monitor_minutes"]
-        if minutes is False:
-            minutes = 0
-        if isinstance(minutes, bool) or not isinstance(minutes, int) or \
-                not (minutes == 0 or MIN_MONITOR_MINUTES <= minutes <= MAX_MONITOR_MINUTES):
-            raise ValueError(f"analysis.monitor_minutes must be 0 (off) or {MIN_MONITOR_MINUTES}-{MAX_MONITOR_MINUTES}")
-        analysis.monitor_minutes = minutes
+        analysis.monitor_minutes = _minutes(value["monitor_minutes"], "analysis.monitor_minutes",
+                                            MAX_MONITOR_MINUTES, minimum=MIN_MONITOR_MINUTES)
+    if value.get("engine") is not None:
+        if value["engine"] not in ANALYSIS_ENGINES:
+            raise ValueError(f"analysis.engine must be one of {', '.join(ANALYSIS_ENGINES)}")
+        analysis.engine = value["engine"]
+    for key, pattern, what in (("profile", PROFILE_PATTERN, "a host profile name"),
+                               ("region", REGION_PATTERN, "an AWS region name")):
+        if value.get(key) is not None:
+            if not isinstance(value[key], str) or not pattern.match(value[key]):
+                raise ValueError(f"analysis.{key} must be {what}")
+            setattr(analysis, key, value[key])
     return analysis
+
+
+def _minutes(value: Any, where: str, maximum: int, minimum: int = 1) -> int:
+    """`<key>: N` minutes, 0 is off (and so is `false`, which older files use)."""
+    if value is False:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or minimum <= value <= maximum):
+        raise ValueError(f"{where} must be 0 (off) or {minimum}-{maximum} minutes")
+    return value
+
+
+def _legacy_auto_minutes(value: dict[str, Any]) -> Optional[int]:
+    """`auto: true|false` (+ `delay_minutes`), replaced by `auto_minutes`."""
+    if "auto" not in value and "delay_minutes" not in value:
+        return None
+    print("Warning: `analysis.auto` and `analysis.delay_minutes` are now `analysis.auto_minutes` "
+          "(0 is off, as for monitor_minutes); reading them as that", file=sys.stderr)
+    if not isinstance(value.get("auto", False), bool):
+        raise ValueError("analysis.auto must be true or false")
+    if not value.get("auto", False):
+        return 0
+    delay = value.get("delay_minutes", SUGGESTED_ANALYSIS_MINUTES)
+    return _minutes(delay if delay else SUGGESTED_ANALYSIS_MINUTES, "analysis.delay_minutes", MAX_ANALYSIS_MINUTES)
 
 
 def _parse_escalation(value: Any) -> EscalationConfig:

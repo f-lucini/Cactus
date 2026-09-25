@@ -143,6 +143,8 @@ export interface PolicyOption {
   value: string;
   label: string;
   group: string;
+  /** This policy lets a session rewrite IAM, so the escalation guard is raised to medium at start. */
+  escalates?: boolean;
 }
 
 export interface DocSummary {
@@ -219,7 +221,6 @@ export interface LoggingAccountConfig {
     cloudtrail_prefix?: string;
     timeout_seconds?: number;
   };
-  bedrock: { enabled: boolean; model_id: string; max_tokens?: number };
 }
 
 /** One organization settings file, as the settings window's switcher shows it. */
@@ -265,11 +266,10 @@ export interface NotificationList {
 }
 
 export type AuthMode = 'login' | 'bedrock';
+export type AnalysisEngine = 'claude' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
-  /** bedrock: host profile the analyses run on (Amazon Nova); never copied into the container. */
-  profile: string | null;
   /** bedrock: host profile prepared for Claude Code, copied into the container's AWS config. */
   claude_profile: string | null;
   region: string | null;
@@ -317,14 +317,18 @@ export interface ConfigResponse {
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };
   analysis: {
-    /** Off by default: the analysis sends the session's chat and activity to a model. */
-    auto: boolean;
-    delay_minutes: number;
+    /** A report N minutes after a session ends; 0 is off, the default (it sends session data to a model). */
+    auto_minutes: number;
     level: ReportLevel;
     /** Raise a notification when the finished analysis found something dangerous. */
     notify: boolean;
     /** Live monitoring: review the new activity every N minutes while a session runs; 0 is off. */
     monitor_minutes: number;
+    /** Where the analyses run: Claude in the sandbox, or Amazon Nova on Bedrock (no Claude tokens). */
+    engine: AnalysisEngine;
+    /** bedrock: host profile Nova runs on; never copied into the container. */
+    profile: string | null;
+    region: string | null;
   };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };
@@ -358,9 +362,10 @@ export interface ConfigResponse {
     builtin_extensions: string[];
     builtin_tools: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
-    analysis: { auto: boolean; delay_minutes: number; level: ReportLevel; notify: boolean };
+    analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };
     escalation_guard: { level: SessionEscalationLevel };
     analysis_levels: ReportLevel[];
+    analysis_engines: AnalysisEngine[];
     escalation_levels: SessionEscalationLevel[];
     escalation_costs: Record<SessionEscalationLevel, number>;
     escalation_budgets: Record<'low' | 'medium' | 'high', number>;

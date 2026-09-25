@@ -17,19 +17,21 @@ Everything Cactus does is available from the `cactus` command; the [Web UI](ui.m
 | `cactus start <workspace>`, or just `cactus <workspace>` | Starts a session: resolves profiles, roles and policies, asks you to confirm them, assumes the roles, opens VS Code in the container, renews the credentials and answers permission requests until you stop it |
 | `cactus stop <workspace>` | Stops the session running on that workspace, from any terminal. Also cleans up after a session whose process died |
 | `cactus report [<session id>]` | The activity report of a session; without an id, lists the recent sessions. See [Reports and monitoring](reports.md) |
-| `cactus setup <file>` | Deploys the roles (and the Athena table) a setup file describes. See [Setting up AWS](aws-setup.md) |
+| `cactus setup -p <profile>=<ceiling>` | Deploys the role in that profile's own account, with that ceiling (always spelled out). With `-m <management profile> -o <ou>=<ceiling>` (repeatable), as StackSets on organizational units; `-a [<profile>=]<bucket>` adds the Athena table, `<file>` deploys a setup file instead. See [Setting up AWS](aws-setup.md) |
 
 One session per workspace runs at a time. Stop a session with `Ctrl+C` in its terminal, with `cactus stop`, or from the Web UI.
 
 ## Starting a session
 
 ```bash
-cactus ~/proj                                   # the profiles and policies of the configuration (default: `default`, read-only)
+cactus start ~/proj                             # the profiles and policies of the configuration (default: `default`, read-only)
+cactus ~/proj                                   # the same thing: `start` is implied
 cactus ~/proj -p default=poweruser              # PowerUserAccess for this session
 cactus ~/proj -p dev=poweruser -p prod          # dev power user, prod as configured
 cactus ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --policy-file 'dev-*=~/extra.json'
 cactus ~/proj -p none                           # no AWS credentials at all
 cactus ~/proj --egress allowlist                # the container reaches only allowed hosts
+cactus ~/proj --report-after 5 --monitor-every 15   # an automatic report, and a review every 15 min
 ```
 
 ### Options
@@ -44,6 +46,8 @@ cactus ~/proj --egress allowlist                # the container reaches only all
 | `-a`, `--ask-access true\|false` | Let the agent ask you for more permissions (default `true`). See [Permission requests](permission-requests.md) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | Privilege-escalation denies for this session. See [Session policies](session-policies.md#escalation-guard) |
 | `--egress open\|allowlist` | Network access of the container for this session. See [Network access](egress.md) |
+| `--report-after MINUTES` | Run the activity report that many minutes after this session ends; `0` is off. Default from `analysis.auto_minutes` |
+| `--monitor-every MINUTES` | Review the session's new activity every that many minutes while it runs (5 to 240); `0` is off. Default from `analysis.monitor_minutes` |
 | `-e`, `--extension ID` | An extra VS Code extension (`publisher.name`) for this session; repeatable |
 | `-t`, `--tool PACKAGE` | An extra Ubuntu package baked into the tools image; repeatable. See [Container tools](container.md) |
 | `--org NAME` | The organization settings to use (default: the one selected in the Web UI) |
@@ -60,8 +64,6 @@ dev-payments  111111111111  CactusAgentRole    ReadOnlyAccess, AWSLambda_FullAcc
 prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess           (deny sts:AssumeRole* only)
 ```
 
-> **Important** `-r` names a role; it does not set permissions. `-r PowerUserAccess` tries to assume a role *called* `PowerUserAccess` and fails with `AccessDenied`. To change what a session may do, use `-p PROFILE=POLICY`.
-
 ### Report options
 
 | Option | Meaning |
@@ -69,7 +71,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `--no-analysis` | Collect the evidence and the deterministic findings only; no model |
 | `--level critical\|medium\|low` | How much to report; `low` also analyses read events |
 | `--athena true\|false` | Query the organization trail in the log archive account instead of CloudTrail LookupEvents |
-| `--bedrock true\|false` | Add the Bedrock second opinion |
+| `--engine claude\|bedrock` | Where the analysis runs: Claude in the sandbox, or Amazon Nova on `analysis.profile` (no Claude tokens) |
 | `--no-notify` | Do not raise a notification |
 | `--build` | Rebuild the analysis image |
 | `--org NAME`, `-c PATH` | As for `start` |
@@ -115,14 +117,16 @@ egress: open                 # open | allowlist
 analysis:
   auto: false                # the activity report after every session
   monitor_minutes: 0         # live monitoring every N minutes; 0 = off
-auth: login                  # or {mode: bedrock, claude_profile: <profile for Claude>, profile: <profile for the analyses>}
+auth: login                  # or {mode: bedrock, claude_profile: <profile for Claude>}
+analysis:
+  engine: claude             # or bedrock, with profile: <profile for Nova>: no Claude tokens for the analyses
 ```
 
 Unknown keys produce a warning; invalid values stop the command before any AWS call. The Web UI's **Settings** page edits the same file. Every key is described in the [Configuration reference](configuration.md), and [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example.
 
 ## Settings per organization
 
-An organization file is a YAML file under `~/.cactus/orgs/` with the same keys, laid over the main configuration: it only says what differs — typically its profiles, roles and log archive account. `cactus setup` writes one for you (`client.org`).
+An organization file is a YAML file under `~/.cactus/orgs/` with the same keys, laid over the main configuration: it only says what differs, typically its profiles, roles and log archive account. `cactus setup --org <name>` writes one for you, with the roles it deployed and the log archive account.
 
 ```bash
 cactus start --org acme ~/project

@@ -48,7 +48,8 @@ class TestAllowlist:
         assert policy["allow_private"] == [] and policy["ports"] == [443]
 
     def test_bedrock_needs_no_anthropic_host_and_packages_can_go(self):
-        config = Config._from_dict({"auth": {"mode": "bedrock", "profile": "ai", "claude_profile": "claude"}, "egress": {"packages": False}})
+        config = Config._from_dict({"auth": {"mode": "bedrock", "claude_profile": "claude"}, "analysis": {"profile": "ai"},
+                                     "egress": {"packages": False}})
         policy = egress.session_policy(config)
         assert "api.anthropic.com" not in policy["allow"] and "pypi.org" not in policy["allow"]
 
@@ -100,6 +101,57 @@ class TestPolicyCheck:
     def test_split_target_refuses(self, target):
         with pytest.raises(ValueError):
             proxy.split_target(target)
+
+
+class TestKnownBypasses:
+    """
+    The ways an agent in the container could try to reach an address of its own.
+    The proxy decides on the CONNECT target alone, resolves it itself, and
+    connects to the address it checked.
+    """
+
+    policy = proxy.Policy(["*.amazonaws.com", "pypi.org"], deny=tuple(egress.AWS_DENY), ports=(443,))
+
+    @pytest.mark.parametrize("target", [
+        "1.2.3.4:443", "[::1]:443", "0177.0.0.1:443", "2130706433:443",   # an address, in every spelling
+        "ec2-1-2-3-4.COMPUTE-1.amazonaws.com:443",   # a name anyone can own under an allowed domain
+        "sts.amazonaws.com.attacker.net:443",        # the allowed name as a prefix of another domain
+        "sts.amazonaws.com\r\nX: y:443",             # a second request line smuggled into the target
+        "sts.amazonaws.com:22",                      # another port on an allowed name
+    ])
+    def test_a_target_that_is_not_an_allowed_name_and_port_is_refused(self, target):
+        host, port = proxy.split_target(target)
+        assert self.policy.check(host, port) is not None
+
+    def test_case_and_a_trailing_dot_are_normalised_before_the_check(self):
+        assert proxy.split_target("STS.AMAZONAWS.COM.:443") == ("sts.amazonaws.com", 443)
+        assert self.policy.check(*proxy.split_target("STS.AMAZONAWS.COM.:443")) is None
+        assert "deny list" in self.policy.check(*proxy.split_target("EC2-1-2.COMPUTE-1.AMAZONAWS.COM.:443"))
+
+    def test_the_host_header_and_the_tls_inside_the_tunnel_decide_nothing(self, tmp_path):
+        """Only the CONNECT target is checked; a Host header claiming otherwise changes nothing."""
+        head, body = TestProxy().run(proxy.Policy(["pypi.org"]),
+                                     b"CONNECT example.com:PORT HTTP/1.1\r\nHost: pypi.org\r\n\r\n", tmp_path / "l")
+        assert head.startswith(b"HTTP/1.1 403") and b"not on this session's allowlist" in body
+
+    def test_a_name_that_resolves_to_an_address_of_the_host_or_the_metadata_service_is_refused(self):
+        """The container's own /etc/hosts is not consulted: the proxy resolves, then checks the address."""
+        for address in ("127.0.0.1", "169.254.169.254", "10.0.0.5", "::ffff:127.0.0.1", "192.168.1.1"):
+            assert proxy.routable(address) is False
+        assert self.policy.may_be_private("sts.amazonaws.com") is False  # only what the user listed may be private
+
+    def test_an_allowed_name_may_be_private_only_when_the_user_listed_it(self, tmp_path):
+        """A registry on the company network: `egress.allow` entries, and only those."""
+        config = Config._from_dict({"egress": {"mode": "allowlist", "allow": ["registry.internal"]}})
+        policy = egress.session_policy(config)
+        assert policy["allow_private"] == ["registry.internal"]
+        assert "sts.amazonaws.com" not in policy["allow_private"]
+
+    def test_a_built_in_host_can_be_taken_back_with_deny(self):
+        config = Config._from_dict({"egress": {"mode": "allowlist", "deny": ["marketplace.visualstudio.com"]}})
+        policy = proxy.Policy(**{k: tuple(v) for k, v in egress.session_policy(config).items() if k != "ports"})
+        assert "deny list" in policy.check("marketplace.visualstudio.com", 443)
+        assert policy.check("sts.amazonaws.com", 443) is None
 
 
 class TestProxy:

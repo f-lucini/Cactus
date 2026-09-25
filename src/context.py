@@ -108,8 +108,11 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         f"3. `{PERM_COMMAND} wait <id>` prints the answer as JSON; while the status is `pending`, run it again "
         "(each call waits up to 60 seconds). Tell the user in the chat that a request is waiting for them on "
         "the host terminal.",
-        "4. `approved`: the AWS CLI uses the new permission immediately. SDK-based tools and MCP servers cache "
-        "credentials and pick it up when they refresh them or after a restart. When the answer has "
+        "4. `approved`: the AWS CLI uses the new permission immediately, because each command is a new process "
+        "that reads the credentials file again. A long-running process that resolved its credentials at start "
+        "(an MCP server, a python or notebook session, a dev server, anything using an AWS SDK) keeps the old "
+        "session in memory until it expires: restart it, or make it build a new client, before you retry - "
+        "otherwise you will get the same AccessDenied and think the grant did not work. When the answer has "
         "`\"edited\": true`, the user changed the statements before granting them: the answer's `statements` "
         "are what the policy now contains (its `diff` shows what changed against your request); work with "
         "those, and if they are not enough for the task say so to the user instead of asking again. "

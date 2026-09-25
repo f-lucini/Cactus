@@ -7,11 +7,19 @@
 #
 # Everyone signs in with the same Identity Center permission set (Developers);
 # the OU an account sits in decides which role, and so which ceiling, a session
-# gets there. Sessions still start with a session policy on top (session_policy
-# below, or whatever the client config says), and ask for more with cactus-perm.
+# gets there. Sessions still start with the session policy of the client config
+# (read-only) on top, and ask for more with cactus-perm.
 #
 #   cactus setup examples/setup/environments.yaml --dry-run    # the plan, deploys nothing
 #   cactus setup examples/setup/environments.yaml              # asks before deploying
+#
+# Nearly the same without a file (the roles are then named after their ceiling,
+# prod does not require a source identity, and the org file lists the roles in a
+# comment instead of mapping the profiles below):
+#
+#   cactus setup -m org-management --permission-set Developers \
+#     -o ou-abcd-dev00000=poweruser -o ou-abcd-preprod0=readonly -o ou-abcd-prod0000=viewonly \
+#     -a org-logging=my-org-cloudtrail-logs --org acme
 #
 # Prerequisites: docs/aws-setup.md (trusted access for StackSets, the Developers
 # permission set with the cactus user policy, the organizational trail).
@@ -26,17 +34,16 @@ roles:
     policy: PowerUserAccess                 # the ceiling (the role's policy and permissions boundary)
     permission_set: Developers              # who may assume it: AWSReservedSSO_Developers_*
     ous: [ou-abcd-dev00000]
-    # Client side (optional): the host profiles that reach these accounts, and
-    # the policy their sessions get by default. Written to the org file below.
+    # Optional, client side: the host profiles (names or globs) that reach
+    # these accounts. Only used to write the org file below, so that a session
+    # on dev-shop knows which role to assume.
     profiles: ["dev-*"]
-    session_policy: PowerUserAccess
 
   - name: CactusPreprodReadOnly
     policy: ReadOnlyAccess
     permission_set: Developers
     ous: [ou-abcd-preprod0]
     profiles: ["preprod-*"]
-    session_policy: ReadOnlyAccess
 
   - name: CactusProdViewOnly
     policy: job-function/ViewOnlyAccess
@@ -44,7 +51,6 @@ roles:
     require_source_identity: true           # no prod session without its user stamped on it
     ous: [ou-abcd-prod0000]
     profiles: ["prod-*"]
-    session_policy: job-function/ViewOnlyAccess
 
 # The Athena table over the organizational trail, in the log archive account:
 # the activity report then runs one query for every account instead of
@@ -57,7 +63,8 @@ athena:
   # kms_key_arn: arn:aws:kms:...            # if the trail is KMS-encrypted
 
 # Write the matching client settings to ~/.cactus/orgs/acme.yaml (never
-# overwritten once it exists): role per profile, session policies, logging
-# account. Select "acme" in the Web UI's Settings and start sessions.
+# overwritten once it exists): the role each profile assumes and the logging
+# account. "acme" is only the name of that file, the one you then select in the
+# Web UI's Settings (or pass as --org acme); call it whatever you like.
 client:
   org: acme

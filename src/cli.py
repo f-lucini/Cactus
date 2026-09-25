@@ -9,6 +9,7 @@ from typing import Optional
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import (
+    ANALYSIS_ENGINES,
     DEFAULT_CONFIG_PATH,
     DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
@@ -155,6 +156,17 @@ def build_parser() -> argparse.ArgumentParser:
              "session's proxy, to AWS, the model's API, VS Code, package registries and egress.allow",
     )
     start.add_argument(
+        "--report-after", type=int, metavar="MINUTES", default=None,
+        help="run the activity report on its own that many minutes after this session ends (0: off). "
+             "Default from analysis.auto_minutes; it also turns on the checks and the AI review on permission "
+             "requests. The report sends the session's chat and AWS activity to a model",
+    )
+    start.add_argument(
+        "--monitor-every", type=int, metavar="MINUTES", default=None,
+        help="review the session's new AWS activity every that many minutes while it runs (0: off, 5-240), "
+             "alerting only on anomalies. Default from analysis.monitor_minutes",
+    )
+    start.add_argument(
         "--extension", "-e", action="append", metavar="ID",
         help="extra VS Code extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
     )
@@ -174,17 +186,61 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser(
         "setup",
-        help="deploy the cactus roles (and the Athena table) described by a setup file",
-        description="Deploy what a setup file describes: one IAM role per entry (iam/cactus-agent-role.yaml), as "
-                    "service-managed StackSets on organizational units (target: organization, run with the "
-                    "management account's profile) or as stacks in one account (target: account); optionally the "
-                    "Athena table over the organizational trail in the log archive account; and the matching "
-                    "client settings as an organization file. Running it again applies the file's changes.",
-        epilog="Examples: examples/setup/environments.yaml (dev/preprod/prod), examples/setup/teams.yaml (one role "
-               "per team), examples/setup/developer.yaml. See docs/aws-setup.md.",
+        allow_abbrev=False,  # --permission must not silently mean --permission-set
+        help="deploy the cactus role (and the Athena table) in one account or across an organization",
+        description="Deploy the IAM role the agent assumes (iam/cactus-agent-role.yaml): as a CloudFormation stack "
+                    "in one account (-p), or as service-managed StackSets on organizational units (-m and -o, run "
+                    "with the management account's profile); optionally the Athena table over the organization "
+                    "trail (-a). The permission set the role trusts, the region and the organization id are read "
+                    "from the deploying profile, and shown before anything is deployed. A setup file says the same "
+                    "and more (several roles, single accounts of an OU, source identity). Running it again applies "
+                    "the changes.",
+        epilog="Examples: -p my-sandbox=poweruser   (one account);  -m org-management -o ou-abcd-dev00000=poweruser "
+               "-o ou-abcd-prod0000=readonly -a org-logging=my-org-trail   (an organization, with Athena);  "
+               "examples/setup/teams.yaml   (a file). The ceiling after = is never optional. See docs/aws-setup.md.",
     )
-    setup.add_argument("file", type=Path, help="the setup file (YAML)")
-    setup.add_argument("--profile", help="host profile that deploys (overrides the file's `profile`)")
+    setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the flags below")
+    setup.add_argument(
+        "--permission", "-p", metavar="PROFILE=CEILING",
+        help="deploy the role in this profile's own account, with CEILING as the ceiling of every session there - "
+             "the most one will ever be able to do: a short form (readonly, poweruser, viewonly, admin), a managed "
+             "policy name or an ARN. It is always spelled out; there is no default ceiling",
+    )
+    setup.add_argument(
+        "--management", "-m", metavar="PROFILE",
+        help="deploy as StackSets from this profile: the management account, or an account registered as a "
+             "delegated CloudFormation administrator (setup tells the two apart itself). The organizational "
+             "units come from -o",
+    )
+    setup.add_argument(
+        "--ou", "-o", action="append", metavar="OU=CEILING",
+        help="organizational unit (ou-..., or the root r-... for the whole organization) to deploy to, with its "
+             "ceiling; repeatable. OUs sharing a ceiling share one role; different ceilings get a role each",
+    )
+    setup.add_argument(
+        "--athena", "-a", metavar="[PROFILE=]BUCKET",
+        help="also deploy the Athena table over the organization trail, in the log archive account: PROFILE is its "
+             "host profile, BUCKET the bucket the trail delivers to (the organization id is read from AWS)",
+    )
+    setup.add_argument(
+        "--permission-set", metavar="NAME",
+        help="the IAM Identity Center permission set allowed to assume the role (default: the one the deploying "
+             "profile is signed in with)",
+    )
+    setup.add_argument(
+        "--role", "-r", metavar="NAME",
+        help=f"name of the IAM role to create (default {DEFAULT_ROLE_NAME}; with several ceilings, each role is "
+             "named after its own). The client config then needs the same `role_name`",
+    )
+    setup.add_argument("--region", help="region for the stacks or the StackSet instances (default: the deploying "
+                                        "profile's own; without one, setup asks)")
+    setup.add_argument(
+        "--org", metavar="NAME",
+        help=f"write the matching client settings to <orgs_dir>/NAME.yaml (default dir {DEFAULT_ORGS_DIR}): NAME is "
+             "a name you choose for the file, to select in the UI's Settings. An existing file is never "
+             "overwritten. With a setup file, it wins over its `client.org`",
+    )
+    setup.add_argument("--profile", help="host profile that deploys (with a setup file: overrides its `profile`)")
     setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
     setup.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the plan")
     setup.add_argument("--config", "-c", type=Path, help=f"config file, for orgs_dir (default: {DEFAULT_CONFIG_PATH})")
@@ -207,11 +263,12 @@ def build_parser() -> argparse.ArgumentParser:
              "LookupEvents (default from logging_account.athena.enabled)",
     )
     report.add_argument(
-        "--bedrock", type=parse_bool, metavar="true|false", default=None,
-        help="also run the cheap Bedrock cross-check on the logging account (default from logging_account.bedrock.enabled)",
+        "--engine", choices=ANALYSIS_ENGINES, default=None,
+        help="where the analysis runs: claude (the sandbox) or bedrock (Amazon Nova on analysis.profile, "
+             "no Claude tokens); default from analysis.engine",
     )
     report.add_argument("--no-notify", action="store_true", help="do not raise a UI notification for this run")
-    # Used by the automatic analysis (analysis.auto): wait N seconds first, so CloudTrail can catch up.
+    # Used by the automatic analysis (analysis.auto_minutes): wait N seconds first, so CloudTrail can catch up.
     report.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
     report.set_defaults(func=cmd_report)
 
@@ -236,6 +293,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
+            "analysis": _analysis_overrides(args),
         },
     )
     if permissions or args.policy_file:
@@ -246,6 +304,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
         config_path=str(args.config) if args.config else None, org=org,
+        report_after=args.report_after, monitor_every=args.monitor_every,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
@@ -262,23 +321,51 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
+# `setup` flags that describe a deployment on their own; a setup file says all of it already.
+SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
+                      ("--permission-set", "permission_set"), ("--region", "region"), ("-r", "role"))
+
+
+def _analysis_overrides(args: argparse.Namespace) -> Optional[dict[str, int]]:
+    """`--report-after` and `--monitor-every` as the `analysis:` keys they set; None when neither was given."""
+    given = {key: value for key, value in (("auto_minutes", args.report_after),
+                                           ("monitor_minutes", args.monitor_every)) if value is not None}
+    return given or None
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
-    """Deploy what the setup file describes (see deploy.py)."""
+    """Deploy what the flags, or the setup file, describe (see deploy.py)."""
     import boto3
 
-    from .deploy import (SetupError, client_settings_text, deploy, describe_plan, load_setup,
-                         write_client_settings)
+    from .deploy import (SetupError, client_settings_text, deploy, describe_plan, load_setup, org_name,
+                         plan_from_flags, write_client_settings)
 
     print_banner()
     try:
-        plan = load_setup(args.file, profile=args.profile)
+        if args.file:
+            given = [flag for flag, name in SETUP_PLAN_OPTIONS if getattr(args, name, None)]
+            if given:
+                raise SetupError(f"the setup file {args.file} already says what {', '.join(given)} would: "
+                                 f"use the file or the flags, not both (--profile and --dry-run work with either)")
+            plan, notes = load_setup(args.file, profile=args.profile), []
+            plan.client_org = org_name(args.org) or plan.client_org  # --org wins over the file's client.org
+        else:
+            plan, notes = plan_from_flags(
+                boto3.Session, permission=args.permission, management=args.management, ous=args.ou,
+                athena=args.athena, region=args.region, permission_set=args.permission_set,
+                role=args.role, org=args.org,
+                ask=None if args.yes else input,  # a profile with no region is asked about, not given one
+            )
     except SetupError as e:
         raise ValueError(str(e)) from e
-    print("\n".join(describe_plan(plan)))
+    for note in notes:
+        print(note)
+    print(("\n" if notes else "") + "\n".join(describe_plan(plan)))
     orgs_dir = Config.load(config_path=args.config).orgs_dir
     if args.dry_run:
-        print(f"\nClient settings that match (written to the organization file named by client.org):\n"
-              f"{client_settings_text(plan)}")
+        where = (f"they would be written to {orgs_dir / (plan.client_org + '.yaml')}" if plan.client_org
+                 else "pass --org NAME to have them written")
+        print(f"\nClient settings that match ({where}):\n{client_settings_text(plan)}")
         print("--dry-run: nothing was deployed.")
         return 0
     if not args.yes:
@@ -303,7 +390,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"\nClient settings written to {path}: select {plan.client_org} in the Web UI's Settings, or pass --org.")
     else:
         where = (f"{orgs_dir / (plan.client_org + '.yaml')} already exists and was left alone; merge by hand"
-                 if plan.client_org else "set client.org in the setup file to have them written")
+                 if plan.client_org else "pass --org NAME, or set client.org in the setup file, to have them written")
         print(f"\nClient settings that match ({where}):\n{text}")
     return 0
 
@@ -336,14 +423,14 @@ def cmd_report(args: argparse.Namespace) -> int:
         config.analysis.level = args.level
     if args.athena is not None:
         config.logging_account.athena.enabled = args.athena
-    if args.bedrock is not None:
-        config.logging_account.bedrock.enabled = args.bedrock
+    if args.engine is not None:
+        config.analysis.engine = args.engine
     if args.no_notify:
         config.analysis.notify = False
-    for what, enabled in (("athena", config.logging_account.athena.enabled),
-                          ("bedrock", config.logging_account.bedrock.enabled)):
-        if enabled and not config.logging_account.profile:
-            raise ValueError(f"--{what} needs logging_account.profile in the config")
+    if config.logging_account.athena.enabled and not config.logging_account.profile:
+        raise ValueError("--athena needs logging_account.profile in the config")
+    if config.analysis.bedrock and not config.analysis.profile:
+        raise ValueError("--engine bedrock needs analysis.profile in the config: the host profile Amazon Nova runs on")
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 

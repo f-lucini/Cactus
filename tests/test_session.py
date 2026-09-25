@@ -44,6 +44,7 @@ from cactus.session import (
     load_metadata,
     migrate_shared_auth,
     save_metadata,
+    start_options,
     stop_workspace,
     source_identity_for,
     username_from_arn,
@@ -62,7 +63,7 @@ def quiet_host(monkeypatch, fake_docker):
     monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
     # Renewal is driven by hand in these tests; the thread must not race them.
     monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
-    # The automatic analysis (analysis.auto) would otherwise spawn a real detached
+    # The automatic analysis (analysis.auto_minutes) would otherwise spawn a real detached
     # report process; record the command instead of running it.
     fake_docker.auto_report_cmds = []
     monkeypatch.setattr(
@@ -276,19 +277,19 @@ class TestLifecycle:
         assert quiet_host.containers == {}
         assert network_name(ws_hash) not in quiet_host.networks
         assert load_metadata(session.session_dir).end_time is not None
-        # analysis.auto is OFF by default: stopping prints how to run the report,
+        # analysis.auto_minutes is OFF by default: stopping prints how to run the report,
         # and nothing is sent to a model unless the user asked for it.
         assert "cactus report" in capsys.readouterr().out
         assert quiet_host.auto_report_cmds == []
         stubber.assert_no_pending_responses()
 
     def test_stop_schedules_the_report_when_analysis_auto_is_on(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        """analysis.auto: true brings back the detached report run after the session ends (O1)."""
+        """analysis.auto_minutes: N brings back the detached report run after the session ends (O1)."""
         from cactus.config import AnalysisConfig
 
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        session = make_session(Config(analysis=AnalysisConfig(auto=True)), workspace, layout)
+        session = make_session(Config(analysis=AnalysisConfig(auto_minutes=5)), workspace, layout)
         session.start()
         capsys.readouterr()
         session.stop()
@@ -330,6 +331,23 @@ class TestLifecycle:
             assert load_metadata(session.session_dir).guard_raised == {"default": ["iam:PassRole", "iam:CreateRole"]}
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000003")
+            session.stop()
+
+    def test_a_level_chosen_for_the_session_is_left_alone(self, monkeypatch, quiet_host, layout, workspace):
+        """`-g off`, or the UI's slider: the user was shown the guard before the start and answered."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions",
+                            lambda iam, policy, role_arn: ["iam:PassRole"])
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(Config(), workspace, layout,
+                               options=start_options(str(workspace), escalation_guard="off"))
+        session.start()
+        try:
+            assert "iam:PassRole" not in session._states[0].params.inline_policy
+            assert load_metadata(session.session_dir).guard_raised == {}
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000009")
             session.stop()
 
     def test_the_terminal_can_decline_the_medium_guard(self, monkeypatch, quiet_host, layout, workspace):
@@ -421,7 +439,7 @@ class TestLifecycle:
             session.stop()
 
     def test_missing_role_explains_role_versus_policy(self, monkeypatch, quiet_host, layout, workspace):
-        """`-r PowerUserAccess` names a role that does not exist: say so, and point to --policy."""
+        """`-r PowerUserAccess` names a role that does not exist: say so, and point to -p."""
         sts = boto3.client("sts", region_name="us-east-1")
         stubber = Stubber(sts)
         stubber.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
@@ -429,7 +447,7 @@ class TestLifecycle:
         stubber.activate()
         use_sts(monkeypatch, sts)
         session = make_session(Config(role_name="PowerUserAccess"), workspace, layout)
-        with pytest.raises(SessionError, match=r"(?s)cannot assume arn:aws:iam::111111111111:role/PowerUserAccess.*not a permission level.*--policy") as info:
+        with pytest.raises(SessionError, match=r"(?s)cannot assume arn:aws:iam::111111111111:role/PowerUserAccess.*not a permission level.*-p PROFILE=POLICY") as info:
             session.start()
         assert "AccessDenied" in str(info.value)
         session.stop()
@@ -702,7 +720,7 @@ class TestPermissionChecks:
         sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
         use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
         config = config or perm_config()
-        config.analysis.auto = True  # the checks run only with the analysis enabled
+        config.analysis.auto_minutes = 5  # the checks run only with the analysis enabled
         session = make_session(config, workspace, layout)
         session.start()
         return session, stubber
@@ -935,7 +953,7 @@ class TestWithoutAws:
 
     def test_no_report_is_scheduled(self, started, quiet_host):
         session, _layout = started
-        session.config.analysis.auto = True
+        session.config.analysis.auto_minutes = 5
         session.stop()
         assert quiet_host.auto_report_cmds == []
 
