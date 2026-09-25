@@ -6,6 +6,8 @@ import subprocess
 from unittest.mock import patch
 
 from cactus import host, launcher
+
+from .conftest import requires_posix
 from cactus.launcher import (
     close_vscode_window,
     detect_platform,
@@ -55,6 +57,7 @@ class TestUri:
         assert config == {"hostPath": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project"}
         assert path == "/workspaces/project"
 
+    @requires_posix
     def test_linux_uses_native_path(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         config, _ = decode_uri(devcontainer_uri("/home/user/project"))
@@ -76,6 +79,7 @@ class TestOpen:
         assert "code --folder-uri" in message
         assert "Reopen in Container" in message
 
+    @requires_posix
     def test_runs_code_with_folder_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")

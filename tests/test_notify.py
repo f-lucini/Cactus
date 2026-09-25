@@ -12,6 +12,8 @@ from cactus.notify import (
     read_notifications,
 )
 
+from .conftest import requires_posix
+
 
 def findings(**overrides):
     base = {
@@ -139,6 +141,7 @@ class TestQueue:
             publish(Notification(f"cactus-{i}", "high", "x"), path)
         assert len(read_notifications(path, limit=10_000)) == MAX_NOTIFICATIONS
 
+    @requires_posix
     def test_the_file_is_private(self, tmp_path):
         path = tmp_path / "notifications.jsonl"
         publish(Notification("cactus-1", "high", "x"), path)

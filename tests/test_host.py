@@ -3,11 +3,18 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from cactus import devcontainer, host
 from cactus.devcontainer import generate_devcontainer_json
 
 
 class TestHostTimezone:
+    @pytest.fixture(autouse=True)
+    def not_windows(self, monkeypatch):
+        """The Unix sources under test; on Windows ICU would answer first."""
+        monkeypatch.setattr(host, "_windows_timezone", lambda: None)
+
     def test_tz_variable_wins(self, monkeypatch):
         monkeypatch.setenv("TZ", ":Europe/Rome")
         assert host.host_timezone() == "Europe/Rome"

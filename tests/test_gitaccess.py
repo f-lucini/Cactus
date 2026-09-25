@@ -101,6 +101,7 @@ class TestGitDirectory:
         assert "[credential]\n\thelper =\n" in text and HELPER not in text
         assert " -i " not in text  # git.ssh_key is off
 
+    @requires_posix
     def test_an_ssh_key_is_the_only_identity_git_may_use(self, tmp_path):
         from cactus.config import GitConfig
 
@@ -196,6 +197,7 @@ class TestGitDirectory:
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@requires_posix  # the helper runs in the Linux container
 class TestHelperScript:
     """The helper as the container runs it: git's credential protocol on stdin."""
 

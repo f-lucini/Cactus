@@ -328,6 +328,7 @@ class TestEditStatements:
             (json.dumps([statement()] * 11), "at most 10 statements"),
             ("x" * (MAX_REQUEST_BYTES + 1), "larger than"),
         ],
+        ids=["json", "empty", "effect", "action", "count", "size"],  # a long id overflows Windows' environment
     )
     def test_invalid_edits_are_refused_and_change_nothing(self, text, match):
         request = parse_request("1", request_data(), ["default"])
@@ -370,6 +371,7 @@ class TestEditorCommand:
         monkeypatch.setenv("VISUAL", "  ")
         assert editor_command() == ["vim"]
         monkeypatch.delenv("EDITOR")
+        monkeypatch.setattr("cactus.permissions.FALLBACK_EDITORS", ("nano", "vi"))
         monkeypatch.setattr("cactus.permissions.shutil.which", lambda name: "/usr/bin/vi" if name == "vi" else None)
         assert editor_command() == ["vi"]
         monkeypatch.setattr("cactus.permissions.shutil.which", lambda name: None)

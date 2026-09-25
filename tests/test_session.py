@@ -5,7 +5,7 @@ import json
 import os
 import signal
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import boto3
@@ -1717,12 +1717,13 @@ class TestWorkspaceLocation:
     @pytest.mark.parametrize("path", ["/", "/home", "/home/me", "/mnt/c", "/mnt/c/Users", "/mnt/c/Users/me",
                                       "/home/me/.aws", "/home/me/.cactus/sessions", "/mnt/c/Users/me/.ssh/x"])
     def test_home_and_its_secrets_are_refused(self, path):
+        # POSIX paths whatever the OS running the tests: these are Linux and WSL layouts.
         with pytest.raises(WorkspaceSafetyError):
-            check_workspace_location(Path(path), Path("/home/me"))
+            check_workspace_location(PurePosixPath(path), PurePosixPath("/home/me"))
 
     @pytest.mark.parametrize("path", ["/home/me/projects/app", "/mnt/c/Users/me/src/app", "/mnt/c/work", "/srv/app"])
     def test_project_directories_are_fine(self, path):
-        check_workspace_location(Path(path), Path("/home/me"))
+        check_workspace_location(PurePosixPath(path), PurePosixPath("/home/me"))
 
 
 def test_the_window_is_asked_to_close_before_the_container_goes(fake_docker, tmp_path, monkeypatch):

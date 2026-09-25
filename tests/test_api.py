@@ -17,6 +17,8 @@ from api.security import is_allowed_origin
 from api.session_manager import SessionManager
 from cactus.session import SessionError, load_metadata
 
+from cactus.host import detached
+
 from .conftest import api_headers, requires_posix
 
 from .conftest import stubbed_sts
@@ -50,7 +52,7 @@ class TestLauncher:
         assert start_server_background(8420) == 4242
         cmd, kwargs = calls[0]
         assert cmd[1:4] == ["-m", "uvicorn", "api.main:app"] and cmd[-2:] == ["--port", "8420"]
-        assert kwargs["start_new_session"] is True
+        assert all(kwargs[k] == v for k, v in detached().items())  # setsid on Unix, a new group on Windows
         assert "preexec_fn" not in kwargs
         assert kwargs["stdout"].closed  # the parent does not keep the log handle
         assert (tmp_path / "s" / "api.pid").read_text() == "4242"
@@ -122,6 +124,7 @@ class TestLauncher:
         assert f"Icon={launcher.ICON_PNG}" in text
         assert launcher.ICON_PNG.exists()
 
+    @requires_posix
     def test_linux_shortcut_is_also_on_the_desktop_when_there_is_one(self, monkeypatch, tmp_path):
         monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no xdg-user-dir, no gio
@@ -134,6 +137,7 @@ class TestLauncher:
         assert 'Exec="/opt/my \\"py\\"/bin/python" -m api.launcher --port 8420' in path.read_text()
         assert launcher._shortcut_exists_linux()
 
+    @requires_posix
     def test_macos_shortcut_is_an_app_that_runs_the_launcher_in_a_login_shell(self, monkeypatch, tmp_path):
         monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no sips: generic icon

@@ -24,7 +24,7 @@ import sys
 
 import pytest
 
-from cactus.host import LINUX, MACOS, WSL, detect_platform, host_timezone, wsl_path_to_unc
+from cactus.host import LINUX, MACOS, WINDOWS, WSL, detect_platform, host_timezone, wsl_path_to_unc
 from cactus.launcher import close_vscode_window
 
 from .conftest import PLATFORM, run
@@ -46,7 +46,7 @@ def python_in_container(code: str, *docker_args: str, check: bool = False) -> su
 
 
 def test_the_platform_is_detected_as_what_it_is():
-    expected = {"darwin": MACOS}.get(sys.platform)
+    expected = {"darwin": MACOS, "win32": WINDOWS}.get(sys.platform)
     if sys.platform.startswith("linux"):
         with open("/proc/version", encoding="utf-8", errors="replace") as f:
             expected = WSL if "microsoft" in f.read().lower() else LINUX

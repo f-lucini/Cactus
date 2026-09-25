@@ -217,7 +217,7 @@ def collect_chat(claude_data_dir: Path, start: datetime, end: datetime) -> dict[
             found = [e for line in lines for e in parse_transcript_line(line, start, end)]
             if found:
                 messages.extend(found)
-                sources.append(str(path.relative_to(claude_data_dir)))
+                sources.append(path.relative_to(claude_data_dir).as_posix())
     messages.sort(key=lambda m: m["time"])
 
     requests = [m["text"] for m in messages if m["role"] == "user"]
