@@ -18,7 +18,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **`failed to connect to the docker API at npipe:////./pipe/docker_engine` (Windows)**: The engine is not running. Run `podman machine start` (after every restart of Windows), or start Docker Desktop.
 
-**`docker` is not recognized as the name of a cmdlet (Windows)**: The Docker CLI is not on your `PATH`: put the static `docker.exe` in a folder on your `PATH` ([Platform notes](getting-started.md#windows-native)) and open a new PowerShell.
+**`docker` is not recognized as the name of a cmdlet (Windows)**: The Docker CLI is not on your `PATH`: put the static `docker.exe` in a folder on your `PATH` ([Platforms](platforms.md#natively-from-powershell)) and open a new PowerShell.
 
 **The Podman installer fails with error 1625 (Windows Server)**: The installer is refused by system policy when it is not elevated. Run it from an elevated PowerShell or with *Run as administrator*.
 

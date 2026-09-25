@@ -69,16 +69,16 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 
 - Python 3.10 or later, a Docker-compatible container engine with the `docker` CLI (Docker Engine, colima, Podman or Docker Desktop), VS Code with the Dev Containers extension, AWS CLI v2.
 - An IAM Identity Center (SSO) profile that can assume the Cactus role.
-- Platforms: Windows with WSL 2, native Linux (tested on Ubuntu 24.04 LTS), native Windows (tested on Windows Server 2025 with Podman) and macOS (with colima or Docker Desktop). See [Platform notes](docs/getting-started.md#platform-notes) and [Container engines](docs/container-engines.md).
+- Platforms: Windows, from a WSL shell or natively from PowerShell (tested on Windows Server 2025 with Podman), macOS (with colima or Docker Desktop) and Linux (tested on Ubuntu 24.04 LTS). See [Platforms](docs/platforms.md) and [Container engines](docs/container-engines.md).
 
 ## Documentation
 
-1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session; [Container engines](docs/container-engines.md) for your platform.
+1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
 2. [Setting up AWS](docs/aws-setup.md): roles for one account or a whole organization, and the Athena table.
 3. [Using the terminal](docs/cli.md): commands, options and the configuration file.
 4. [Web UI and VS Code](docs/ui.md): install and use the graphical front ends.
 5. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Claude sign-in](docs/sign-in.md) · [Container tools](docs/container.md) · [Network access](docs/egress.md) · [Git security](docs/git.md)
-6. Reference: [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md)
+6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Container engines](docs/container-engines.md) · [Troubleshooting](docs/troubleshooting.md)
 
 Contributors: see [AGENTS.md](AGENTS.md) and [Development](docs/development.md).
 

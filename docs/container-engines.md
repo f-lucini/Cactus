@@ -13,12 +13,12 @@ Cactus runs every session in containers, through the `docker` command. Any engin
 
 | Platform | Recommended | Alternative |
 |---|---|---|
-| Windows with WSL 2 | Docker Engine inside WSL (`sudo apt-get install docker.io`) | Docker Desktop |
-| Linux | Docker Engine (`sudo apt-get install docker.io`, or Docker's own packages) | Docker Desktop |
+| Windows, from a WSL shell | Docker Engine inside WSL (`sudo apt-get install docker.io`) | Docker Desktop |
+| Windows, natively from PowerShell | Podman (`podman machine init --rootful`, `podman machine start`) with the Docker CLI (the static `docker.exe`) on `PATH` | Docker Desktop |
 | macOS | colima with the Docker CLI (`brew install colima docker`, `colima start --vm-type vz --mount-type virtiofs`) | Docker Desktop |
-| Windows | Podman (`podman machine init --rootful`, `podman machine start`) with the Docker CLI (the static `docker.exe`) on `PATH` | Docker Desktop |
+| Linux | Docker Engine (`sudo apt-get install docker.io`, or Docker's own packages) | Docker Desktop |
 
-The recommended engines need no subscription, and they are the ones the tested setups use; the steps for each platform and the versions tested are in [Platform notes](getting-started.md#platform-notes). With Podman, install the Docker CLI too: Cactus and VS Code call `docker`, not `podman`.
+The recommended engines need no subscription, and they are the ones the tested setups use; the steps for each platform and the versions tested are in [Platforms](platforms.md). With Podman, install the Docker CLI too: Cactus and VS Code call `docker`, not `podman`.
 
 ## Checking the engine
 

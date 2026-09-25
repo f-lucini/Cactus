@@ -66,10 +66,10 @@ The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
 | Platform | Tested on |
 |---|---|
-| WSL | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
-| Linux | Ubuntu 24.04 LTS, Docker Engine 29.8.1, Python 3.12 |
-| Windows | Windows Server 2025 (build 26100), Podman 6.1.2 with the Docker CLI 29.8.1, Python 3.13 |
+| Windows, WSL shell | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
+| Windows, native | Windows Server 2025 (build 26100), Podman 6.1.2 with the Docker CLI 29.8.1, Python 3.13 |
 | macOS | TODO(mac): versions (colima) |
+| Linux | Ubuntu 24.04 LTS, Docker Engine 29.8.1, Python 3.12 |
 
 On Podman the confinement checks read the capability set as the kernel sees it in the container, since Podman reports dropped capabilities differently from Docker ([Container engines](container-engines.md#known-differences)).
 
