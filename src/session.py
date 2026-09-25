@@ -759,7 +759,9 @@ class Session:
             if self.config.analysis.auto:
                 self._schedule_auto_report()
             else:
-                print(f"Activity report (after CloudTrail catches up, ~15 min): cactus report {self.session_id}")
+                # No report runs by default: the command, and how long CloudTrail
+                # usually needs before it has anything to say. Nothing more.
+                print(f"Activity report: cactus report {self.session_id} (in ~5 min)")
         elif self.config.no_aws:
             # No credentials on purpose: the record is kept (the git review and
             # "start again" need it), but there is no AWS activity to analyse.

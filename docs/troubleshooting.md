@@ -73,7 +73,7 @@
 
 ## Reports and monitoring
 
-**A report shows 0 write events**: CloudTrail takes up to 15 minutes; run the report again later. Check that your profile can call `cloudtrail:LookupEvents`; failures are printed as warnings.
+**A report shows 0 write events**: CloudTrail usually delivers within about 5 minutes and can take longer; run the report again later. Check that your profile can call `cloudtrail:LookupEvents`; failures are printed as warnings.
 
 **"Analysis failed: no Claude login to run the analysis with"**: Sign in to Claude Code in any session, or create `~/.cactus/analyzer-token` ([Claude sign-in](sign-in.md#the-analysis-login)).
 

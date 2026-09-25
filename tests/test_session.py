@@ -277,9 +277,10 @@ class TestLifecycle:
         assert quiet_host.containers == {}
         assert network_name(ws_hash) not in quiet_host.networks
         assert load_metadata(session.session_dir).end_time is not None
-        # analysis.auto_minutes is OFF by default: stopping prints how to run the report,
-        # and nothing is sent to a model unless the user asked for it.
-        assert "cactus report" in capsys.readouterr().out
+        # analysis.auto_minutes is OFF by default: nothing is sent to a model unless
+        # the user asked for it, and the line at the end is the command, nothing else.
+        out = capsys.readouterr().out
+        assert f"Activity report: cactus report {session.session_id} (in ~5 min)" in out
         assert quiet_host.auto_report_cmds == []
         stubber.assert_no_pending_responses()
 
