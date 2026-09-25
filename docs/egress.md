@@ -9,7 +9,6 @@ By default the container reaches the internet as any Docker container does. With
 - [Adding and removing hosts](#adding-and-removing-hosts)
 - [Refused connections](#refused-connections)
 - [The analysis sandbox](#the-analysis-sandbox)
-- [What it cannot be tricked into](#what-it-cannot-be-tricked-into)
 - [Limits](#limits)
 - [Design notes](#design-notes)
 
@@ -24,7 +23,7 @@ egress:
 
 For one session: `cactus start --egress allowlist ~/proj`, or **Network** under *Advanced* in the Web UI's session form. `--egress open` does the opposite for one session.
 
-The session tells the agent which hosts it can reach, and that a refused host is something to tell you about, not to work around.
+The session tells the agent which hosts it can reach, that its tools are already set up for the proxy, and that a refused host is something to tell you about rather than work around.
 
 ## What is reachable
 
@@ -41,7 +40,7 @@ HTTPS only (port 443), to:
 
 Plain HTTP, other ports, and IP addresses are refused. Built-in names must resolve to public addresses: a name that points to your local network or the instance metadata service is refused.
 
-With the allowlist on, Claude Code's telemetry and error reporting, and Terraform's version check, are switched off in the container.
+**Nothing to configure.** The AWS CLI and the SDKs, git, curl, Terraform and Python's HTTP clients all pick the proxy up from the container's environment, and so does anything you install later with pip or npm. Claude Code's telemetry and Terraform's version check are switched off, so they cost you no allowlist entry.
 
 ## Adding and removing hosts
 
@@ -61,7 +60,7 @@ An entry is a host name, or `*.domain` for every name below it. Your own `allow`
 
 `deny` is checked before everything else, so it takes back any host, built-in ones included: `packages: false` drops that whole group, and `deny` removes single names from the AWS, model, VS Code or package groups. In the Web UI: **Settings → Network**.
 
-The built-in groups are the hosts the tool itself needs, all owned by AWS, Anthropic, Microsoft or the registries named above; they are listed in `src/egress.py` (`AWS_HOSTS`, `CLAUDE_HOSTS`, `EDITOR_HOSTS`, `PACKAGE_HOSTS`). A session that does not download extensions or packages can do without both of those groups.
+The built-in groups are the hosts Cactus itself needs, owned by AWS, Anthropic, Microsoft and the registries above. A session that installs no extensions and downloads no packages can do without those two groups.
 
 ## Refused connections
 
@@ -78,26 +77,10 @@ egress:
 
 puts the analysis sandbox (reports, request reviews, live monitoring) behind a proxy of its own that reaches only the model's API. With `analysis.engine: bedrock` there is no sandbox to confine: the analysis is one Bedrock API call from your machine to AWS, and the model runs there.
 
-## What it cannot be tricked into
-
-The proxy decides on the CONNECT target alone, resolves that name itself, and connects to the address it checked. So, from inside the container:
-
-| Attempt | What happens |
-|---|---|
-| Editing `/etc/hosts`, or running a resolver, in the work container | Nothing: the proxy resolves names in its own container |
-| A `Host:` header, or a TLS SNI, naming an allowed host | Ignored: only the CONNECT target is checked |
-| An IP address as the target, in any spelling (`1.2.3.4`, `[::1]`, `0177.0.0.1`, decimal) | Refused: only host names on the allowlist |
-| A name that resolves to a private, loopback or metadata address | Refused, unless you listed that host in `allow` yourself |
-| Answering DNS differently on a second lookup (rebinding) | There is no second lookup: the connection goes to the address that was checked |
-| A name under an allowed domain that anyone can register | Refused when it is in the deny list (EC2, ELB, API Gateway, AppSync host names) |
-| Ignoring `HTTPS_PROXY` | No route: the work container's network is internal, the proxy is its only way out |
-
-What remains is below, and it is not a bypass of the proxy but of the idea that a host name says where data goes.
-
 ## Limits
 
 - **Allowed services are still a way out.** The proxy sees host names, not content: there is no TLS inspection. Anyone can own an S3 bucket, and a request inside the tunnel can name another site on the same CDN, so data can leave through an allowed endpoint. To restrict where data can go in AWS, add a data perimeter to the session policy, for example a deny on writes whose `aws:ResourceAccount` is not one of yours.
-- **HTTPS through the proxy only.** Tools must honour `HTTPS_PROXY` (the AWS CLI and SDKs, npm, pip, Terraform, git and curl do). A tool that does not simply has no connection.
+- **HTTPS through the proxy only.** A tool that ignores `HTTPS_PROXY` has no connection at all, since the container's network has no other way out.
 - **No corporate upstream proxy.** If your network requires one, the allowlist cannot reach the internet yet.
 - **DNS.** Depending on the Docker version, the container may still resolve names even though it cannot connect to them.
 
@@ -105,5 +88,5 @@ What remains is below, and it is not a bypass of the proxy but of the idea that 
 
 - **No route but the proxy.** With the allowlist, the container is attached to an internal Docker network, which has no route out. The only other container on it is the session's proxy, which is also attached to an outbound network. So the limit does not depend on the agent using the proxy.
 - **Why a proxy container.** Firewall rules inside the container would need privileges the container deliberately lacks, and firewall rules on the host differ between Linux, WSL and Docker Desktop on macOS. A small proxy container is plain Docker on every platform and adds no listener on your machine.
-- **The proxy is minimal.** A short, standard-library program on the official Python image, run read-only, as your user, without capabilities. It resolves each name itself and connects to the address it checked.
+- **The proxy is minimal.** A short, standard-library program on the official Python image, run read-only, as your user, without capabilities. It decides on the host name the client asks for, resolves it itself, and connects to the address it checked, so nothing inside the container can point it elsewhere.
 - **Fail-closed.** If the internal network or the proxy cannot be set up, the session does not start.

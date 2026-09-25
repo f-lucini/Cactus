@@ -33,7 +33,8 @@ def status(container, url: str, *curl_args: str) -> str:
 @pytest.fixture(scope="module")
 def session(docker_env, tmp_path_factory):
     workspace = new_workspace(tmp_path_factory, "e2e-egress")
-    config = "profiles: []\nanalysis:\n  auto: false\negress:\n  mode: allowlist\n  allow: [example.com]\n"
+    config = ("profiles: []\nanalysis:\n  auto_minutes: 0\n"
+              "egress:\n  mode: allowlist\n  allow: [example.com, github.com]\n")
     with running_session(docker_env, workspace, config) as state:
         yield state
 
@@ -70,8 +71,50 @@ class TestAllowlist:
         assert any(e["decision"] == "denied" and e["host"] == "example.org" for e in entries)
         assert any(e["decision"] == "allowed" and e["host"] == "pypi.org" for e in entries)
 
+class TestPreinstalledToolsUseTheProxy:
+    """
+    The tools a session starts with have to work through the proxy with no
+    setup: the environment the container is given is the whole configuration.
+    Each check proves the request reached the host, not that it succeeded.
+    """
+
+    def test_the_aws_cli_reaches_aws(self, session):
+        """No credentials needed: AWS answering at all means the request went through the proxy."""
+        result = session["container"].sh(
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=x AWS_DEFAULT_REGION=eu-west-1 "
+            "aws sts get-caller-identity", check=False)
+        assert "InvalidClientTokenId" in (result.stderr + result.stdout)
+
+    def test_git_reaches_an_allowed_host(self, session):
+        """github.com is on this session's allow list (the fixture's config)."""
+        result = session["container"].sh("git ls-remote https://github.com/octocat/Hello-World.git HEAD",
+                                         check=False)
+        assert result.returncode == 0 and "HEAD" in result.stdout, result.stderr[-400:]
+
+    def test_python_reaches_an_allowed_host(self, session):
+        """Python's own HTTP client reads the same variables, so a script the agent writes works too."""
+        result = session["container"].sh(
+            "python3 -c \"import urllib.request as u; print(u.urlopen('https://pypi.org/simple/', timeout=20).status)\"",
+            check=False)
+        assert result.stdout.strip() == "200", (result.stdout, result.stderr[-400:])
+
+    def test_terraform_reaches_the_registry(self, session):
+        """egress.packages is on by default, so the provider registry is allowed."""
+        result = session["container"].sh(
+            "mkdir -p /tmp/tf && cd /tmp/tf && "
+            "printf 'terraform {\\n required_providers {\\n null = { source = \"hashicorp/null\" }\\n }\\n}\\n' > main.tf && "
+            "terraform init -input=false -no-color", check=False)
+        assert result.returncode == 0, result.stdout[-600:] + result.stderr[-400:]
+
+    def test_a_tool_reaching_a_host_off_the_list_is_refused_the_same_way(self, session):
+        result = session["container"].sh(
+            "python3 -c \"import urllib.request as u; u.urlopen('https://example.org/', timeout=20)\"", check=False)
+        assert result.returncode != 0 and "403" in result.stderr
+
+
+class TestStop:
     def test_stop_removes_the_proxy_and_its_networks(self, session):
-        """Runs last."""
+        """Runs last: it stops the session the classes above share."""
         stop(session)
         for what in (["inspect", proxy_name(session["ws_hash"])],
                      ["network", "inspect", outbound_network(session["ws_hash"])],
@@ -85,7 +128,7 @@ class TestAwsThroughTheProxy:
     def aws_session(self, aws_env, tmp_path_factory):
         workspace = new_workspace(tmp_path_factory, "e2e-egress-aws")
         default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
-        config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto: false\n"
+        config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto_minutes: 0\n"
                   "egress: allowlist\n")
         with running_session(aws_env, workspace, config) as state:
             yield state

@@ -102,11 +102,22 @@ class EgressSetup:
         self.url = self.url or f"http://{self.name}:{PROXY_PORT}"
 
     def env(self) -> dict[str, str]:
-        """Proxy variables for the container (both spellings: tools differ), and less background traffic."""
+        """
+        Proxy variables for the container, so every preinstalled tool goes
+        through the proxy without anyone configuring it.
+
+        Both spellings, because tools differ: the AWS CLI and the SDKs read the
+        upper-case ones, libcurl (so git and curl) the lower-case ones,
+        Terraform and Go tools either. npm and pip read the environment too,
+        but their own variables are set as well, so a stray `.npmrc` or
+        `pip.conf` in the workspace cannot point them somewhere else.
+        """
         no_proxy = "localhost,127.0.0.1,::1"
         return {
             "HTTPS_PROXY": self.url, "https_proxy": self.url, "HTTP_PROXY": self.url, "http_proxy": self.url,
             "NO_PROXY": no_proxy, "no_proxy": no_proxy,
+            "NPM_CONFIG_PROXY": self.url, "NPM_CONFIG_HTTPS_PROXY": self.url, "NPM_CONFIG_NOPROXY": no_proxy,
+            "PIP_PROXY": self.url,
             # Claude Code's telemetry and error reporting, Terraform's version check:
             # not worth an allowlist entry.
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CHECKPOINT_DISABLE": "1",

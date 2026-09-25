@@ -32,7 +32,7 @@ def session(docker_env, tmp_path_factory):
     token.write_text(TOKEN + "\n")
     token.chmod(0o600)
     config = (
-        "profiles: []\nanalysis:\n  auto: false\n"
+        "profiles: []\nanalysis:\n  auto_minutes: 0\n"
         "git:\n  identity: {name: E2E Tester, email: e2e@example.com}\n"
         f"  credentials:\n    - host: github.com\n      token_file: {token}\n      remotes: [\"acme/*\"]\n"
     )

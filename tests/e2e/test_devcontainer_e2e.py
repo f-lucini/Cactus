@@ -48,7 +48,7 @@ def session(aws_env, tmp_path_factory):
     # made the container's [default] as well.
     default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
     config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\n"
-              "debug_renewal_seconds: 3590\nanalysis:\n  auto: false\n")
+              "debug_renewal_seconds: 3590\nanalysis:\n  auto_minutes: 0\n")
     with running_session(aws_env, workspace, config) as state:
         assert (state["aws_dir"] / f"{PROFILE}.json").exists()
         yield state

@@ -237,6 +237,22 @@ class TestDockerAndSession:
         assert config["containerEnv"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
         assert "HTTPS_PROXY" not in generate_devcontainer_json(tmp_path, "x", "cactus-0")["containerEnv"]
 
+    def test_every_preinstalled_tool_is_pointed_at_the_proxy(self, tmp_path):
+        """Nobody should have to configure a tool: the CLI, git, curl, pip and npm all read one of these."""
+        env = egress.EgressSetup("cactus-egress-x", [], tmp_path).env()
+        url = "http://cactus-egress-x:3128"
+        for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",   # AWS CLI and SDKs, terraform, libcurl
+                    "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY", "PIP_PROXY"):  # and their own settings
+            assert env[key] == url, key
+        assert env["NO_PROXY"] == env["no_proxy"] == env["NPM_CONFIG_NOPROXY"] == "localhost,127.0.0.1,::1"
+
+    def test_the_agent_is_told_the_tools_are_already_configured(self):
+        from cactus.context import container_lines
+
+        text = "\n".join(container_lines({}, ["pypi.org"]))
+        assert "already uses that proxy" in text and "pip.conf" in text
+        assert "already uses that proxy" not in "\n".join(container_lines({}, None))
+
 
 class TestLog:
     def test_read_and_summarize_treat_the_log_as_untrusted(self, tmp_path):
