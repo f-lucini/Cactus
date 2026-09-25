@@ -508,7 +508,15 @@ function ConfigForm({ config, data, org, set }: {
           <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
             onChange={(v) => set(['git', 'credentials'], v)} />
         </Field>
-        <More title="Allowlist options">
+        <Field label="git.host_config" hint="Keys of your global git config to carry into the session; only user.name and user.email are copied otherwise. Keys that run a command or hand out credentials (credential.*, aliases, core.sshCommand…) are refused.">
+          <ListEditor fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host"
+            value={asList(getPath(data, ['git', 'host_config']))} onChange={(v) => set(['git', 'host_config'], v)}
+            placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />
+        </Field>
+        <Field label="git.ssh_key" hint="A private key copied into the session for SSH-only remotes; empty = none, and a token is preferred. Whatever runs in the container can read it: use a deploy key, never your own.">
+          {text(['git', 'ssh_key'], config.git.ssh_key || 'none (tokens are preferred)', { mono: true })}
+        </Field>
+        <More title="Allowlist hosts: allow, deny, packages">
           <div style={GRID}>
             <Field label="egress.packages" hint="Also PyPI, npm and the Terraform registry.">
               {bool(['egress', 'packages'], config.egress.packages)}
@@ -525,15 +533,6 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="egress.deny" hint="Never reachable, checked first: this is how a built-in host or one of your own is taken back.">
             <ListEditor fixed={d.egress_builtin.denied} fixedTitle="Never reachable in allowlist mode" value={asList(getPath(data, ['egress', 'deny']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), deny: v })}
               placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
-          </Field>
-        </More>
-        <More title="More git">
-          <Field label="git.host_config" hint="Keys of your global git config to carry into the session. Keys that run a command or hand out credentials (credential.*, aliases, core.sshCommand…) are refused.">
-            <ListEditor fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host" value={asList(getPath(data, ['git', 'host_config']))} onChange={(v) => set(['git', 'host_config'], v)}
-              placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />
-          </Field>
-          <Field label="git.ssh_key" hint="A private key copied into the session for SSH-only remotes. Whatever runs in the container can read it: use a deploy key, never your own.">
-            {text(['git', 'ssh_key'], config.git.ssh_key || 'none (tokens are preferred)', { mono: true })}
           </Field>
         </More>
       </Section>
