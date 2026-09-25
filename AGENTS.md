@@ -27,6 +27,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 - Tests: `pytest` (unit tests; AWS stubbed with `botocore.stub.Stubber`, Docker faked in `tests/conftest.py`, the AI review stubbed). Install first with `pip install -e '.[dev,ui]'`: the package `cactus` is the `src/` directory itself (mapped in `pyproject.toml`), so it is importable only once installed. `CACTUS_E2E=1 pytest tests/e2e` runs the opt-in end-to-end scenarios (real Docker; AWS, internet and model only where marked); see `docs/development.md`.
 - TypeScript: `npx tsc --noEmit -p ui/web` and `-p ui/vscode-extension`.
+- **Platform tests on EC2** (`tests/infra/`, see its README): optional, and **never run unless the user explicitly asks**. Before creating anything, have the user name the AWS profile to use (there is no default), agree on the platforms, on-demand or Spot and the region, give them the expected cost of the run (Price List API, and a Mac host is billed 24 hours at least) and wait for their confirmation; destroy everything at the end.
 - Commits on the local `test` branch, conventional prefixes: `feat(area): …`, `fix(area): …`, `docs(area): …`, a body that says why.
 - Keep README, `docs/` and the statuses in PROMPT.md in sync with the code. The docs are a user guide: usage and configuration first, a few design choices at the end of a page, no implementation history.
 
@@ -35,5 +36,5 @@ Read this first; it saves reading the whole repository. The details are in the c
 - **KISS, but secure.** No new services, listeners or dependencies without a story that needs them.
 - **Security invariants** (PROMPT.md §4.6): host credentials and config never reach the container; everything the container writes is hostile input to the host; policies are decided on the host and only the user approves a change; model calls on session data (report, request review, live monitoring) run only in the analysis sandbox or as one tool-less Bedrock call, and only when the user enabled them.
 - **The tool warns, the user decides**: checks and reviews are advice, never an automatic approval or denial.
-- **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py`. Test campaign notes: `platform-tests/` (local, not in git).
+- **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py`.
 - Style: comments and docstrings explain *why*; user-facing text is plain English; match the surrounding code.

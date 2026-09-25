@@ -73,6 +73,8 @@ The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
 On Podman the confinement checks read the capability set as the kernel sees it in the container, since Podman reports dropped capabilities differently from Docker ([Container engines](container-engines.md#known-differences)).
 
+To run them on a platform you do not have, [`tests/infra/`](../tests/infra/README.md) creates throwaway EC2 machines (Ubuntu, Windows, macOS) reached through SSM only. It costs money: run it only on purpose, with an AWS profile you choose, after looking up the expected cost; a Mac host is billed 24 hours at least.
+
 ## Working on the Web UI and the extension
 
 Type-check both:

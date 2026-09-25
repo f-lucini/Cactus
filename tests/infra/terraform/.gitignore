@@ -1,0 +1,6 @@
+# Local state of a test run: it names the account and the resources. Never committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl
