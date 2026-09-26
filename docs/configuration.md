@@ -9,7 +9,7 @@ The keys are grouped in the same seven sections here, in the example file and on
 1. [AWS access](#1-aws-access)
 2. [Session policies](#2-session-policies)
 3. [Permission requests](#3-permission-requests)
-4. [Claude and the container](#4-claude-and-the-container)
+4. [Agent, editor and the container](#4-agent-editor-and-the-container)
 5. [Network and git](#5-network-and-git)
 6. [Reports and monitoring](#6-reports-and-monitoring)
 7. [Advanced](#7-advanced)
@@ -38,20 +38,22 @@ The keys are grouped in the same seven sections here, in the example file and on
 | Key | Default | Meaning |
 |---|---|---|
 | `ask_access` | `true` | Managed instructions and `cactus-perm` for permission requests. CLI: `-a` |
-| `editor` | `$VISUAL`, `$EDITOR`, `nano`, `vi` | The editor for the `e` answer to a permission request, e.g. `vim` or `code --wait` |
+| `editor` | `$VISUAL`, `$EDITOR`, `nano`, `vi` | The text editor for the `e` answer to a permission request, e.g. `vim` or `code --wait` (the editor that opens on the container is `ide`) |
 | `policy_validation.validate` | `true` | IAM Access Analyzer `ValidatePolicy` on requests (when `analysis.auto_minutes` is set) |
 | `policy_validation.auto_fix` | `true` | Offer Access Analyzer's corrected statements first |
 | `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
 | `policy_validation.critical_actions` | IAM, STS, audit and KMS actions | What `check_access_not_granted` asks about |
 
-## 4. Claude and the container
+## 4. Agent, editor and the container
 
 | Key | Default | Meaning |
 |---|---|---|
-| `auth` | `login` | `login`, or `{mode: bedrock, claude_profile, region, model}`: `claude_profile` is the host profile prepared for Claude Code and copied into the container; the analyses then run on Nova with `analysis.profile`. See [Claude sign-in](sign-in.md) |
-| `extensions` | `[]` | Extra VS Code extensions. CLI: `-e` |
+| `agent` | `claude-code` | The coding agent in the container: `claude-code` or `codex`. CLI: `--agent`. See [Agents and editors](agents-and-editors.md) |
+| `ide` | `vscode` | The editor that opens on the container: `vscode`, `cursor` or `kiro`. CLI: `--ide` |
+| `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` (formerly `claude_profile`, still read) is the host profile prepared for the agent and copied into the container; the analyses then run on Nova with `analysis.profile`. See [Agent sign-in](sign-in.md) |
+| `extensions` | `[]` | Extra editor extensions. CLI: `-e` |
 | `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
-| `claude_cli` | `false` | Also install the Claude Code CLI in the tools image |
+| `agent_cli` | `false` | Also install the agent's CLI (`claude` or `codex`) in the tools image; `claude_cli`, its former name, is still read |
 
 ## 5. Network and git
 
@@ -107,9 +109,13 @@ Everything lives under `~/.cactus/` (mode `0700`) and stays on your machine unle
 | `sessions/<id>/git/` | The session's git configuration and tokens; tokens deleted at stop | Read-only |
 | `sessions/<id>/egress/` | The network allowlist and its log | Never (the proxy only) |
 | `sessions/<id>/permission-requests.jsonl` | Every request and answer | Never |
+| `sessions/<id>/journal/` | The chat as the host recorded it ([Chat journal](chat-journal.md)) | Never |
+| `sessions/<id>/record/`, `record-ack/` | The agent's hooks' records, and the host's answers | Read-write, and read-only |
+| `sessions/<id>/context/` | The agent's managed instructions and settings | Read-only, as `/etc/claude-code` or `/etc/codex` |
 | `sessions/<id>/report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl` | Reports and monitoring | Never |
-| `workspaces/<hash>/claude-data/` | The workspace's Claude Code state (history, settings) | Read-write, as `~/.claude` |
+| `workspaces/<hash>/claude-data/`, `codex-data/` | The workspace's agent state (history, settings) | Read-write, as `~/.claude` or `~/.codex` |
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
-| `claude-auth/` | The shared Claude login | Copied into each workspace |
+| `claude-auth/`, `codex-auth/` | The shared logins | Copied into each workspace |
+| `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `analyzer-token` | Optional token for the analysis | Never |
 | `notifications.jsonl` | Notifications for the Web UI and VS Code | Never |

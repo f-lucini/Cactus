@@ -50,11 +50,17 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **The first start is slow**: The first session builds the tools image (a few minutes, about 1.8 GB); later sessions reuse it.
 
-**"could not build the tools image"**: The build needs `awscli.amazonaws.com`, a GPG key server, `apt.releases.hashicorp.com` and, with `claude_cli`, `deb.nodesource.com` and npm. Build it by hand to see the error: `docker build -t cactus-devcontainer src/devcontainer-image/`. Behind a proxy, add your CA or an `HTTPS_PROXY` build argument to that Dockerfile.
+**"could not build the tools image"**: The build needs `awscli.amazonaws.com`, a GPG key server, `apt.releases.hashicorp.com` and, with `agent_cli`, `deb.nodesource.com` and npm. Build it by hand to see the error: `docker build -t cactus-devcontainer src/devcontainer-image/`. Behind a proxy, add your CA or an `HTTPS_PROXY` build argument to that Dockerfile.
 
 **`docker: unknown command: docker buildx` in the Dev Containers log**: Harmless: the Dev Containers CLI falls back to the classic builder. Install `docker-buildx` to remove it.
 
 **VS Code does not open**: The terminal prints the `code --folder-uri …` command to run; or open the folder and run **Dev Containers: Reopen in Container**.
+
+**Cursor does not open, or opens a local window**: The `cursor` command must be on the `PATH`, and Cursor needs its Dev Containers extension (`cursor --install-extension anysphere.remote-containers`). On WSL Cursor also needs its WSL extension (`anysphere.remote-wsl`), which it offers the first time.
+
+**Kiro: "Could not establish connection to cactus-…"**: Check, in this order: Open Remote - SSH is installed in Kiro (`kiro --install-extension jeanp413.open-remote-ssh`); `~/.ssh/config` (on WSL, the Windows one) starts with `Include cactus.conf`; the container runs (`docker ps --filter name=cactus-`). Kiro's log is in *Output → Remote - SSH*. The terminal that started the session prints the manual command.
+
+**Kiro: "Kiro sessions need the Dev Containers CLI"**: Install Node.js and `npm install -g @devcontainers/cli`.
 
 **VS Code tries to reopen a container that is gone**: VS Code restores the windows open when it last quit. Set `"window.restoreWindows": "none"` in your VS Code user settings, or open folders directly (`code .`).
 
@@ -71,6 +77,14 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 **Claude Code asks to sign in again, or "Failed to refresh OAuth token"**: The login is stale. Sign in once more in any session; the new login is shared with every workspace. Check that the terminal running Cactus is alive: it keeps the copies in step.
 
 **The Claude Code extension does not start**: Check the Dev Containers extension on your machine, then **Dev Containers: Rebuild Container**.
+
+**"cactus: the host did not record this within 20 seconds, so it was not run"**: The agent's hook could not get the call recorded on your machine ([Chat journal](chat-journal.md#when-the-host-does-not-answer)). The session is stopping, or the terminal or Web UI that runs it is stuck or suspended (a terminal paused with `Ctrl+Z`, a laptop that slept). Resume it, or stop and start the session again.
+
+**"the agent's transcript was … after it was recorded"**: Something in the container changed the agent's own transcript after your machine copied it. The journal kept the original; the report shows both. Look at what the agent ran just before.
+
+**Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: Codex's own sandbox cannot run in the container, and Cactus sets Codex to full access (the container is the sandbox). Choosing *Agent* (workspace-write) in the Codex panel is refused and falls back to read-only; choose *Agent (full access)*.
+
+**Codex asks to sign in again**: Sign in once more in any Codex session (or `codex login --device-auth` with `agent_cli: true`); the login in `~/.cactus/codex-auth/` is shared with every workspace.
 
 ## Permission requests
 

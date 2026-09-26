@@ -447,32 +447,46 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={4}>
         <div style={GRID}>
-          <Field label="auth.mode" hint="login: the claude.ai sign-in or a Console account. bedrock: Amazon Bedrock through a profile you prepared.">
+          <Field label="agent" hint="The coding agent in the container: Claude Code or Codex.">
+            <select style={s.input} value={String(data.agent ?? '')} onChange={(e) => set(['agent'], e.target.value || undefined)}>
+              <option value="">default ({d.agents?.find((a) => a.value === config.agent)?.label || config.agent})</option>
+              {(d.agents || []).map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+            </select>
+          </Field>
+          <Field label="ide" hint="The editor that opens on the container. Kiro attaches over SSH (Open Remote - SSH).">
+            <select style={s.input} value={String(data.ide ?? '')} onChange={(e) => set(['ide'], e.target.value || undefined)}>
+              <option value="">default ({d.ides?.find((i) => i.value === config.ide)?.label || config.ide})</option>
+              {(d.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
+            </select>
+          </Field>
+          <Field label="auth.mode" hint="login: the agent's own sign-in (claude.ai or Console; ChatGPT or an API key). bedrock: Amazon Bedrock through a profile you prepared.">
             <select style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
               onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
               {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
             </select>
           </Field>
-          <Field label="claude_cli" hint="Also install the Claude Code CLI in the image (the extension needs none).">
-            {bool(['claude_cli'], config.claude_cli)}
+          <Field label="agent_cli" hint="Also install the agent's CLI in the image (the extension needs none).">
+            {bool([data.claude_cli !== undefined && data.agent_cli === undefined ? 'claude_cli' : 'agent_cli'], config.agent_cli)}
           </Field>
         </div>
         {bedrockMode && (
           <div style={GRID}>
-            <Field label="auth.claude_profile" hint="Host profile prepared for Claude Code; its temporary credentials are copied into the container.">
-              {text(['auth', 'claude_profile'], config.auth.claude_profile || 'required', { mono: true })}
+            <Field label="auth.agent_profile" hint="Host profile prepared for the agent on Bedrock; its temporary credentials are copied into the container.">
+              {/* A file that still says claude_profile keeps its key. */}
+              {text(['auth', auth.claude_profile !== undefined && auth.agent_profile === undefined ? 'claude_profile' : 'agent_profile'],
+                config.auth.agent_profile || 'required', { mono: true })}
             </Field>
-            <Field label="auth.region" hint="Empty = the Claude profile's.">
+            <Field label="auth.region" hint="Empty = the agent profile's.">
               {text(['auth', 'region'], config.auth.region || 'from profile')}
             </Field>
             <Field label="auth.model" hint="Optional: model or inference profile id.">
-              {text(['auth', 'model'], config.auth.model || "Claude Code's default", { mono: true })}
+              {text(['auth', 'model'], config.auth.model || "the agent's default", { mono: true })}
             </Field>
           </div>
         )}
         <div style={GRID}>
-          <Field label="extensions" hint="VS Code extensions installed in every container (publisher.name).">
-            <ListEditor fixed={d.builtin_extensions} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
+          <Field label="extensions" hint="Editor extensions installed in every container (publisher.name).">
+            <ListEditor fixed={d.builtin_extensions_by_agent?.[config.agent] || d.builtin_extensions} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
               placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />
           </Field>
           <Field label="tools" hint="Ubuntu packages baked into the tools image; a new set builds a new image once.">
@@ -526,7 +540,8 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
           </div>
           <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com. Only these may resolve to private addresses (a company registry).">
-            <ListEditor fixed={[...d.egress_builtin.aws, ...d.egress_builtin.claude, ...d.egress_builtin.editor]} fixedTitle="Always reachable in allowlist mode"
+            <ListEditor fixed={[...d.egress_builtin.aws, ...(d.egress_builtin.agent_hosts?.[config.agent] || d.egress_builtin.claude),
+              ...(d.egress_builtin.editor_hosts?.[config.ide] || d.egress_builtin.editor)]} fixedTitle="Always reachable in allowlist mode"
               value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
               placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
           </Field>
@@ -616,7 +631,7 @@ const SECTIONS: [string, string, string][] = [
   ['settings-aws', 'AWS access', 'cli#working-with-several-accounts'],
   ['settings-policies', 'Session policies', 'session-policies'],
   ['settings-requests', 'Permission requests', 'permission-requests'],
-  ['settings-container', 'Claude and the container', 'sign-in'],
+  ['settings-container', 'Agent, editor and the container', 'agents-and-editors'],
   ['settings-network', 'Network and git', 'egress'],
   ['settings-reports', 'Reports and monitoring', 'reports'],
   ['settings-advanced', 'Advanced', 'configuration#7-advanced'],

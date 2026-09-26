@@ -83,22 +83,33 @@ policy_validation:
   # critical_actions: [iam:CreateUser, cloudtrail:StopLogging]   # default: IAM, STS, audit and KMS actions
 
 # ============================================================================
-# 4. Claude and the container                   docs/sign-in.md, docs/container.md
+# 4. Agent, editor and the container   docs/agents-and-editors.md, docs/sign-in.md
 # ============================================================================
 
-# How Claude Code (and the analyses) reach the model:
-#   login    the claude.ai sign-in (Pro, Max, Team, Enterprise) or a Claude
-#            Console account, made once with /login in a container
-#   bedrock  Amazon Bedrock through a host profile you prepared for Claude
-#            Code; the analyses run on Amazon Nova with analysis.profile
+# The coding agent in the container: claude-code (Claude Code) or codex
+# (OpenAI Codex). CLI: --agent
+agent: claude-code
+
+# The editor that opens on the container: vscode, cursor, or kiro (Kiro
+# attaches over SSH: Open Remote - SSH, and the Dev Containers CLI on this
+# machine). `editor` (section 3) is the text editor for permission requests.
+# CLI: --ide
+ide: vscode
+
+# How the agent (and the analyses) reach the model:
+#   login    the agent's own sign-in, made once in a container: claude.ai
+#            (Pro, Max, Team, Enterprise) or a Claude Console account for
+#            Claude Code; ChatGPT or an OpenAI API key for Codex
+#   bedrock  Amazon Bedrock through a host profile you prepared for the
+#            agent; the analyses run on Amazon Nova with analysis.profile
 auth: login
 # auth:
 #   mode: bedrock
-#   claude_profile: claude-bedrock  # copied into the container (temporary credentials only)
-#   region: us-east-1               # default: the Claude profile's region
-#   model: us.anthropic.claude-sonnet-4-6   # optional: pins ANTHROPIC_MODEL
+#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only); formerly claude_profile
+#   region: us-east-1               # default: the agent profile's region
+#   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 
-# Extra VS Code extensions (besides Claude Code). CLI: -e ID
+# Extra editor extensions (besides the agent's and Live Preview). CLI: -e ID
 extensions: []
 #   [hashicorp.terraform, ms-python.python]
 
@@ -107,9 +118,9 @@ extensions: []
 tools: []
 #   [jq, ripgrep, python3-pip]
 
-# Also install the Claude Code CLI (`claude` in the terminal); the VS Code
-# extension does not need it.
-claude_cli: false
+# Also install the agent's CLI (`claude` or `codex` in the terminal); the
+# extensions do not need it. Formerly claude_cli.
+agent_cli: false
 
 # ============================================================================
 # 5. Network and git                                   docs/egress.md, docs/git.md
@@ -117,7 +128,7 @@ claude_cli: false
 
 # Outbound network access of the container:
 #   open       anything is reachable (Docker's default)
-#   allowlist  HTTPS only, through the session's proxy, to AWS, the model, VS
+#   allowlist  HTTPS only, through the session's proxy, to AWS, the model, the
 #              Code, package registries (packages) and the hosts in `allow`
 # CLI: --egress MODE
 egress:

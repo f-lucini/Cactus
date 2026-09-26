@@ -14,7 +14,7 @@ Everything Cactus does is available from the `cactus` command; the [Web UI](ui.m
 
 | Command | What it does |
 |---|---|
-| `cactus start <workspace>`, or just `cactus <workspace>` | Starts a session: resolves profiles, roles and policies, asks you to confirm them, assumes the roles, opens VS Code in the container, renews the credentials and answers permission requests until you stop it |
+| `cactus start <workspace>`, or just `cactus <workspace>` | Starts a session: resolves profiles, roles and policies, asks you to confirm them, assumes the roles, opens the editor on the container, renews the credentials and answers permission requests until you stop it |
 | `cactus stop <workspace>` | Stops the session running on that workspace, from any terminal. Also cleans up after a session whose process died |
 | `cactus report [<session id>]` | The activity report of a session; without an id, lists the recent sessions. See [Reports and monitoring](reports.md) |
 | `cactus setup -p <profile>=<policy>` | Deploys the role in that profile's own account, with that policy on the role (always spelled out, and it caps every session there). With `-m <management profile> -o <ou>=<policy>` (repeatable), as StackSets on organizational units; `-a [<profile>=]<bucket>` adds the Athena table, `<file>` deploys a setup file instead. See [Setting up AWS](aws-setup.md) |
@@ -39,21 +39,23 @@ cactus ~/proj --report-after 5 --monitor-every 15   # an automatic report, and a
 | Option | Meaning |
 |---|---|
 | `-p`, `--permission PROFILE[=POLICY]` | A host profile (name or glob from `~/.aws/config`) to include, and optionally the managed policy **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`), a policy name, or an ARN. It applies inside the role's own policy, which `cactus setup -p` set and which no session can exceed. Repeat for several profiles, or several policies for one profile. Without `=POLICY`, the profile gets the policy the configuration maps to it |
-| `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws` (with `auth: bedrock`, only Claude Code's own profile). The container, git and the editor work as usual |
+| `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws` (with `auth: bedrock`, only the agent's own profile). The container, git and the editor work as usual |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy added to the session policy of the matching profiles (every profile without `PROFILE=`) |
 | `-r`, `--role [PROFILE=]ROLE` | The name of the IAM role to assume (default `CactusAgentRole`). This is *which* role, not a permission level |
 | `--region REGION` | Region for the STS calls (default: each profile's region) |
 | `-a`, `--ask-access true\|false` | Let the agent ask you for more permissions (default `true`). See [Permission requests](permission-requests.md) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | Privilege-escalation denies for this session. See [Session policies](session-policies.md#escalation-guard) |
 | `--egress open\|allowlist` | Network access of the container for this session. See [Network access](egress.md) |
+| `--agent claude-code\|codex` | The coding agent in the container (default from `agent`: Claude Code). See [Agents and editors](agents-and-editors.md) |
+| `--ide vscode\|cursor\|kiro` | The editor that opens on the container (default from `ide`: VS Code). Kiro attaches over SSH: see [Kiro](agents-and-editors.md#kiro) |
 | `--report-after MINUTES` | Run the activity report that many minutes after this session ends; `0` is off. Default from `analysis.auto_minutes` |
 | `--monitor-every MINUTES` | Review the session's new activity every that many minutes while it runs (5 to 240); `0` is off. Default from `analysis.monitor_minutes` |
-| `-e`, `--extension ID` | An extra VS Code extension (`publisher.name`) for this session; repeatable |
+| `-e`, `--extension ID` | An extra editor extension (`publisher.name`) for this session; repeatable |
 | `-t`, `--tool PACKAGE` | An extra Ubuntu package baked into the tools image; repeatable. See [Container tools](container.md) |
 | `--org NAME` | The organization settings to use (default: the one selected in the Web UI) |
 | `-c`, `--config PATH` | Configuration file (default `~/.cactus/cactus.yaml`) |
 | `-y`, `--yes` | Do not ask to confirm the policies, or to create a missing workspace directory |
-| `--no-ide` | Do not open VS Code (open the folder yourself, or use the `devcontainer` CLI) |
+| `--no-ide` | Do not open the editor (open the folder yourself, or use the `devcontainer` CLI; for Kiro the container is started anyway) |
 
 Before anything is assumed, Cactus prints what it resolved and waits for `y`:
 
@@ -117,7 +119,9 @@ egress: open                 # open | allowlist
 analysis:
   auto: false                # the activity report after every session
   monitor_minutes: 0         # live monitoring every N minutes; 0 = off
-auth: login                  # or {mode: bedrock, claude_profile: <profile for Claude>}
+agent: claude-code           # or codex
+ide: vscode                  # or cursor, kiro
+auth: login                  # or {mode: bedrock, agent_profile: <profile for the agent>}
 analysis:
   engine: claude             # or bedrock, with profile: <profile for Nova>: no Claude tokens for the analyses
 ```

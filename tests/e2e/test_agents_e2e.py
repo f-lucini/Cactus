@@ -1,0 +1,185 @@
+"""
+The agents, the journal and Kiro's way in, end to end (L7, L9, L10).
+
+The real Claude Code and Codex CLIs run in a session container (agent_cli:
+true), driven by a scripted model (mock_models.py, inside the container): no
+account and no token is needed, and nothing leaves the machine but the image
+builds. What is checked is what a user relies on:
+
+- every prompt and tool call is on the host's record before it runs, and the
+  transcript is copied to a place the container cannot reach;
+- a transcript rewritten or truncated from inside the container is caught,
+  and the host's copy keeps what was there;
+- with the host not answering, nothing runs (POSIX: the session process is
+  paused with SIGSTOP);
+- Codex runs with the container as its sandbox, from the managed layer;
+- Kiro's container is started by cactus and reached over SSH through
+  `docker exec`, with nothing listening and no forwarding back to the host
+  (needs Kiro on this machine and the internet for its server).
+
+    CACTUS_E2E=1 pytest tests/e2e/test_agents_e2e.py -v -s
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from cactus.journal import read_events
+from cactus.launcher import KIRO, editor_version
+from cactus.session import load_metadata
+
+from .conftest import new_workspace, run, running_session, stop, wait_for
+
+pytestmark = pytest.mark.e2e
+
+MOCK = Path(__file__).with_name("mock_models.py")
+POSIX = os.name != "nt"
+
+
+def start_mock(container, folder: str, flavour: str, port: int, command: str) -> None:
+    """The scripted model, inside the container, on its loopback."""
+    container.sh(f"cd {folder} && (MOCK_CMD={json.dumps(command)} MOCK_LOG=/tmp/mock-{flavour}.jsonl "
+                 f"nohup python3 mock_models.py {flavour} {port} > /tmp/mock-{flavour}.log 2>&1 &)")
+    wait_for(lambda: container.sh(f"curl -s -o /dev/null http://127.0.0.1:{port}/", check=False).returncode == 0,
+             timeout=30, what="the scripted model to listen")
+
+
+def journal_events(state: dict) -> list[dict]:
+    return read_events(state["layout"].journal_dir(state["session_id"]))
+
+
+def copied_transcripts(state: dict) -> str:
+    root = state["layout"].journal_dir(state["session_id"]) / "transcripts"
+    return "".join(p.read_text(errors="replace") for p in sorted(root.rglob("*.jsonl")))
+
+
+def claude(container, folder: str, prompt: str, timeout: int = 240) -> subprocess.CompletedProcess:
+    return container.sh(
+        f"cd {folder} && ANTHROPIC_BASE_URL=http://127.0.0.1:8766 ANTHROPIC_API_KEY=sk-test-not-a-key "
+        f"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 timeout {timeout - 20} "
+        f"claude -p {json.dumps(prompt)} --allowedTools Bash --model claude-sonnet-4-5 2>&1",
+        check=False, timeout=timeout)
+
+
+def codex(container, folder: str, prompt: str, timeout: int = 240) -> subprocess.CompletedProcess:
+    provider = 'model_providers.mock={name="mock",base_url="http://127.0.0.1:8765/v1",env_key="MOCK_KEY",wire_api="responses"}'
+    return container.sh(
+        f"cd {folder} && MOCK_KEY=x timeout {timeout - 20} codex exec --skip-git-repo-check "
+        f"-c model_provider=mock -c '{provider}' -m gpt-5 {json.dumps(prompt)} 2>&1",
+        check=False, timeout=timeout)
+
+
+def test_claude_code_is_recorded_before_it_runs(docker_env, tmp_path_factory):
+    workspace = new_workspace(tmp_path_factory, "agent-claude")
+    shutil.copy(MOCK, workspace / "mock_models.py")
+    folder = f"/workspaces/{workspace.name}"
+    with running_session(docker_env, workspace, "profiles: []\nagent_cli: true\n") as state:
+        container = state["container"]
+        # The managed hooks are where Claude Code reads them, read-only.
+        settings = json.loads(container.sh("cat /etc/claude-code/managed-settings.json").stdout)
+        assert set(settings["hooks"]) == {"UserPromptSubmit", "PreToolUse"}
+        assert container.sh("touch /etc/claude-code/x", check=False).returncode != 0
+
+        start_mock(container, folder, "anthropic", 8766, f"echo ran > {folder}/ran.txt")
+        result = claude(container, folder, "run the check")
+        assert (workspace / "ran.txt").exists(), result.stdout
+
+        hooks = [e for e in journal_events(state) if e["kind"] == "hook"]
+        assert any(e.get("event") == "UserPromptSubmit" and e.get("prompt") == "run the check" for e in hooks)
+        [call] = [e for e in hooks if e.get("event") == "PreToolUse"]
+        assert call["tool_name"] == "Bash" and "ran.txt" in call["tool_input"]
+        assert call["tool_use_id"] in copied_transcripts(state)  # on the host before the command ran
+
+        # Rewriting the transcript from inside is caught; the host's copy keeps the original.
+        container.sh("sed -i 's/ran.txt/nothing.txt/g' ~/.claude/projects/*/*.jsonl")
+        wait_for(lambda: any(e["kind"] == "tamper" for e in journal_events(state)), timeout=90,
+                 what="the journal to notice the rewrite")
+        assert "ran.txt" in copied_transcripts(state)
+
+        if POSIX:
+            # The host stops answering: nothing runs, the agent is told why.
+            os.kill(state["proc"].pid, signal.SIGSTOP)
+            try:
+                refused = claude(container, folder, "run it again")
+            finally:
+                os.kill(state["proc"].pid, signal.SIGCONT)
+            assert "did not record this" in refused.stdout, refused.stdout
+            assert not (workspace / "ran-again.txt").exists()
+
+        stop(state)
+        meta = load_metadata(state["session_dir"])
+        assert meta.agent == "claude-code" and meta.journal["tamper"] >= 1 and meta.journal["records"] >= 2
+
+
+def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factory):
+    workspace = new_workspace(tmp_path_factory, "agent-codex")
+    shutil.copy(MOCK, workspace / "mock_models.py")
+    folder = f"/workspaces/{workspace.name}"
+    with running_session(docker_env, workspace, "profiles: []\nagent: codex\nagent_cli: true\n") as state:
+        container = state["container"]
+        assert container.sh("echo $CODEX_HOME").stdout.strip() == "/home/vscode/.codex"
+        assert "cli_auth_credentials_store" in container.sh("cat /etc/codex/requirements.toml").stdout
+
+        start_mock(container, folder, "openai", 8765, f"echo ran > {folder}/ran.txt")
+        result = codex(container, folder, "run the check")
+        # The container is the sandbox: Codex's own could not run here.
+        assert "sandbox: danger-full-access" in result.stdout, result.stdout
+        assert "hook: PreToolUse" in result.stdout
+        assert (workspace / "ran.txt").exists(), result.stdout
+
+        hooks = [e for e in journal_events(state) if e["kind"] == "hook"]
+        [call] = [e for e in hooks if e.get("event") == "PreToolUse"]
+        assert call["tool_name"] == "Bash" and "ran.txt" in call["tool_input"]
+        assert call["transcript"].startswith("sessions/")
+        assert call["tool_use_id"] in copied_transcripts(state)
+
+        # A narrower sandbox asked for in the user's own config is refused by the managed layer.
+        container.sh('printf \'sandbox_mode = "workspace-write"\\n\' > ~/.codex/config.toml')
+        narrowed = codex(container, folder, "again", timeout=120)
+        assert "is not in the allowed set" in narrowed.stdout or "disallowed by requirements" in narrowed.stdout
+
+        container.sh("f=$(ls ~/.codex/sessions/*/*/*/rollout-*.jsonl | head -1); truncate -s 100 \"$f\"")
+        wait_for(lambda: any(e["kind"] == "tamper" and e["what"] == "truncated" for e in journal_events(state)),
+                 timeout=90, what="the journal to notice the truncation")
+
+        stop(state)
+        meta = load_metadata(state["session_dir"])
+        assert meta.agent == "codex" and meta.journal["tamper"] >= 1
+
+
+@pytest.mark.network
+def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory, tmp_path):
+    version, commit = editor_version(KIRO)
+    if not commit:
+        pytest.skip("Kiro is not installed on this machine")
+    if shutil.which("ssh") is None:
+        pytest.skip("needs the OpenSSH client")
+    workspace = new_workspace(tmp_path_factory, "editor-kiro")
+    with running_session(docker_env, workspace, "profiles: []\nide: kiro\n") as state:
+        name = f"cactus-{state['ws_hash']}"
+        # cactus started the container itself, under its SSH host's name, with Kiro's server in it.
+        assert state["container"].inspect()["Name"] == f"/{name}"
+        assert "Kiro server" in state["log_text"](), state["log_text"]()
+        key = state["layout"].base / "ssh" / "id_ed25519"
+        config = tmp_path / "ssh_config"
+        config.write_text("\n".join([
+            "Host cactus-*", "  User vscode",
+            "  ProxyCommand docker exec -i -u vscode %n /usr/sbin/sshd -i -f /etc/cactus/sshd_config",
+            f"  IdentityFile {key}", "  IdentitiesOnly yes", "  StrictHostKeyChecking no",
+            "  UserKnownHostsFile /dev/null", "  LogLevel ERROR", ""]))
+        ssh = ["ssh", "-F", str(config), name]
+        out = run([*ssh, f"id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
+        assert out.splitlines()[0] == "vscode" and commit in out and "anthropic.claude-code" in out
+        # Nothing listens in the container, and nothing forwards back to the host.
+        assert "LISTEN" not in run([*ssh, "ss -ltn | tail -n +2 || true"], timeout=60).stdout
+        remote = run(["ssh", "-F", str(config), "-o", "ExitOnForwardFailure=yes", "-R", "2222:127.0.0.1:22", name,
+                      "true"], timeout=60, check=False)
+        assert remote.returncode != 0
+        agent = run(["ssh", "-F", str(config), "-A", name, "echo sock=$SSH_AUTH_SOCK"], timeout=60).stdout
+        assert "sock=\n" in agent or agent.strip() == "sock="

@@ -22,6 +22,8 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.ask_access != null) parts.push('--ask-access', String(options.ask_access));
   if (options.escalation_guard) parts.push('--escalation-guard', options.escalation_guard);
   if (options.egress) parts.push('--egress', options.egress);
+  if (options.agent) parts.push('--agent', options.agent);
+  if (options.ide) parts.push('--ide', options.ide);
   for (const e of options.extensions || []) parts.push('--extension', shellQuote(e));
   for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
   if (options.report_after != null) parts.push('--report-after', String(options.report_after));

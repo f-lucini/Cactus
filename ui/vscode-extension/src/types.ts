@@ -83,6 +83,8 @@ export interface StartSessionOptions {
   roles?: string[];         // [PROFILE=]ROLE
   region?: string | null;
   ask_access?: boolean | null;
+  agent?: string | null;    // --agent claude-code|codex
+  ide?: string | null;      // --ide vscode|cursor|kiro
   launch_ide?: boolean;
   create_workspace?: boolean;
   config_path?: string | null;
@@ -105,6 +107,9 @@ export interface ConfigInfo {
   role_name: string;
   region: string | null;
   ask_access: boolean;
+  /** The coding agent and the editor sessions get unless the start says otherwise. */
+  agent?: string;
+  ide?: string;
   config_path: string;
   config_exists: boolean;
   /** The organization settings file in use, when one is selected. */

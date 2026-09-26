@@ -57,7 +57,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, the escalation guard slider, network access, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, network access, the coding agent and the editor (`--agent`, `--ide`), the escalation guard slider, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
 
 *Advanced* also takes a few settings that have no `cactus start` flag. They apply to this session only and are added to the configuration's:
 
@@ -85,7 +85,7 @@ When a report or the live monitor finds something that needs a look, a banner ap
 
 ### Settings
 
-The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, Claude and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
+The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, agent, editor and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
 
 ## The VS Code extension
 

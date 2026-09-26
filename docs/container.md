@@ -1,11 +1,11 @@
 # Container tools and extensions
 
-Every session runs in a container built from a **tools image** that Cactus builds once and reuses, so a session starts without downloading anything. You can add VS Code extensions, Ubuntu packages, or your own tools.
+Every session runs in a container built from a **tools image** that Cactus builds once and reuses, so a session starts without downloading anything. You can add editor extensions, Ubuntu packages, or your own tools.
 
 **Topics**
 
 - [What is in the container](#what-is-in-the-container)
-- [VS Code extensions](#vs-code-extensions)
+- [Extensions](#extensions)
 - [Ubuntu packages](#ubuntu-packages)
 - [Other tools](#other-tools)
 - [Generating IAM policies](#generating-iam-policies)
@@ -19,14 +19,16 @@ Every session runs in a container built from a **tools image** that Cactus build
 | Terraform | HashiCorp's APT repository, signature-verified |
 | git, curl, Python 3 with pip | Ubuntu |
 | IAM Policy Autopilot | A pinned release; see [below](#generating-iam-policies) |
-| Claude Code CLI (`claude` in the terminal) | Only with `claude_cli: true`; the VS Code extension does not need it |
-| VS Code extensions | Claude Code and Live Preview, plus yours; *Cactus session window*, which closes the window when the session stops |
+| The agent's CLI (`claude` or `codex` in the terminal) | Only with `agent_cli: true`; the extensions do not need it |
+| Extensions | The agent's (Claude Code or Codex) and Live Preview, plus yours; *Cactus session window*, which closes the window when the session stops, for VS Code, Cursor and Kiro |
+| `sshd` (OpenSSH, from Ubuntu) | Never started as a service and never listening: an editor that attaches over SSH (Kiro) runs it through `docker exec`. See [Kiro](agents-and-editors.md#kiro) |
+| `cactus-record` | Mounted read-only: the agent's hook that records each prompt and tool call on your machine before it runs. See [Chat journal](chat-journal.md) |
 
 Everything in the image comes from the vendor that publishes it, over a verified channel: Microsoft's devcontainers base image, the AWS CLI installer checked against the AWS CLI team's published GPG key, Terraform from HashiCorp's signed repository, the rest from Ubuntu's own repositories through APT. The same goes for the hosts an allowlist session may reach ([Network access](egress.md#adding-and-removing-hosts)), and both lists can be cut down: `tools` adds, `egress.deny` and `egress.packages: false` take away.
 
 The container runs as the non-root user `vscode`. `sudo` does not work, by design, so nothing is installed system-wide while a session runs: that is what the image is for. For a library a task needs once, `pip install <package>` works as it is: the system location is not writable, so pip installs under `~/.local` (which is on `PATH`) and it is gone when the container is recreated. Put what you need in every session in `tools` instead.
 
-## VS Code extensions
+## Extensions
 
 ```yaml
 extensions:
@@ -34,7 +36,7 @@ extensions:
   - ms-python.python
 ```
 
-For one session: `cactus ~/proj -e ms-python.python`. Find an extension's id on its Marketplace page (*Unique Identifier*) or with `code --list-extensions`.
+For one session: `cactus ~/proj -e ms-python.python`. Find an extension's id on its Marketplace page (*Unique Identifier*) or with `code --list-extensions`. Cursor installs them from its own marketplace and Kiro from Open VSX, where most extensions are too.
 
 ## Ubuntu packages
 
@@ -79,12 +81,12 @@ Its output is a generous starting point: drop what the task does not need and re
 
 ## Rebuilding the image
 
-The image is rebuilt when its Dockerfile changes. To rebuild it anyway (to update a tool, or after changing `claude_cli`):
+The image is rebuilt when its Dockerfile changes. The agent's CLI gets an image of its own (`cactus-devcontainer-cli`, `cactus-devcontainer-cli-codex`). To rebuild one anyway (to update a tool or the CLI):
 
 ```bash
 docker images 'cactus-devcontainer*'
-docker rmi cactus-devcontainer cactus-devcontainer-cli
+docker rmi cactus-devcontainer cactus-devcontainer-cli cactus-devcontainer-cli-codex
 cactus ~/my-project                  # builds the image again
 ```
 
-Then rebuild the dev container in VS Code (**Dev Containers: Rebuild Container**) if one is open.
+Then rebuild the dev container in the editor (**Dev Containers: Rebuild Container**) if one is open.

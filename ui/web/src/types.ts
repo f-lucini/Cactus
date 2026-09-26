@@ -110,6 +110,8 @@ export interface StartSessionOptions {
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
   egress?: EgressMode | null; // --egress open|allowlist
+  agent?: string | null;    // --agent claude-code|codex
+  ide?: string | null;      // --ide vscode|cursor|kiro
   extensions?: string[];    // --extension ID
   tools?: string[];         // --tool PACKAGE
   report_after?: number | null;  // --report-after MINUTES (0: off)
@@ -285,8 +287,8 @@ export type AnalysisEngine = 'claude' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
-  /** bedrock: host profile prepared for Claude Code, copied into the container's AWS config. */
-  claude_profile: string | null;
+  /** bedrock: host profile prepared for the agent, copied into the container's AWS config (was claude_profile). */
+  agent_profile: string | null;
   region: string | null;
   model: string | null;
 }
@@ -330,7 +332,11 @@ export interface ConfigResponse {
   roles: Record<string, string>;
   region: string | null;
   ask_access: boolean;
-  claude_cli: boolean;
+  /** The coding agent in the container, and the editor that opens on it. */
+  agent: string;
+  ide: string;
+  /** The agent's CLI baked into the image (was claude_cli). */
+  agent_cli: boolean;
   editor: string | null;
   extensions: string[];
   tools: string[];
@@ -357,7 +363,7 @@ export interface ConfigResponse {
   policy_validation: PolicyValidationConfig;
   /** The organization's log archive account; empty unless configured. */
   logging_account: LoggingAccountConfig;
-  /** How Claude Code signs in: the claude.ai login (default) or Amazon Bedrock through a host profile. */
+  /** How the agent signs in: its own login (default) or Amazon Bedrock through a host profile. */
   auth: AuthConfig;
   /** Git in the container: the identity and the HTTPS tokens (token file paths only, never the tokens). */
   git: GitConfig;
@@ -376,11 +382,16 @@ export interface ConfigResponse {
     role_name: string;
     region: string | null;
     ask_access: boolean;
-    claude_cli: boolean;
+    agent: string;
+    ide: string;
+    agent_cli: boolean;
     editor: string | null;
     extensions: string[];
     tools: string[];
     builtin_extensions: string[];
+    builtin_extensions_by_agent: Record<string, string[]>;
+    agents: { value: string; label: string; extension: string }[];
+    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string }[];
     builtin_tools: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };
@@ -394,7 +405,10 @@ export interface ConfigResponse {
     auth: AuthConfig;
     auth_modes: AuthMode[];
     egress_modes: EgressMode[];
-    egress_builtin: { aws: string[]; claude: string[]; editor: string[]; packages: string[]; denied: string[] };
+    egress_builtin: {
+      aws: string[]; claude: string[]; editor: string[]; packages: string[]; denied: string[];
+      agent_hosts: Record<string, string[]>; editor_hosts: Record<string, string[]>;
+    };
     common_policies: PolicyOption[];
     known_keys: string[];
     orgs_dir: string;

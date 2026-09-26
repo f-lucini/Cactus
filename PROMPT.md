@@ -11,7 +11,7 @@ Work is tracked as **stories** in four priority groups: **Main**, **Improve**, *
 
 ## 2. Goal
 
-Run a **coding agent (today Claude Code, VS Code extension) inside a devcontainer** with AWS credentials that are:
+Run a **coding agent (Claude Code or OpenAI Codex, as an extension of VS Code, Cursor or Kiro) inside a devcontainer** with AWS credentials that are:
 
 - **temporary**: role-chained STS credentials, 1 hour maximum;
 - **restricted** by an STS session policy decided on the host;
@@ -22,7 +22,7 @@ Everything runs locally on the user's machine. In AWS the tool only needs the IA
 
 ## 3. Prerequisites and environment
 
-- AWS CLI v2, a Docker-compatible container engine reached with the `docker` CLI (Docker Engine, colima, Podman, Docker Desktop), VS Code with the Dev Containers extension.
+- AWS CLI v2, a Docker-compatible container engine reached with the `docker` CLI (Docker Engine, colima, Podman, Docker Desktop), and an editor: VS Code with the Dev Containers extension, Cursor with its Dev Containers extension, or Kiro with Open Remote - SSH and the Dev Containers CLI (Node.js).
 - The user runs `aws sso login` **manually** on the host, with an IAM Identity Center permission set allowed to assume the cactus role.
 - The cactus role exists in each target account (`cactus setup` deploys it, as a stack or as StackSets on OUs).
 
@@ -52,10 +52,11 @@ cactus start <workspace>   (or the Web UI / VS Code extension)
   ├─ reads ~/.cactus/cactus.yaml (+ an organization's file)
   ├─ per profile: sts:AssumeRole on the cactus role + session policy
   ├─ ~/.cactus/sessions/<id>/aws/ ─────────────────────▶ ~/.aws (read-only: session profiles only)
-  ├─ ~/.cactus/workspaces/<hash>/claude-data ──────────▶ ~/.claude (per workspace, kept between sessions)
-  ├─ agent sign-in: claude.ai login copied host-side, or Bedrock credentials (read-only)
-  ├─ managed CLAUDE.md + cactus-perm ──────────────────▶ /etc/claude-code, /usr/local/bin (read-only)
-  └─ permission requests ◀── requests/ (container writes)   answers ──▶ responses/ (read-only)
+  ├─ ~/.cactus/workspaces/<hash>/<agent>-data ─────────▶ ~/.claude or ~/.codex (per workspace, kept between sessions)
+  ├─ agent sign-in: its login copied host-side, or Bedrock credentials (read-only)
+  ├─ managed instructions, hooks + cactus-perm ────────▶ /etc/claude-code or /etc/codex, /usr/local/bin (read-only)
+  ├─ permission requests ◀── requests/ (container writes)   answers ──▶ responses/ (read-only)
+  └─ chat journal ◀── record/ (the agent's hooks)   acks ──▶ record-ack/ (read-only); transcripts copied to journal/
 ```
 
 Credentials are per session and agent state is per workspace, so the same project can be opened in successive sessions with different policies while keeping its history. One session per workspace runs at a time.
@@ -78,9 +79,9 @@ Credentials are per session and agent state is per workspace, so the same projec
 
 ### 4.4 Agent, sign-in and editor
 
-- The agent is a record (`agents.py`): its extension, state directory, managed instructions and settings. Only Claude Code today.
-- Sign-in, one mode per user (`auth`): the claude.ai login (Pro, Max, Team, Enterprise, or a Console account), shared between workspaces by copying on the host; or Amazon Bedrock through a host profile the user prepared for Claude Code beforehand (model access, Marketplace, use-case form: none of it done by the tool), copied into the container's AWS config with its temporary credentials, renewed by the host; the analyses run on Nova with another host profile (`analysis.profile`) that stays on the host. **Host credential files are never copied into a container.**
-- The editor is a record too (`launcher.py`): only VS Code today.
+- The agent is a record (`agents.py`): its extension, state directory, managed directory and files, transcripts, login file and sign-in hosts. Claude Code (default) and OpenAI Codex (`agent:`, `--agent`). The managed configuration follows each vendor's organization-level layer, read-only: Claude Code's `/etc/claude-code` (CLAUDE.md, managed-settings.json), Codex's `/etc/codex/requirements.toml` (`additional_developer_instructions`, hooks, the Bedrock provider pinned to the agent profile), plus `/etc/codex/config.toml` for defaults. Codex's own sandbox (bubblewrap, Landlock) cannot run in the confined container, so Codex runs in full access and the container is its sandbox, as for Claude Code; `requirements.toml` refuses the modes that would only fail.
+- Sign-in, one mode per user (`auth`): the agent's own login (claude.ai or a Console account; ChatGPT or an OpenAI API key for Codex), shared between workspaces by copying on the host; or Amazon Bedrock through a host profile the user prepared for the agent beforehand (`auth.agent_profile`, formerly `claude_profile`; Codex uses its built-in `amazon-bedrock` provider on the Mantle endpoint) (model access, Marketplace, use-case form: none of it done by the tool), copied into the container's AWS config with its temporary credentials, renewed by the host; the analyses run on Nova with another host profile (`analysis.profile`) that stays on the host. **Host credential files are never copied into a container.**
+- The editor is a record too (`launcher.py`, `ide:`, `--ide`): VS Code and Cursor attach with their own Dev Containers extension (each its own authority format; Cursor's resolves the container inside WSL). Kiro has no Dev Containers support: cactus starts the container with the Dev Containers CLI (the reference implementation) and Kiro attaches with Open Remote - SSH (jeanp413, MIT, Open VSX) through a ProxyCommand that runs `sshd -i` on the stdin/stdout of `docker exec`: no daemon and no port anywhere; sshd refuses agent/X11 forwarding, remote forwards and tunnels and permits forwarding to the container's loopback only (`sshremote.py`). DevPod was rejected: unmaintained since 2025, and it forwards git credentials and the SSH agent by default.
 
 ### 4.5 Compatibility
 
@@ -92,7 +93,8 @@ Credentials are per session and agent state is per workspace, so the same projec
 - The container sees only the session profiles; each is restricted by a resolved session policy. **Fail-closed**: a profile without a resolvable policy gets no credentials.
 - Credentials exist only while a session is active.
 - Session policies are decided on the host; the container can only *request* changes, and only the user approves them.
-- Container-writable paths shared with the host: the workspace, its own `~/.claude`, and the permission-request directory. The host treats everything read from them as untrusted input.
+- Container-writable paths shared with the host: the workspace, its own agent home (`~/.claude`, `~/.codex`), the permission-request directory and the journal's record directory. The host treats everything read from them as untrusted input (no symlink followed, sizes capped).
+- The chat the analyses read is the host's journal of it, never the agent's own transcript; every prompt and tool call runs only once the host holds its record (fail-closed).
 - The container cannot change its own confinement (`.devcontainer/`, `.git/config` and `.git/hooks` are read-only) and gets no Docker socket, gpg-agent or X11 socket; git uses neither the host's git credentials nor an SSH agent VS Code may forward (only tokens named in `git.credentials`).
 - The tool never uses the agent's credentials for its own operations.
 - Every model call on session data (report, request review, live monitoring) runs in the analysis sandbox (4.7) or as one tool-less Bedrock call, and only when the user enabled it.
@@ -105,6 +107,10 @@ A disposable, locked-down container with only the Claude CLI: read-only root, tm
 ### 4.8 Permission request channel
 
 A **shared-directory channel** (requests one way, answers the other) instead of a network endpoint: no listener, identical on every platform, 1–2 s polling. Requests are parsed as hostile input (regular files only, name and size caps, field-by-field validation). The tool warns, the user decides.
+
+### 4.8b Chat journal
+
+The agent must write its transcript, and whatever it runs can write it too (same user; an append-only file needs a capability the container lacks and a file system that supports it everywhere). So a host thread copies every line appended to the agent's transcripts into `sessions/<id>/journal/` (never mounted), and both agents' managed hooks (`UserPromptSubmit`, `PreToolUse`) run `cactus-record`, which drops the hook's input in a container-writable directory and waits for the host's answer in a read-only one: the host copies the transcript (both agents write a tool call before the hook runs) and records the input first. No answer in 20 s and the call is refused (a hook that times out would let it through). What was copied is compared with the container's files (tail at every pass, all every minute and at stop): a file shrunk, rewritten or deleted afterwards is a tamper event, notified at once and a deterministic finding. Same shape as 4.8: files only, no listener, identical on every platform. Limit: the agent can add forged records, not remove real ones.
 
 ### 4.9 Git and network
 
@@ -158,9 +164,9 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ✅ **L3. Egress control** (`egress: allowlist`, `--egress`): the work container is on an internal Docker network whose only way out is a per-session proxy container (standard-library CONNECT proxy, read-only, no capabilities) that lets through HTTPS to the allowlist: AWS endpoints minus the host families anyone can own, the model's API, VS Code, package registries, `git.credentials` hosts, `egress.allow`. Built-in names must resolve to public addresses. Refusals are logged, reported and notified in numbers; fails closed. Every preinstalled tool is pointed at the proxy by the container's environment (both variable spellings, plus npm's and pip's own), and the managed instructions tell the agent so, so a 403 is read as a host that is not allowed rather than a tool to reconfigure; the end-to-end suite checks the AWS CLI, git, Terraform and Python through it. `egress.deny` takes back any host, built-in entries included. The proxy decides on the CONNECT target, resolves it itself and connects to the address it checked, so the container's hosts file, a Host header, an SNI, an IP literal or a rebinding answer change nothing; domain fronting through an allowed service remains (no TLS inspection). `egress.analysis` does the same for the analysis sandbox (model API only). No TLS inspection: an allowed service is still a way out.
 - ☐ **L4. Container hardening** that further limits reaching the host.
 - ◐ **L6. Live detection** (`analysis.monitor_minutes`, off by default): every N minutes the new CloudTrail events, permission requests and refused connections of a running session are triaged by a small model (Haiku in the sandbox, Nova Micro on Bedrock) with the user's requests and the earlier verdicts; windows with no such activity cost no model call. Anomalies (the model's verdict; a planted delimiter; the report's deterministic checks when the model cannot run) raise a UI/VS Code notification and a revocation offer (terminal prompt, Revoke button). The final report reuses the reviewed windows instead of re-sending them. Not done: messaging channels outside the UI (e-mail, chat).
-- ☐ **L7. Tamper-resistant chat log** the agent cannot modify, instead of the local transcript.
-- ☐ **L9. Other coding agents** (e.g. OpenAI Codex, Gemini CLI): an agent record with its extension, state, instructions and sign-in. The AWS side is already agent-independent; the managed instructions follow each agent's convention (e.g. `AGENTS.md`) and the report reads its transcript.
-- ☐ **L10. Other editors** (e.g. Cursor and other VS Code forks with Dev Containers, JetBrains Gateway): an editor record with its command and remote scheme.
+- ✅ **L7. Tamper-resistant chat log** the agent cannot modify, instead of the local transcript, for every supported agent: the host's journal (4.8b). Every prompt and tool call is on the host before it runs (managed hooks, fail-closed); transcripts are copied as they grow and checked afterwards; a change after the fact is notified and reported ("transcript changed after it was recorded", "tool calls missing from the transcript"). The report, the request review and the monitor read the journal; older sessions fall back to the agent's transcript, and the report says so. Not done: telling a record forged by the agent from a real one (it can add, not remove).
+- ✅ **L9. Other coding agents**: OpenAI Codex (`agent: codex`) as a second record: the `openai.chatgpt` extension, `CODEX_HOME` per workspace, its login (ChatGPT or an API key, `auth.json`) shared between workspaces, or Amazon Bedrock through its built-in provider with the agent profile; managed instructions, hooks and Bedrock in `/etc/codex/requirements.toml`; `agent_cli` bakes `@openai/codex`; the report parses its rollouts. Tested end to end with the real CLIs and a scripted model. Not done: Gemini CLI; the analyses still run on Claude (sandbox) or Nova.
+- ◐ **L10. Other editors**: Cursor (its Dev Containers extension, its own authority, `@wsl+<distro>` on WSL) and Kiro (over SSH, see 4.4), `ide:`/`--ide`, with the session window's extension for each and their download hosts in the egress allowlist. Tested on WSL: Cursor 3.22.7 starts the session's container and installs its extensions; Kiro 1.1.14 attaches through `docker exec` with Open Remote - SSH 0.3.1. Not done: Cursor and Kiro on native Linux, macOS and Windows; JetBrains Gateway.
 - ☐ **L11. More sign-in modes**: Google Vertex AI / Agent Platform, Microsoft Foundry, an Anthropic API key through a key helper, an LLM gateway, Bedrock's Mantle endpoint. Same rule as Bedrock: short-lived, delivered read-only, never a copy of host credential files.
 - ✅ **L12. Native Linux, Windows and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine), native Windows (Windows Server 2025, Podman with the Docker CLI, cactus run from PowerShell) and macOS (macOS 26 on Apple silicon, colima); on all three, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, a `.lnk` on the Desktop wherever it is on Windows, an app in `~/Applications` with a Desktop alias on macOS) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Windows limits: mounted files show mode 0777 (read-only mounts still hold), so `git.ssh_key` is not for Windows. macOS: VS Code is opened on the Docker CLI's current context (colima's), and colima's file sharing needs no user-id mapping.
 

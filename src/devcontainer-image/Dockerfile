@@ -130,7 +130,9 @@ RUN set -eux; \
     rm -f /etc/ssh/ssh_host_*; \
     ssh-keygen -q -t ed25519 -N '' -C cactus-container -f /etc/cactus/ssh_host_ed25519_key; \
     chmod 0644 /etc/cactus/ssh_host_ed25519_key /etc/cactus/sshd_config; \
-    mkdir -p /run/sshd; /usr/sbin/sshd -t -f /etc/cactus/sshd_config; rm -rf /run/sshd; \
+    # Checked as the container user, the way it runs: sshd refuses a key that
+    # is readable by others only when it belongs to the user running sshd.
+    runuser -u vscode -- /usr/sbin/sshd -t -f /etc/cactus/sshd_config; \
     apt-get clean; rm -rf /var/lib/apt/lists/*
 
 # --- The session window's own extension --------------------------------------

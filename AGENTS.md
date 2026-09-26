@@ -4,7 +4,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 ## What this is
 
-**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code in VS Code — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat. Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. Contributors: [docs/development.md](docs/development.md); working on Cactus from a Cactus session: [docs/contributing.md](docs/contributing.md).
+**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code or Codex, in VS Code, Cursor or Kiro — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat, which the host records as it happens (the journal). Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. Contributors: [docs/development.md](docs/development.md); working on Cactus from a Cactus session: [docs/contributing.md](docs/contributing.md).
 
 ## Where things are
 
@@ -15,8 +15,9 @@ Read this first; it saves reading the whole repository. The details are in the c
 | Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
 | Session policies, escalation guard | `policies.py`, `escalation.py` |
 | Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer), `review.py` (AI review) |
-| What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile`, `context.py` (managed CLAUDE.md) |
-| Agent, sign-in (login / Bedrock), editor, platform | `agents.py`, `login.py`, `launcher.py`, `host.py` |
+| What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions) |
+| Agents (Claude Code, Codex: extension, state, managed files, sign-in), editors (VS Code, Cursor, Kiro), platform | `agents.py`, `login.py`, `launcher.py`, `sshremote.py` (Kiro over SSH through `docker exec`), `host.py` |
+| Chat journal: the host's copy of the transcripts, the hooks' records, tamper checks | `journal.py`, `container-bin/cactus-record`; read by `report.py` (`collect_chat`, `journal_findings`), `review.py`, `monitor.py` |
 | Activity report, live monitoring | `report.py`, `monitor.py`, `analyzer.py` + `sandbox/` (locked-down Claude CLI), `identity.py`, `athena.py`, `bedrock.py`, `notify.py` |
 | AWS side (roles, Athena) | `deploy.py`, `iam/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
@@ -34,7 +35,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 ## Rules that matter here
 
 - **KISS, but secure.** No new services, listeners or dependencies without a story that needs them.
-- **Security invariants** (PROMPT.md §4.6): host credentials and config never reach the container; everything the container writes is hostile input to the host; policies are decided on the host and only the user approves a change; model calls on session data (report, request review, live monitoring) run only in the analysis sandbox or as one tool-less Bedrock call, and only when the user enabled them.
+- **Security invariants** (PROMPT.md §4.6): host credentials and config never reach the container; everything the container writes is hostile input to the host (transcripts and hook records included: no symlink followed, sizes capped); policies are decided on the host and only the user approves a change; model calls on session data (report, request review, live monitoring) run only in the analysis sandbox or as one tool-less Bedrock call, and only when the user enabled them.
 - **The tool warns, the user decides**: checks and reviews are advice, never an automatic approval or denial.
-- **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py`.
+- **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py` (and `sshremote.py` for SSH editors).
 - Style: comments and docstrings explain *why*; user-facing text is plain English; match the surrounding code.

@@ -3,7 +3,7 @@
  *
  *   workspace, -p PROFILE[=POLICY] (repeatable), --policy-file [PROFILE=]PATH,
  *   --role [PROFILE=]ROLE, --region, --ask-access, --escalation-guard,
- *   --egress, --extension, --tool, --report-after, --monitor-every,
+ *   --egress, --agent, --ide, --extension, --tool, --report-after, --monitor-every,
  *   --no-ide, --yes (create the directory), --config.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
@@ -67,6 +67,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   );
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
+  const [agent, setAgent] = useState(initialOptions?.agent || '');
+  const [ide, setIde] = useState(initialOptions?.ide || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
   const [reportAfter, setReportAfter] = useState(initialOptions?.report_after != null ? String(initialOptions.report_after) : '');
@@ -192,6 +194,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       ask_access: askAccess === 'true',
       escalation_guard: escalation,
       egress: egress || null,
+      agent: agent || null,
+      ide: ide || null,
       extensions,
       tools,
       report_after: minutes(reportAfter),
@@ -212,7 +216,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       git_credentials: config && gitCredentials ? gitCredentials.filter((h) => tokenHosts.includes(h)) : gitCredentials,
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, extensions, tools, reportAfter, monitorEvery,
+  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agent, ide, extensions, tools, reportAfter, monitorEvery,
       launchIde, egressAllow, egressDeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
@@ -290,6 +294,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   };
 
   const configProfiles = config?.profiles.join(', ') || 'default';
+  const agentLabel = (value?: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value || 'Claude Code';
+  const ideLabel = (value?: string) => config?.defaults.ides?.find((i) => i.value === value)?.label || value || 'VS Code';
+  const chosenIde = config?.defaults.ides?.find((i) => i.value === (ide || config?.ide));
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -353,7 +360,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
             <Field label="Permission requests (--ask-access)">
               <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
-                <option value="true">On: managed CLAUDE.md + cactus-perm</option>
+                <option value="true">On: managed instructions + cactus-perm</option>
                 <option value="false">Off</option>
               </select>
             </Field>
@@ -361,7 +368,24 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               <select style={s.input} value={egress} onChange={(e) => setEgress(e.target.value as EgressMode | '')}>
                 <option value="">From config ({config?.egress?.mode || 'open'})</option>
                 <option value="open">Open</option>
-                <option value="allowlist">Allowlist: AWS, model, VS Code, registries</option>
+                <option value="allowlist">Allowlist: AWS, model, editor, registries</option>
+              </select>
+            </Field>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Field label="Coding agent (--agent)" hint="The agent's extension runs in the container, with the session's rules as its managed instructions.">
+              <select style={s.input} value={agent} onChange={(e) => setAgent(e.target.value)}>
+                <option value="">From config ({agentLabel(config?.agent)})</option>
+                {(config?.defaults.agents || []).map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+              </select>
+            </Field>
+            <Field label="Editor (--ide)" hint={chosenIde?.attach === 'ssh'
+              ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} on this machine, and the Dev Containers CLI.`
+              : 'The editor attaches with its Dev Containers extension.'}>
+              <select style={s.input} value={ide} onChange={(e) => setIde(e.target.value)}>
+                <option value="">From config ({ideLabel(config?.ide)})</option>
+                {(config?.defaults.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
               </select>
             </Field>
           </div>
@@ -388,9 +412,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           </Field>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="VS Code extensions in the container (--extension)" hint="The config's extensions are always installed; add more for this session.">
+            <Field label="Extensions in the container (--extension)" hint="The config's extensions are always installed; add more for this session.">
               <ListEditor
-                fixed={[...(config?.defaults.builtin_extensions || ['anthropic.claude-code', 'ms-vscode.live-server']), ...(config?.extensions || [])]}
+                fixed={[...(config?.defaults.builtin_extensions_by_agent?.[agent || config?.agent || 'claude-code']
+                  || config?.defaults.builtin_extensions || ['anthropic.claude-code', 'ms-vscode.live-server']), ...(config?.extensions || [])]}
                 fixedTitle="Installed in every session (built in, or from the config)"
                 value={extensions}
                 onChange={setExtensions}
@@ -500,7 +525,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <label style={{ ...s.row, gap: 8, marginBottom: 12, cursor: 'pointer' }}>
             <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
-            <span>Do not open VS Code (<code style={s.mono}>--no-ide</code>)</span>
+            <span>Do not open the editor (<code style={s.mono}>--no-ide</code>)</span>
           </label>
 
           <Field label="Inline policy file for every profile (--policy-file PATH)">

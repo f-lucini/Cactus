@@ -1,6 +1,6 @@
 # Network access
 
-By default the container reaches the internet as any Docker container does. With an **allowlist**, it reaches only AWS, the model's API, VS Code's downloads, package registries if you want them, and the hosts you list; everything else is refused and logged.
+By default the container reaches the internet as any Docker container does. With an **allowlist**, it reaches only AWS, the model's API, the editor's downloads, package registries if you want them, and the hosts you list; everything else is refused and logged.
 
 **Topics**
 
@@ -32,8 +32,8 @@ HTTPS only (port 443), to:
 | Group | Hosts |
 |---|---|
 | AWS | `*.amazonaws.com`, `*.api.aws`, minus the host names anyone can own under them: EC2 instances, load balancers, API Gateway and AppSync endpoints |
-| The model | `api.anthropic.com` and the Claude sign-in hosts (with `auth: login`); on Bedrock, the AWS group covers it |
-| VS Code | The VS Code server download and the extension marketplace |
+| The model | With `auth: login`, the agent's sign-in and API: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex. On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
+| The editor | What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX |
 | Packages (`egress.packages`, on by default) | PyPI, npm, Yarn, the Terraform registry and HashiCorp releases |
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
 | Yours | `egress.allow` |
@@ -58,7 +58,7 @@ egress:
 
 An entry is a host name, or `*.domain` for every name below it. Your own `allow` entries, and only those, may resolve to private addresses, for a registry on your company network.
 
-`deny` is checked before everything else, so it takes back any host, built-in ones included: `packages: false` drops that whole group, and `deny` removes single names from the AWS, model, VS Code or package groups. In the Web UI: **Settings → Network**.
+`deny` is checked before everything else, so it takes back any host, built-in ones included: `packages: false` drops that whole group, and `deny` removes single names from the AWS, model, editor or package groups. In the Web UI: **Settings → Network**.
 
 The built-in groups are the hosts Cactus itself needs, owned by AWS, Anthropic, Microsoft and the registries above. A session that installs no extensions and downloads no packages can do without those two groups.
 
