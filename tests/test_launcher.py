@@ -3,6 +3,7 @@
 import base64
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from unittest.mock import patch
@@ -187,6 +188,7 @@ class TestPowershellLiteral:
 class TestEditors:
     """VS Code, Cursor and Kiro: each opens the session's container its own way (launcher.py)."""
 
+    @requires_posix  # WSL is Linux: its paths are POSIX ones
     def test_cursor_on_wsl_resolves_the_container_inside_wsl(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
@@ -203,7 +205,7 @@ class TestEditors:
         uri = launcher.devcontainer_uri("/home/me/proj", launcher.CURSOR)
         assert "@wsl" not in uri
         encoded = uri.split("dev-container+", 1)[1].split("/", 1)[0]
-        assert json.loads(bytes.fromhex(encoded))["workspacePath"] == "/home/me/proj"
+        assert json.loads(bytes.fromhex(encoded))["workspacePath"] == str(Path("/home/me/proj"))
 
     def test_kiro_attaches_over_ssh_to_the_named_container(self):
         assert launcher.devcontainer_uri("/home/me/proj", launcher.KIRO, "abc123") == \
