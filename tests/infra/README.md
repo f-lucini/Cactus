@@ -66,6 +66,7 @@ The scripts in `scripts/` read the profile from `CACTUS_TEST_PROFILE` and the re
 |---|---|
 | `run.sh <id> <linux\|windows> <script>` | run a script as root / SYSTEM with SSM, print its output (capped at 24000 characters) |
 | `linux-job.sh <id> <job.sh>` | the same, with `$CODE_URL` pointing at the uploaded working tree |
+| `mac-job.sh <id> <job.sh>` | a job as `ec2-user` in its macOS desktop session, with `$CODE_URL` and Homebrew on `PATH` |
 | `win-job.sh <id> <job.ps1> [shots...]` | a job as the Windows user `tester` in its desktop session, with `$CODE_URL`, screenshots and clicks (`win-helpers.ps1`) |
 | `push.sh` | upload the working tree, print a presigned URL for it |
 | `put-url.sh <name>`, `get.sh <name>` | a presigned upload URL for a log or screenshot, and its download |
@@ -77,7 +78,7 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
 
 **Windows**: `run.sh <id> windows windows-setup.ps1`; reboot (`shutdown.exe /r /t 5 /f` through `run.sh`); `run.sh <id> windows windows-setup-2.ps1` (checks that `tester` is logged on); `as-tester.py windows-podman.ps1 --elevated`, run with `run.sh`; then `win-job.sh <id> windows-cactus.ps1`. The first VS Code start shows its welcome and trust dialogs: take a screenshot (`Shot $SHOT_<name>`) and click them away (`[Mouse]::Click(x, y)`).
 
-**macOS**: see `scripts/mac-*.sh` when present; the GUI checks run as `ec2-user` with autologon.
+**macOS**: `run.sh <id> linux mac-setup.sh` (a random password for `ec2-user`, kept on the instance, autologin, reboot), then `mac-job.sh <id> mac-install.sh` (Homebrew: colima, Docker CLI, Python, Node, VS Code; starts colima) and `mac-job.sh <id> mac-cactus.sh`. `mac-job.sh` runs a job as `ec2-user` in its desktop session. The desktop cannot be captured (macOS asks for screen-recording permission, which nobody can give): check windows with `code --status`, which lists their titles, and the logs.
 
 ### Checks with a desktop
 
