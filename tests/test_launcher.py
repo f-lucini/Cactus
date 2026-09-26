@@ -237,3 +237,16 @@ class TestEditors:
         launcher.close_editor_window("/home/me/proj", "abc123", launcher.KIRO)
         script = base64.b64decode(scripts[0][-1]).decode("utf-16-le")
         assert "$marker = 'SSH:'" in script and "Get-Process -Name 'Kiro'" in script
+
+    def test_a_wsl_interop_timeout_is_retried_once(self, monkeypatch):
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/kiro")
+        monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
+        answers = [subprocess.CompletedProcess([], 1, stdout="", stderr="<3>WSL (1 - ) ERROR: UtilAcceptVsock:273: accept4 failed 110"),
+                   subprocess.CompletedProcess([], 0, stdout="", stderr="")]
+        calls = []
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: calls.append(a) or answers.pop(0))
+        assert launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc")[0] is True and len(calls) == 2
+        # Any other failure is not retried: a window may have opened.
+        answers[:] = [subprocess.CompletedProcess([], 1, stdout="", stderr="something else")]
+        calls.clear()
+        assert launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc")[0] is False and len(calls) == 1

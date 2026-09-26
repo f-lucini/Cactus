@@ -584,6 +584,40 @@ class TestOriginAndHost:
         for bad in (True, "10"):  # never read as a number of minutes
             assert client.post("/api/sessions", json={**base, "report_after": bad}).status_code == 422
 
+    def test_start_session_takes_the_agent_and_the_editor(self, client, monkeypatch, tmp_path):
+        """--agent and --ide from the form: the config's unless given, checked by the config's parser."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("ide: cursor\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+
+        r = client.post("/api/sessions", json={**base, "agent": "codex", "ide": "kiro"})
+        assert r.status_code == 202, r.text
+        assert (seen["config"].agent, seen["config"].ide) == ("codex", "kiro")
+        assert (seen["options"]["agent"], seen["options"]["ide"]) == ("codex", "kiro")  # kept for Start again
+
+        r = client.post("/api/sessions", json={**base, "agent": "", "ide": None})
+        assert r.status_code == 202 and (seen["config"].agent, seen["config"].ide) == ("claude-code", "cursor")
+        assert "agent" not in seen["options"] and "ide" not in seen["options"]
+
+        r = client.post("/api/sessions", json={**base, "agent": "gemini"})
+        assert r.status_code == 400 and "agent must be one of" in r.json()["detail"]
+
+    def test_the_config_route_lists_agents_and_editors(self, client):
+        defaults = client.get("/api/config").json()["defaults"]
+        assert [a["value"] for a in defaults["agents"]] == ["claude-code", "codex"]
+        assert {i["value"]: i["attach"] for i in defaults["ides"]} == {"vscode": "dev-container", "cursor": "dev-container",
+                                                                      "kiro": "ssh"}
+        assert defaults["builtin_extensions_by_agent"]["codex"][0] == "openai.chatgpt"
+
     def test_start_session_takes_the_egress_settings(self, client, monkeypatch, tmp_path):
         """Extra allow / deny hosts are added to the config's, checked by the config's own parser."""
         seen = {}

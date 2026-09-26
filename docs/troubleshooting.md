@@ -60,6 +60,10 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **Kiro: "Could not establish connection to cactus-…"**: Check, in this order: Open Remote - SSH is installed in Kiro (`kiro --install-extension jeanp413.open-remote-ssh`); `~/.ssh/config` (on WSL, the Windows one) starts with `Include cactus.conf`; the container runs (`docker ps --filter name=cactus-`). Kiro's log is in *Output → Remote - SSH*. The terminal that started the session prints the manual command.
 
+**The Cursor window stays open after the session stops**: Close it. The *Cactus session window* extension closes it from inside the container, which needs Cursor's extension host to run (Cursor asks you to sign in to Cursor first); on WSL Cactus also closes a window whose title has the workspace name and "Container".
+
+**`'cursor' command not found` or `'kiro' command not found` on WSL right after installing the editor**: WSL reads the Windows `PATH` when it starts. Open a new WSL terminal (or `wsl --shutdown` from PowerShell), or open the editor with the command Cactus printed.
+
 **Kiro: "Kiro sessions need the Dev Containers CLI"**: Install Node.js and `npm install -g @devcontainers/cli`.
 
 **VS Code tries to reopen a container that is gone**: VS Code restores the windows open when it last quit. Set `"window.restoreWindows": "none"` in your VS Code user settings, or open folders directly (`code .`).

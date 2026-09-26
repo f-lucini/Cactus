@@ -136,11 +136,14 @@ def new_workspace(tmp_path_factory, name: str) -> Path:
 
 
 @contextmanager
-def running_session(env: dict, workspace: Path, config_text: str, *start_args: str) -> Iterator[dict]:
+def running_session(env: dict, workspace: Path, config_text: str, *start_args: str, up: bool = True) -> Iterator[dict]:
     """
     `cactus start --no-ide --yes` on `workspace` with `config_text` as its
     config file, then `devcontainer up` exactly as VS Code would; yields the
     session's state (the container among it) and tears everything down.
+
+    `up=False` for an editor that attaches over SSH (Kiro): cactus starts the
+    container itself, and a second `devcontainer up` would race it.
     """
     config_file = workspace.parent / f"{workspace.name}.yaml"
     config_file.write_text(config_text)
@@ -167,11 +170,18 @@ def running_session(env: dict, workspace: Path, config_text: str, *start_args: s
         state["session_dir"] = layout.session_dir(state["session_id"])
         state["aws_dir"] = layout.aws_dir(state["session_id"])
 
-        up = run([*env["cli"], "up", "--workspace-folder", str(workspace)], timeout=1800, check=False)
-        assert up.returncode == 0, f"devcontainer up failed:\n{up.stdout}\n{up.stderr}\n{log_text()}"
-        result = json.loads(up.stdout.strip().splitlines()[-1])
-        assert result["outcome"] == "success", result
-        state["container"] = Container(result["containerId"])
+        if up:
+            started = run([*env["cli"], "up", "--workspace-folder", str(workspace)], timeout=1800, check=False)
+            assert started.returncode == 0, f"devcontainer up failed:\n{started.stdout}\n{started.stderr}\n{log_text()}"
+            result = json.loads(started.stdout.strip().splitlines()[-1])
+            assert result["outcome"] == "success", result
+            state["container"] = Container(result["containerId"])
+        else:
+            found = wait_for(lambda: run(["docker", "ps", "-q", "--filter", f"label=cactus.workspace={ws_hash}"],
+                                         check=False).stdout.split() or proc.poll() is not None,
+                             timeout=1800, what="cactus to start the container")
+            assert proc.poll() is None, f"cactus exited early:\n{log_text()}"
+            state["container"] = Container(found[0])
         yield state
     finally:
         if proc.poll() is None:

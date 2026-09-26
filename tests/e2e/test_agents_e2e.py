@@ -161,11 +161,14 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
     if shutil.which("ssh") is None:
         pytest.skip("needs the OpenSSH client")
     workspace = new_workspace(tmp_path_factory, "editor-kiro")
-    with running_session(docker_env, workspace, "profiles: []\nide: kiro\n") as state:
+    # agent_cli: the CLI variant of the tools image, already built by the tests above.
+    with running_session(docker_env, workspace, "profiles: []\nide: kiro\nagent_cli: true\n", up=False) as state:
         name = f"cactus-{state['ws_hash']}"
-        # cactus started the container itself, under its SSH host's name, with Kiro's server in it.
+        # cactus started the container itself, under its SSH host's name, and installs Kiro's server in it.
         assert state["container"].inspect()["Name"] == f"/{name}"
-        assert "Kiro server" in state["log_text"](), state["log_text"]()
+        wait_for(lambda: state["container"].sh(f"ls ~/.kiro-server/extensions | grep -q anthropic.claude-code",
+                                               check=False).returncode == 0,
+                 timeout=900, what="Kiro's server and the extensions in the container")
         key = state["layout"].base / "ssh" / "id_ed25519"
         config = tmp_path / "ssh_config"
         config.write_text("\n".join([
@@ -176,8 +179,11 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         ssh = ["ssh", "-F", str(config), name]
         out = run([*ssh, f"id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
         assert out.splitlines()[0] == "vscode" and commit in out and "anthropic.claude-code" in out
-        # Nothing listens in the container, and nothing forwards back to the host.
-        assert "LISTEN" not in run([*ssh, "ss -ltn | tail -n +2 || true"], timeout=60).stdout
+        # Nothing listens in the container (but Docker's own DNS resolver on
+        # 127.0.0.11, on every user-defined network), and nothing forwards back to the host.
+        listening = [line for line in run([*ssh, "ss -ltn | tail -n +2 || true"], timeout=60).stdout.splitlines()
+                     if "LISTEN" in line and "127.0.0.11:" not in line]
+        assert listening == []
         remote = run(["ssh", "-F", str(config), "-o", "ExitOnForwardFailure=yes", "-R", "2222:127.0.0.1:22", name,
                       "true"], timeout=60, check=False)
         assert remote.returncode != 0

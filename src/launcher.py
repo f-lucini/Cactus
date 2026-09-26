@@ -25,6 +25,7 @@ import base64
 import json
 import shutil
 import subprocess
+import time
 import urllib.parse
 from pathlib import Path
 from dataclasses import dataclass
@@ -35,6 +36,8 @@ from .host import WSL, detect_platform, wsl_distro, wsl_path_to_unc
 # How an editor reaches the container.
 ATTACH_DEV_CONTAINER = "dev-container"
 ATTACH_SSH = "ssh"
+# What WSL prints when a Windows program it starts does not connect back in time.
+WSL_INTEROP_TIMEOUT = "UtilAcceptVsock"
 
 
 @dataclass(frozen=True)
@@ -75,7 +78,8 @@ VSCODE = Editor(
 )
 CURSOR = Editor(
     key="cursor", name="Cursor", command="cursor", remote_scheme="vscode-remote", attach=ATTACH_DEV_CONTAINER,
-    server_dir=".cursor-server", windows_processes=("Cursor",), window_marker="Dev Container",
+    # "[Dev Container]" while it connects, "[Container <name> (<id>)]" once attached.
+    server_dir=".cursor-server", windows_processes=("Cursor",), window_marker="Container",
     remote_extension="anysphere.remote-containers",
     hosts=("downloads.cursor.com", "cursor.blob.core.windows.net", "marketplace.cursorapi.com",
            "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
@@ -166,11 +170,17 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: 
     if command is None:
         return False, _manual_instructions(uri, editor, reason=f"'{editor.command}' command not found")
 
-    try:
-        result = subprocess.run([command, "--folder-uri", uri], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=30)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        return False, _manual_instructions(uri, editor, reason=str(e))
+    for attempt in range(2):
+        try:
+            result = subprocess.run([command, "--folder-uri", uri], capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=30)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return False, _manual_instructions(uri, editor, reason=str(e))
+        # WSL could not start the Windows program in time (a busy machine):
+        # nothing was opened, so once more is safe.
+        if result.returncode == 0 or WSL_INTEROP_TIMEOUT not in result.stderr or attempt:
+            break
+        time.sleep(2)
 
     if result.returncode != 0:
         return False, _manual_instructions(uri, editor,
@@ -267,7 +277,7 @@ def close_editor_window(workspace_path: str, ws_hash: Optional[str] = None, edit
     teardown_container). This one, through PowerShell on the Windows side, is
     for WSL only, where a window that outlived its container is still found. A window
     qualifies when it belongs to the editor and its title carries the editor's
-    marker ("Dev Container", or "SSH:" for Kiro) plus the workspace name; when
+    marker ("Dev Container"; "Container" for Cursor; "SSH:" for Kiro) plus the workspace name; when
     `ws_hash` (in the devcontainer name, or in the SSH host) shows up in a
     title, that is preferred, so two workspaces with the same directory name
     are told apart. Elsewhere the editor just shows a "disconnected" dialog if
