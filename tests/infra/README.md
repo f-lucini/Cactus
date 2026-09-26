@@ -11,7 +11,9 @@ Throwaway machines to run cactus on native Ubuntu, Windows and macOS: the unit t
 
 ## What is created
 
-`terraform/` (local state, never committed): a VPC with a private subnet and a NAT gateway, VPC interface endpoints for SSM, an S3 bucket for the code and the logs, and one instance per platform turned on with `enable_ubuntu`, `enable_windows`, `enable_mac`.
+`terraform/` (local state, never committed): a VPC with a private subnet and a NAT gateway, VPC interface endpoints for SSM, an S3 bucket for the code and the logs, and one instance per platform turned on with `enable_ubuntu`, `enable_windows`, `enable_mac`. All three are off by default.
+
+> **Cost warning: macOS.** `enable_mac=true` allocates an EC2 Mac dedicated host, which AWS bills for **at least 24 hours** from its allocation, even if you destroy it after ten minutes (about 17 $ in eu-west-1 in September 2026; check the current price, below). Turn it on only when the user has agreed to that cost; every `plan` and `apply` with it on prints a warning that says so. To reuse a Mac host that is already allocated (its 24 hours are already being paid), pass `-var mac_host_id=h-...`: Terraform then puts the instance on it and neither creates nor releases the host.
 
 - No inbound rule anywhere, no SSH, no RDP: the machines are reached with SSM Run Command through the endpoints, and go out through the NAT on ports 80 and 443 only.
 - No IAM is created: SSM manages the instances through the account's *Default Host Management Configuration* (Systems Manager > Fleet Manager > Account management). It must be enabled in the region, or the instances never show up in SSM.
@@ -78,7 +80,7 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
 
 **Windows**: `run.sh <id> windows windows-setup.ps1`; reboot (`shutdown.exe /r /t 5 /f` through `run.sh`); `run.sh <id> windows windows-setup-2.ps1` (checks that `tester` is logged on); `as-tester.py windows-podman.ps1 --elevated`, run with `run.sh`; then `win-job.sh <id> windows-cactus.ps1`. The first VS Code start shows its welcome and trust dialogs: take a screenshot (`Shot $SHOT_<name>`) and click them away (`[Mouse]::Click(x, y)`).
 
-**macOS**: `run.sh <id> linux mac-setup.sh` (a random password for `ec2-user`, kept on the instance, autologin, reboot), then `mac-job.sh <id> mac-install.sh` (Homebrew: colima, Docker CLI, Python, Node, VS Code; starts colima) and `mac-job.sh <id> mac-cactus.sh`. `mac-job.sh` runs a job as `ec2-user` in its desktop session. The desktop cannot be captured (macOS asks for screen-recording permission, which nobody can give): check windows with `code --status`, which lists their titles, and the logs.
+**macOS**: `run.sh <id> linux mac-setup.sh` (a random password for `ec2-user`, kept on the instance, autologin, reboot), then `mac-job.sh <id> mac-install.sh` (Homebrew: colima, Docker CLI, Python, Node, VS Code; starts colima) and `mac-job.sh <id> mac-cactus.sh`. `mac-job.sh <id> mac-agents.sh` then checks the experimental agents and editors: Codex in VS Code, Claude Code and Codex in Cursor and in Kiro (installed with Homebrew, not signed in). `mac-job.sh` runs a job as `ec2-user` in its desktop session. The desktop cannot be captured (macOS asks for screen-recording permission, which nobody can give): check windows with `code --status`, which lists their titles, and the logs.
 
 ### Checks with a desktop
 
@@ -98,7 +100,7 @@ cd tests/infra/terraform
 terraform destroy -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -var enable_windows=true -var enable_mac=true
 ```
 
-A Mac dedicated host cannot be released before 24 hours from its allocation, and after its instance is terminated it is scrubbed for up to a couple of hours: `destroy` then fails on the host. Release it later and run `destroy` again:
+A host passed with `mac_host_id` is not Terraform's: release it yourself (below). A Mac dedicated host cannot be released before 24 hours from its allocation, and after its instance is terminated it is scrubbed for up to a couple of hours: `destroy` then fails on the host. Release it later and run `destroy` again:
 
 ```bash
 aws ec2 describe-hosts --filter Name=tag:Project,Values=cactus-platform-tests --query 'Hosts[].[HostId,State,AllocationTime]'

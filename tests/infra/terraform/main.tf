@@ -42,8 +42,14 @@ variable "enable_windows" {
   default = false
 }
 variable "enable_mac" {
-  type    = bool
-  default = false
+  description = "COST WARNING: a macOS instance needs an EC2 Mac dedicated host, billed for at least 24 hours from its allocation (about 17 $ in eu-west-1, September 2026) even if the instance is destroyed earlier. Off by default: turn it on only with the user's agreement on that cost."
+  type        = bool
+  default     = false
+}
+variable "mac_host_id" {
+  description = "An EC2 Mac dedicated host already allocated (h-...), to put the Mac instance on instead of allocating a new one: its 24 hours are already being billed. Terraform does not manage or release it."
+  type        = string
+  default     = ""
 }
 variable "windows_instance_type" {
   type    = string
@@ -293,8 +299,17 @@ resource "aws_instance" "windows" {
   depends_on = [aws_vpc_endpoint.interface, aws_nat_gateway.this]
 }
 
+# Warns at every plan and apply with enable_mac on: the cost of a Mac host is not
+# obvious from the instance type, and it cannot be cut short.
+check "mac_cost" {
+  assert {
+    condition     = !var.enable_mac
+    error_message = "enable_mac=true: ${var.mac_host_id == "" ? "a new EC2 Mac dedicated host is allocated and billed for at least 24 hours (about 17 $ in eu-west-1, September 2026: check the Price List API), even if destroyed earlier" : "the Mac instance goes on the existing host ${var.mac_host_id}, billed until someone releases it (not before 24 hours from its allocation)"}. Release the host when done: see ../README.md, Cleanup."
+  }
+}
+
 resource "aws_ec2_host" "mac" {
-  count             = var.enable_mac ? 1 : 0
+  count             = var.enable_mac && var.mac_host_id == "" ? 1 : 0
   instance_type     = var.mac_instance_type
   availability_zone = var.az
   tags              = { Name = "cactus-test-mac" }
@@ -304,7 +319,7 @@ resource "aws_instance" "mac" {
   count                  = var.enable_mac ? 1 : 0
   ami                    = data.aws_ami.macos.id
   instance_type          = var.mac_instance_type
-  host_id                = aws_ec2_host.mac[0].id
+  host_id                = var.mac_host_id != "" ? var.mac_host_id : aws_ec2_host.mac[0].id
   subnet_id              = local.common.subnet_id
   vpc_security_group_ids = local.common.vpc_security_group_ids
   metadata_options {
@@ -332,7 +347,7 @@ output "mac_id" {
   value = one(aws_instance.mac[*].id)
 }
 output "mac_host_id" {
-  value = one(aws_ec2_host.mac[*].id)
+  value = var.enable_mac ? (var.mac_host_id != "" ? var.mac_host_id : one(aws_ec2_host.mac[*].id)) : null
 }
 output "region" {
   value = var.region
