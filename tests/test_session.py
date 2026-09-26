@@ -1855,29 +1855,30 @@ class TestWorkspaceLocationEverywhere:
 
 
 class TestNotTheTool:
-    """The workspace must not hold the code of the cactus that confines it."""
+    """The workspace must not overlap the code of the cactus that confines it (docs/contributing.md)."""
 
-    def test_the_checkout_its_parents_and_the_venv_are_refused(self, tmp_path):
+    def test_the_checkout_its_parents_its_folders_and_the_venv_are_refused(self, tmp_path):
         from cactus.devcontainer import check_not_the_tool
-        checkout, venv = tmp_path / "cactus", tmp_path / "cactus" / "venv"
-        locations = [checkout / "src", checkout, venv]
-        for workspace in (checkout, tmp_path, venv, checkout / "src"):
+        checkout, venv = tmp_path / "cactus", tmp_path / "venv"
+        for workspace in (checkout, tmp_path, checkout / "ui" / "web", checkout / "api", checkout / "src" / "sandbox",
+                          venv):
             with pytest.raises(WorkspaceSafetyError, match="worktree"):
-                check_not_the_tool(workspace, locations)
-        check_not_the_tool(tmp_path / "cactus-dev", locations)  # a second checkout
-        check_not_the_tool(checkout / ".worktrees" / "dev", locations)  # a worktree: the container sees only it
+                check_not_the_tool(workspace, (checkout, venv))
 
-    def test_a_folder_inside_the_code_the_host_runs_is_refused(self, tmp_path):
+    def test_a_second_clone_and_a_worktree_are_fine(self, tmp_path):
         from cactus.devcontainer import check_not_the_tool
-        checkout = tmp_path / "cactus"
-        locations = [checkout / "src", checkout]
-        code_dirs = [checkout / "src", checkout / "api", checkout / "ui"]
-        # The Web UI's build is the page that holds the API token; the API and the package run on the host.
-        for workspace in (checkout / "ui" / "web", checkout / "api" / "routes", checkout / "src" / "sandbox"):
-            with pytest.raises(WorkspaceSafetyError, match="inside the cactus"):
-                check_not_the_tool(workspace, locations, code_dirs)
-        check_not_the_tool(checkout / ".worktrees" / "dev", locations, code_dirs)
+        checkout, venv = tmp_path / "cactus", tmp_path / "venv"
+        check_not_the_tool(tmp_path / "cactus-dev", (checkout, venv))
+        worktree = checkout / ".claude" / "worktrees" / "dev"  # its own git working tree: the host runs nothing there
+        worktree.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../../../.git/worktrees/dev\n")
+        check_not_the_tool(worktree, (checkout, venv))
+
+    def test_a_project_under_a_system_python_is_fine(self, tmp_path):
+        from cactus.devcontainer import check_not_the_tool
+        usr = tmp_path / "usr"  # sys.prefix of a system Python
+        check_not_the_tool(usr / "local" / "src" / "app", (tmp_path / "home" / "cactus", usr))
 
     def test_the_running_tool_is_among_the_locations(self):
         from cactus import devcontainer
-        assert Path(devcontainer.__file__).resolve().parent in devcontainer.tool_locations()
+        assert Path(devcontainer.__file__).resolve().parent.parent == devcontainer.tool_locations()[0]

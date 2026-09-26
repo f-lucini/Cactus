@@ -4,7 +4,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 ## What this is
 
-**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code in VS Code — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat. Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. Contributors: [docs/development.md](docs/development.md).
+**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code in VS Code — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat. Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. Contributors: [docs/development.md](docs/development.md); working on Cactus from a Cactus session: [docs/contributing.md](docs/contributing.md).
 
 ## Where things are
 

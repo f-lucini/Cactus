@@ -80,7 +80,7 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 5. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Claude sign-in](docs/sign-in.md) · [Container tools](docs/container.md) · [Network access](docs/egress.md) · [Git security](docs/git.md)
 6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Container engines](docs/container-engines.md) · [Troubleshooting](docs/troubleshooting.md)
 
-Contributors: see [AGENTS.md](AGENTS.md) and [Development](docs/development.md).
+Contributors: see [AGENTS.md](AGENTS.md), [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 
 ## License
 

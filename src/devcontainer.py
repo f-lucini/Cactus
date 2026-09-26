@@ -137,54 +137,35 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
             f"container. Pick a project directory.")
 
 
-def tool_locations() -> list[Path]:
+def tool_locations() -> tuple[Path, Path]:
     """
-    Where the running tool's own code lives on the host: this package (with
-    an editable install, the checkout: its api/ and the Web UI's build are
-    next to it) and the Python environment it runs in.
+    Where the running tool's own code lives on the host: the directory that
+    holds this package (with an editable install, the checkout, with api/ and
+    the Web UI's build) and the Python environment it runs in.
     """
-    package = Path(__file__).resolve().parent
-    return [package, package.parent, Path(sys.prefix).resolve()]
+    return Path(__file__).resolve().parent.parent, Path(sys.prefix).resolve()
 
 
-def tool_code_dirs() -> list[Path]:
+def check_not_the_tool(workspace: Path, locations: Optional[tuple[Path, Path]] = None) -> None:
     """
-    The directories whose every file the host runs or serves: this package,
-    and next to it (with an editable install, in the checkout) the API and
-    the Web UI, whose build is the page that holds the API token. A workspace
-    inside one of them is refused too; elsewhere in the checkout (a worktree
-    under it, say) it is not.
-    """
-    package = Path(__file__).resolve().parent
-    return [package, package.parent / "api", package.parent / "ui"]
-
-
-def check_not_the_tool(workspace: Path, locations: Optional[list[Path]] = None,
-                       code_dirs: Optional[list[Path]] = None) -> None:
-    """
-    Refuse a workspace that holds the code of the tool that confines it, or
-    lies inside it: the container would rewrite what the host runs next (the
-    policies, the checks, the Web UI page that holds the API token). Same rule
-    as the read-only .devcontainer: the container must not edit its own
-    confinement.
+    Refuse a workspace that overlaps the code of the cactus that confines it:
+    the container would rewrite what the host runs next (the policies, the
+    checks, the Web UI page that holds the API token). The checkout counts
+    with its parents and its folders, except a git working tree of its own
+    inside it (a worktree: the host runs nothing from there); the environment
+    with its parents only (a system Python's /usr holds more than cactus).
+    How to work on cactus in a session: docs/contributing.md.
 
     Raises:
         WorkspaceSafetyError
     """
-    for location in locations if locations is not None else tool_locations():
-        if workspace == location or workspace in location.parents:
-            raise WorkspaceSafetyError(
-                f"{workspace} contains the cactus that is running ({location}), and the workspace is writable "
-                f"from the container: the agent could change the code your machine runs next. Run cactus from a "
-                f"copy no session mounts, and work on cactus in a second checkout or a worktree "
-                f"(git worktree add ../cactus-dev).")
-    for location in code_dirs if code_dirs is not None else tool_code_dirs():
-        if location in workspace.parents:
-            raise WorkspaceSafetyError(
-                f"{workspace} is inside the cactus that is running ({location}), and the workspace is writable "
-                f"from the container: the agent could change the code your machine runs next. Run cactus from a "
-                f"copy no session mounts, and work on cactus in a second checkout or a worktree "
-                f"(git worktree add ../cactus-dev).")
+    code, environment = locations or tool_locations()
+    inside = code in workspace.parents and not (workspace / ".git").exists()
+    if workspace in (code, environment) or inside or workspace in code.parents or workspace in environment.parents:
+        raise WorkspaceSafetyError(
+            f"{workspace} overlaps the cactus that is running ({code}), and the workspace is writable from the "
+            f"container: the agent could change the code your machine runs next. Give the session a second "
+            f"clone or a worktree (git worktree add ../cactus-dev); see docs/contributing.md.")
 
 
 def workspace_hash(workspace_path: str) -> str:
