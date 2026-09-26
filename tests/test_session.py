@@ -59,8 +59,8 @@ RO = DEFAULT_SESSION_POLICY_ARN
 @pytest.fixture
 def quiet_host(monkeypatch, fake_docker):
     """No VS Code, fake Docker, no host ~/.aws lookup."""
-    monkeypatch.setattr(session_module, "open_in_devcontainer", lambda _: (True, "opened"))
-    monkeypatch.setattr(session_module, "close_vscode_window", lambda *_: False)
+    monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))
+    monkeypatch.setattr(session_module, "close_editor_window", lambda *_: False)
     monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
     # Renewal is driven by hand in these tests; the thread must not race them.
     monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
@@ -1145,11 +1145,15 @@ class TestClaudePerm:
         session = make_session(Config(ask_access=False), workspace, layout)
         session.start()
         try:
-            assert not layout.context_dir(session.session_id).exists()
+            # No instructions, no request channel; the managed directory stays,
+            # with the journal's hooks alone.
+            context = layout.context_dir(session.session_id)
+            assert sorted(p.name for p in context.iterdir()) == ["managed-settings.json"]
+            assert set(json.loads((context / "managed-settings.json").read_text())) == {"hooks"}
             assert not layout.requests_dir(session.session_id).exists()
             assert session._channel is None
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
-            assert not any("/etc/claude-code" in m or PERM_COMMAND in m for m in devcontainer["mounts"])
+            assert not any(PERM_COMMAND in m for m in devcontainer["mounts"])
             assert f"{PERM_COMMAND}: disabled" in capsys.readouterr().out
         finally:
             session.stop()
@@ -1882,3 +1886,106 @@ class TestNotTheTool:
     def test_the_running_tool_is_among_the_locations(self):
         from cactus import devcontainer
         assert Path(devcontainer.__file__).resolve().parent.parent == devcontainer.tool_locations()[0]
+
+
+class TestAgentEditorAndJournal:
+    """Codex in the container, Kiro on the outside, and the host's journal of the chat (L7, L9, L10)."""
+
+    def test_a_codex_session(self, monkeypatch, quiet_host, layout, workspace):
+        import tomllib
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(agent="codex"), workspace, layout)
+        session.start()
+        try:
+            context = layout.context_dir(session.session_id)
+            assert sorted(p.name for p in context.iterdir()) == ["AGENTS.md", "config.toml", "requirements.toml"]
+            requirements = tomllib.loads((context / "requirements.toml").read_text())
+            assert "cactus-perm" in requirements["additional_developer_instructions"]
+            assert (context / "AGENTS.md").read_text().startswith("# Sandbox session (cactus)")
+            assert layout.agent_data_dir(session.ws_hash, session.agent).is_dir()
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert any("target=/etc/codex,type=bind,readonly" in m for m in devcontainer["mounts"])
+            assert devcontainer["customizations"]["vscode"]["extensions"][0] == "openai.chatgpt"
+            assert session.metadata.agent == "codex" and session.metadata.ide == "vscode"
+        finally:
+            session.stop()
+
+    def test_the_journal_runs_for_the_whole_session(self, monkeypatch, quiet_host, layout, workspace):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        data = layout.claude_data_dir(session.ws_hash)
+        (data / "projects" / "-w").mkdir(parents=True)
+        (data / "projects" / "-w" / "old.jsonl").write_text('{"earlier": 1}\n')
+        session.start()
+        assert (layout.bin_dir(session.session_id) / "cactus-record").exists()
+        with open(data / "projects" / "-w" / "old.jsonl", "a") as f:
+            f.write('{"now": 1}\n')
+        session.stop()
+        journal = layout.journal_dir(session.session_id)
+        assert (journal / "transcripts" / "projects" / "-w" / "old.jsonl").read_text() == '{"now": 1}\n'
+        meta = load_metadata(layout.session_dir(session.session_id))
+        assert meta.journal["files"] == ["projects/-w/old.jsonl"] and meta.journal["tamper"] == 0
+
+    def test_a_tamper_event_reaches_the_terminal_and_the_ui(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            session._journal_event({"what": "truncated", "file": "projects/-w/s.jsonl", "detail": "the file shrank"})
+            assert "transcript was truncated after it was recorded" in capsys.readouterr().out
+            [notification] = [json.loads(line) for line in layout.notifications.read_text().splitlines()]
+            assert notification["kind"] == "journal" and notification["severity"] == "high"
+        finally:
+            session.stop()
+
+    def test_kiro_starts_the_container_itself_and_attaches_over_ssh(self, monkeypatch, quiet_host, layout,
+                                                                    workspace, tmp_path):
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        calls = []
+        key = tmp_path / "key"
+        key.write_text("private")
+        key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus\n")
+        monkeypatch.setattr(sshremote, "client_key", lambda base: key)
+        monkeypatch.setattr(sshremote, "editor_has_extension", lambda editor: True)
+        monkeypatch.setattr(sshremote, "start_container", lambda ws: calls.append(("up", ws)) or "c1")
+        monkeypatch.setattr(sshremote, "prepare_editor_server",
+                            lambda c, editor, extensions: calls.append(("prepare", c, extensions)) or "ready")
+        monkeypatch.setattr(sshremote, "ensure_ssh_config", lambda k: calls.append(("ssh", k)) or [])
+        opened = []
+        monkeypatch.setattr(session_module, "open_in_devcontainer",
+                            lambda ws, editor, ws_hash: opened.append((editor.key, ws_hash)) or (True, "opened"))
+        session = make_session(Config(ide="kiro", extensions=["hashicorp.terraform"]), workspace, layout,
+                               launch_ide=True)
+        session.start()
+        try:
+            assert calls == [("up", workspace), ("prepare", "c1", ["anthropic.claude-code", "ms-vscode.live-server",
+                                                                  "hashicorp.terraform"]), ("ssh", key)]
+            assert opened == [("kiro", session.ws_hash)]
+            assert (session.session_dir / "ssh" / "authorized_keys").read_text() == "ssh-ed25519 AAAA cactus\n"
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert f"--name=cactus-{session.ws_hash}" in devcontainer["runArgs"]
+        finally:
+            session.stop()
+
+    def test_kiro_container_failure_stops_the_start(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        key = tmp_path / "key"
+        key.write_text("private")
+        key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus\n")
+        monkeypatch.setattr(sshremote, "client_key", lambda base: key)
+        monkeypatch.setattr(sshremote, "editor_has_extension", lambda editor: None)
+
+        def fail(ws):
+            raise sshremote.SSHRemoteError("devcontainer up failed: no docker")
+        monkeypatch.setattr(sshremote, "start_container", fail)
+        session = make_session(Config(ide="kiro"), workspace, layout)
+        with pytest.raises(SessionError, match="Kiro: devcontainer up failed"):
+            session.start()
+        session.stop()

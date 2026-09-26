@@ -84,7 +84,9 @@ class StartSessionRequest(BaseModel):
         description="--role [PROFILE=]ROLE: IAM role name to assume, for every profile or the matching ones",
     )
     region: Optional[str] = Field(None, description="--region")
-    ask_access: Optional[bool] = Field(None, description="--ask-access: managed CLAUDE.md and cactus-perm (default from config)")
+    ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
+    agent: Optional[str] = Field(None, description="--agent claude-code|codex: the coding agent in the container (default from config)")
+    ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
     escalation_guard: Optional[str] = Field(
         None, description="--escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
     )
@@ -127,7 +129,7 @@ class StartSessionRequest(BaseModel):
         None, description="--no-aws (or -p none): no AWS credentials in this session; no role is assumed and ~/.aws "
                           "is not mounted. Cannot be combined with permissions",
     )
-    launch_ide: bool = Field(True, description="Open VS Code in the container (--no-ide when false)")
+    launch_ide: bool = Field(True, description="Open the editor on the container (--no-ide when false)")
     create_workspace: bool = Field(False, description="Create the workspace directory if missing (--yes)")
     config_path: Optional[str] = Field(None, description="--config: config file instead of the default")
     org: Optional[str] = Field(
@@ -153,7 +155,7 @@ class StartSessionRequest(BaseModel):
     def validate_org(cls, v: Optional[str]) -> Optional[str]:
         return None if v is None else v.strip()
 
-    @field_validator("region", "escalation_guard", "egress")
+    @field_validator("region", "escalation_guard", "egress", "agent", "ide")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()
@@ -379,7 +381,11 @@ class ConfigResponse(BaseModel):
     roles: dict[str, str]
     region: Optional[str]
     ask_access: bool
-    claude_cli: bool
+    # The coding agent (claude-code, codex) and the editor (vscode, cursor,
+    # kiro); `editor` is the text editor for editing a permission request.
+    agent: str = "claude-code"
+    ide: str = "vscode"
+    agent_cli: bool
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []
@@ -393,7 +399,7 @@ class ConfigResponse(BaseModel):
     # The organization's log archive account: Athena over the organizational
     # trail. Absent unless configured.
     logging_account: dict[str, Any] = {}
-    # How Claude Code signs in: {mode: login|bedrock, claude_profile, region, model}.
+    # How the agent signs in: {mode: login|bedrock, agent_profile, region, model}.
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}

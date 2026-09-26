@@ -88,10 +88,14 @@ def _proc_version() -> str:
 # --- WSL ----------------------------------------------------------------------
 
 
+def wsl_distro() -> str:
+    """The WSL distribution this runs in (Windows names it in WSL_DISTRO_NAME)."""
+    return os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
+
+
 def wsl_path_to_unc(wsl_path: str) -> str:
     """/home/user/project -> \\\\wsl.localhost\\<distro>\\home\\user\\project"""
-    distro = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
-    return f"\\\\wsl.localhost\\{distro}" + wsl_path.replace("/", "\\")
+    return f"\\\\wsl.localhost\\{wsl_distro()}" + wsl_path.replace("/", "\\")
 
 
 def windows_home() -> Optional[Path]:

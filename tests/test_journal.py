@@ -1,0 +1,283 @@
+"""The chat as the host recorded it (src/journal.py): copies, the hooks' answers, and changes after the fact."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from cactus import journal as journal_module
+from cactus.agents import CLAUDE_CODE, CODEX
+from cactus.journal import Journal, read_events, transcripts_dir
+
+from .conftest import requires_posix
+
+HOOK = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "aws s3 ls"},
+        "tool_use_id": "toolu_1", "session_id": "s", "transcript_path": "/home/vscode/.claude/projects/-w/s.jsonl"}
+
+
+class World:
+    def __init__(self, tmp_path: Path, agent=CLAUDE_CODE):
+        self.data = tmp_path / "data"
+        self.dir = tmp_path / "journal"
+        self.record = tmp_path / "record"
+        self.acks = tmp_path / "acks"
+        for d in (self.data, self.record, self.acks):
+            d.mkdir(parents=True)
+        self.events = []
+        self.journal = Journal(agent, self.data, self.dir, self.record, self.acks, on_event=self.events.append)
+        self.now = 1000.0
+
+    def transcript(self, rel="projects/-w/s.jsonl") -> Path:
+        path = self.data / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def poll(self, seconds=2.0):
+        self.now += seconds
+        self.journal.poll(now=self.now)
+
+    def copy(self, rel="projects/-w/s.jsonl") -> str:
+        return (self.dir / "transcripts" / rel).read_text()
+
+    def hook(self, record_id="1790000000000-1-2", data=None, raw=None):
+        path = self.record / f"{record_id}.json"
+        if raw is not None:
+            path.write_bytes(raw)
+        else:
+            path.write_text(json.dumps(data or HOOK))
+        return path
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+class TestCopies:
+    def test_only_this_sessions_complete_lines_are_copied(self, world):
+        old = world.transcript("projects/-w/earlier.jsonl")
+        old.write_text('{"n": 0}\n')
+        world.journal.baseline()  # before the container starts
+        path = world.transcript()
+        path.write_text('{"n": 1}\n{"n": 2}\n{"half": ')
+        with open(old, "a") as f:
+            f.write('{"n": 3}\n')
+        world.poll()
+        assert world.copy() == '{"n": 1}\n{"n": 2}\n'  # the line still being written waits
+        assert world.copy("projects/-w/earlier.jsonl") == '{"n": 3}\n'  # earlier sessions' lines are theirs
+        with open(path, "a") as f:
+            f.write('"x"}\n')
+        world.poll()
+        assert world.copy().endswith('{"half": "x"}\n')
+        assert world.events == [] and read_events(world.dir) == []
+
+    def test_codex_rollouts_and_history_are_copied(self, tmp_path):
+        world = World(tmp_path, CODEX)
+        world.journal.baseline()
+        world.transcript("sessions/2026/09/25/rollout-a.jsonl").write_text('{"type": "session_meta"}\n')
+        world.transcript("history.jsonl").write_text('{"text": "hi"}\n')
+        world.transcript("config.toml").write_text("model = 'x'\n")  # not a transcript
+        world.poll()
+        copied = sorted(p.relative_to(world.dir / "transcripts").as_posix()
+                        for p in (world.dir / "transcripts").rglob("*") if p.is_file())
+        assert copied == ["history.jsonl", "sessions/2026/09/25/rollout-a.jsonl"]
+
+    def test_the_summary_and_state_file(self, world):
+        world.journal.baseline()
+        world.transcript().write_text('{"n": 1}\n')
+        world.poll()
+        summary = world.journal.stop()
+        assert summary.files == ["projects/-w/s.jsonl"] and summary.tamper == 0
+        state = json.loads((world.dir / "state.json").read_text())
+        assert state["agent"] == "claude-code" and state["copies"]["projects/-w/s.jsonl"]["copied"] == 9
+        assert transcripts_dir(world.dir) == world.dir / "transcripts"
+        assert transcripts_dir(world.dir.parent / "none") is None
+
+    def test_a_full_journal_stops_copying_and_says_so(self, world, monkeypatch):
+        monkeypatch.setattr(journal_module, "MAX_JOURNAL_BYTES", 20)
+        world.journal.baseline()
+        world.transcript().write_text('{"n": 1}\n' * 5)
+        world.poll()
+        assert not (world.dir / "transcripts" / "projects/-w/s.jsonl").exists()
+        assert any("reached" in e.get("detail", "") for e in read_events(world.dir))
+
+
+class TestTamper:
+    def test_a_line_changed_in_place_is_caught_and_the_copy_keeps_the_original(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"cmd": "rm -rf /data"}\n{"n": 2}\n')
+        world.poll()
+        path.write_text('{"cmd": "ls -la /data"}\n{"n": 2}\n')  # same length, other content
+        world.poll()
+        assert [e["what"] for e in world.events] == ["rewritten"]
+        assert world.events[0]["offset"] == 9  # where "rm -rf" was
+        assert world.copy().startswith('{"cmd": "rm -rf /data"}\n')
+
+    def test_truncation_is_caught(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n{"n": 2}\n')
+        world.poll()
+        path.write_text('{"n": 1}\n')
+        world.poll()
+        assert [(e["what"], e["offset"]) for e in world.events] == [("truncated", 9)]
+        with open(path, "a") as f:  # what comes after is still copied
+            f.write('{"n": 3}\n')
+        world.poll()
+        assert world.copy() == '{"n": 1}\n{"n": 2}\n{"n": 3}\n'
+
+    def test_a_replaced_file_with_the_same_content_is_not_a_change(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n')
+        world.poll()
+        replacement = path.with_suffix(".tmp")
+        replacement.write_text('{"n": 1}\n{"n": 2}\n')
+        os.replace(replacement, path)  # a new inode, the copied part intact
+        world.poll()
+        assert world.events == [] and world.copy() == '{"n": 1}\n{"n": 2}\n'
+
+    def test_a_replaced_file_with_other_content_is_caught(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n{"n": 2}\n')
+        world.poll()
+        replacement = path.with_suffix(".tmp")
+        replacement.write_text('{"n": 1}\n')  # `sed -i '/n": 2/d'`
+        os.replace(replacement, path)
+        world.poll()
+        assert world.events[0]["what"] == "rewritten" and world.events[0]["offset"] == 9
+
+    def test_deletion_is_caught(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n')
+        world.poll()
+        path.unlink()
+        world.poll()
+        assert [e["what"] for e in world.events] == ["deleted"]
+        assert world.copy() == '{"n": 1}\n'
+
+    def test_a_change_far_from_the_tail_is_caught_by_the_full_check(self, world, monkeypatch):
+        monkeypatch.setattr(journal_module, "TAIL_CHECK_BYTES", 8)
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"cmd": "danger"}\n' + '{"n": 0}\n' * 10)
+        world.poll()
+        content = path.read_text().replace("danger", "benign")
+        path.write_text(content)
+        world.poll()
+        assert world.events == []  # the tail still matches
+        world.poll(journal_module.VERIFY_SECONDS)
+        assert [e["what"] for e in world.events] == ["rewritten"]
+
+    def test_the_final_check_at_stop(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n{"n": 2}\n')
+        world.poll()
+        path.write_text('{"n": 9}\n{"n": 2}\n')
+        summary = world.journal.stop()
+        assert summary.tamper == 1 and [e["kind"] for e in read_events(world.dir)] == ["tamper"]
+
+
+class TestRecords:
+    def test_a_record_is_kept_the_transcript_copied_and_then_answered(self, world):
+        world.journal.baseline()
+        world.transcript().write_text('{"tool_use": "toolu_1"}\n')
+        world.hook()
+        world.poll(0.2)  # a record is answered at once, not at the next copying pass
+        assert os.listdir(world.acks) == ["1790000000000-1-2"] and os.listdir(world.record) == []
+        assert "toolu_1" in world.copy()
+        [event] = read_events(world.dir)
+        assert event["kind"] == "hook" and event["event"] == "PreToolUse" and event["tool_name"] == "Bash"
+        assert json.loads(event["tool_input"]) == {"command": "aws s3 ls"}
+        assert event["transcript"] == "projects/-w/s.jsonl" and event["tool_use_id"] == "toolu_1"
+
+    def test_a_prompt_is_kept(self, world):
+        world.hook(data={"hook_event_name": "UserPromptSubmit", "prompt": "list my buckets"})
+        world.poll()
+        assert read_events(world.dir)[0]["prompt"] == "list my buckets"
+
+    @pytest.mark.parametrize("raw, error", [(b"not json", "not JSON"), (b"[1, 2]", "not a JSON object")])
+    def test_an_unreadable_record_is_noted_and_still_answered(self, world, raw, error):
+        world.hook(raw=raw)
+        world.poll()
+        assert read_events(world.dir)[0]["error"] == error
+        assert os.listdir(world.acks) == ["1790000000000-1-2"]
+
+    def test_an_oversized_record_is_cut(self, world):
+        world.hook(data={**HOOK, "tool_input": {"command": "x" * (journal_module.MAX_RECORD_BYTES + 10)}})
+        world.poll()
+        event = read_events(world.dir)[0]
+        assert event["truncated"] and event["error"] == "not JSON"
+
+    def test_fields_are_bounded_and_typed(self, world):
+        world.hook(data={"hook_event_name": "Other", "tool_name": ["not", "text"], "prompt": "p" * 50000,
+                         "transcript_path": "/etc/passwd"})
+        world.poll()
+        event = read_events(world.dir)[0]
+        assert event["event"] == "Other" and "tool_name" not in event and "transcript" not in event
+        assert len(event["prompt"]) < 21000
+
+    def test_other_names_are_left_alone(self, world):
+        (world.record / "notes.txt").write_text("x")
+        (world.record / ".1790000000000-1-2.tmp").write_text("{}")  # still being written
+        world.poll()
+        assert os.listdir(world.acks) == [] and read_events(world.dir) == []
+
+    @requires_posix
+    def test_a_symlinked_record_is_not_followed(self, world, tmp_path):
+        secret = tmp_path / "secret.json"
+        secret.write_text('{"hook_event_name": "UserPromptSubmit", "prompt": "host secret"}')
+        (world.record / "1790000000000-1-2.json").symlink_to(secret)
+        world.poll()
+        event = read_events(world.dir)[0]
+        assert "prompt" not in event and "regular file" in event["error"]
+
+    def test_old_answers_are_cleaned_up(self, world):
+        old = world.acks / "1700000000000-1-1"
+        old.write_text("")
+        os.utime(old, (1, 1))
+        world.poll(journal_module.ACK_KEEP_SECONDS + 1)
+        assert not old.exists()
+
+
+@requires_posix
+class TestHostileHome:
+    def test_a_symlinked_directory_is_not_walked(self, world, tmp_path):
+        outside = tmp_path / "host-files"
+        outside.mkdir()
+        (outside / "private.jsonl").write_text('{"secret": 1}\n')
+        (world.data / "projects").mkdir()
+        (world.data / "projects" / "evil").symlink_to(outside)
+        world.journal.baseline()
+        world.poll()
+        assert not (world.dir / "transcripts" / "projects" / "evil").exists()
+
+    def test_a_symlinked_or_special_transcript_is_skipped(self, world, tmp_path):
+        target = tmp_path / "elsewhere.jsonl"
+        target.write_text('{"secret": 1}\n')
+        world.transcript("projects/-w/link.jsonl").symlink_to(target)
+        os.mkfifo(world.transcript("projects/-w/fifo.jsonl"))
+        world.journal.baseline()
+        world.poll()  # neither followed nor blocking
+        assert not (world.dir / "transcripts" / "projects").exists()
+
+
+class TestThread:
+    def test_start_and_stop(self, world, monkeypatch):
+        monkeypatch.setattr(journal_module, "POLL_SECONDS", 0.01)
+        world.journal.baseline()
+        world.journal.start()
+        world.transcript().write_text('{"n": 1}\n')
+        world.hook()
+        import time
+        deadline = time.time() + 5
+        while not os.listdir(world.acks) and time.time() < deadline:
+            time.sleep(0.02)
+        summary = world.journal.stop()
+        assert os.listdir(world.acks) == ["1790000000000-1-2"] and summary.records == 1
+        assert world.copy() == '{"n": 1}\n'

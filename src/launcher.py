@@ -1,14 +1,24 @@
 """
 Opening and closing the editor on the session's devcontainer.
 
-One mechanism for every platform: `code --folder-uri vscode-remote://dev-container+<hex>/...`
-attaches VS Code straight to the container, no "Reopen in Container" needed. On
-WSL the host path in the URI is the Windows UNC form of the workspace, because
-the editor runs on Windows.
+The editor is an `Editor` record (`ide:` in the config, `--ide`): VS Code (the
+default), Cursor or Kiro. They attach in one of two ways:
 
-The editor is an `Editor` record: VS Code is the only one today. A VS Code
-fork with the Dev Containers remote (Cursor, for example) would be another
-record with its own command and process names.
+- `dev-container`: the editor's own Dev Containers extension builds and
+  starts the container from the generated devcontainer.json and attaches to
+  it, opened straight from the command line with
+  `<command> --folder-uri vscode-remote://dev-container+<hex>/...`. VS Code
+  and Cursor, each with its own spelling of the authority: VS Code takes the
+  host path (the Windows UNC form on WSL, because the editor runs on
+  Windows), Cursor its own JSON and, on WSL, `@wsl+<distro>` so the
+  container is resolved where Docker runs.
+- `ssh`: for an editor without Dev Containers support (Kiro: Microsoft's
+  extension is licensed to VS Code only, and Kiro has no equivalent).
+  cactus starts the container itself with the Dev Containers CLI, the same
+  reference implementation the extensions use, and the editor attaches with
+  Open Remote - SSH (jeanp413.open-remote-ssh, MIT, on Open VSX) through a
+  ProxyCommand that runs sshd on the container's stdin and stdout
+  (`docker exec -i ... sshd -i`): no port is opened anywhere (sshremote.py).
 """
 
 import base64
@@ -20,84 +30,195 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 
-from .devcontainer import docker_context
-from .host import WSL, detect_platform, wsl_path_to_unc
+from .host import WSL, detect_platform, wsl_distro, wsl_path_to_unc
+
+# How an editor reaches the container.
+ATTACH_DEV_CONTAINER = "dev-container"
+ATTACH_SSH = "ssh"
 
 
 @dataclass(frozen=True)
 class Editor:
     """An editor that attaches to the devcontainer from the host."""
 
+    key: str
     name: str
     # The CLI on the host that opens a folder URI.
     command: str
-    # The remote URI scheme of its Dev Containers support.
+    # The remote URI scheme of its remote development support.
     remote_scheme: str
-    # Its Windows process names: how its window is found to close it on WSL.
+    attach: str
+    # Where its server lives in the container (the session window's extension is baked there).
+    server_dir: str
+    # Its Windows process names, and what its title shows for a session
+    # window: how its window is found to close it on WSL.
     windows_processes: tuple[str, ...]
+    window_marker: str
+    # The extension on the host that attaches it, for the instructions.
+    remote_extension: str
+    # What its server downloads inside the container (egress: allowlist):
+    # the server itself and the extensions of devcontainer.json.
+    hosts: tuple[str, ...]
+    # ssh: where its remote server is published, by commit (${commit}, ${os},
+    # ${arch}), and the server's command inside the downloaded tree.
+    server_download: str = ""
+    server_command: str = ""
 
 
-VSCODE = Editor(name="VS Code", command="code", remote_scheme="vscode-remote",
-                windows_processes=("Code", "Code - Insiders"))
+VSCODE = Editor(
+    key="vscode", name="VS Code", command="code", remote_scheme="vscode-remote", attach=ATTACH_DEV_CONTAINER,
+    server_dir=".vscode-server", windows_processes=("Code", "Code - Insiders"), window_marker="Dev Container",
+    remote_extension="ms-vscode-remote.remote-containers",
+    hosts=("update.code.visualstudio.com", "vscode.download.prss.microsoft.com", "*.vscode-cdn.net",
+           "marketplace.visualstudio.com", "*.gallery.vsassets.io", "*.gallerycdn.vsassets.io",
+           "*.vscode-unpkg.net", "vscode.blob.core.windows.net", "az764295.vo.msecnd.net"),
+)
+CURSOR = Editor(
+    key="cursor", name="Cursor", command="cursor", remote_scheme="vscode-remote", attach=ATTACH_DEV_CONTAINER,
+    server_dir=".cursor-server", windows_processes=("Cursor",), window_marker="Dev Container",
+    remote_extension="anysphere.remote-containers",
+    hosts=("downloads.cursor.com", "cursor.blob.core.windows.net", "marketplace.cursorapi.com",
+           "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
+)
+KIRO = Editor(
+    key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
+    server_dir=".kiro-server", windows_processes=("Kiro",), window_marker="SSH:",
+    remote_extension="jeanp413.open-remote-ssh",
+    hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
+    server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
+    server_command="kiro-server",
+)
+
+EDITORS = {editor.key: editor for editor in (VSCODE, CURSOR, KIRO)}
+DEFAULT_EDITOR = VSCODE.key
 
 
-def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, context: Optional[str] = None) -> str:
+def editor_named(key: Optional[str]) -> Editor:
+    """The record for a configured `ide` (None: the default)."""
+    try:
+        return EDITORS[key or DEFAULT_EDITOR]
+    except KeyError:
+        raise ValueError(f"ide must be one of {', '.join(EDITORS)}") from None
+
+
+def ssh_host(ws_hash: str) -> str:
+    """The SSH host name (and container name) of a workspace's session, for editors that attach over SSH."""
+    return f"cactus-{ws_hash}"
+
+
+def docker_context() -> Optional[str]:
+    """The docker CLI's context when it is not the default one (devcontainer.py), for the folder URI."""
+    from .devcontainer import docker_context as current  # devcontainer.py imports this module
+
+    return current()
+
+
+def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, ws_hash: Optional[str] = None,
+                     context: Optional[str] = None) -> str:
     """
-    vscode-remote://dev-container+<hex(json)>/workspaces/<name>
+    The folder URI that opens `editor` in the session's container.
 
-    The JSON has hostPath and, when the docker CLI uses a context other than
-    the default one (colima), that context: without it Dev Containers talks to
+    VS Code: vscode-remote://dev-container+<hex(json)>/workspaces/<name>. The
+    JSON has hostPath and, when the docker CLI uses a context other than the
+    default one (colima), that context: without it Dev Containers talks to
     /var/run/docker.sock, where nothing answers. No configFile entry: VS Code
     finds .devcontainer/devcontainer.json itself, and one breaks path
-    conversion on WSL.
+    conversion on WSL. Cursor takes the same context as `dockerContext` in
+    its own form; an editor that attaches over SSH needs none (cactus runs
+    docker itself, with the CLI's own context).
     """
     workspace = Path(workspace_path)
-    host_path = wsl_path_to_unc(str(workspace)) if detect_platform() == WSL else str(workspace)
+    # Percent-encoded, as the editor decodes it: a # or ? in the folder name
+    # would end the path, and on Windows code.cmd runs through cmd.exe, where
+    # an & or a ^ in it would split or change the command line.
+    folder = "/workspaces/" + urllib.parse.quote(workspace.name, safe="")
+    if editor.attach == ATTACH_SSH:
+        if not ws_hash:
+            raise ValueError(f"{editor.name} attaches over SSH: the workspace hash names the host")
+        return f"{editor.remote_scheme}://ssh-remote+{ssh_host(ws_hash)}{folder}"
+    wsl = detect_platform() == WSL
+    if editor is CURSOR:
+        # Cursor's own form. On WSL the paths are the Linux ones and the
+        # container is resolved inside WSL, where the docker CLI is.
+        setting: dict = {"settingType": "config", "workspacePath": str(workspace),
+                         "devcontainerPath": str(workspace / ".devcontainer" / "devcontainer.json")}
+        if context:
+            setting["dockerContext"] = context
+        suffix = f"@wsl+{wsl_distro()}" if wsl else ""
+        encoded = json.dumps(setting, separators=(",", ":")).encode("utf-8").hex()
+        return f"{editor.remote_scheme}://dev-container+{encoded}{suffix}{folder}"
+    host_path = wsl_path_to_unc(str(workspace)) if wsl else str(workspace)
     authority: dict = {"hostPath": host_path}
     if context:
         authority["settings"] = {"context": context}
     encoded = json.dumps(authority, separators=(",", ":")).encode("utf-8").hex()
-    # Percent-encoded, as VS Code decodes it: a # or ? in the folder name would
-    # end the path, and on Windows code.cmd runs through cmd.exe, where an & or
-    # a ^ in it would split or change the command line.
-    name = urllib.parse.quote(workspace.name, safe="")
-    return f"{editor.remote_scheme}://dev-container+{encoded}/workspaces/{name}"
+    return f"{editor.remote_scheme}://dev-container+{encoded}{folder}"
 
 
-def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE) -> tuple[bool, str]:
+def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: Optional[str] = None) -> tuple[bool, str]:
     """Open the editor on the container. Returns (ok, message); the message on failure is the manual recipe."""
-    uri = devcontainer_uri(workspace_path, editor, docker_context())
+    context = docker_context() if editor.attach != ATTACH_SSH else None
+    uri = devcontainer_uri(workspace_path, editor, ws_hash, context)
 
     # The full path: on Windows the command is code.cmd, which CreateProcess
     # finds only when named with its extension.
     command = shutil.which(editor.command)
     if command is None:
-        return False, _manual_instructions(uri, reason=f"'{editor.command}' command not found")
+        return False, _manual_instructions(uri, editor, reason=f"'{editor.command}' command not found")
 
     try:
         result = subprocess.run([command, "--folder-uri", uri], capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=30)
     except (subprocess.TimeoutExpired, OSError) as e:
-        return False, _manual_instructions(uri, reason=str(e))
+        return False, _manual_instructions(uri, editor, reason=str(e))
 
     if result.returncode != 0:
-        return False, _manual_instructions(uri, reason=result.stderr.strip() or f"{editor.command} exited with an error")
+        return False, _manual_instructions(uri, editor,
+                                           reason=result.stderr.strip() or f"{editor.command} exited with an error")
     return True, f"{editor.name} opened in the devcontainer."
 
 
-def _manual_instructions(uri: str, reason: str) -> str:
-    return (
-        f"Could not open VS Code automatically ({reason}).\n"
-        f"\n"
-        f"Open it yourself with:\n"
-        f'  code --folder-uri "{uri}"\n'
-        f"\n"
-        f"or open the workspace folder in VS Code and run\n"
-        f"  'Dev Containers: Reopen in Container' from the command palette.\n"
-        f"\n"
-        f"If 'code' is missing, run 'Shell Command: Install code command in PATH'\n"
-        f"from the VS Code command palette and open a new terminal."
-    )
+def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
+    """(version, commit) of the editor on the host, from `<command> --version`; (None, None) if it cannot run."""
+    command = shutil.which(editor.command)
+    if command is None:
+        return None, None
+    try:
+        result = subprocess.run([command, "--version"], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=60)
+    except (subprocess.TimeoutExpired, OSError):
+        return None, None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if result.returncode != 0 or len(lines) < 2:
+        return None, None
+    commit = lines[1] if len(lines[1]) == 40 and all(c in "0123456789abcdef" for c in lines[1]) else None
+    return lines[0], commit
+
+
+def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:
+    lines = [
+        f"Could not open {editor.name} automatically ({reason}).",
+        "",
+        "Open it yourself with:",
+        f'  {editor.command} --folder-uri "{uri}"',
+        "",
+    ]
+    if editor.attach == ATTACH_SSH:
+        lines += [
+            f"{editor.name} attaches over SSH: it needs the {editor.remote_extension} extension",
+            f"({editor.command} --install-extension {editor.remote_extension}), and the host",
+            f"{uri.split('+', 1)[1].split('/', 1)[0]} is in ~/.ssh/cactus.conf, included from ~/.ssh/config.",
+        ]
+    else:
+        lines += [
+            f"or open the workspace folder in {editor.name} and run",
+            "  'Dev Containers: Reopen in Container' from the command palette",
+            f"({editor.remote_extension}).",
+        ]
+    if editor is VSCODE:
+        lines += ["", "If 'code' is missing, run 'Shell Command: Install code command in PATH'",
+                  "from the VS Code command palette and open a new terminal."]
+    return "\n".join(lines)
 
 
 # Every VS Code window belongs to the one main process, and .NET's
@@ -137,19 +258,20 @@ public static class CactusWin {
 """
 
 
-def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None, editor: Editor = VSCODE) -> bool:
+def close_editor_window(workspace_path: str, ws_hash: Optional[str] = None, editor: Editor = VSCODE) -> bool:
     """
-    Close the VS Code window attached to this workspace's container, and only that one.
+    Close the editor window attached to this workspace's container, and only that one.
 
     A fallback: on every platform the session window's extension in the
     container closes the window before the container goes (session.py,
     teardown_container). This one, through PowerShell on the Windows side, is
     for WSL only, where a window that outlived its container is still found. A window
-    qualifies when it belongs to VS Code and its title carries "Dev Container"
-    plus the workspace name; when the devcontainer name (which holds `ws_hash`)
-    shows up in a title, that is preferred, so two workspaces with the same
-    directory name are told apart. Elsewhere VS Code just shows a
-    "disconnected" dialog if the extension did not close it.
+    qualifies when it belongs to the editor and its title carries the editor's
+    marker ("Dev Container", or "SSH:" for Kiro) plus the workspace name; when
+    `ws_hash` (in the devcontainer name, or in the SSH host) shows up in a
+    title, that is preferred, so two workspaces with the same directory name
+    are told apart. Elsewhere the editor just shows a "disconnected" dialog if
+    the extension did not close it.
     """
     if detect_platform() != WSL:
         return False
@@ -158,11 +280,12 @@ def close_vscode_window(workspace_path: str, ws_hash: Optional[str] = None, edit
         f"Add-Type -TypeDefinition @'\n{_ENUM_WINDOWS_TYPE}\n'@\n"
         f"$name = {powershell_literal(Path(workspace_path).name)}\n"
         f"$hash = {powershell_literal(ws_hash or '')}\n"
+        f"$marker = {powershell_literal(editor.window_marker)}\n"
         f"$codePids = @(Get-Process -Name {', '.join(powershell_literal(p) for p in editor.windows_processes)} "
         "-ErrorAction SilentlyContinue | ForEach-Object { $_.Id })\n"
         "$windows = @([CactusWin]::List() | ForEach-Object {\n"
         "  $parts = $_ -split \"`t\", 3\n"
-        "  if ($codePids -contains [int]$parts[0] -and $parts[2].Contains('Dev Container') -and $parts[2].Contains($name)) {\n"
+        "  if ($codePids -contains [int]$parts[0] -and $parts[2].Contains($marker) -and $parts[2].Contains($name)) {\n"
         "    [pscustomobject]@{ Handle = [long]$parts[1]; Title = $parts[2] }\n"
         "  }\n"
         "})\n"

@@ -18,8 +18,9 @@ Why this shape, over the alternatives:
   listener, and can say *why* a connection was refused, in the session log.
 
 The allowlist is built here on the host: AWS endpoints (minus the host-name
-families anyone can own under amazonaws.com), the model's API for the sign-in
-mode, VS Code's download and marketplace hosts, optionally package registries,
+families anyone can own under amazonaws.com), the agent's sign-in and API for
+the sign-in mode (agents.py), the editor's server and extension hosts
+(launcher.py), optionally package registries,
 the hosts of `git.credentials`, and the user's `egress.allow`. `egress.deny`
 takes entries back, built-in ones included, and `egress.packages: false` drops
 that group. Only the user's own entries may resolve to private addresses (a
@@ -43,7 +44,9 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import devcontainer
+from .agents import CLAUDE_CODE
 from .config import Config, restrict
+from .launcher import VSCODE
 from .credentials import atomic_write
 
 PROXY_DIR = Path(__file__).resolve().parent / "egress-proxy"
@@ -65,16 +68,14 @@ AWS_DENY = (
     "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
     "*.elb.amazonaws.com", "*.execute-api.*.amazonaws.com", "*.appsync-api.*.amazonaws.com",
 )
-# Claude Code with the claude.ai / Console login (auth: login). On Bedrock the
-# model is an AWS endpoint and none of these is needed.
-CLAUDE_HOSTS = ("api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai")
-# VS Code server and extensions, when the Dev Containers extension downloads
-# them inside the container.
-EDITOR_HOSTS = (
-    "update.code.visualstudio.com", "vscode.download.prss.microsoft.com", "*.vscode-cdn.net",
-    "marketplace.visualstudio.com", "*.gallery.vsassets.io", "*.gallerycdn.vsassets.io",
-    "*.vscode-unpkg.net", "vscode.blob.core.windows.net", "az764295.vo.msecnd.net",
-)
+# The agent with its own sign-in (auth: login): each agent's record names its
+# hosts (agents.py). On Bedrock the model is an AWS endpoint (Claude on
+# bedrock-runtime, Codex on bedrock-mantle under *.api.aws) and none is needed.
+# The analysis sandbox always runs Claude.
+CLAUDE_HOSTS = CLAUDE_CODE.login_hosts
+# The editor's server and extensions, which it downloads inside the container
+# (launcher.py): VS Code's here, for the Settings page.
+EDITOR_HOSTS = VSCODE.hosts
 # Package registries (egress.packages).
 PACKAGE_HOSTS = (
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
@@ -129,9 +130,9 @@ class EgressSetup:
 
 def session_policy(config: Config) -> dict[str, Any]:
     """The work container's allowlist, from the config."""
-    allow = list(AWS_HOSTS) + list(EDITOR_HOSTS)
+    allow = list(AWS_HOSTS) + list(config.editor_record.hosts)
     if not config.auth.bedrock:
-        allow += CLAUDE_HOSTS
+        allow += config.agent_record.login_hosts
     if config.egress.packages:
         allow += PACKAGE_HOSTS
     git_hosts = [h.split(":", 1)[0] for h in config.git.hosts]

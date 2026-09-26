@@ -270,3 +270,18 @@ class TestLog:
         assert summary["denied"] == [{"host": "evil.io?[2J", "count": 2, "reason": "not on this session's allowlist"}]
         assert summary["reached"] == [{"host": "pypi.org", "count": 1}]
         assert len(egress.read_log(path, since="2026-01-01T00:01:00+00:00")) == 2
+
+
+class TestAgentAndEditorHosts:
+    def test_the_allowlist_follows_the_agent_and_the_editor(self):
+        policy = egress.session_policy(Config(agent="codex", ide="kiro"))
+        assert "chatgpt.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]
+        assert "prod.download.desktop.kiro.dev" in policy["allow"] and "open-vsx.org" in policy["allow"]
+        assert "marketplace.visualstudio.com" not in policy["allow"]
+        cursor = egress.session_policy(Config(ide="cursor"))["allow"]
+        assert "marketplace.cursorapi.com" in cursor and "api.anthropic.com" in cursor
+
+    def test_bedrock_needs_no_sign_in_hosts(self):
+        from cactus.config import AuthConfig
+        policy = egress.session_policy(Config(agent="codex", auth=AuthConfig(mode="bedrock", agent_profile="m")))
+        assert "chatgpt.com" not in policy["allow"] and "*.api.aws" in policy["allow"]  # the Mantle endpoint

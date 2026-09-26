@@ -302,12 +302,12 @@ class TestCommands:
         main(["start", str(tmp_path), "-a", "False"])
         assert not configs[-1].ask_access
 
-        # claude_cli is config-only now (no CLI flag): it is baked into the tools image.
-        assert not configs[-1].claude_cli
+        # agent_cli (claude_cli, its older name, still read) is config-only: it is baked into the tools image.
+        assert not configs[-1].agent_cli
         cli_cfg = tmp_path / "cli.yaml"
         cli_cfg.write_text("claude_cli: true\n")
         main(["start", str(tmp_path), "-c", str(cli_cfg)])
-        assert configs[-1].claude_cli
+        assert configs[-1].agent_cli
 
     def test_escalation_guard_extension_and_tool_flags_reach_the_config(self, monkeypatch, tmp_path, capsys):
         configs = []

@@ -1,0 +1,548 @@
+"""
+The chat as the host recorded it (Low priority L7): a transcript the agent
+cannot modify, instead of the agent's own.
+
+The agent's transcript lives in its home (~/.claude, ~/.codex), which the
+container can write: an agent that went wrong could rewrite or truncate it
+before anyone reads it. So while the session runs, a thread on the host copies
+every line the agent appends to its transcripts into `sessions/<id>/journal/`,
+which is never mounted. What was copied is never read from the container
+again; the copy only grows.
+
+Two things close the gap between a line being written and being copied:
+
+- The agent's hooks. Both agents write a tool call to the transcript before
+  they run the PreToolUse hook, and their managed settings (which the agent
+  cannot change) name `cactus-record` as that hook, and as the one for every
+  prompt the user sends. It drops the hook's input in `record/` and waits;
+  this thread copies the transcript, keeps the input itself as an event, and
+  answers in `record-ack/` (read-only in the container). Only then does the
+  call go on, so every command is on the host's record before it runs. No
+  answer within RECORD_WAIT_SECONDS and cactus-record refuses the call.
+- Checks. The part already copied is compared with the container's file: its
+  tail at every pass, all of it every VERIFY_SECONDS and at the end. A file
+  that shrank, changed or disappeared after being copied is recorded as a
+  `tamper` event, and the host's copy keeps what was there. Whatever the file
+  holds afterwards is copied too, so nothing is lost either way.
+
+Everything read from the container is hostile input: files are opened without
+following symlinks, the directory walk never enters a symlinked directory,
+records are size-capped, and the journal has a total size limit.
+
+What it cannot do: tell a record written by the agent's hook from one the
+agent forged by writing into `record/` itself. The agent can add to the record
+(a forged prompt would stand out against the transcript), not take anything
+out of it.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import stat
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+from .agents import Agent
+from .credentials import atomic_write, same_file
+
+# What cactus-record waits for an answer; it refuses the call after that.
+RECORD_WAIT_SECONDS = 20
+POLL_SECONDS = 0.2
+MIRROR_SECONDS = 1.0
+VERIFY_SECONDS = 60.0
+ACK_KEEP_SECONDS = 120.0
+
+MAX_RECORD_BYTES = 262144
+MAX_RECORDS_PER_PASS = 500
+MAX_JOURNAL_BYTES = 512 * 1024 * 1024
+MAX_FILES = 2000
+MAX_READ_PER_PASS = 8 * 1024 * 1024
+TAIL_CHECK_BYTES = 64 * 1024
+MAX_FIELD_CHARS = 20000
+
+EVENTS_FILE = "events.jsonl"
+STATE_FILE = "state.json"
+TRANSCRIPTS_DIR = "transcripts"
+RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})\.json$")
+RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
+
+
+@dataclass
+class _Copied:
+    """One transcript file being copied: where this session's part starts, and how far it is on the host."""
+
+    rel: str
+    base: int
+    copied: int
+    ident: Optional[tuple[int, int]] = None
+    changed: bool = False  # a tamper event was recorded: the copy no longer maps byte for byte
+    gone: bool = False
+
+
+@dataclass
+class JournalSummary:
+    """What the journal holds at the end, for meta.json and the report."""
+
+    files: list[str] = field(default_factory=list)
+    records: int = 0
+    tamper: int = 0
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"files": self.files, "records": self.records, "tamper": self.tamper, "notes": self.notes}
+
+
+class Journal:
+    """The host's copy of the agent's transcripts for one session, and the hooks' answers."""
+
+    def __init__(self, agent: Agent, data_dir: Path, journal_dir: Path, record_dir: Path, ack_dir: Path,
+                 on_event: Optional[Callable[[dict[str, Any]], None]] = None):
+        """
+        Args:
+            data_dir: the agent's home on the host (the container's ~/.claude or ~/.codex).
+            on_event: called with each tamper event, for the terminal and the UI.
+        """
+        self.agent = agent
+        self.data_dir = data_dir
+        self.dir = journal_dir
+        self.record_dir = record_dir
+        self.ack_dir = ack_dir
+        self.on_event = on_event
+        self._files: dict[str, _Copied] = {}
+        self._bytes = 0
+        self._full = False
+        self._notes: list[str] = []
+        self._records = 0
+        self._tamper = 0
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._last_mirror = 0.0
+        self._last_verify = 0.0
+        self._last_cleanup = 0.0
+        self._lock = threading.Lock()
+
+    # --- lifecycle -----------------------------------------------------------------
+
+    def baseline(self) -> None:
+        """
+        Note how long every transcript already is, before the container starts:
+        earlier sessions' lines belong to their own journals, this one copies
+        what is appended from now on.
+        """
+        (self.dir / TRANSCRIPTS_DIR).mkdir(parents=True, exist_ok=True)
+        for rel, st in self._transcripts():
+            self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, ident=(st.st_dev, st.st_ino))
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="cactus-journal", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> JournalSummary:
+        """Stop the thread, copy what is left and check everything copied; the summary for the record."""
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+        with self._lock:
+            self._answer_records()
+            self._mirror()
+            self._verify(full=True)
+            summary = self.summary()
+            try:
+                atomic_write(self.dir / STATE_FILE, json.dumps({
+                    **summary.to_dict(),
+                    "agent": self.agent.name,
+                    "copies": {rel: {"base": f.base, "copied": f.copied, "changed": f.changed, "gone": f.gone}
+                               for rel, f in self._files.items() if f.copied > f.base or f.changed or f.gone},
+                }, indent=2) + "\n", 0o600)
+            except OSError:
+                pass
+        return summary
+
+    def summary(self) -> JournalSummary:
+        return JournalSummary(
+            files=sorted(rel for rel, f in self._files.items() if f.copied > f.base or f.changed),
+            records=self._records, tamper=self._tamper, notes=list(self._notes))
+
+    def poll(self, now: Optional[float] = None) -> None:
+        """One pass: answer the hooks, and copy or check the transcripts when it is time."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            answered = self._answer_records()
+            if answered or now - self._last_mirror >= MIRROR_SECONDS:
+                self._last_mirror = now
+                self._mirror()
+            if now - self._last_verify >= VERIFY_SECONDS:
+                self._last_verify = now
+                self._verify(full=True)
+            if now - self._last_cleanup >= ACK_KEEP_SECONDS:
+                self._last_cleanup = now
+                self._clean_acks()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.poll()
+            except Exception as e:  # never let one bad pass end the recording
+                self._note(f"journal pass failed: {e!r}")
+            self._stop.wait(POLL_SECONDS)
+
+    # --- the hooks' records ------------------------------------------------------------
+
+    def _answer_records(self) -> int:
+        """
+        Every record cactus-record dropped: kept as an event, the transcripts
+        copied up to now, then answered. Returns how many were answered.
+        """
+        try:
+            names = sorted(e.name for e in os.scandir(self.record_dir) if RECORD_NAME.match(e.name))
+        except OSError:
+            return 0
+        names = names[:MAX_RECORDS_PER_PASS]
+        if not names:
+            return 0
+        for name in names:
+            self._event(self._read_record(self.record_dir / name))
+        # The transcript already holds the tool call (both agents write it
+        # before the hook runs): on the host before the answer.
+        self._mirror()
+        for name in names:
+            record_id = RECORD_NAME.match(name).group(1)
+            try:
+                atomic_write(self.ack_dir / record_id, "", 0o644)
+            except OSError as e:
+                self._note(f"cannot answer record {record_id}: {e}")
+            try:
+                (self.record_dir / name).unlink()
+            except OSError:
+                pass
+        self._records += len(names)
+        return len(names)
+
+    def _read_record(self, path: Path) -> dict[str, Any]:
+        """A hook's input as an event, keeping only fields of the expected types, each bounded."""
+        raw = _read_regular(path, MAX_RECORD_BYTES + 1)
+        event: dict[str, Any] = {"time": _now(), "kind": "hook"}
+        if raw is None:
+            return {**event, "error": "not a regular file, or unreadable"}
+        if len(raw) > MAX_RECORD_BYTES:
+            event["truncated"] = True
+        try:
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except (ValueError, RecursionError):
+            return {**event, "error": "not JSON", "raw": _clip(raw.decode("utf-8", errors="replace"), 2000)}
+        if not isinstance(data, dict):
+            return {**event, "error": "not a JSON object"}
+        name = data.get("hook_event_name")
+        event["event"] = name if name in RECORDED_EVENTS else _clip(str(name), 100)
+        for key, limit in (("session_id", 200), ("tool_name", 200), ("tool_use_id", 200), ("turn_id", 200)):
+            if isinstance(data.get(key), str):
+                event[key] = _clip(data[key], limit)
+        prompt = data.get("prompt", data.get("user_input"))
+        if isinstance(prompt, str):
+            event["prompt"] = _clip(prompt, MAX_FIELD_CHARS)
+        if "tool_input" in data:
+            try:
+                text = json.dumps(data["tool_input"], ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = str(data["tool_input"])
+            event["tool_input"] = _clip(text, MAX_FIELD_CHARS)
+        transcript = data.get("transcript_path")
+        if isinstance(transcript, str) and transcript.startswith(self.agent.home + "/"):
+            event["transcript"] = _clip(transcript[len(self.agent.home) + 1:], 500)
+        return event
+
+    def _clean_acks(self) -> None:
+        cutoff = time.time() - ACK_KEEP_SECONDS
+        try:
+            for entry in os.scandir(self.ack_dir):
+                try:
+                    if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.path)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    # --- the transcripts ------------------------------------------------------------------
+
+    def _transcripts(self) -> Iterator[tuple[str, os.stat_result]]:
+        """(relative path, lstat) of every regular file matching the agent's transcript patterns."""
+        patterns = [*self.agent.transcript_globs, self.agent.history_file]
+        seen = 0
+        for pattern in patterns:
+            for rel, st in walk_files(self.data_dir, pattern.split("/")):
+                seen += 1
+                if seen > MAX_FILES:
+                    self._note(f"more than {MAX_FILES} transcript files; the rest is not copied")
+                    return
+                yield rel, st
+
+    def _mirror(self) -> None:
+        """Copy what was appended to every transcript since the last pass, and check each copy's tail."""
+        present = set()
+        for rel, st in self._transcripts():
+            present.add(rel)
+            copied = self._files.get(rel)
+            if copied is None:
+                copied = self._files[rel] = _Copied(rel=rel, base=0, copied=0)
+            self._copy(copied)
+        for rel, copied in self._files.items():
+            if rel not in present and not copied.gone and copied.copied > copied.base:
+                copied.gone = True
+                self._tamper_event(copied, "deleted", "the file was deleted after its lines were copied",
+                                   copied.base)
+
+    def _copy(self, copied: _Copied) -> None:
+        path = self.data_dir / copied.rel
+        fd = _open_regular(path)
+        if fd is None:
+            return
+        try:
+            st = os.fstat(fd)
+            ident = (st.st_dev, st.st_ino)
+            if copied.gone:
+                copied.gone = False  # back again: copy what it holds now, from the start
+                copied.copied = 0
+            if copied.ident is not None and ident != copied.ident and copied.copied > copied.base:
+                # A new file under the same name (sed -i, a rewrite): what was
+                # copied must still be there, byte for byte.
+                differs = self._first_difference(fd, copied, st.st_size)
+                if differs is not None:
+                    self._tamper_event(copied, "rewritten", "the file was replaced by one with different content",
+                                       differs)
+                    copied.copied = min(differs, st.st_size)
+            copied.ident = ident
+            if st.st_size < copied.copied:
+                self._tamper_event(copied, "truncated",
+                                   f"the file shrank from {copied.copied} to {st.st_size} bytes", st.st_size)
+                copied.copied = st.st_size
+                return
+            if copied.copied > copied.base and not copied.changed:
+                differs = self._first_difference(fd, copied, st.st_size, tail_only=True)
+                if differs is not None:
+                    self._tamper_event(copied, "rewritten", "lines already copied were changed", differs)
+                    copied.copied = differs
+            if st.st_size > copied.copied:
+                self._append(fd, copied, st.st_size)
+        finally:
+            os.close(fd)
+
+    def _append(self, fd: int, copied: _Copied, size: int) -> None:
+        if self._full:
+            return
+        want = min(size - copied.copied, MAX_READ_PER_PASS)
+        data = _pread(fd, want, copied.copied)
+        if not data:
+            return
+        end = data.rfind(b"\n")
+        if end < 0 and len(data) < MAX_READ_PER_PASS:
+            return  # a line still being written: next pass
+        chunk = data if end < 0 else data[:end + 1]
+        if self._bytes + len(chunk) > MAX_JOURNAL_BYTES:
+            self._full = True
+            self._note(f"the journal reached {MAX_JOURNAL_BYTES // (1024 * 1024)} MB; later lines are not copied")
+            return
+        dest = self.dir / TRANSCRIPTS_DIR / copied.rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "ab") as out:
+            out.write(chunk)
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+        copied.copied += len(chunk)
+        self._bytes += len(chunk)
+
+    def _verify(self, full: bool) -> None:
+        """Compare everything copied so far with the container's files."""
+        for copied in self._files.values():
+            if copied.changed or copied.gone or copied.copied <= copied.base:
+                continue
+            fd = _open_regular(self.data_dir / copied.rel)
+            if fd is None:
+                continue
+            try:
+                size = os.fstat(fd).st_size
+                if size < copied.copied:
+                    self._tamper_event(copied, "truncated", f"the file shrank from {copied.copied} to {size} bytes",
+                                       size)
+                    copied.copied = size
+                    continue
+                differs = self._first_difference(fd, copied, size, tail_only=not full)
+                if differs is not None:
+                    self._tamper_event(copied, "rewritten", "lines already copied were changed", differs)
+                    copied.copied = differs
+            finally:
+                os.close(fd)
+
+    def _first_difference(self, fd: int, copied: _Copied, size: int, tail_only: bool = False) -> Optional[int]:
+        """
+        The first offset where the container's file differs from the host's
+        copy (within what was copied), or None when they agree. `tail_only`
+        compares the last TAIL_CHECK_BYTES alone.
+        """
+        dest = self.dir / TRANSCRIPTS_DIR / copied.rel
+        length = copied.copied - copied.base
+        start = max(0, length - TAIL_CHECK_BYTES) if tail_only else 0
+        try:
+            with open(dest, "rb") as mine:
+                mine.seek(start)
+                offset = start
+                while offset < length:
+                    want = min(1024 * 1024, length - offset)
+                    ours = mine.read(want)
+                    theirs = _pread(fd, want, copied.base + offset) if copied.base + offset < size else b""
+                    if ours != theirs:
+                        for i, (a, b) in enumerate(zip(ours, theirs)):
+                            if a != b:
+                                return copied.base + offset + i
+                        return copied.base + offset + min(len(ours), len(theirs))
+                    offset += want
+        except OSError:
+            return None
+        return None
+
+    # --- events -------------------------------------------------------------------------
+
+    def _tamper_event(self, copied: _Copied, what: str, detail: str, offset: int) -> None:
+        copied.changed = True
+        self._tamper += 1
+        event = {"time": _now(), "kind": "tamper", "file": copied.rel, "what": what, "offset": offset,
+                 "detail": detail}
+        self._event(event)
+        if self.on_event:
+            try:
+                self.on_event(event)
+            except Exception:
+                pass
+
+    def _note(self, message: str) -> None:
+        if message in self._notes:
+            return
+        self._notes.append(message)
+        self._event({"time": _now(), "kind": "note", "detail": message})
+
+    def _event(self, event: dict[str, Any]) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        path = self.dir / EVENTS_FILE
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+# --- reading a journal (report, review, monitor) --------------------------------------
+
+
+def transcripts_dir(journal_dir: Path) -> Optional[Path]:
+    """The copied transcripts, laid out as in the agent's home; None for a session without a journal."""
+    path = journal_dir / TRANSCRIPTS_DIR
+    return path if path.is_dir() else None
+
+
+def read_events(journal_dir: Path) -> list[dict[str, Any]]:
+    """The journal's events (hook records, tamper events, notes). Written by the host only."""
+    path = journal_dir / EVENTS_FILE
+    events = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+    except OSError:
+        pass
+    return events
+
+
+# --- helpers ------------------------------------------------------------------------------
+
+
+def walk_files(root: Path, parts: list[str], rel: str = "") -> Iterator[tuple[str, os.stat_result]]:
+    """
+    Path.glob without following symlinks: a symlinked directory the agent
+    planted in its home must not lead the host into its own files.
+    """
+    if not parts:
+        return
+    head, rest = parts[0], parts[1:]
+    try:
+        entries = sorted(os.scandir(root / rel if rel else root), key=lambda e: e.name)
+    except OSError:
+        return
+    for entry in entries:
+        if not fnmatch.fnmatchcase(entry.name, head):
+            continue
+        child = f"{rel}/{entry.name}" if rel else entry.name
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if rest:
+            if stat.S_ISDIR(st.st_mode):
+                yield from walk_files(root, rest, child)
+        elif stat.S_ISREG(st.st_mode):
+            yield child, st
+
+
+def _open_regular(path: Path) -> Optional[int]:
+    """A read-only descriptor if `path` is a regular file (no symlink followed, no FIFO blocking)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        before = os.lstat(path)
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        return None
+    # Windows has no O_NOFOLLOW: what was opened must be what lstat saw.
+    if not stat.S_ISREG(st.st_mode) or not same_file(before, st):
+        os.close(fd)
+        return None
+    return fd
+
+
+def _pread(fd: int, size: int, offset: int) -> bytes:
+    """Up to `size` bytes at `offset` (os.pread does not exist on Windows)."""
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks, got = [], 0
+    while got < size:
+        chunk = os.read(fd, size - got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return b"".join(chunks)
+
+
+def _read_regular(path: Path, limit: int) -> Optional[bytes]:
+    fd = _open_regular(path)
+    if fd is None:
+        return None
+    try:
+        return _pread(fd, limit, 0)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + f"... [{len(text) - limit} more chars]"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")

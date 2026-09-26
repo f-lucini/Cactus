@@ -303,3 +303,52 @@ class TestExpiresAtBasedSelection:
         
         assert adopt_newest_login(shared, [host]) == host
         assert str(now_ms + 3600_000) in shared.read_text()
+
+
+class TestCodexLogin:
+    """Codex's auth.json is shared like Claude's login: the access token's expiry decides."""
+
+    @staticmethod
+    def auth(exp=None, api_key=None, refresh="r"):
+        import base64
+        import json
+        payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+        tokens = {"id_token": "i", "access_token": f"h.{payload}.s", "refresh_token": refresh} if exp else {}
+        return json.dumps({"OPENAI_API_KEY": api_key, "tokens": tokens or None, "last_refresh": "2026-09-01T00:00:00Z"})
+
+    def test_the_later_expiry_wins_whatever_the_mtime(self, tmp_path):
+        import time
+        from cactus.agents import CODEX
+        now = int(time.time())
+        shared, local = tmp_path / "shared" / "auth.json", tmp_path / "local" / "auth.json"
+        write(shared, self.auth(exp=now + 3600), 2_000)
+        write(local, self.auth(exp=now + 7200), 1_000)
+        assert sync_login(shared, local, CODEX) == "to-shared"
+        assert login_module.has_login(shared, CODEX)
+
+    def test_an_api_key_is_a_login_and_logged_out_is_not(self, tmp_path):
+        from cactus.agents import CODEX
+        key = tmp_path / "key.json"
+        write(key, self.auth(api_key="sk-x"), 1_000)
+        assert login_module.has_login(key, CODEX)
+        out = tmp_path / "out.json"
+        write(out, '{"OPENAI_API_KEY": null, "tokens": null}', 2_000)
+        assert not login_module.has_login(out, CODEX)
+        assert sync_login(key, out, CODEX) == "to-local"  # a logged-out file never replaces a login
+
+    def test_an_expiry_too_far_ahead_ranks_as_expired(self, tmp_path):
+        import time
+        from cactus.agents import CODEX
+        now = int(time.time())
+        forged, real = tmp_path / "forged.json", tmp_path / "real.json"
+        write(forged, self.auth(exp=now + 400 * 86400), 3_000)
+        write(real, self.auth(exp=now + 3600), 1_000)
+        assert login_module.newest_login([forged, real], CODEX) == real
+
+    def test_refresh_looks_in_codex_data(self, tmp_path):
+        import time
+        from cactus.agents import CODEX
+        shared = tmp_path / "codex-auth" / "auth.json"
+        workspace = tmp_path / "workspaces" / "h1" / "codex-data" / "auth.json"
+        write(workspace, self.auth(exp=int(time.time()) + 3600), 1_000)
+        assert refresh_shared_login(shared, tmp_path / "workspaces", CODEX) == workspace

@@ -25,7 +25,7 @@ import sys
 import pytest
 
 from cactus.host import LINUX, MACOS, WINDOWS, WSL, detect_platform, host_timezone, wsl_path_to_unc
-from cactus.launcher import close_vscode_window
+from cactus.launcher import close_editor_window
 
 from .conftest import PLATFORM, run
 
@@ -111,4 +111,4 @@ class TestWsl:
 
 @pytest.mark.skipif(PLATFORM == WSL, reason="on WSL the window is closed through PowerShell")
 def test_outside_wsl_no_window_is_closed(tmp_path):
-    assert close_vscode_window(str(tmp_path), "0123456789ab") is False
+    assert close_editor_window(str(tmp_path), "0123456789ab") is False

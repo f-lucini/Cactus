@@ -100,7 +100,7 @@ def _start(request: StartSessionRequest) -> dict:
                 "region": request.region, "ask_access": request.ask_access,
                 "escalation_guard": request.escalation_guard, "egress": request.egress,
                 "extensions": request.extensions or None, "tools": request.tools or None,
-                "analysis": _analysis_overrides(request),
+                "analysis": _analysis_overrides(request), "agent": request.agent, "ide": request.ide,
             },
         )
         if permissions or request.policy_files:
@@ -113,6 +113,7 @@ def _start(request: StartSessionRequest) -> dict:
             roles=request.roles, region=request.region, ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
             egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
+            agent=request.agent, ide=request.ide,
             launch_ide=request.launch_ide, config_path=request.config_path,
             # "" is recorded as such, so Start again keeps "no organization".
             org=org if org or request.org is None else "",

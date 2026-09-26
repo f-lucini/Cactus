@@ -1,5 +1,5 @@
 # Tools image for the work devcontainer: the AWS CLI v2, Terraform and git (and,
-# with INCLUDE_CLAUDE_CLI=true, the Claude Code CLI; with EXTRA_APT_PACKAGES, the
+# with AGENT_CLI_PACKAGE, the agent's CLI; with EXTRA_APT_PACKAGES, the
 # config's `tools`) baked in at build time so the container starts with nothing
 # to download. Built once by `cactus` (see src/devcontainer.py,
 # ensure_devcontainer_image) and reused by every session; the session's
@@ -47,21 +47,22 @@ RUN set -eux; \
     ln -sf /usr/bin/terraform /usr/local/bin/terraform; \
     terraform version
 
-# --- Claude Code CLI (optional) ---------------------------------------------
-# Off by default: the VS Code extension needs no CLI. When on, Node.js and the
-# Claude Code CLI are installed here (one-time build cost, not a per-start one).
-# NPM_CONFIG_IGNORE_SCRIPTS is deliberately NOT set at build time: the claude-code
-# package's postinstall fetches its native binary and must run. The runtime
-# container still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a
-# user's `npm install` inside the container cannot run lifecycle scripts.
-ARG INCLUDE_CLAUDE_CLI=false
+# --- The agent's CLI (optional) ---------------------------------------------
+# Off by default: the VS Code extensions need no CLI. With agent_cli, Node.js and
+# the agent's npm package (@anthropic-ai/claude-code or @openai/codex) are
+# installed here (one-time build cost, not a per-start one).
+# NPM_CONFIG_IGNORE_SCRIPTS is deliberately NOT set at build time: both packages'
+# postinstall fetches their native binary and must run. The runtime container
+# still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a user's
+# `npm install` inside the container cannot run lifecycle scripts.
+ARG AGENT_CLI_PACKAGE=""
 RUN set -eux; \
-    if [ "${INCLUDE_CLAUDE_CLI}" = "true" ]; then \
+    if [ -n "${AGENT_CLI_PACKAGE}" ]; then \
       curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; \
       apt-get install -y --no-install-recommends nodejs; \
-      npm install -g @anthropic-ai/claude-code; \
+      npm install -g "${AGENT_CLI_PACKAGE}"; \
       npm cache clean --force; \
-      claude --version; \
+      npm ls -g --depth=0; \
     fi
 
 # --- Extra tools (the config's `tools`) --------------------------------------
@@ -115,16 +116,40 @@ ENV PATH=/home/vscode/.local/bin:${PATH}
 # here as well as in devcontainer.json's containerEnv.
 ENV DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true
 
+# --- sshd, for editors that attach over SSH (Kiro) ---------------------------
+# The binary and a root-owned configuration only (ssh/sshd_config): no service
+# is started and nothing listens. An editor's ProxyCommand runs `sshd -i` through
+# `docker exec`, one connection on its stdin and stdout, as the container user.
+# The host key is made here, per build, root-owned and readable: sshd runs as
+# the container user, and verification means little when the transport is
+# `docker exec` into a container the host names. The package's own host keys
+# are removed.
+COPY ssh/sshd_config /etc/cactus/sshd_config
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends openssh-server; \
+    rm -f /etc/ssh/ssh_host_*; \
+    ssh-keygen -q -t ed25519 -N '' -C cactus-container -f /etc/cactus/ssh_host_ed25519_key; \
+    chmod 0644 /etc/cactus/ssh_host_ed25519_key /etc/cactus/sshd_config; \
+    mkdir -p /run/sshd; /usr/sbin/sshd -t -f /etc/cactus/sshd_config; rm -rf /run/sshd; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*
+
 # --- The session window's own extension --------------------------------------
-# Closes the VS Code window when the session stops (session-window/extension.js).
-# Placed where the VS Code server keeps its extensions: with no extensions.json
-# there yet, the server adopts the folders it finds on its first start.
+# Closes the editor's window when the session stops (session-window/extension.js).
+# Placed where each editor's server keeps its extensions (VS Code, Cursor,
+# Kiro): with no extensions.json there yet, the server adopts the folders it
+# finds on its first start.
 # The parent directories are created first, owned by vscode: COPY --chown
-# leaves the ones it creates to root, and VS Code then cannot install its
-# server in ~/.vscode-server. On Linux hosts Dev Containers' user-id update
-# chowns the home and hides that; on macOS and Windows it does not run.
-RUN install -d -o vscode -g vscode /home/vscode/.vscode-server /home/vscode/.vscode-server/extensions
+# leaves the ones it creates to root, and the editor then cannot install its
+# server there (Kiro's is installed by cactus as vscode, too). On Linux hosts
+# Dev Containers' user-id update chowns the home and hides that; on macOS and
+# Windows it does not run.
+RUN install -d -o vscode -g vscode \
+      /home/vscode/.vscode-server /home/vscode/.vscode-server/extensions \
+      /home/vscode/.cursor-server /home/vscode/.cursor-server/extensions \
+      /home/vscode/.kiro-server /home/vscode/.kiro-server/extensions
 COPY --chown=vscode:vscode session-window /home/vscode/.vscode-server/extensions/cactus.session-window-1.0.0
+COPY --chown=vscode:vscode session-window /home/vscode/.cursor-server/extensions/cactus.session-window-1.0.0
+COPY --chown=vscode:vscode session-window /home/vscode/.kiro-server/extensions/cactus.session-window-1.0.0
 
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
 # Dev Containers CLI drives it exactly as it would the plain base image.

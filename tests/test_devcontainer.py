@@ -79,8 +79,8 @@ class TestGenerate:
         assert "remoteEnv" not in config
         assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]
 
-    def test_claude_cli_uses_the_cli_variant_image(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "h", claude_cli=True)
+    def test_agent_cli_uses_the_cli_variant_image(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "h", agent_cli=True)
         assert config["image"] == "cactus-devcontainer-cli"
         assert "features" not in config
         assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # no self-replacement at run time
@@ -103,13 +103,17 @@ class TestGenerate:
         assert "AWS_SHARED_CREDENTIALS_FILE" not in config["containerEnv"]
 
     def test_context_and_channel_mounts_come_together(self, tmp_path):
-        """`ask_access` is one switch: the instructions file and the request channel, or neither."""
-        plain = generate_devcontainer_json(tmp_path, "h")["mounts"]
-        assert not any(CONTEXT_MOUNT in m or REQUESTS_MOUNT in m or PERM_COMMAND_MOUNT in m for m in plain)
+        """
+        `ask_access` is one switch for the request channel (the instructions
+        are in the managed directory, which is always mounted: it carries the
+        journal's hooks).
+        """
+        base = (Path.home() / ".cactus").as_posix()
+        plain = generate_devcontainer_json(tmp_path, "h")
+        assert not any(REQUESTS_MOUNT in m or PERM_COMMAND_MOUNT in m for m in plain["mounts"])
+        assert mount_for(plain, CONTEXT_MOUNT) == f"source={base}/sessions/cactus-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
 
         config = generate_devcontainer_json(tmp_path, "h", ask_access=True)
-        base = (Path.home() / ".cactus").as_posix()
-        assert mount_for(config, CONTEXT_MOUNT) == f"source={base}/sessions/cactus-s1/context,target={CONTEXT_MOUNT},type=bind,readonly"
         assert mount_for(config, PERM_COMMAND_MOUNT).endswith("readonly")
         assert mount_for(config, RESPONSES_MOUNT).endswith("readonly")
         requests = mount_for(config, REQUESTS_MOUNT)
@@ -336,9 +340,9 @@ class TestDocker:
             return subprocess.CompletedProcess(args, 1, "", "")
 
         monkeypatch.setattr(devcontainer, "_docker", fake_docker)
-        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer", claude_cli=False)
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer", agent_cli=False)
         assert built and "built" in msg
-        assert any(a[0] == "build" and "INCLUDE_CLAUDE_CLI=false" in a for a in calls)
+        assert any(a[0] == "build" and "AGENT_CLI_PACKAGE=" in a for a in calls)
         assert label["cactus-devcontainer"] == devcontainer.dockerfile_digest()
         # Second call: present and built from this Dockerfile, so no rebuild.
         calls.clear()
@@ -365,3 +369,54 @@ class TestDocker:
         monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom"))
         built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
         assert not built and "could not build" in msg
+
+
+class TestAgentsAndEditors:
+    """What the container sees with Codex, and with an editor that attaches over SSH (Kiro)."""
+
+    def test_codex_home_managed_directory_and_extension(self, tmp_path):
+        from cactus.agents import CODEX
+        config = generate_devcontainer_json(tmp_path, agent=CODEX, agent_cli=True)
+        base = (Path.home() / ".cactus").as_posix()
+        assert mount_for(config, "/home/vscode/.codex") == \
+            f"source={base}/workspaces/hash123/codex-data,target=/home/vscode/.codex,type=bind"
+        assert mount_for(config, "/etc/codex").endswith("readonly")
+        assert not any("/home/vscode/.claude" in m for m in config["mounts"])
+        assert config["containerEnv"]["CODEX_HOME"] == "/home/vscode/.codex"
+        assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]  # Claude Code's switch
+        assert config["customizations"]["vscode"]["extensions"][0] == "openai.chatgpt"
+        assert config["image"] == "cactus-devcontainer-cli-codex" and config["name"] == "Codex Session hash123"
+
+    def test_the_journal_channel(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path)
+        assert mount_for(config, "/usr/local/bin/cactus-record").endswith("/bin/cactus-record,target=/usr/local/bin/cactus-record,type=bind,readonly")
+        assert "readonly" not in mount_for(config, devcontainer.RECORD_MOUNT)
+        assert mount_for(config, devcontainer.RECORD_ACK_MOUNT).endswith("readonly")
+        assert not any(devcontainer.RECORD_MOUNT in m for m in generate_devcontainer_json(tmp_path, record=False)["mounts"])
+
+    def test_kiro_gets_a_named_container_and_the_ssh_key(self, tmp_path):
+        from cactus.launcher import KIRO
+        config = generate_devcontainer_json(tmp_path, editor=KIRO)
+        assert "--name=cactus-hash123" in config["runArgs"]
+        assert mount_for(config, devcontainer.SSH_MOUNT).endswith("/ssh,target=/run/cactus/ssh,type=bind,readonly")
+        plain = generate_devcontainer_json(tmp_path)
+        assert not any(a.startswith("--name=") for a in plain["runArgs"])
+        assert not any(devcontainer.SSH_MOUNT in m for m in plain["mounts"])
+
+    def test_image_names_per_agent(self):
+        from cactus.agents import CODEX
+        assert devcontainer.devcontainer_image(False, None, CODEX) == "cactus-devcontainer"
+        assert devcontainer.devcontainer_image(True) == "cactus-devcontainer-cli"
+        assert devcontainer.devcontainer_image(True, ["jq"], CODEX).startswith("cactus-devcontainer-cli-codex-")
+
+    def test_the_agents_cli_is_the_build_argument(self, monkeypatch):
+        from cactus.agents import CODEX
+        calls = []
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
+            a, 1 if a[0] == "image" else 0, stdout="", stderr=""))
+        devcontainer.ensure_devcontainer_image("img", True, None, CODEX)
+        assert any(a[0] == "build" and "AGENT_CLI_PACKAGE=@openai/codex" in a for a in calls)
+
+    def test_mount_sources_for_the_journal(self, tmp_path):
+        devcontainer.ensure_mount_sources(tmp_path)
+        assert all((tmp_path / name).is_dir() for name in ("record", "record-ack", "context", "control"))

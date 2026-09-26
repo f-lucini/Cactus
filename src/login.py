@@ -1,8 +1,9 @@
 """
-The Claude Code login, shared between workspaces.
+The agent's login, shared between workspaces.
 
 Claude Code keeps its OAuth tokens in `.credentials.json` under its config
-directory and rewrites the whole file (a new inode) whenever it refreshes them.
+directory, Codex in `auth.json` under CODEX_HOME (its ChatGPT tokens, or an
+API key); both rewrite the whole file (a new inode) whenever they refresh them.
 Every workspace has its own config directory, so the login is shared by copying,
 on the host: `claude-auth/.credentials.json` and the workspace's copy are kept
 equal, best-token wins - before the container starts, once a second while the
@@ -11,7 +12,8 @@ is not merely old, it is dead: a symlink (replaced by the rewrite) or a copy
 made only at start did not survive the first refresh.
 
 Token selection priority:
-1. Valid (non-expired) tokens, by latest expiresAt - the one that expires last wins
+1. Valid (non-expired) tokens, by latest expiry - the one that expires last wins
+   (Claude: `expiresAt`; Codex: the `exp` of its access token, a JWT)
 2. Expired tokens that still have tokens (refresh might work), by latest mtime
 3. Files without tokens are never selected
 
@@ -28,13 +30,14 @@ number, or lies further ahead than any token Claude Code issues, ranks as an
 expired token: a made-up expiry cannot win the shared login for good.
 
 Where a login is looked for (`refresh_shared_login`): the shared copy, every
-workspace's copy, and the host's own Claude Code login (`$CLAUDE_CONFIG_DIR` or
-`~/.claude`). The best token is copied over the shared one before a
+workspace's copy, and the host's own login of the agent (`$CLAUDE_CONFIG_DIR`
+or `~/.claude`; `$CODEX_HOME` or `~/.codex`). The best token is copied over the shared one before a
 session or an analysis starts, so a login made on the host (or in a workspace
 whose session crashed before its copy was synced) is picked up. The host's
 file is only ever read: nothing the tool does writes into `~/.claude`.
 """
 
+import base64
 import json
 import os
 import stat
@@ -44,39 +47,39 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .agents import CLAUDE_CODE
+from .agents import CLAUDE_CODE, CODEX, Agent
 from .credentials import replace, same_file
 from .host import windows_home
 
 CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
-HOST_CLAUDE_DIR = ".claude"
+HOST_CLAUDE_DIR = CLAUDE_CODE.host_home
 
-# A login file is a few hundred bytes; anything much larger is not one.
+# A login file is a few KB (Codex's carries three JWTs); anything much larger is not one.
 MAX_LOGIN_BYTES = 64 * 1024
-# Claude Code's access tokens last hours (8 today); an expiry further ahead
-# than this was not written by Claude Code.
-MAX_EXPIRY_AHEAD_MS = 48 * 3600 * 1000
+# How far ahead a real expiry can lie: Claude Code's access tokens last hours
+# (8 today), Codex's days. An expiry further ahead was not written by the agent.
+MAX_EXPIRY_AHEAD_MS = {CLAUDE_CODE.name: 48 * 3600 * 1000, CODEX.name: 31 * 24 * 3600 * 1000}
 
 
-def host_login_paths() -> list[Path]:
+def host_login_paths(agent: Agent = CLAUDE_CODE) -> list[Path]:
     """
-    The host's own Claude Code login file(s).
+    The host's own login file(s) of the agent.
 
     Searches in order:
-    1. $CLAUDE_CONFIG_DIR (if set)
-    2. ~/.claude (Linux/WSL home)
-    3. Windows user home/.claude (when running in WSL)
+    1. $CLAUDE_CONFIG_DIR / $CODEX_HOME (if set)
+    2. ~/.claude / ~/.codex (Linux/WSL home)
+    3. The Windows user's home, when running in WSL
     """
     paths: list[Path] = []
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    config_dir = os.environ.get(agent.host_home_env, "").strip()
     if config_dir:
-        paths.append(Path(config_dir).expanduser() / CREDENTIALS_FILE)
-    paths.append(Path.home() / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
+        paths.append(Path(config_dir).expanduser() / agent.login_file)
+    paths.append(Path.home() / agent.host_home / agent.login_file)
 
-    # On WSL, also the login of Claude Code on the Windows side
+    # On WSL, also the login of the agent on the Windows side
     win_home = windows_home()
     if win_home:
-        paths.append(win_home / HOST_CLAUDE_DIR / CREDENTIALS_FILE)
+        paths.append(win_home / agent.host_home / agent.login_file)
 
     return list(dict.fromkeys(paths))
 
@@ -103,7 +106,7 @@ class _Login:
         return (1, 0, self.stat.st_mtime_ns)
 
 
-def newest_login(candidates: Iterable[Path]) -> Optional[Path]:
+def newest_login(candidates: Iterable[Path], agent: Agent = CLAUDE_CODE) -> Optional[Path]:
     """
     The candidate that is a regular file with tokens and is the "best" login.
 
@@ -111,7 +114,7 @@ def newest_login(candidates: Iterable[Path]) -> Optional[Path]:
     1. Files with valid (non-expired) tokens, by latest expiresAt
     2. If none are valid, files with tokens (may still have a usable refresh token), by latest mtime
     """
-    best = _best([_read(path) for path in candidates])
+    best = _best([_read(path, agent) for path in candidates])
     return best.path if best else None
 
 
@@ -121,7 +124,7 @@ def _best(logins: list[Optional["_Login"]]) -> Optional[_Login]:
     return max(with_tokens, key=lambda login: login.score(now_ms), default=None)
 
 
-def adopt_newest_login(shared: Path, candidates: Iterable[Path]) -> Optional[Path]:
+def adopt_newest_login(shared: Path, candidates: Iterable[Path], agent: Agent = CLAUDE_CODE) -> Optional[Path]:
     """
     Copy the best login among `candidates` over `shared` when it is better than
     the shared one (or the shared one is missing or logged out).
@@ -136,17 +139,18 @@ def adopt_newest_login(shared: Path, candidates: Iterable[Path]) -> Optional[Pat
         OSError: the copy failed.
     """
     paths = list(dict.fromkeys([*candidates, shared]))
-    source = _best([_read(path) for path in paths])
+    source = _best([_read(path, agent) for path in paths])
     if source is None or source.path == shared:
         return None
-    return source.path if _copy(source, shared) else None
+    return source.path if _copy(source, shared, agent) else None
 
 
-def refresh_shared_login(shared: Path, workspaces_dir: Path) -> Optional[Path]:
+def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: Agent = CLAUDE_CODE) -> Optional[Path]:
     """
     Bring the shared login up to date from every place a login may be: the
-    workspaces' copies (`<workspaces_dir>/*/claude-data/.credentials.json`) and
-    the host's own Claude Code login. Returns the path adopted, or None.
+    workspaces' copies (`<workspaces_dir>/*/claude-data/.credentials.json`,
+    or codex-data/auth.json) and the host's own login of the agent. Returns
+    the path adopted, or None.
 
     Raises:
         OSError: the copy failed.
@@ -155,14 +159,14 @@ def refresh_shared_login(shared: Path, workspaces_dir: Path) -> Optional[Path]:
     try:
         for entry in sorted(workspaces_dir.iterdir()):
             if entry.is_dir() and not entry.is_symlink():
-                candidates.append(entry / "claude-data" / CREDENTIALS_FILE)
+                candidates.append(entry / agent.data_dir / agent.login_file)
     except OSError:
         pass
-    candidates += host_login_paths()
-    return adopt_newest_login(shared, candidates)
+    candidates += host_login_paths(agent)
+    return adopt_newest_login(shared, candidates, agent)
 
 
-def sync_login(shared: Path, local: Path) -> Optional[str]:
+def sync_login(shared: Path, local: Path, agent: Agent = CLAUDE_CODE) -> Optional[str]:
     """
     Copy the better of the two files over the other.
 
@@ -176,38 +180,40 @@ def sync_login(shared: Path, local: Path) -> Optional[str]:
     Raises:
         OSError: the copy failed.
     """
-    shared_login, local_login = _read(shared), _read(local)
+    shared_login, local_login = _read(shared, agent), _read(local, agent)
     if shared_login is None and local_login is None:
         return None
     if shared_login is None:
-        return "to-shared" if _copy(local_login, shared) else None
+        return "to-shared" if _copy(local_login, shared, agent) else None
     if local_login is None:
-        return "to-local" if _copy(shared_login, local) else None
+        return "to-local" if _copy(shared_login, local, agent) else None
     now_ms = int(time.time() * 1000)
     shared_score, local_score = shared_login.score(now_ms), local_login.score(now_ms)
     if shared_score == local_score:
         return None
     if shared_score > local_score:
-        return "to-local" if _copy(shared_login, local) else None
-    return "to-shared" if _copy(local_login, shared) else None
+        return "to-local" if _copy(shared_login, local, agent) else None
+    return "to-shared" if _copy(local_login, shared, agent) else None
 
 
-def has_login(path: Path) -> bool:
-    """True if `path` is a regular (non-symlink) credentials file that holds OAuth tokens."""
-    login = _read(path)
+def has_login(path: Path, agent: Agent = CLAUDE_CODE) -> bool:
+    """True if `path` is a regular (non-symlink) login file that holds tokens (or, for Codex, an API key)."""
+    login = _read(path, agent)
     return login is not None and login.has_tokens
 
 
-def _expires_at(content: bytes) -> Optional[int]:
+def _expires_at(content: bytes, agent: Agent = CLAUDE_CODE) -> Optional[int]:
     """
-    The expiresAt (ms) of a file with tokens, or None if logged out / not a
-    login. A missing, non-numeric or implausibly distant expiresAt is 0: the
+    The expiry (ms) of a file with tokens, or None if logged out / not a
+    login. A missing, non-numeric or implausibly distant expiry is 0: the
     file still has tokens, and ranks as expired (by mtime).
     """
     try:
         data = json.loads(content)
     except (ValueError, RecursionError):
         return None
+    if agent is CODEX:
+        return _codex_expires_at(data)
     oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
     if not isinstance(oauth, dict):
         return None
@@ -216,12 +222,40 @@ def _expires_at(content: bytes) -> Optional[int]:
     value = oauth.get("expiresAt")
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return 0
-    if value > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS:
+    if value > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS[CLAUDE_CODE.name]:
         return 0
     return int(value)
 
 
-def _read(path: Path) -> Optional[_Login]:
+def _codex_expires_at(data: object) -> Optional[int]:
+    """
+    Codex's auth.json: {"OPENAI_API_KEY": ..., "tokens": {"access_token", "refresh_token", ...}, "last_refresh"}.
+    The expiry is the access token's `exp` (a JWT, read without checking its
+    signature: only the order matters here). An API key has no expiry: 0.
+    """
+    if not isinstance(data, dict):
+        return None
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    access, refresh = tokens.get("access_token"), tokens.get("refresh_token")
+    api_key = data.get("OPENAI_API_KEY")
+    if not (isinstance(access, str) and access) and not (isinstance(refresh, str) and refresh) \
+            and not (isinstance(api_key, str) and api_key):
+        return None  # logged out
+    if not isinstance(access, str) or access.count(".") != 2:
+        return 0
+    try:
+        payload = access.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        exp = claims.get("exp") if isinstance(claims, dict) else None
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        return 0
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return 0
+    value = int(exp * 1000)
+    return 0 if value > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS[CODEX.name] else value
+
+
+def _read(path: Path, agent: Agent = CLAUDE_CODE) -> Optional[_Login]:
     """
     `path` read once, if it is a regular file (a symlink is not followed, a
     FIFO does not block) of a sensible size; None otherwise.
@@ -251,13 +285,13 @@ def _read(path: Path) -> Optional[_Login]:
     finally:
         os.close(fd)
     content = b"".join(chunks)
-    return _Login(path=path, stat=st, content=content, expires_at=_expires_at(content))
+    return _Login(path=path, stat=st, content=content, expires_at=_expires_at(content, agent))
 
 
-def _copy(source: _Login, dest: Path) -> bool:
+def _copy(source: _Login, dest: Path, agent: Agent = CLAUDE_CODE) -> bool:
     """Atomic copy of the bytes read, keeping the source timestamp; False if the content was already the same."""
     times = (source.stat.st_atime_ns, source.stat.st_mtime_ns)
-    current = _read(dest)
+    current = _read(dest, agent)
     if current is not None and current.content == source.content:
         # `dest` is in a directory the container writes. Where utime cannot
         # refuse a symlink (Windows), the timestamp is left alone rather than

@@ -23,7 +23,9 @@ from .config import (
     parse_role_args,
     read_active_org,
 )
+from .agents import AGENTS
 from .devcontainer import WorkspaceSafetyError
+from .launcher import EDITORS
 from .session import Session, SessionError, list_sessions, start_options, stop_workspace
 
 COMMANDS = ("start", "setup", "stop", "report")
@@ -108,8 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     start = sub.add_parser(
         "start",
         allow_abbrev=False,  # --policy must not silently mean --policy-file
-        help="start a session and open VS Code in the container",
-        description="Start a session on a workspace directory and open VS Code in the container.",
+        help="start a session and open the editor in the container",
+        description="Start a session on a workspace directory and open the editor (VS Code, Cursor or Kiro) on "
+                    "the container, with the coding agent (Claude Code or Codex) in it.",
         epilog=(
             "Examples: -p dev=poweruser -p prod   (dev with PowerUserAccess, prod with the configured policy);  "
             "-p 'dev-*=ReadOnlyAccess' -p 'dev-*=AWSLambda_FullAccess'   (two policies for the matching profiles)."
@@ -142,9 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--region", help="AWS region (overrides region)")
     start.add_argument(
         "--ask-access", "-a", type=parse_bool, metavar="true|false", default=None,
-        help="tell Claude the session's policies and rules (a managed CLAUDE.md) and let it ask you for extra AWS "
-             "access with `cactus-perm`; you answer y/a/e/n on this terminal (e edits the statements in your editor "
-             "first). Default true; false mounts neither",
+        help="tell the agent the session's policies and rules (its managed instructions) and let it ask you for "
+             "extra AWS access with `cactus-perm`; you answer y/a/e/n on this terminal (e edits the statements in "
+             "your editor first). Default true; false mounts neither",
     )
     start.add_argument(
         "--escalation-guard", "-g", choices=SESSION_ESCALATION_LEVELS, metavar="off|low|medium|high", default=None,
@@ -154,7 +157,18 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--egress", choices=EGRESS_MODES, metavar="open|allowlist", default=None,
         help="outbound network access of the container (default from config: open). allowlist: only through the "
-             "session's proxy, to AWS, the model's API, VS Code, package registries and egress.allow",
+             "session's proxy, to AWS, the model's API, the editor's servers, package registries and egress.allow",
+    )
+    start.add_argument(
+        "--agent", choices=sorted(AGENTS), default=None,
+        help="the coding agent in the container (default from config: claude-code): its extension, its managed "
+             "instructions and its sign-in (auth)",
+    )
+    start.add_argument(
+        "--ide", choices=sorted(EDITORS), default=None,
+        help="the editor that opens on the container (default from config: vscode). VS Code and Cursor attach "
+             "with their Dev Containers extension; Kiro over SSH (Open Remote - SSH, and the Dev Containers CLI "
+             "on this machine)",
     )
     start.add_argument(
         "--report-after", type=int, metavar="MINUTES", default=None,
@@ -169,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start.add_argument(
         "--extension", "-e", action="append", metavar="ID",
-        help="extra VS Code extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
+        help="extra editor extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
     )
     start.add_argument(
         "--tool", "-t", action="append", metavar="PACKAGE",
@@ -182,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
              f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); default: the one selected in the UI's Settings",
     )
     start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
-    start.add_argument("--no-ide", action="store_true", help="do not open VS Code")
+    start.add_argument("--no-ide", action="store_true", help="do not open the editor")
     start.set_defaults(func=cmd_start)
 
     setup = sub.add_parser(
@@ -296,7 +310,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
-            "analysis": _analysis_overrides(args),
+            "analysis": _analysis_overrides(args), "agent": args.agent, "ide": args.ide,
         },
     )
     if permissions or args.policy_file:
@@ -307,7 +321,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
         config_path=str(args.config) if args.config else None, org=org,
-        report_after=args.report_after, monitor_every=args.monitor_every,
+        report_after=args.report_after, monitor_every=args.monitor_every, agent=args.agent, ide=args.ide,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,

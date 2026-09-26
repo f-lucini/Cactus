@@ -1,9 +1,9 @@
 """
 devcontainer.json generation and the few Docker calls the tool needs.
 
-This module is the single definition of what the container can see. Everything
-under ~/.claude is per workspace; the Claude login is shared between workspaces
-by the host (see login.py), not through the container.
+This module is the single definition of what the container can see. The
+agent's home (~/.claude, ~/.codex) is per workspace; its login is shared
+between workspaces by the host (see login.py), not through the container.
 """
 
 import hashlib
@@ -14,21 +14,33 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .agents import CLAUDE_CODE
-from .config import BASE_DIR_NAME, BUILTIN_EXTENSIONS
+from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent
+from .config import BASE_DIR_NAME, builtin_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
 from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
+from .launcher import ATTACH_SSH, VSCODE, Editor, ssh_host
 
 
-# The agent in the container (agents.py): its state directory, and where it
-# loads managed instructions and settings, which user or project settings
-# cannot override.
+# The agent in the container is an argument (agents.py): its state directory,
+# and where it loads managed instructions and settings, which user or project
+# settings cannot override. These are Claude Code's, the default.
 AGENT = CLAUDE_CODE
 CLAUDE_HOME = AGENT.home
 CONTEXT_MOUNT = AGENT.managed_dir
 CONTEXT_FILE = AGENT.instructions_file
 MANAGED_SETTINGS_FILE = AGENT.managed_settings_file
+# The journal's channel (journal.py): the agent's hooks run cactus-record,
+# which drops what it was given in RECORD_MOUNT and waits for the host's
+# acknowledgement in RECORD_ACK_MOUNT (read-only), so a tool call runs only
+# once the host holds its record.
+RECORD_MOUNT = "/run/cactus/record"
+RECORD_ACK_MOUNT = "/run/cactus/record-ack"
+RECORD_COMMAND_NAME = RECORD_COMMAND.rsplit("/", 1)[-1]
+# Editors that attach over SSH (Kiro): the public key sshd accepts, mounted
+# read-only; sshd itself and its configuration are in the tools image.
+SSH_MOUNT = "/run/cactus/ssh"
+SSH_AUTHORIZED_KEYS = "authorized_keys"
 # Permission request channel (`ask_access`): two directories, one command.
 REQUESTS_MOUNT = "/run/cactus/requests"
 RESPONSES_MOUNT = "/run/cactus/responses"
@@ -60,11 +72,11 @@ FORWARDED_SOCKETS = ("/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent")
 SOCKET_BLOCK_FILE = "blocked-socket"
 
 # The tools image is built once by the tool from this Dockerfile (aws + terraform,
-# the Claude CLI with claude_cli, and the config's `tools` packages), then reused:
+# the agent's CLI with agent_cli, and the config's `tools` packages), then reused:
 # `devcontainer.json` references it by name with no features, so nothing is
 # downloaded or compiled when the container starts. The name carries the variant
-# (CLI or not, and a hash of the extra packages) so different sets never rebuild
-# over each other.
+# (which agent's CLI, if any, and a hash of the extra packages) so different
+# sets never rebuild over each other.
 DEVCONTAINER_IMAGE_DIR = Path(__file__).resolve().parent / "devcontainer-image"
 DEVCONTAINER_IMAGE = "cactus-devcontainer"
 DEVCONTAINER_IMAGE_CLI = "cactus-devcontainer-cli"
@@ -91,12 +103,15 @@ def dockerfile_digest() -> str:
     return digest.hexdigest()
 
 
-def devcontainer_image(claude_cli: bool = False, tools: Optional[list[str]] = None) -> str:
+def devcontainer_image(agent_cli: bool = False, tools: Optional[list[str]] = None, agent: Agent = CLAUDE_CODE) -> str:
     """
-    The tools image name for this session: with or without the Claude CLI, and
-    with a suffix for the extra `tools` packages (a hash of the sorted set).
+    The tools image name for this session: with or without the agent's CLI
+    (Claude Code's keeps the name it always had), and with a suffix for the
+    extra `tools` packages (a hash of the sorted set).
     """
-    name = DEVCONTAINER_IMAGE_CLI if claude_cli else DEVCONTAINER_IMAGE
+    name = DEVCONTAINER_IMAGE
+    if agent_cli:
+        name = DEVCONTAINER_IMAGE_CLI if agent is CLAUDE_CODE else f"{DEVCONTAINER_IMAGE_CLI}-{agent.name}"
     if tools:
         name += "-" + hashlib.sha256(" ".join(sorted(tools)).encode()).hexdigest()[:8]
     return name
@@ -182,13 +197,16 @@ def generate_devcontainer_json(
     session_id: str,
     network: Optional[str] = None,
     ask_access: bool = False,
-    claude_cli: bool = False,
+    agent_cli: bool = False,
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
     bedrock: bool = False,
     proxy_env: Optional[dict[str, str]] = None,
     cactus_home: Optional[Path] = None,
+    agent: Agent = CLAUDE_CODE,
+    editor: Editor = VSCODE,
+    record: bool = True,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -196,23 +214,30 @@ def generate_devcontainer_json(
     Args:
         network: Docker network to pin the container to. None means Docker's
             default bridge (only when the network could not be created).
-        ask_access: mount the session's CLAUDE.md as managed instructions and
-            the `cactus-perm` command with its request channel.
-        claude_cli: use the tools image that has the Claude Code CLI baked in.
-        extensions: extra VS Code extension ids to install besides claude-code.
+        ask_access: the `cactus-perm` command with its request channel (the
+            agent's managed instructions say how to use it).
+        agent_cli: use the tools image that has the agent's CLI baked in.
+        extensions: extra VS Code extension ids to install besides the built-in ones.
         tools: extra packages baked into the tools image (they pick its name).
         aws_credentials: mount this session's ~/.aws. False for a session
             started with no AWS access at all (`-p none`): there is no
-            credential file to mount, unless Claude Code's own (bedrock).
+            credential file to mount, unless the agent's own (bedrock).
         bedrock: the agent signs in to Amazon Bedrock (auth `bedrock`) with
-            the Claude profile of the session's ~/.aws: ~/.aws and the
-            session's managed settings are mounted, and the extension's login
-            prompt is turned off.
+            the agent profile of the session's ~/.aws: ~/.aws is mounted and,
+            for Claude Code, the extension's login prompt is turned off.
         proxy_env: the egress proxy's variables (egress: allowlist); the
             network is then an internal one whose only way out is that proxy.
+        agent: the coding agent (agents.py): its home, its managed directory
+            (always mounted: it holds at least the journal's hooks) and its
+            extension.
+        editor: the editor that attaches (launcher.py). One that attaches over
+            SSH gets a container named after its SSH host, and the public key
+            sshd accepts.
+        record: the journal's channel and command (journal.py).
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
-    FORWARDED_SOCKETS): both are container-to-host bridges a session never needs.
+    FORWARDED_SOCKETS): both are container-to-host bridges a session never
+    needs, and Cursor's Dev Containers forwards them too.
     """
     # Absolute host paths, written by the tool that knows them: VS Code's
     # ${localEnv:HOME} is unset on Windows, and ${localWorkspaceFolder} plus a
@@ -230,16 +255,16 @@ def generate_devcontainer_json(
         # container can neither rewrite them nor add a credentials file.
         mounts.append(f"source={session}/aws,target={AWS_MOUNT},type=bind,readonly")
     mounts += [
-        # The whole Claude home is per workspace: history, IDE lock files (which
+        # The whole agent home is per workspace: history, IDE lock files (which
         # carry the IDE websocket auth token), MCP config, agents and hooks. The
-        # login token inside it is kept in step with the shared copy by the host.
-        f"source={base}/workspaces/{ws_hash}/claude-data,target={CLAUDE_HOME},type=bind",
-        # The container must not edit its own confinement rules.
+        # login inside it is kept in step with the shared copy by the host.
+        f"source={base}/workspaces/{ws_hash}/{agent.data_dir},target={agent.home},type=bind",
+        # The container must not edit its own confinement.
         f"source={workspace_source}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly",
+        # Managed instructions (ask_access) and settings: the journal's hooks,
+        # Bedrock, and for Codex its sandbox mode.
+        f"source={session}/context,target={agent.managed_dir},type=bind,readonly",
     ]
-    if ask_access or bedrock:
-        # Managed instructions (ask_access) and managed settings (bedrock).
-        mounts.append(f"source={session}/context,target={CONTEXT_MOUNT},type=bind,readonly")
     if ask_access:
         mounts += [
             f"source={session}/bin/{PERM_COMMAND},target={PERM_COMMAND_MOUNT},type=bind,readonly",
@@ -248,6 +273,14 @@ def generate_devcontainer_json(
             f"source={session}/requests,target={REQUESTS_MOUNT},type=bind",
             f"source={session}/responses,target={RESPONSES_MOUNT},type=bind,readonly",
         ]
+    if record:
+        mounts += [
+            f"source={session}/bin/{RECORD_COMMAND_NAME},target={RECORD_COMMAND},type=bind,readonly",
+            f"source={session}/record,target={RECORD_MOUNT},type=bind",
+            f"source={session}/record-ack,target={RECORD_ACK_MOUNT},type=bind,readonly",
+        ]
+    if editor.attach == ATTACH_SSH:
+        mounts.append(f"source={session}/ssh,target={SSH_MOUNT},type=bind,readonly")
     for socket_path in FORWARDED_SOCKETS:
         mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
     mounts.append(f"source={session}/{CONTROL_DIR},target={CONTROL_MOUNT},type=bind,readonly")
@@ -275,6 +308,10 @@ def generate_devcontainer_json(
         "--cap-add=AUDIT_WRITE",
         "--security-opt=no-new-privileges:true",
     ]
+    if editor.attach == ATTACH_SSH:
+        # The SSH host is the container's name: the ProxyCommand runs
+        # `docker exec -i %n`, so one static entry serves every session.
+        run_args.append(f"--name={ssh_host(ws_hash)}")
     if network:
         # Own network namespace, so sessions cannot reach each other's IDE
         # websocket or any other container on the default bridge.
@@ -283,7 +320,7 @@ def generate_devcontainer_json(
     container_env = {
         "AWS_SDK_LOAD_CONFIG": "1",
         "AWS_EC2_METADATA_DISABLED": "true",
-        AGENT.home_env: CLAUDE_HOME,
+        agent.home_env: agent.home,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         # iam-policy-autopilot is in the tools image; it must not phone home
         # from a session (see src/devcontainer-image/Dockerfile).
@@ -304,34 +341,35 @@ def generate_devcontainer_json(
         container_env["TZ"] = timezone
     if proxy_env:
         container_env.update(proxy_env)
-    if claude_cli:
+    if agent_cli and agent is CLAUDE_CODE:
         # The CLI was baked into the image; it must not download a newer copy of
-        # itself at run time (rebuild the tools image to update).
+        # itself at run time (rebuild the tools image to update). Codex's check
+        # is off in its requirements.
         container_env["DISABLE_AUTOUPDATER"] = "1"
 
-    # The built-in extensions (claude-code first, then Live Preview) are always
+    # The built-in extensions (the agent's first, then Live Preview) are always
     # installed; the config's `extensions` are added after them, de-duplicated.
-    extension_ids = list(dict.fromkeys([CLAUDE_CODE_EXTENSION, *BUILTIN_EXTENSIONS, *(extensions or [])]))
+    extension_ids = list(dict.fromkeys([*builtin_extensions(agent), *(extensions or [])]))
 
     # No postStartCommand: every tool is already in the image and the login needs
     # no wiring inside the container, so nothing runs at start.
     return {
-        # The name ends up in the VS Code window title ("[Dev Container: ...]"),
+        # The name ends up in the editor's window title ("[Dev Container: ...]"),
         # which is how the tool finds this session's window to close it at stop.
-        "name": f"Claude Code Session {ws_hash}",
-        "image": devcontainer_image(claude_cli, tools),
+        "name": f"{agent.title} Session {ws_hash}",
+        "image": devcontainer_image(agent_cli, tools, agent),
         "init": True,
         "updateRemoteUserUID": True,
         "customizations": {"vscode": {
             "extensions": extension_ids,
             "settings": {
-                # VS Code must not answer git in the container with the account
+                # The editor must not answer git in the container with the account
                 # signed in on the host: no askpass in terminals, no GitHub
                 # session for git operations (gitaccess.py).
                 "git.terminalAuthentication": False,
                 "github.gitAuthentication": False,
                 # Bedrock needs no claude.ai sign-in; the extension must not ask for one.
-                **({"claudeCode.disableLoginPrompt": True} if bedrock else {}),
+                **({"claudeCode.disableLoginPrompt": True} if bedrock and agent is CLAUDE_CODE else {}),
             },
         }},
         # VS Code must not forward a server in the container to the host's
@@ -348,19 +386,20 @@ def generate_devcontainer_json(
 def ensure_mount_sources(session_dir: Path) -> None:
     """
     Create the session's bind sources that are not written later: the empty
-    file mounted over the sockets VS Code forwards (see FORWARDED_SOCKETS), and
-    the control directory. They must exist before the container starts: Docker
-    makes a missing bind source into a *directory*, which would not shadow a
-    socket.
+    file mounted over the sockets VS Code forwards (see FORWARDED_SOCKETS),
+    the control directory and the journal's two directories. They must exist
+    before the container starts: Docker makes a missing bind source into a
+    *directory*, which would not shadow a socket, and one owned by root.
     """
     path = session_dir / SOCKET_BLOCK_FILE
     if not path.exists():
         path.touch(mode=0o400)
-    # The control directory too, for the same reason: a directory Docker
-    # created would belong to root, and the host could not write the marker.
-    # Readable by anyone: it holds no secret, and the container user may not
-    # map to the host user (colima, podman).
-    (session_dir / CONTROL_DIR).mkdir(mode=0o755, exist_ok=True)
+    # Readable by anyone: they hold no secret, and the container user may not
+    # map to the host user (colima, podman). The record directory is the
+    # container's to write to, like the permission requests one.
+    for name in (CONTROL_DIR, "record-ack", "context"):
+        (session_dir / name).mkdir(mode=0o755, exist_ok=True)
+    (session_dir / "record").mkdir(mode=0o700, exist_ok=True)
 
 
 def write_devcontainer_json(
@@ -369,13 +408,16 @@ def write_devcontainer_json(
     session_id: str,
     network: Optional[str] = None,
     ask_access: bool = False,
-    claude_cli: bool = False,
+    agent_cli: bool = False,
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     aws_credentials: bool = True,
     bedrock: bool = False,
     proxy_env: Optional[dict[str, str]] = None,
     cactus_home: Optional[Path] = None,
+    agent: Agent = CLAUDE_CODE,
+    editor: Editor = VSCODE,
+    record: bool = True,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -396,8 +438,8 @@ def write_devcontainer_json(
 
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
-        workspace_path, ws_hash, session_id, network, ask_access, claude_cli, extensions, tools,
-        aws_credentials, bedrock, proxy_env, cactus_home,
+        workspace_path, ws_hash, session_id, network, ask_access, agent_cli, extensions, tools,
+        aws_credentials, bedrock, proxy_env, cactus_home, agent, editor, record,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -408,7 +450,7 @@ def write_devcontainer_json(
 
 
 def ensure_devcontainer_image(
-    image: str, claude_cli: bool = False, tools: Optional[list[str]] = None,
+    image: str, agent_cli: bool = False, tools: Optional[list[str]] = None, agent: Agent = CLAUDE_CODE,
 ) -> tuple[bool, str]:
     """
     Build the tools image if it is not present, so the container start is a plain
@@ -433,7 +475,7 @@ def ensure_devcontainer_image(
         print(f"Building the tools image {image} from {DEVCONTAINER_IMAGE_DIR} (first time only; a few minutes)...")
     result = _docker(
         "build", "--pull",
-        "--build-arg", f"INCLUDE_CLAUDE_CLI={'true' if claude_cli else 'false'}",
+        "--build-arg", f"AGENT_CLI_PACKAGE={agent.cli_package if agent_cli else ''}",
         "--build-arg", f"EXTRA_APT_PACKAGES={' '.join(sorted(tools or []))}",
         "--label", f"{DOCKERFILE_LABEL}={digest}",
         "-t", image, str(DEVCONTAINER_IMAGE_DIR),

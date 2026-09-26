@@ -184,10 +184,11 @@ class Monitor:
         if not events and not new_requests and not refused:
             return None  # nothing for a model: the chat is carried over to the next window
 
-        data_dir = session.layout.claude_data_dir(session.ws_hash)
-        chat = collect_chat(data_dir, self.chat_since, now)
+        # The host's journal of the chat, not the agent's own transcript (journal.py).
+        data_dir, agent = session.chat_source()
+        chat = collect_chat(data_dir, self.chat_since, now, agent)
         chat = {**chat, "messages": _cap_messages(chat["messages"])}
-        user_requests = collect_chat(data_dir, self.session_start - CHAT_MARGIN, now)["requests"]
+        user_requests = collect_chat(data_dir, self.session_start - CHAT_MARGIN, now, agent)["requests"]
         findings = deterministic_findings(events, chat, warnings, new_requests, egress)
 
         self.index += 1

@@ -1,11 +1,13 @@
 """
-The instructions file Claude reads inside the container (`ask_access`).
+The instructions the agent reads inside the container (`ask_access`).
 
-Written to `sessions/<id>/context/CLAUDE.md` and mounted read-only at
-`/etc/claude-code/CLAUDE.md`, the managed-policy location Claude Code loads
-before user and project instructions and that no setting can exclude. It is
-context, not enforcement: the restrictions it describes are enforced by AWS.
-It comes with the `cactus-perm` command, so it also says how to ask for more.
+Written into `sessions/<id>/context/`, mounted read-only as the agent's
+managed directory: `/etc/claude-code/CLAUDE.md`, the managed-policy location
+Claude Code loads before user and project instructions and that no setting can
+exclude; for Codex the same text goes into `/etc/codex/requirements.toml` as
+`additional_developer_instructions` (agents.py). It is context, not
+enforcement: the restrictions it describes are enforced by AWS. It comes with
+the `cactus-perm` command, so it also says how to ask for more.
 """
 
 from typing import Any, Optional
@@ -16,7 +18,8 @@ from .policies import describe_inline, describe_managed
 
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
-                   egress_hosts: Optional[list[str]] = None, claude_profile: Optional[str] = None) -> str:
+                   egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
+                   agent_title: str = "Claude Code") -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -29,9 +32,10 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         git_remotes: host -> owner/repo globs git has a token for (gitaccess.py).
         egress_hosts: the hosts the egress proxy lets through, or None when
             outbound access is open (egress.py).
-        claude_profile: the profile Claude Code signs in to Bedrock with
+        agent_profile: the profile the agent signs in to Bedrock with
             (auth `bedrock`), also in the container's AWS config but not part
             of the session's AWS access.
+        agent_title: the agent's name, as the text calls it.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -63,9 +67,9 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             "and fails with `Unable to locate credentials` - that is not an `AccessDenied`, just a missing "
             "`--profile`."
         )
-    if claude_profile:
+    if agent_profile:
         selection += (
-            f"\n- `{claude_profile}`, also in `~/.aws/config`, is Claude Code's own access to its model on Amazon "
+            f"\n- `{agent_profile}`, also in `~/.aws/config`, is {agent_title}'s own access to its model on Amazon "
             "Bedrock, not part of this session's AWS access: never use it for AWS work."
         )
     lines += [
@@ -86,6 +90,9 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "profiles or accounts) and do not retry a denied action through another tool, SDK, region or profile.",
         "- Do not try to assume roles, create IAM users, keys or roles, or change the delivery of credentials "
         "(`~/.aws` and `.devcontainer/` are read-only on purpose).",
+        "- Every prompt and every tool call of this session is recorded on the host before it runs. A tool call "
+        "refused with `cactus: the host did not record this` did not run: tell the user, do not retry it another "
+        "way.",
         "",
     ] + container_lines(git_remotes or {}, egress_hosts) + [
         "## Requesting an additional permission",

@@ -843,7 +843,7 @@ class TestOriginAndHost:
 
         r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}})
         assert r.status_code == 200, r.text
-        assert r.json()["profiles"] == ["dev-*"] and r.json()["claude_cli"] is True
+        assert r.json()["profiles"] == ["dev-*"] and r.json()["agent_cli"] is True  # claude_cli, the older name, still read
         assert r.json()["escalation_guard"] == {"level": "medium"} and r.json()["tools"] == ["jq"]
         assert r.json()["file_data"] == {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}
         assert "profiles:\n- dev-*" in path.read_text()

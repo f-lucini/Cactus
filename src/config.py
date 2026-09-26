@@ -9,7 +9,8 @@ from typing import Any, Optional
 
 import yaml
 
-from .agents import AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES
+from .agents import AGENTS, AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, DEFAULT_AGENT, Agent, agent_named
+from .launcher import DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
 BASE_DIR_NAME = ".cactus"
@@ -158,15 +159,21 @@ MAX_EXTENSIONS = 30
 MAX_TOOLS = 30
 
 # What every container has, whatever the config says (shown as fixed by the UI):
-# Claude Code and Microsoft's Live Preview (a local web server for static pages
-# from the editor); the AWS CLI, Terraform and git in the tools image.
-BUILTIN_EXTENSIONS = ("anthropic.claude-code", "ms-vscode.live-server")
+# the agent's extension and Microsoft's Live Preview (a local web server for
+# static pages from the editor); the AWS CLI, Terraform and git in the tools image.
+LIVE_PREVIEW_EXTENSION = "ms-vscode.live-server"
+BUILTIN_EXTENSIONS = (CLAUDE_CODE.vscode_extension, LIVE_PREVIEW_EXTENSION)
+
+
+def builtin_extensions(agent: Agent = CLAUDE_CODE) -> tuple[str, ...]:
+    """The extensions every container of this agent gets: the agent's own first."""
+    return (agent.vscode_extension, LIVE_PREVIEW_EXTENSION)
 BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
-    "ask_access", "claude_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress",
+    "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
+    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -319,19 +326,20 @@ class LoggingAccountConfig:
 @dataclass
 class AuthConfig:
     """
-    `auth:` - how Claude Code reaches its model, one mode per user (agents.py).
+    `auth:` - how the agent reaches its model, one mode per user (agents.py).
 
-    `login` (default): the claude.ai sign-in (Pro, Max, Team, Enterprise) or a
-    Claude Console account, made once with /login in a container. `bedrock`:
-    Claude Code on Amazon Bedrock through `claude_profile`, a host profile
-    prepared for it beforehand and copied into the container's AWS config
-    (temporary credentials only, renewed by the host); the analyses then run
-    on Amazon Nova with `analysis.profile`, never copied. `region` defaults to
-    the Claude profile's, `model` (optional) pins ANTHROPIC_MODEL.
+    `login` (default): the agent's own sign-in, made once in a container
+    (claude.ai or a Claude Console account for Claude Code; ChatGPT or an
+    OpenAI API key for Codex). `bedrock`: the agent on Amazon Bedrock
+    through `agent_profile` (formerly `claude_profile`, still read), a host
+    profile prepared for it beforehand and copied into the container's AWS
+    config (temporary credentials only, renewed by the host); the analyses
+    then run on Amazon Nova with `analysis.profile`, never copied. `region`
+    defaults to the agent profile's, `model` (optional) pins the model.
     """
 
     mode: str = AUTH_LOGIN
-    claude_profile: Optional[str] = None
+    agent_profile: Optional[str] = None
     region: Optional[str] = None
     model: Optional[str] = None
 
@@ -467,13 +475,20 @@ class Config:
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
     orgs_dir: Path = field(default_factory=lambda: DEFAULT_ORGS_DIR)
-    # `cactus-perm` inside the container: a generated CLAUDE.md with the session's
-    # policies and rules (managed instructions) plus the command Claude uses to
-    # ask you for an extra AWS permission. One switch, on by default.
+    # `cactus-perm` inside the container: the session's policies and rules as
+    # the agent's managed instructions (CLAUDE.md, or Codex's requirements) plus
+    # the command the agent uses to ask you for an extra AWS permission. One
+    # switch, on by default.
     ask_access: bool = True
-    # Build the Claude Code CLI into the tools image (the VS Code extension needs
-    # no CLI). Baked into the prebuilt image, so it costs one build, not one per start.
-    claude_cli: bool = False
+    # The coding agent in the container (agents.py) and the editor that
+    # attaches to it (launcher.py). `editor` below is something else: the text
+    # editor for the `e` answer to a permission request.
+    agent: str = DEFAULT_AGENT
+    ide: str = DEFAULT_EDITOR
+    # Build the agent's CLI into the tools image (the extensions need no CLI).
+    # Baked into the prebuilt image, so it costs one build, not one per start.
+    # `claude_cli`, its earlier name, is still read.
+    agent_cli: bool = False
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
     editor: Optional[str] = None
@@ -491,6 +506,14 @@ class Config:
     def no_aws(self) -> bool:
         """True for a session with no AWS credentials at all (`-p none`, `profiles: []`)."""
         return not self.profiles
+
+    @property
+    def agent_record(self) -> Agent:
+        return agent_named(self.agent)
+
+    @property
+    def editor_record(self) -> Editor:
+        return editor_named(self.ide)
 
     @property
     def source_profile(self) -> Optional[str]:
@@ -636,10 +659,24 @@ class Config:
                 raise ValueError("ask_access must be true or false")
             config.ask_access = data["ask_access"]
 
-        if "claude_cli" in data:
-            if not isinstance(data["claude_cli"], bool):
-                raise ValueError("claude_cli must be true or false")
-            config.claude_cli = data["claude_cli"]
+        for key in ("claude_cli", "agent_cli"):  # agent_cli wins when both are set
+            if key in data:
+                if not isinstance(data[key], bool):
+                    raise ValueError(f"{key} must be true or false")
+                config.agent_cli = data[key]
+
+        if "agent" in data:
+            value = data["agent"]
+            if value is not None and value not in AGENTS:
+                raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
+            config.agent = value or DEFAULT_AGENT
+
+        if "ide" in data:
+            value = data["ide"]
+            if value is not None and value not in EDITORS:
+                raise ValueError(f"ide must be one of {', '.join(EDITORS)} (`editor` is the text editor for "
+                                 f"permission requests)")
+            config.ide = value or DEFAULT_EDITOR
 
         if "editor" in data:
             value = data["editor"]
@@ -973,7 +1010,7 @@ BEDROCK_AGENT_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:/_-]{1,255}(\
 
 
 def _parse_auth(value: Any) -> AuthConfig:
-    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, claude_profile, region, model}."""
+    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, agent_profile, region, model}."""
     if value is None:
         return AuthConfig()
     if isinstance(value, str):
@@ -983,24 +1020,29 @@ def _parse_auth(value: Any) -> AuthConfig:
     if "profile" in value:
         raise ValueError("auth.profile is now analysis.profile (with analysis.engine: bedrock): "
                          "the host profile the analyses run on (Amazon Nova)")
-    unknown = sorted(set(value) - {"mode", "claude_profile", "region", "model"})
+    unknown = sorted(set(value) - {"mode", "agent_profile", "claude_profile", "region", "model"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
+    if value.get("agent_profile") is not None and value.get("claude_profile") is not None \
+            and value["agent_profile"] != value["claude_profile"]:
+        raise ValueError("auth.claude_profile is the earlier name of auth.agent_profile: set only one")
+    value = {**value, "agent_profile": value.get("agent_profile") if value.get("agent_profile") is not None
+             else value.get("claude_profile")}
     auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
-    for key, pattern, what in (("claude_profile", PROFILE_PATTERN, "a host profile name"),
+    for key, pattern, what in (("agent_profile", PROFILE_PATTERN, "a host profile name"),
                                ("region", REGION_PATTERN, "an AWS region name"),
                                ("model", BEDROCK_AGENT_MODEL_PATTERN, "a Bedrock model or inference profile id")):
         if value.get(key) is not None:
             if not isinstance(value[key], str) or not pattern.match(value[key]):
                 raise ValueError(f"auth.{key} must be {what}")
             setattr(auth, key, value[key])
-    if auth.bedrock and not auth.claude_profile:
-        raise ValueError("auth.mode bedrock needs auth.claude_profile: the host profile prepared for Claude Code "
+    if auth.bedrock and not auth.agent_profile:
+        raise ValueError("auth.mode bedrock needs auth.agent_profile: the host profile prepared for the agent "
                          "on Bedrock, which is copied into the container")
-    if not auth.bedrock and (auth.claude_profile or auth.region or auth.model):
-        raise ValueError("auth.claude_profile, auth.region and auth.model apply to auth.mode bedrock only")
+    if not auth.bedrock and (auth.agent_profile or auth.region or auth.model):
+        raise ValueError("auth.agent_profile, auth.region and auth.model apply to auth.mode bedrock only")
     return auth
 
 
@@ -1023,10 +1065,10 @@ def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
         raise ValueError("analysis.engine bedrock needs analysis.profile: the host profile the analyses "
                          "run on (Amazon Nova)" + (" - with auth: bedrock the analyses run on Nova by default"
                                                    if config.auth.bedrock else ""))
-    # The Claude profile reaches the container with its full permissions; the
+    # The agent's profile reaches the container with its full permissions; the
     # analysis profile is the host's own and must not.
-    if config.auth.bedrock and analysis.profile == config.auth.claude_profile:
-        raise ValueError("auth.claude_profile must be a profile dedicated to Claude Code, not analysis.profile: "
+    if config.auth.bedrock and analysis.profile == config.auth.agent_profile:
+        raise ValueError("auth.agent_profile must be a profile dedicated to the agent, not analysis.profile: "
                          "it is copied into the container")
 
 
@@ -1440,7 +1482,7 @@ class Layout:
 
         sessions/<session-id>/meta.json        audit record, host only
         sessions/<session-id>/aws/             credential_process files (and the Claude profile's, auth bedrock), mounted read-only
-        sessions/<session-id>/context/         CLAUDE.md (ask_access) and managed settings (auth bedrock), mounted read-only
+        sessions/<session-id>/context/         the agent's managed instructions (ask_access) and settings, mounted read-only
         sessions/<session-id>/bin/cactus-perm  the request command (ask_access), mounted read-only
         sessions/<session-id>/requests/        permission requests written by the container, mounted read-write
         sessions/<session-id>/responses/       answers written by the tool, mounted read-only
@@ -1449,15 +1491,20 @@ class Layout:
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
         sessions/<session-id>/evidence.json    report input (cactus report), host only
         sessions/<session-id>/report.md        analysis result, host only
+        sessions/<session-id>/journal/         the chat as the host recorded it (journal.py), host only
+        sessions/<session-id>/record/          prompts and tool calls from the agent's hooks, mounted read-write
+        sessions/<session-id>/record-ack/      the host's acknowledgements, mounted read-only
         claude-auth/.credentials.json          Claude login, shared: copied to and from every workspace's
                                                claude-data by the host, never mounted (see login.py)
+        codex-auth/auth.json                   Codex login, shared the same way with codex-data
         workspaces/<hash>/claude-data/         the container's ~/.claude, kept between sessions
+        workspaces/<hash>/codex-data/          the container's ~/.codex (agent: codex)
         workspaces/<hash>/active.json          pid of the running session, if any
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
 
     Credentials are per session, so two sessions on the same project can run
-    with different policies; Claude state is per workspace, so a project keeps
+    with different policies; agent state is per workspace, so a project keeps
     its history across sessions and never sees another project's.
     """
 
@@ -1470,7 +1517,11 @@ class Layout:
 
     @property
     def claude_auth(self) -> Path:
-        return self.base / "claude-auth"
+        """Claude's shared login: the one the analysis sandbox runs on, whatever the agent."""
+        return self.agent_auth(CLAUDE_CODE)
+
+    def agent_auth(self, agent: Agent) -> Path:
+        return self.base / agent.auth_dir
 
     @property
     def workspaces(self) -> Path:
@@ -1518,7 +1569,23 @@ class Layout:
         return self.workspaces / workspace_hash
 
     def claude_data_dir(self, workspace_hash: str) -> Path:
-        return self.workspace_dir(workspace_hash) / "claude-data"
+        return self.agent_data_dir(workspace_hash, CLAUDE_CODE)
+
+    def agent_data_dir(self, workspace_hash: str, agent: Agent) -> Path:
+        """The container's agent home (~/.claude, ~/.codex) for this workspace."""
+        return self.workspace_dir(workspace_hash) / agent.data_dir
+
+    def journal_dir(self, session_id: str) -> Path:
+        """The chat as the host recorded it (journal.py); never mounted."""
+        return self.session_dir(session_id) / "journal"
+
+    def record_dir(self, session_id: str) -> Path:
+        """What the agent's hooks send (cactus-record), mounted read-write."""
+        return self.session_dir(session_id) / "record"
+
+    def record_ack_dir(self, session_id: str) -> Path:
+        """The host's answers to the hooks, mounted read-only."""
+        return self.session_dir(session_id) / "record-ack"
 
     def active_file(self, workspace_hash: str) -> Path:
         return self.workspace_dir(workspace_hash) / "active.json"
@@ -1526,11 +1593,12 @@ class Layout:
     def workspace_policy_file(self, workspace_hash: str, profile: str) -> Path:
         return self.workspace_dir(workspace_hash) / "policies" / f"{profile}.json"
 
-    def ensure(self, workspace_hash: Optional[str] = None, session_id: Optional[str] = None) -> "Layout":
+    def ensure(self, workspace_hash: Optional[str] = None, session_id: Optional[str] = None,
+               agent: Agent = CLAUDE_CODE) -> "Layout":
         """Create the base directories, plus the workspace and session ones when given."""
-        dirs = [self.base, self.sessions, self.claude_auth, self.workspaces]
+        dirs = [self.base, self.sessions, self.claude_auth, self.agent_auth(agent), self.workspaces]
         if workspace_hash:
-            dirs += [self.workspace_dir(workspace_hash), self.claude_data_dir(workspace_hash)]
+            dirs += [self.workspace_dir(workspace_hash), self.agent_data_dir(workspace_hash, agent)]
         if session_id:
             dirs += [self.session_dir(session_id), self.aws_dir(session_id)]
         self.ensure_dirs(*dirs)

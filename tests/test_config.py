@@ -37,7 +37,7 @@ class TestDefaults:
         assert config.policies.rules == []
         assert config.roles == {}
         assert config.role_for("anything") == DEFAULT_ROLE_NAME
-        assert (config.tools, config.extensions, config.editor, config.claude_cli) == ([], [], None, False)
+        assert (config.tools, config.extensions, config.editor, config.agent_cli) == ([], [], None, False)
 
     def test_what_is_on_and_off_until_the_user_says_otherwise(self):
         """
@@ -55,7 +55,7 @@ class TestDefaults:
         assert (config.git.identity, config.git.credentials) == ("host", [])
         assert Config._from_dict({key: None for key in ("escalation_guard", "egress", "git", "analysis")}) == config
 
-    @pytest.mark.parametrize("path", [("ask_access",), ("claude_cli",), ("analysis", "notify"),
+    @pytest.mark.parametrize("path", [("ask_access",), ("agent_cli",), ("analysis", "notify"),
                                       ("egress", "packages"), ("egress", "analysis")])
     def test_switches_take_true_or_false_only(self, path):
         def nest(value):

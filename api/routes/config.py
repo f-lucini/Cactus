@@ -21,6 +21,7 @@ from cactus.config import (
     ANALYSIS_LEVELS,
     BASE_DIR_NAME,
     BUILTIN_EXTENSIONS,
+    builtin_extensions,
     BUILTIN_TOOLS,
     DEFAULT_ANALYSIS_AUTO_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
@@ -50,7 +51,8 @@ from cactus.config import (
     read_active_org,
     write_active_org,
 )
-from cactus.agents import AUTH_LOGIN, AUTH_MODES
+from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
+from cactus.launcher import DEFAULT_EDITOR, EDITORS
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
@@ -104,11 +106,18 @@ DEFAULTS: dict[str, Any] = {
     "role_name": DEFAULT_ROLE_NAME,
     "region": None,
     "ask_access": True,
-    "claude_cli": False,
+    "agent": DEFAULT_AGENT,
+    "ide": DEFAULT_EDITOR,
+    "agent_cli": False,
     "editor": None,
     "extensions": [],
     "tools": [],
     "builtin_extensions": list(BUILTIN_EXTENSIONS),
+    # Per agent: its own extension first, then Live Preview.
+    "builtin_extensions_by_agent": {name: list(builtin_extensions(agent)) for name, agent in AGENTS.items()},
+    "agents": [{"value": a.name, "label": a.title, "extension": a.vscode_extension} for a in AGENTS.values()],
+    "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension}
+             for e in EDITORS.values()],
     "builtin_tools": list(BUILTIN_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
@@ -142,13 +151,16 @@ DEFAULTS: dict[str, Any] = {
     "escalation_costs": level_costs(),
     "escalation_budgets": dict(LEVEL_BUDGETS),
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
-    "auth": {"mode": AUTH_LOGIN, "claude_profile": None, "region": None, "model": None},
+    "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
     "git": {"identity": GIT_IDENTITY_HOST, "credentials": [], "ssh_key": None, "host_config": []},
     "egress": {"mode": EGRESS_OPEN, "allow": [], "deny": [], "packages": True, "analysis": False},
     "egress_modes": list(EGRESS_MODES),
     # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
     "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
+                       # By agent (its sign-in, auth: login) and by editor (its server and extensions).
+                       "agent_hosts": {name: list(a.login_hosts) for name, a in AGENTS.items()},
+                       "editor_hosts": {key: list(e.hosts) for key, e in EDITORS.items()},
                        "packages": list(PACKAGE_HOSTS), "denied": list(AWS_DENY)},
     "common_policies": COMMON_POLICIES,
     "known_keys": sorted(KNOWN_KEYS),
@@ -247,7 +259,9 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         roles=config.roles,
         region=config.region,
         ask_access=config.ask_access,
-        claude_cli=config.claude_cli,
+        agent=config.agent,
+        ide=config.ide,
+        agent_cli=config.agent_cli,
         editor=config.editor,
         extensions=config.extensions,
         tools=config.tools,
@@ -291,7 +305,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "timeout_seconds": config.logging_account.athena.timeout_seconds,
             },
         },
-        auth={"mode": config.auth.mode, "claude_profile": config.auth.claude_profile,
+        auth={"mode": config.auth.mode, "agent_profile": config.auth.agent_profile,
               "region": config.auth.region, "model": config.auth.model},
         git={
             "identity": config.git.identity,

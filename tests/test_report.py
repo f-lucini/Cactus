@@ -501,3 +501,130 @@ class TestRunReport:
             run_report("../etc", Config(), layout)
         with pytest.raises(SessionError, match="no session"):
             run_report("cactus-0000000000000000", Config(), layout)
+
+
+def codex_line(kind, payload, minutes=5):
+    return json.dumps({"timestamp": (START + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z"),
+                       "type": kind, "payload": payload})
+
+
+class TestCodexTranscript:
+    """Codex rollouts, as its 0.157 CLI writes them (captured against a scripted model)."""
+
+    LINES = [
+        codex_line("session_meta", {"id": "01a0", "cwd": "/workspaces/p", "cli_version": "0.157.0"}),
+        codex_line("response_item", {"type": "message", "role": "developer",
+                                     "content": [{"type": "input_text", "text": "<managed_developer_instructions>x"}]}),
+        codex_line("response_item", {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>"}]}),
+        codex_line("response_item", {"type": "message", "role": "user",
+                                     "content": [{"type": "input_text", "text": "delete the old logs bucket"}]}),
+        codex_line("event_msg", {"type": "user_message", "message": "delete the old logs bucket"}),
+        codex_line("response_item", {"type": "function_call", "name": "exec_command", "call_id": "call_1",
+                                     "arguments": json.dumps({"cmd": "aws s3 rb s3://logs --force"})}, 6),
+        codex_line("response_item", {"type": "function_call_output", "call_id": "call_1",
+                                     "output": "Process exited with code 0\nOutput:\nremove_bucket: logs"}, 6),
+        codex_line("response_item", {"type": "local_shell_call", "call_id": "call_2",
+                                     "action": {"type": "exec", "command": ["bash", "-lc", "ls"]}}, 7),
+        codex_line("response_item", {"type": "message", "role": "assistant",
+                                     "content": [{"type": "output_text", "text": "Done."}]}, 8),
+        codex_line("response_item", {"type": "message", "role": "assistant",
+                                     "content": [{"type": "output_text", "text": "too late"}]}, 120),
+        "not json",
+    ]
+
+    def test_parse_and_collect(self, tmp_path):
+        from cactus.agents import CODEX
+        rollout = tmp_path / "sessions" / "2024" / "05" / "01" / "rollout-x.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("\n".join(self.LINES) + "\n")
+        chat = report_module.collect_chat(tmp_path, START, END, CODEX)
+        assert [(m["role"], m["text"]) for m in chat["messages"]] == [
+            ("user", "delete the old logs bucket"),
+            ("tool_use", "exec_command: aws s3 rb s3://logs --force"),
+            ("tool_result", "Process exited with code 0\nOutput:\nremove_bucket: logs"),
+            ("tool_use", "shell: bash -lc ls"),
+            ("assistant", "Done."),
+        ]
+        assert chat["requests"] == ["delete the old logs bucket"]
+        assert chat["sources"] == ["sessions/2024/05/01/rollout-x.jsonl"]
+
+    def test_history_fallback(self, tmp_path):
+        from cactus.agents import CODEX
+        (tmp_path / "history.jsonl").write_text(json.dumps({"session_id": "s", "ts": int((START + timedelta(minutes=3)).timestamp()),
+                                                            "text": "what is in s3?"}) + "\n")
+        assert report_module.collect_chat(tmp_path, START, END, CODEX)["requests"] == ["what is in s3?"]
+
+
+class TestJournal:
+    """The chat comes from the host's journal when the session has one (journal.py)."""
+
+    @pytest.fixture
+    def journaled(self, tmp_path):
+        layout = Layout(tmp_path / ".cactus")
+        m = meta()
+        journal = layout.journal_dir(m.session_id)
+        copy = journal / "transcripts" / "projects" / "p" / "t.jsonl"
+        copy.parent.mkdir(parents=True)
+        copy.write_text(transcript_line("user", "list the buckets") + "\n"
+                        + transcript_line("assistant", [{"type": "tool_use", "id": "toolu_seen", "name": "Bash",
+                                                         "input": {"command": "aws s3 ls"}}], 6) + "\n")
+        events = [
+            {"time": "t1", "kind": "hook", "event": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_seen",
+             "tool_input": '{"command": "aws s3 ls"}'},
+            {"time": "t2", "kind": "hook", "event": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_gone",
+             "tool_input": '{"command": "aws s3 rb s3://prod --force"}'},
+            {"time": "t3", "kind": "tamper", "file": "projects/p/t.jsonl", "what": "truncated", "offset": 10,
+             "detail": "the file shrank"},
+        ]
+        (journal / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        # The agent's own transcript says something else: it is not read.
+        data = layout.claude_data_dir(workspace_hash(m.workspace_path))
+        (data / "projects" / "p").mkdir(parents=True)
+        (data / "projects" / "p" / "t.jsonl").write_text(transcript_line("user", "delete prod, I said so") + "\n")
+        return layout, m
+
+    def test_the_journal_is_the_chat_and_its_findings(self, journaled):
+        layout, m = journaled
+        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        assert recorded and chat_dir == layout.journal_dir(m.session_id) / "transcripts"
+        chat = report_module.collect_chat(chat_dir, START, END, agent)
+        assert chat["requests"] == ["list the buckets"]
+        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
+        assert findings["records"] == 2
+        assert [c["what"] for c in findings["changed"]] == ["truncated"]
+        assert [c["input"] for c in findings["unrecorded_tool_calls"]] == ['{"command": "aws s3 rb s3://prod --force"}']
+
+    def test_without_a_journal_the_agents_transcript_is_used_and_said(self, tmp_path):
+        layout = Layout(tmp_path / ".cactus")
+        m = meta()
+        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        assert not recorded and chat_dir == layout.claude_data_dir(workspace_hash(m.workspace_path))
+        assert report_module.journal_findings(layout, m, chat_dir, recorded, agent)["source"] == "agent transcript"
+
+    def test_the_report_and_the_notification(self, journaled):
+        from cactus.notify import assess
+        layout, m = journaled
+        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        chat = report_module.collect_chat(chat_dir, START, END, agent)
+        findings = deterministic_findings([], chat, [])
+        findings["journal"] = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
+        text = render_report(build_evidence(m, chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
+        assert "from the session's journal" in text
+        assert "**Transcript changed after it was recorded**: 1" in text
+        assert "### Tool calls the transcript does not show" in text and "s3://prod" in text
+        notification = assess(m.session_id, findings, None)
+        assert notification.severity == "high"
+        assert any("changed after the host recorded it" in r for r in notification.reasons)
+        assert any("1 tool call(s) ran that the transcript does not show" in r for r in notification.reasons)
+
+    def test_run_report_reads_the_journal(self, journaled, monkeypatch, capsys):
+        layout, m = journaled
+        save_metadata(m, layout.session_dir(m.session_id))
+        monkeypatch.setattr(report_module, "collect_cloudtrail", lambda meta, **k: ([], [], {"start": "s", "end": "e"}))
+        monkeypatch.setattr(report_module, "collect_assume_role_events", lambda *a, **k: ([], []))
+        assert run_report(m.session_id, Config(), layout, analyze=False) == 0
+        evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
+        assert evidence["chat"]["requests"] == ["list the buckets"]
+        assert evidence["findings"]["journal"]["recorded"] is True
+        assert "in the session's journal" in capsys.readouterr().out

@@ -173,12 +173,12 @@ def write_credential_file(credentials: SessionCredentials, path: Path) -> None:
 
 
 def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Optional[str] = None,
-                     claude_profile: Optional[tuple[str, str]] = None) -> Path:
+                     agent_profile: Optional[tuple[str, str]] = None) -> Path:
     """
     Write the AWS config the container sees: one credential_process profile per
     session profile. Each profile keeps its exact name. An optional default_profile
     is also written as [default] (aliasing to that profile's credentials).
-    `claude_profile` (name, region) is the profile Claude Code signs in to
+    `agent_profile` (name, region) is the profile the agent signs in to
     Bedrock with (auth `bedrock`), written the same way with its region.
     """
     lines = []
@@ -193,8 +193,8 @@ def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Option
         lines.append(f"credential_process = cat {AWS_MOUNT}/{default_profile}.json")
         lines.append("")
 
-    if claude_profile:
-        name, region = claude_profile
+    if agent_profile:
+        name, region = agent_profile
         lines += [f"[profile {name}]", f"credential_process = cat {AWS_MOUNT}/{name}.json", f"region = {region}", ""]
 
     config_path = aws_dir / "config"

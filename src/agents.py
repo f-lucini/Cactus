@@ -1,35 +1,58 @@
 """
 The coding agent that runs in the container, and how it signs in to its model.
 
-One agent today: Claude Code (the VS Code extension, optionally the CLI). What
-the rest of the tool needs to know about it - where it keeps its state, where
-it reads managed instructions and settings, which extension to install - is
-the `Agent` record below, so a second agent (Codex, for example) is a second
-record plus its own sign-in, not a hunt through devcontainer.py and session.py.
+Two agents, chosen per user or per session (`agent:`, `--agent`): Claude Code
+(the default) and OpenAI Codex, each as its VS Code extension and optionally
+its CLI baked into the tools image (`agent_cli`). What the rest of the tool
+needs to know about an agent - where it keeps its state and its login, where
+it reads managed (organization-level) instructions and settings, which files
+are its transcripts - is the `Agent` record below. The AWS side does not
+depend on the agent at all.
+
+Managed configuration, the layer the agent's user and project settings cannot
+override, follows each agent's own convention and is mounted read-only:
+
+- Claude Code: `/etc/claude-code/CLAUDE.md` (instructions) and
+  `/etc/claude-code/managed-settings.json` (hooks, and the Bedrock switch).
+- Codex: `/etc/codex/requirements.toml`, the administrator's requirements:
+  `additional_developer_instructions` (the same instructions), the hooks,
+  and for Bedrock the provider and its profile. `/etc/codex/config.toml`
+  (the system layer) sets the defaults: full access, because Codex's own
+  sandbox needs user namespaces (bubblewrap) or Landlock, which the
+  confined container does not offer - the container is the sandbox, as it
+  is for Claude Code. `requirements.toml` refuses the sandbox modes that
+  would only fail there.
+
+Both agents get the same two hooks (journal.py): every prompt the user sends
+and every tool call, before it runs, is recorded on the host by
+`cactus-record`, which waits until the host has copied the transcript.
 
 How the agent reaches its model (`auth:` in the config, one mode per user):
 
-- `login` (default): the claude.ai sign-in - Pro, Max, Team and Enterprise
-  plans, and Claude Console accounts - done once with /login inside a
-  container. The OAuth token is shared between workspaces by the host
-  (login.py); the analysis sandbox reuses it.
+- `login` (default): the agent's own sign-in, done once inside a container -
+  claude.ai (Pro, Max, Team, Enterprise) or a Claude Console account for
+  Claude Code; ChatGPT or an OpenAI API key (`codex login`) for Codex. The
+  login file is shared between workspaces by the host (login.py); the
+  analysis sandbox reuses Claude's.
 - `bedrock`: Amazon Bedrock, with everything on the AWS side prepared by the
-  user beforehand: a host profile dedicated to Claude Code
-  (`auth.claude_profile`) whose identity can invoke the Claude models, with
-  model access, Marketplace subscription and Anthropic's use-case form already
-  done. The tool enables, subscribes and deploys nothing for it. The profile is
-  copied into the container's AWS config under its own name, as the session's
-  profiles are: the host resolves it to its temporary credentials (SSO, role
-  or credential_process), writes them to a file of the session's read-only
+  user beforehand: a host profile dedicated to the agent (`auth.agent_profile`,
+  formerly `claude_profile`) whose identity can invoke the models, with model
+  access (and for Anthropic's models the Marketplace subscription and the
+  use-case form) already done. The tool enables, subscribes and deploys
+  nothing for it. The profile is copied into the container's AWS config under
+  its own name, as the session's profiles are: the host resolves it to its
+  temporary credentials, writes them to a file of the session's read-only
   ~/.aws and renews them; the profile's own configuration, SSO cache and keys
   stay on the host. Claude Code selects it with AWS_PROFILE in its managed
-  settings. It is a different profile from `analysis.profile`, the host
-  profile the analyses (report, review of permission requests, monitoring) run
-  on with Amazon Nova (bedrock.py), which never reaches the container.
+  settings; Codex uses its built-in `amazon-bedrock` provider (the Bedrock
+  Mantle endpoint, SigV4 with that profile), pinned in requirements.toml. It
+  is a different profile from `analysis.profile`, the host profile the
+  analyses run on with Amazon Nova (bedrock.py), which never reaches the
+  container.
 
 Not supported yet (documented, not implemented): Google Vertex AI / Agent
 Platform, Microsoft Foundry, an Anthropic API key through `apiKeyHelper`, an LLM
-gateway (`ANTHROPIC_BASE_URL`), Bedrock's Mantle endpoint.
+gateway (`ANTHROPIC_BASE_URL`).
 """
 
 import json
@@ -40,40 +63,153 @@ AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
 AUTH_MODES = (AUTH_LOGIN, AUTH_BEDROCK)
 
+# The hook command both agents run (container-bin/cactus-record, mounted read-only).
+RECORD_COMMAND = "/usr/local/bin/cactus-record"
+# What Claude Code and Codex give a hook before it is killed. cactus-record
+# gives up sooner (journal.py, RECORD_WAIT_SECONDS) and then refuses the call
+# itself: a hook that times out lets the call through.
+RECORD_HOOK_TIMEOUT = 30
+
 
 @dataclass(frozen=True)
 class Agent:
     """What the tool needs to know about a coding agent to run it in the container."""
 
     name: str
-    # VS Code extension installed in the container.
+    title: str
+    # VS Code extension installed in the container (on Open VSX too, for
+    # the editors that use it).
     vscode_extension: str
     # The agent's state directory in the container, and the variable that points it there.
     home: str
     home_env: str
-    # Where the agent reads managed (organization-level) instructions and
-    # settings, which user and project settings cannot override.
+    # On the host: workspaces/<hash>/<data_dir> is mounted as `home`, and
+    # <auth_dir>/<login_file> is the login shared between workspaces.
+    data_dir: str
+    auth_dir: str
+    login_file: str
+    # The host's own copy of the agent (a login made there is picked up):
+    # $<host_home_env>, else ~/<host_home>.
+    host_home: str
+    host_home_env: str
+    # Where the agent reads managed (organization-level) configuration, which
+    # user and project settings cannot override; mounted read-only.
     managed_dir: str
+    # The session's instructions, as a file in the managed directory. Claude
+    # Code loads it from there; Codex gets the same text in requirements.toml
+    # and the file is only the readable copy.
     instructions_file: str
     managed_settings_file: str
-    # The sign-in file inside `home` (auth `login`), shared between workspaces.
-    login_file: str
+    # The agent's transcripts under `home` (globs), copied to the host while
+    # the session runs (journal.py), and its prompt history.
+    transcript_globs: tuple[str, ...]
+    history_file: str
+    # npm package of the CLI (agent_cli: true bakes it into the tools image).
+    cli_package: str
+    cli_command: str
+    # Hosts the agent needs with auth `login` (egress: allowlist).
+    login_hosts: tuple[str, ...]
     auth_modes: tuple[str, ...]
 
 
 CLAUDE_CODE = Agent(
     name="claude-code",
+    title="Claude Code",
     vscode_extension="anthropic.claude-code",
     home="/home/vscode/.claude",
     home_env="CLAUDE_CONFIG_DIR",
+    data_dir="claude-data",
+    auth_dir="claude-auth",
+    login_file=".credentials.json",
+    host_home=".claude",
+    host_home_env="CLAUDE_CONFIG_DIR",
     managed_dir="/etc/claude-code",
     instructions_file="CLAUDE.md",
     managed_settings_file="managed-settings.json",
-    login_file=".credentials.json",
+    # Sessions, and the subagents' transcripts next to them.
+    transcript_globs=("projects/*/*.jsonl", "projects/*/*/subagents/*.jsonl"),
+    history_file="history.jsonl",
+    cli_package="@anthropic-ai/claude-code",
+    cli_command="claude",
+    login_hosts=("api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai"),
     auth_modes=AUTH_MODES,
 )
 
-# --- Bedrock ------------------------------------------------------------------
+CODEX = Agent(
+    name="codex",
+    title="Codex",
+    vscode_extension="openai.chatgpt",
+    home="/home/vscode/.codex",
+    home_env="CODEX_HOME",
+    data_dir="codex-data",
+    auth_dir="codex-auth",
+    login_file="auth.json",
+    host_home=".codex",
+    host_home_env="CODEX_HOME",
+    managed_dir="/etc/codex",
+    instructions_file="AGENTS.md",
+    managed_settings_file="requirements.toml",
+    # sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl
+    transcript_globs=("sessions/*/*/*/*.jsonl",),
+    history_file="history.jsonl",
+    cli_package="@openai/codex",
+    cli_command="codex",
+    # The ChatGPT sign-in and the API (with an API key too).
+    login_hosts=("api.openai.com", "auth.openai.com", "chatgpt.com"),
+    auth_modes=AUTH_MODES,
+)
+
+AGENTS = {agent.name: agent for agent in (CLAUDE_CODE, CODEX)}
+DEFAULT_AGENT = CLAUDE_CODE.name
+
+
+def agent_named(name: Optional[str]) -> Agent:
+    """The record for a configured agent name (None: the default)."""
+    try:
+        return AGENTS[name or DEFAULT_AGENT]
+    except KeyError:
+        raise ValueError(f"agent must be one of {', '.join(AGENTS)}") from None
+
+
+@dataclass(frozen=True)
+class BedrockAccess:
+    """auth `bedrock`: the container profile the agent reaches Bedrock with."""
+
+    profile: str
+    region: str
+    model: Optional[str] = None
+
+
+def managed_files(agent: Agent, instructions: Optional[str] = None,
+                  bedrock: Optional[BedrockAccess] = None, record: bool = True) -> dict[str, str]:
+    """
+    The files of the agent's managed directory for one session, by name.
+
+    Args:
+        instructions: the session's instructions (context.py), or None
+            without `ask_access`.
+        bedrock: the model access for auth `bedrock`.
+        record: the journal hooks (journal.py); off only in tests.
+    """
+    if agent is CODEX:
+        return _codex_files(instructions, bedrock, record)
+    files = {}
+    if instructions is not None:
+        files[agent.instructions_file] = instructions
+    settings: dict = {}
+    if bedrock:
+        settings["env"] = bedrock_env(bedrock.profile, bedrock.region, bedrock.model)
+    if record:
+        settings["hooks"] = {
+            "UserPromptSubmit": [{"hooks": [_claude_hook()]}],
+            "PreToolUse": [{"matcher": "*", "hooks": [_claude_hook()]}],
+        }
+    if settings:
+        files[agent.managed_settings_file] = json.dumps(settings, indent=2) + "\n"
+    return files
+
+
+# --- Claude Code ----------------------------------------------------------------
 
 
 def bedrock_env(profile: str, region: str, model: Optional[str] = None) -> dict[str, str]:
@@ -86,9 +222,80 @@ def bedrock_env(profile: str, region: str, model: Optional[str] = None) -> dict[
 
 def managed_settings(profile: str, region: str, model: Optional[str] = None) -> str:
     """
-    Claude Code's managed settings for a Bedrock session: the Bedrock switch,
-    the Claude profile of the container's AWS config and the region, in `env`.
-    Managed settings win over the user and project settings the agent could
-    write, so the agent cannot point Claude Code at another profile.
+    Claude Code's managed settings for a Bedrock session without the journal
+    hooks: the Bedrock switch, the Claude profile of the container's AWS
+    config and the region, in `env`. Managed settings win over the user and
+    project settings the agent could write, so the agent cannot point Claude
+    Code at another profile.
     """
-    return json.dumps({"env": bedrock_env(profile, region, model)}, indent=2) + "\n"
+    return managed_files(CLAUDE_CODE, bedrock=BedrockAccess(profile, region, model),
+                         record=False)[CLAUDE_CODE.managed_settings_file]
+
+
+def _claude_hook() -> dict:
+    return {"type": "command", "command": RECORD_COMMAND, "timeout": RECORD_HOOK_TIMEOUT}
+
+
+# --- Codex ----------------------------------------------------------------------
+
+CODEX_SYSTEM_CONFIG = "config.toml"
+
+
+def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], record: bool) -> dict[str, str]:
+    """requirements.toml (enforced), config.toml (defaults) and the readable copy of the instructions."""
+    requirements = [
+        "# Written by cactus for this session; the administrator's layer, which the",
+        "# user's and the project's config.toml cannot override.",
+        # The container is the sandbox: Codex's own needs what the container lacks.
+        'allowed_sandbox_modes = ["read-only", "danger-full-access"]',
+        # auth.json in CODEX_HOME, where the host shares it (there is no keyring).
+        'cli_auth_credentials_store = "file"',
+        "check_for_update_on_startup = false",
+    ]
+    if instructions is not None:
+        requirements.append(f"additional_developer_instructions = {toml_string(instructions)}")
+    if bedrock:
+        requirements += ['model_provider = "amazon-bedrock"']
+    if record:
+        requirements += ["", "[features]", "hooks = true"]
+        for event, matcher in (("UserPromptSubmit", None), ("PreToolUse", "*")):
+            requirements += ["", f"[[hooks.{event}]]"]
+            if matcher:
+                requirements.append(f"matcher = {toml_string(matcher)}")
+            requirements += [f"[[hooks.{event}.hooks]]", 'type = "command"',
+                             f"command = {toml_string(RECORD_COMMAND)}", f"timeout = {RECORD_HOOK_TIMEOUT}"]
+    if bedrock:
+        requirements += ["", "[model_providers.amazon-bedrock]", "[model_providers.amazon-bedrock.aws]",
+                         f"profile = {toml_string(bedrock.profile)}", f"region = {toml_string(bedrock.region)}"]
+
+    config = ['sandbox_mode = "danger-full-access"']
+    if bedrock and bedrock.model:
+        config.append(f"model = {toml_string(bedrock.model)}")
+
+    files = {CODEX.managed_settings_file: "\n".join(requirements) + "\n",
+             CODEX_SYSTEM_CONFIG: "\n".join(config) + "\n"}
+    if instructions is not None:
+        files[CODEX.instructions_file] = instructions
+    return files
+
+
+_TOML_ESCAPES = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\b": "\\b", "\f": "\\f"}
+
+
+def toml_string(value: str) -> str:
+    """
+    A TOML basic string, on one line. Not JSON's quoting: JSON writes a
+    character beyond the BMP as a surrogate pair, which TOML refuses.
+    """
+    out = []
+    for ch in value:
+        code = ord(ch)
+        if ch in _TOML_ESCAPES:
+            out.append(_TOML_ESCAPES[ch])
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        elif 0xD800 <= code <= 0xDFFF:  # a lone surrogate is not text
+            out.append("\\ufffd")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'

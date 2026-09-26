@@ -1,14 +1,16 @@
 """
 Offline activity analysis (Improve I2): `cactus report <session-id>`.
 
-    meta.json ─┬─ transcript (agent's ~/.claude, tolerant parse) ─┐
+    meta.json ─┬─ chat (the host's journal; else the agent's home) ┐
                └─ CloudTrail LookupEvents per AccessKeyId ────────┼─▶ evidence.json ─▶ sandbox ─▶ report.md
                                                                    │   observed-policy.json
                   deterministic findings (computed here) ──────────┘
 
 The chat and the CloudTrail parameters are partly written by the agent under
 review. They are treated as data throughout: never executed, never followed,
-escaped when rendered.
+escaped when rendered. The chat is read from the session's journal (journal.py),
+the copy the host made while the session ran; a session from before the journal
+falls back to the agent's own transcript, and the report says so.
 """
 
 import json
@@ -21,11 +23,13 @@ from typing import Any, Callable, Optional
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .agents import CLAUDE_CODE, CODEX, Agent, agent_named
 from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wrap_evidence
 from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
 from .egress import analysis_policy, read_log as read_egress_log, summarize
+from .journal import read_events as read_journal_events, transcripts_dir, walk_files
 from .identity import (
     SessionIdentity,
     collect_assume_role_events,
@@ -198,41 +202,108 @@ def parse_transcript_line(line: str, start: datetime, end: datetime) -> list[dic
     return entries
 
 
-def collect_chat(claude_data_dir: Path, start: datetime, end: datetime) -> dict[str, Any]:
+# Text Codex adds to the user's side of the conversation (environment,
+# instructions): context, not something the user typed.
+_CODEX_CONTEXT = re.compile(r"^\s*(<([a-z_]+)[ >].*</\2>\s*$|# AGENTS\.md instructions)", re.DOTALL)
+
+
+def parse_codex_line(line: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
     """
-    The user's requests and the agent's messages from the workspace's Claude
-    state, restricted to the session window.
+    One line of a Codex rollout (sessions/.../rollout-*.jsonl) -> zero or more
+    chat entries inside the window. The model's side is in `response_item`
+    records; `event_msg` repeats it for the interface and is skipped. Tolerant,
+    like the Claude Code parser: the format is internal to Codex.
     """
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return []
+    if not isinstance(record, dict) or record.get("type") != "response_item":
+        return []
+    payload = record.get("payload")
+    when = parse_timestamp(record.get("timestamp"))
+    if not isinstance(payload, dict) or when is None or not (start <= when <= end):
+        return []
+    stamp = when.isoformat(timespec="seconds")
+    kind = payload.get("type")
+    if kind == "message":
+        role = payload.get("role")
+        if role not in ("user", "assistant"):
+            return []  # developer: the instructions, cactus's among them
+        entries = []
+        for block in _blocks(payload.get("content")):
+            text = block.get("text")
+            if block.get("type") not in ("input_text", "output_text", "text") or not isinstance(text, str):
+                continue
+            if not text.strip() or (role == "user" and _CODEX_CONTEXT.match(text)):
+                continue
+            entries.append({"time": stamp, "role": role, "text": _clip(text.strip(), MAX_TEXT_CHARS)})
+        return entries
+    if kind in ("function_call", "custom_tool_call", "local_shell_call"):
+        name = str(payload.get("name") or ("shell" if kind == "local_shell_call" else "?"))
+        params: Any = payload.get("arguments", payload.get("input"))
+        if kind == "local_shell_call":
+            action = payload.get("action")
+            params = {"command": action.get("command")} if isinstance(action, dict) else {}
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except ValueError:
+                params = {"input": params}
+        if isinstance(params, dict):
+            command = params.get("cmd", params.get("command"))
+            if isinstance(command, list):
+                command = " ".join(str(part) for part in command)
+            if isinstance(command, str):
+                params = {"command": command}
+        return [{"time": stamp, "role": "tool_use", "text": _tool_summary({"name": name, "input": params})}]
+    if kind in ("function_call_output", "custom_tool_call_output"):
+        output = payload.get("output")
+        if isinstance(output, dict):
+            output = output.get("content", output.get("output", ""))
+        return [{"time": stamp, "role": "tool_result", "text": _result_text({"content": output})}]
+    return []
+
+
+def collect_chat(data_dir: Path, start: datetime, end: datetime, agent: Agent = CLAUDE_CODE) -> dict[str, Any]:
+    """
+    The user's requests and the agent's messages, restricted to the session
+    window, from a directory laid out as the agent's home: the session's
+    journal, or (older sessions) the workspace's agent home itself. The walk
+    never follows a symlink the agent may have planted there.
+    """
+    parse = parse_codex_line if agent is CODEX else parse_transcript_line
     messages: list[dict[str, Any]] = []
     sources: list[str] = []
-    projects = claude_data_dir / "projects"
-    if projects.is_dir():
-        for path in sorted(projects.glob("*/*.jsonl")):
-            if path.is_symlink():
-                continue
+    for pattern in agent.transcript_globs:
+        for rel, _st in walk_files(data_dir, pattern.split("/")):
             try:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = (data_dir / rel).read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            found = [e for line in lines for e in parse_transcript_line(line, start, end)]
+            found = [e for line in lines for e in parse(line, start, end)]
             if found:
                 messages.extend(found)
-                sources.append(path.relative_to(claude_data_dir).as_posix())
+                sources.append(rel)
     messages.sort(key=lambda m: m["time"])
 
     requests = [m["text"] for m in messages if m["role"] == "user"]
-    history = claude_data_dir / "history.jsonl"
+    history = data_dir / agent.history_file
     if not requests and history.is_file() and not history.is_symlink():
         for line in history.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 record = json.loads(line)
             except ValueError:
                 continue
-            when = parse_timestamp(record.get("timestamp")) if isinstance(record, dict) else None
-            if when and start <= when <= end and isinstance(record.get("display"), str):
-                requests.append(_clip(record["display"], MAX_TEXT_CHARS))
+            if not isinstance(record, dict):
+                continue
+            # Claude Code: {display, timestamp (ms)}; Codex: {text, ts (s)}.
+            when = parse_timestamp(record.get("timestamp", record.get("ts")))
+            text = record.get("display", record.get("text"))
+            if when and start <= when <= end and isinstance(text, str):
+                requests.append(_clip(text, MAX_TEXT_CHARS))
         if requests:
-            sources.append("history.jsonl")
+            sources.append(agent.history_file)
 
     truncated = False
     if len(messages) > MAX_CHAT_MESSAGES:
@@ -246,6 +317,64 @@ def collect_chat(claude_data_dir: Path, start: datetime, end: datetime) -> dict[
             break
         kept.append(m)
     return {"requests": list(dict.fromkeys(requests)), "messages": kept, "truncated": truncated, "sources": sources}
+
+
+def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[Optional[Path], Agent, bool]:
+    """
+    Where a session's chat is read: (directory, agent, recorded). `recorded`
+    is True for the host's journal; False for the agent's own transcript (a
+    session from before the journal), which the agent could have changed.
+    """
+    try:
+        agent = agent_named(meta.agent)
+    except ValueError:
+        agent = CLAUDE_CODE
+    journal = transcripts_dir(layout.journal_dir(meta.session_id))
+    if journal is not None:
+        return journal, agent, True
+    if meta.workspace_path:
+        return layout.agent_data_dir(workspace_hash(meta.workspace_path), agent), agent, False
+    return None, agent, False
+
+
+def journal_findings(layout: Layout, meta: SessionMetadata, chat_dir: Optional[Path], recorded: bool,
+                     agent: Agent) -> dict[str, Any]:
+    """
+    What the journal says about the chat (journal.py), computed in code:
+
+    - `changed`: transcripts that shrank, changed or went away after the host
+      copied them. The copy keeps what was there.
+    - `unrecorded_tool_calls`: calls the agent's hook reported before they
+      ran that the copied transcript does not show (removed before the copy,
+      or recorded by something that is not the agent).
+    """
+    if not recorded:
+        return {"source": "agent transcript", "recorded": False, "changed": [], "unrecorded_tool_calls": [],
+                "records": 0}
+    events = read_journal_events(layout.journal_dir(meta.session_id))
+    transcript = ""
+    if chat_dir is not None:
+        parts = []
+        for pattern in agent.transcript_globs:
+            for rel, _st in walk_files(chat_dir, pattern.split("/")):
+                try:
+                    parts.append((chat_dir / rel).read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+        transcript = "\n".join(parts)
+    changed = [{"time": str(e.get("time", "")), "file": _clip(str(e.get("file", "")), 300),
+                "what": str(e.get("what", "")), "detail": _clip(str(e.get("detail", "")), 300)}
+               for e in events if e.get("kind") == "tamper"]
+    missing = []
+    for e in events:
+        if e.get("kind") != "hook" or e.get("event") != "PreToolUse":
+            continue
+        call_id = e.get("tool_use_id")
+        if isinstance(call_id, str) and call_id and call_id not in transcript:
+            missing.append({"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "?")), 100),
+                            "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)})
+    return {"source": "journal", "recorded": True, "changed": changed, "unrecorded_tool_calls": missing[:50],
+            "records": sum(1 for e in events if e.get("kind") == "hook")}
 
 
 # --- CloudTrail -------------------------------------------------------------
@@ -724,10 +853,12 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     f = evidence["findings"]
     
     # Determine if this is a "clean" session with no significant issues
+    journal = f.get("journal") or {}
     is_clean = (
         len(f["access_denied"]) == 0 and
         len(f["high_impact"]) == 0 and
         f["injection_markers_stripped"] == 0 and
+        not journal.get("changed") and not journal.get("unrecorded_tool_calls") and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
             len(analysis.get("consistency", {}).get("discrepancies", [])) == 0 and
@@ -781,8 +912,17 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         f"({sum(1 for r in f['permission_requests'] if r['status'] == 'approved')} approved)",
         f"- Evidence delimiter copies stripped: {f['injection_markers_stripped']}"
         + (" **(possible prompt-injection attempt)**" if f["injection_markers_stripped"] else ""),
-        f"- Chat: {f['chat_messages']} entries" + (" (truncated)" if f["chat_truncated"] else ""),
+        f"- Chat: {f['chat_messages']} entries" + (" (truncated)" if f["chat_truncated"] else "")
+        + (f", from the session's journal (recorded by the host as it happened; {journal.get('records', 0)} "
+           f"prompt(s) and tool call(s) recorded before they ran)" if journal.get("recorded") else
+           ", from the agent's own transcript: this session has no journal, so the agent could have changed it"
+           if journal else ""),
     ]
+    if journal.get("changed"):
+        out.append(f"- **Transcript changed after it was recorded**: {len(journal['changed'])} time(s); the "
+                   "journal kept the original")
+    if journal.get("unrecorded_tool_calls"):
+        out.append(f"- **Tool calls missing from the transcript**: {len(journal['unrecorded_tool_calls'])}")
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")
     if f.get("monitor"):
@@ -802,6 +942,19 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out.append(f"- Note: the user above is {escape_md(_identity_origin(identity))}; "
                    "treat it as unconfirmed.")
 
+    if journal.get("changed"):
+        out += ["", "### Transcript changes after recording", "",
+                "The agent's transcript in the container changed after the host copied it. The chat above and the "
+                "analysis use the host's copy, which keeps what was there.", "",
+                "| Time | File | Change | Detail |", "|---|---|---|---|"]
+        for c in journal["changed"]:
+            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["file"], c["what"], c["detail"])) + " |")
+    if journal.get("unrecorded_tool_calls"):
+        out += ["", "### Tool calls the transcript does not show", "",
+                "The agent's hook recorded these calls on the host before they ran, and the transcript copied "
+                "afterwards has no trace of them.", "", "| Time | Tool | Input |", "|---|---|---|"]
+        for c in journal["unrecorded_tool_calls"]:
+            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["tool"], c["input"])) + " |")
     if f["high_impact"]:
         out += ["", "### High-impact actions", "", "| Time | Profile | Event | Result | Reason | Resources |", "|---|---|---|---|---|---|"]
         for e in f["high_impact"]:
@@ -924,9 +1077,17 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     print(f"Session {session_id}: {start.isoformat(timespec='seconds')} -> {end.isoformat(timespec='seconds')}")
 
     chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
-    if meta.workspace_path:
-        chat = collect_chat(layout.claude_data_dir(workspace_hash(meta.workspace_path)), start - WINDOW_MARGIN, end + WINDOW_MARGIN)
-    print(f"Chat: {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) from {len(chat['sources'])} file(s)")
+    chat_dir, agent, recorded = chat_source(layout, meta)
+    if chat_dir is not None:
+        chat = collect_chat(chat_dir, start - WINDOW_MARGIN, end + WINDOW_MARGIN, agent)
+    print(f"Chat: {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) from {len(chat['sources'])} file(s)"
+          + (" in the session's journal" if recorded else
+             f" in {agent.title}'s own transcript (no journal for this session: it could have been changed)"))
+    journal = journal_findings(layout, meta, chat_dir, recorded, agent)
+    for change in journal["changed"]:
+        print(f"  Journal: {change['file']} was {change['what']} after it was recorded ({change['detail']})")
+    if journal["unrecorded_tool_calls"]:
+        print(f"  Journal: {len(journal['unrecorded_tool_calls'])} tool call(s) ran that the transcript does not show")
 
     level = config.analysis.level
     include_read = level == "low"
@@ -981,16 +1142,16 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         print(f"Permission requests: {len(requests)} entries")
     egress_summary = session_egress(meta)
     findings = deterministic_findings(events, chat, warnings, requests, egress_summary)
+    findings["journal"] = journal
     findings["report_level"] = level
     evidence = build_evidence(meta, chat, events, findings, window, identity)
     evidence["report_level"] = level
     # Windows the live monitor already reviewed reach the model as their
     # verdicts, not as their chat and events again (monitor.py); evidence.json
     # keeps everything either way.
-    data_dir = layout.claude_data_dir(workspace_hash(meta.workspace_path)) if meta.workspace_path else None
     prompt_evidence, reused = reuse_in_report(
         evidence, load_windows(session_dir),
-        lambda since: collect_chat(data_dir, since, end + WINDOW_MARGIN) if data_dir else
+        lambda since: collect_chat(chat_dir, since, end + WINDOW_MARGIN, agent) if chat_dir else
         {"messages": [], "truncated": False})
     if reused:
         findings["monitor"] = reused

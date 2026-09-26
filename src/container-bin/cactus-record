@@ -1,0 +1,45 @@
+#!/bin/bash
+# cactus-record: the agent's hook (UserPromptSubmit, PreToolUse) that puts each
+# prompt and each tool call on the host's record before it goes on. Mounted
+# read-only at /usr/local/bin/cactus-record and named in the agent's managed
+# settings, which the agent cannot change.
+#
+# What the agent hands the hook (JSON on stdin) is dropped in a directory the
+# host watches. The host copies the agent's transcript up to this point to a
+# place the container cannot reach, and answers in a read-only directory; only
+# then does the call go on. No answer in time and the call is refused (exit 2):
+# nothing runs unrecorded. Files only, no network; needs nothing but bash and
+# coreutils. The host validates everything.
+set -u
+
+RECORD=/run/cactus/record
+ACKS=/run/cactus/record-ack
+MAX_BYTES=262144
+WAIT_TENTHS=200   # 20 seconds, less than the hook's own timeout
+
+refuse() {
+  echo "cactus: $1" >&2
+  exit 2
+}
+
+if [ ! -d "$RECORD" ] || [ ! -w "$RECORD" ]; then
+  refuse "$RECORD is not writable, so this cannot be recorded on the host and was not run."
+fi
+
+id="$(date +%s%N)-$$-$RANDOM"
+tmp="$RECORD/.$id.tmp"
+# Past the limit the host gets a truncated record and says so; the rest of the
+# input is still read, so the agent is not left writing into a closed pipe.
+if ! { head -c "$((MAX_BYTES + 1))" > "$tmp"; cat > /dev/null; }; then
+  rm -f -- "$tmp"
+  refuse "cannot write the record, so this was not run."
+fi
+mv -f -- "$tmp" "$RECORD/$id.json" || refuse "cannot write the record, so this was not run."
+
+for ((i = 0; i < WAIT_TENTHS; i++)); do
+  if [ -e "$ACKS/$id" ]; then
+    exit 0
+  fi
+  sleep 0.1
+done
+refuse "the host did not record this within 20 seconds, so it was not run. The cactus session on the host may be stopping or stuck; tell the user."

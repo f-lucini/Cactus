@@ -38,10 +38,10 @@ class TestConfig:
         config = Config._from_dict({"auth": {**BEDROCK, "region": "eu-west-1",
                                              "model": "eu.anthropic.claude-sonnet-4-6"}, "analysis": NOVA})
         auth = config.auth
-        assert auth.bedrock and auth.claude_profile == "claude"
+        assert auth.bedrock and auth.agent_profile == "claude"
         assert auth.model == "eu.anthropic.claude-sonnet-4-6"
         assert config.analysis.bedrock and config.analysis.profile == "ai"  # Nova by default on Bedrock
-        with pytest.raises(ValueError, match="needs auth.claude_profile"):
+        with pytest.raises(ValueError, match="needs auth.agent_profile"):
             Config._from_dict({"auth": "bedrock"})
         with pytest.raises(ValueError, match="needs analysis.profile"):
             Config._from_dict({"auth": BEDROCK})
@@ -49,7 +49,7 @@ class TestConfig:
     @pytest.mark.parametrize("value, match", [
         ({"mode": "vertex"}, "auth.mode"),
         ({"mode": "login", "claude_profile": "x"}, "bedrock only"),
-        ({"mode": "bedrock", "claude_profile": "c d"}, "auth.claude_profile"),
+        ({"mode": "bedrock", "claude_profile": "c d"}, "auth.agent_profile"),
         ({**BEDROCK, "profile": "ai"}, "now analysis.profile"),
         ({**BEDROCK, "token": "t"}, "unknown keys"),
     ])
@@ -78,7 +78,7 @@ class TestAnalysisEngine:
         ({"analysis": {"engine": "gpt"}}, "analysis.engine must be"),
         ({"analysis": {"profile": "ai"}}, "engine bedrock only"),
         ({"analysis": {"engine": "bedrock", "profile": "../x"}}, "analysis.profile must be"),
-        ({"auth": BEDROCK, "analysis": {"profile": "claude"}}, "dedicated to Claude Code"),
+        ({"auth": BEDROCK, "analysis": {"profile": "claude"}}, "dedicated to the agent"),
         ({"logging_account": {"profile": "log", "bedrock": {"enabled": True}}}, "no longer a setting"),
     ])
     def test_invalid(self, data, match):
@@ -122,9 +122,11 @@ class TestContainer:
         assert not any("cactus-perm" in m for m in mounts)  # ask_access is off: no request channel
         assert config["customizations"]["vscode"]["settings"]["claudeCode.disableLoginPrompt"] is True
 
-    def test_login_mode_mounts_no_managed_settings(self, tmp_path):
+    def test_login_mode_mounts_no_aws_config(self, tmp_path):
         config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, aws_credentials=False)
-        assert not any(AWS_MOUNT in m or CLAUDE_CODE.managed_dir in m for m in config["mounts"])
+        assert not any(AWS_MOUNT in m for m in config["mounts"])
+        # The managed directory is there anyway: it carries the journal's hooks.
+        assert any(m.endswith(f"target={CLAUDE_CODE.managed_dir},type=bind,readonly") for m in config["mounts"])
         settings = config["customizations"]["vscode"]["settings"]
         assert "claudeCode.disableLoginPrompt" not in settings  # the login prompt belongs in this mode
         # VS Code never answers git in the container with the host's account (gitaccess.py).
@@ -229,7 +231,7 @@ class TestSession:
             assert session._renew_credentials() is None  # not due yet
             # Fifteen minutes later: inside both the rotator's and botocore's refresh windows.
             soon = datetime.now(timezone.utc) + timedelta(minutes=5)
-            credentials._expiry_time = session._claude.credentials.expiration = soon
+            credentials._expiry_time = session._agent_profile.credentials.expiration = soon
             assert session._renew_credentials() is not None
             assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000002"
             assert load_metadata(session.session_dir).agent_auth["access_keys"][-1] == "ASIACLAUDE0000002"
@@ -242,7 +244,7 @@ class TestSession:
         from cactus.session import SessionError
         use_aws(monkeypatch, lambda profile: {"sts": None, "credentials": credentials})
         session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
-        with pytest.raises(SessionError, match="auth.claude_profile 'claude'"):
+        with pytest.raises(SessionError, match="auth.agent_profile 'claude'"):
             session.start()
         session.stop()
 
@@ -254,3 +256,84 @@ class TestSession:
         with pytest.raises(SessionError, match="cannot also be a session profile"):
             session.start()
         session.stop()
+
+
+class TestManagedFiles:
+    """What each agent finds in its managed directory (agents.managed_files), which it cannot override."""
+
+    def test_claude_code_gets_hooks_and_instructions(self):
+        from cactus.agents import RECORD_COMMAND, managed_files
+        files = managed_files(CLAUDE_CODE, "# rules\n")
+        assert files["CLAUDE.md"] == "# rules\n"
+        hooks = json.loads(files["managed-settings.json"])["hooks"]
+        assert set(hooks) == {"UserPromptSubmit", "PreToolUse"}
+        assert hooks["PreToolUse"][0]["matcher"] == "*"
+        assert hooks["PreToolUse"][0]["hooks"][0]["command"] == RECORD_COMMAND
+
+    def test_claude_code_on_bedrock_keeps_the_hooks(self):
+        from cactus.agents import BedrockAccess, managed_files
+        settings = json.loads(managed_files(CLAUDE_CODE, None, BedrockAccess("claude", "eu-west-1"))["managed-settings.json"])
+        assert settings["env"]["AWS_PROFILE"] == "claude" and "hooks" in settings
+        assert "CLAUDE.md" not in managed_files(CLAUDE_CODE, None)
+
+    def test_codex_gets_requirements_it_cannot_override(self):
+        import tomllib
+        from cactus.agents import CODEX, RECORD_COMMAND, managed_files
+        files = managed_files(CODEX, "# rules \U0001F335 \"quoted\"\n\ttab \\ back\n")
+        requirements = tomllib.loads(files["requirements.toml"])
+        assert requirements["additional_developer_instructions"] == "# rules \U0001F335 \"quoted\"\n\ttab \\ back\n"
+        # Codex's own sandbox cannot run in the confined container: the container is the sandbox.
+        assert requirements["allowed_sandbox_modes"] == ["read-only", "danger-full-access"]
+        assert requirements["cli_auth_credentials_store"] == "file"
+        assert requirements["features"]["hooks"] is True
+        pre = requirements["hooks"]["PreToolUse"][0]
+        assert pre["matcher"] == "*" and pre["hooks"][0]["command"] == RECORD_COMMAND
+        assert requirements["hooks"]["UserPromptSubmit"][0]["hooks"][0]["type"] == "command"
+        assert "model_provider" not in requirements
+        assert tomllib.loads(files["config.toml"]) == {"sandbox_mode": "danger-full-access"}
+        assert files["AGENTS.md"].startswith("# rules")
+
+    def test_codex_on_bedrock_is_pinned_to_its_profile(self):
+        import tomllib
+        from cactus.agents import CODEX, BedrockAccess, managed_files
+        files = managed_files(CODEX, None, BedrockAccess("agent-model", "us-east-1", "openai.gpt-oss-120b-1:0"))
+        requirements = tomllib.loads(files["requirements.toml"])
+        assert requirements["model_provider"] == "amazon-bedrock"
+        assert requirements["model_providers"]["amazon-bedrock"]["aws"] == {"profile": "agent-model",
+                                                                           "region": "us-east-1"}
+        assert "additional_developer_instructions" not in requirements and "AGENTS.md" not in files
+        assert tomllib.loads(files["config.toml"])["model"] == "openai.gpt-oss-120b-1:0"
+
+    def test_toml_strings_survive_anything(self):
+        import tomllib
+        from cactus.agents import toml_string
+        for text in ["", "a\"b", "back\\slash", "\x00\x1f\x7f", "\ud800 lone", "\U0001F600 émoji", "line\r\nend"]:
+            parsed = tomllib.loads(f"v = {toml_string(text)}")["v"]
+            assert parsed == text.replace("\ud800", "�")
+
+    def test_agent_named(self):
+        from cactus.agents import CODEX, agent_named
+        assert agent_named(None) is CLAUDE_CODE and agent_named("codex") is CODEX
+        with pytest.raises(ValueError, match="agent must be one of"):
+            agent_named("gemini")
+
+
+class TestAgentConfig:
+    def test_agent_ide_and_the_older_names(self):
+        config = Config._from_dict({"agent": "codex", "ide": "cursor", "claude_cli": True,
+                                    "auth": {**BEDROCK}, "analysis": NOVA})
+        assert (config.agent, config.ide, config.agent_cli, config.auth.agent_profile) == ("codex", "cursor", True, "claude")
+        assert config.agent_record.title == "Codex" and config.editor_record.name == "Cursor"
+        assert Config().agent == "claude-code" and Config().ide == "vscode"
+        assert Config._from_dict({"agent": None, "ide": None}).agent == "claude-code"
+
+    @pytest.mark.parametrize("data, match", [
+        ({"agent": "gemini"}, "agent must be one of"),
+        ({"ide": "emacs"}, "ide must be one of"),
+        ({"agent_cli": "yes"}, "agent_cli must be true or false"),
+        ({"auth": {"mode": "bedrock", "agent_profile": "a", "claude_profile": "b"}, "analysis": NOVA},
+         "earlier name"),
+    ])
+    def test_invalid(self, data, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict(data)

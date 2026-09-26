@@ -22,13 +22,15 @@ def layout(tmp_path) -> Layout:
 @pytest.fixture(autouse=True)
 def no_host_login(monkeypatch, tmp_path):
     """
-    The host's own Claude login (`~/.claude/.credentials.json`) is a candidate
-    for the shared login: point the lookup at an empty directory under tmp so
-    the developer's real login never reaches a test layout.
+    The host's own agent login (`~/.claude/.credentials.json`,
+    `~/.codex/auth.json`) is a candidate for the shared login: point the
+    lookup at an empty directory under tmp so the developer's real login never
+    reaches a test layout.
     """
     from cactus import login
 
-    monkeypatch.setattr(login, "host_login_paths", lambda: [tmp_path / "host-claude" / login.CREDENTIALS_FILE])
+    monkeypatch.setattr(login, "host_login_paths",
+                        lambda agent=login.CLAUDE_CODE: [tmp_path / f"host-{agent.host_home.lstrip('.')}" / agent.login_file])
 
 
 @pytest.fixture(autouse=True)

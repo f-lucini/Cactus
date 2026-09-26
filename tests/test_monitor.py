@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from cactus.analyzer import AnalysisError
+from cactus.agents import CLAUDE_CODE
 from cactus.config import Config, Layout
 from cactus.monitor import MONITOR_FILE, Monitor, load_windows, reuse_in_report, validate_review
 from cactus.session import SessionMetadata
@@ -39,6 +40,10 @@ class FakeSession:
         self.metadata = SessionMetadata(session_id=self.session_id, start_time=START.isoformat(),
                                         profiles=["default"], accounts=["111111111111"], access_key_ids=["ASIA1"],
                                         access_keys={"default": ["ASIA1"]}, regions={"default": "eu-west-1"})
+
+    def chat_source(self):
+        """Like Session.chat_source for a session without a journal: the agent's own home."""
+        return self.layout.claude_data_dir(self.ws_hash), CLAUDE_CODE
 
 
 @pytest.fixture

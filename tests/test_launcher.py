@@ -3,13 +3,15 @@
 import base64
 import json
 import subprocess
+
+import pytest
 from unittest.mock import patch
 
 from cactus import host, launcher
 
 from .conftest import requires_posix
 from cactus.launcher import (
-    close_vscode_window,
+    close_editor_window,
     detect_platform,
     devcontainer_uri,
     open_in_devcontainer,
@@ -134,7 +136,7 @@ class TestOpen:
 class TestClose:
     def test_only_on_wsl(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        assert close_vscode_window("/home/u/p") is False
+        assert close_editor_window("/home/u/p") is False
 
     def test_powershell_matches_name_hash_and_dev_container(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
@@ -146,19 +148,19 @@ class TestClose:
             return subprocess.CompletedProcess(cmd, 0, "closed\n", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        assert close_vscode_window("/home/u/it's mine", "abc123def456") is True
+        assert close_editor_window("/home/u/it's mine", "abc123def456") is True
         script = scripts[0]
         assert "$name = 'it''s mine'" in script
         assert "$hash = 'abc123def456'" in script
         # Every top-level window is enumerated: MainWindowTitle sees one window per process.
         assert "EnumWindows" in script and "MainWindowTitle" not in script
-        assert "Contains('Dev Container')" in script
+        assert "$marker = 'Dev Container'" in script and "Contains($marker)" in script
         assert "'Code', 'Code - Insiders'" in script
 
     def test_nothing_closed(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
-        assert close_vscode_window("/home/u/p") is False
+        assert close_editor_window("/home/u/p") is False
 
     def test_powershell_failure(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
@@ -167,7 +169,7 @@ class TestClose:
             raise subprocess.TimeoutExpired(cmd, 30)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        assert close_vscode_window("/home/u/p") is False
+        assert close_editor_window("/home/u/p") is False
 
 
 class TestPowershellLiteral:
@@ -180,3 +182,58 @@ class TestPowershellLiteral:
 
     def test_strips_control_characters(self):
         assert "\n" not in powershell_literal("a\nb")
+
+
+class TestEditors:
+    """VS Code, Cursor and Kiro: each opens the session's container its own way (launcher.py)."""
+
+    def test_cursor_on_wsl_resolves_the_container_inside_wsl(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+        uri = launcher.devcontainer_uri("/home/me/proj", launcher.CURSOR)
+        authority = uri.split("://", 1)[1].split("/", 1)[0]
+        encoded, suffix = authority.removeprefix("dev-container+").split("@", 1)
+        assert suffix == "wsl+Ubuntu-24.04" and uri.endswith("/workspaces/proj")
+        assert json.loads(bytes.fromhex(encoded)) == {
+            "settingType": "config", "workspacePath": "/home/me/proj",
+            "devcontainerPath": "/home/me/proj/.devcontainer/devcontainer.json"}
+
+    def test_cursor_elsewhere_takes_the_host_paths(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
+        uri = launcher.devcontainer_uri("/home/me/proj", launcher.CURSOR)
+        assert "@wsl" not in uri
+        encoded = uri.split("dev-container+", 1)[1].split("/", 1)[0]
+        assert json.loads(bytes.fromhex(encoded))["workspacePath"] == "/home/me/proj"
+
+    def test_kiro_attaches_over_ssh_to_the_named_container(self):
+        assert launcher.devcontainer_uri("/home/me/proj", launcher.KIRO, "abc123") == \
+            "vscode-remote://ssh-remote+cactus-abc123/workspaces/proj"
+        with pytest.raises(ValueError, match="SSH"):
+            launcher.devcontainer_uri("/home/me/proj", launcher.KIRO)
+
+    def test_the_manual_recipe_names_the_editor(self, monkeypatch):
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
+        ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc123")
+        assert not ok and "kiro --folder-uri" in message and "jeanp413.open-remote-ssh" in message
+        ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.CURSOR)
+        assert "cursor --folder-uri" in message and "anysphere.remote-containers" in message
+
+    def test_editor_version_reads_the_commit(self, monkeypatch):
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/kiro")
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
+        assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")
+
+    def test_editor_named(self):
+        assert launcher.editor_named(None) is launcher.VSCODE and launcher.editor_named("kiro") is launcher.KIRO
+        with pytest.raises(ValueError, match="ide must be one of"):
+            launcher.editor_named("emacs")
+
+    def test_kiro_windows_are_found_by_their_ssh_title(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
+        scripts = []
+        monkeypatch.setattr(launcher.subprocess, "run", lambda cmd, **k: scripts.append(cmd) or
+                            subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+        launcher.close_editor_window("/home/me/proj", "abc123", launcher.KIRO)
+        script = base64.b64decode(scripts[0][-1]).decode("utf-16-le")
+        assert "$marker = 'SSH:'" in script and "Get-Process -Name 'Kiro'" in script
