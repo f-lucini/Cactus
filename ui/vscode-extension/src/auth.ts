@@ -6,8 +6,10 @@
  * With VS Code on Windows and the server in WSL the file is in the distro:
  * the health check names it, and it is read through \\wsl.localhost. That
  * answer is not trusted as it comes (anything may hold the port): only a
- * distro name and a ~/.cactus/api-token path are accepted, and the token is
- * used only once the server has proved it holds it (serverProofHolds).
+ * distro name and a ~/.cactus/api-token path of a login user's home in that
+ * distro are accepted (a deeper .cactus could be one a container wrote
+ * through its workspace), and the token is used only once the server has
+ * proved it holds it (serverProofHolds).
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
@@ -24,8 +26,8 @@ export interface ServerInfo {
 }
 
 const DISTRO_RE = /^[A-Za-z0-9._-]{1,64}$/;
-// A home directory's: a deeper .cactus could be one a container wrote through its workspace.
-const WSL_TOKEN_FILE_RE = /^\/(?:home\/[A-Za-z0-9._-]+|root)\/\.cactus\/api-token$/;
+const WSL_TOKEN_FILE_RE = /^\/(?:[A-Za-z0-9._-]+\/)*\.cactus\/api-token$/;
+const TOKEN_FILE_SUFFIX = '/.cactus/api-token';
 
 /** Where the token file is, seen from this machine. */
 export function tokenFilePath(server: ServerInfo | undefined, clientPlatform: string = process.platform): string {
@@ -52,9 +54,26 @@ export function serverProofHolds(token: string, challenge: string, proof: unknow
   return timingSafeEqual(expected, Buffer.from(proof, 'hex'));
 }
 
+/** Whether `home` is the home of root or of a login user (uid 1000 and up) in /etc/passwd. */
+export function isLoginHome(passwd: string, home: string): boolean {
+  return passwd.split('\n').some((line) => {
+    const fields = line.split(':');
+    const uid = /^[0-9]+$/.test(fields[2] ?? '') ? Number(fields[2]) : -1;
+    return fields.length >= 7 && fields[5].replace(/\/+$/, '') === home
+      && (uid === 0 || (uid >= 1000 && uid < 60000));
+  });
+}
+
 export async function readToken(server: ServerInfo | undefined): Promise<string | undefined> {
   try {
-    const value = (await fs.readFile(tokenFilePath(server), 'ascii')).trim();
+    const file = tokenFilePath(server);
+    if (file.startsWith('\\\\wsl.localhost\\')) {
+      const passwd = await fs.readFile(`\\\\wsl.localhost\\${server?.wsl_distro}\\etc\\passwd`, 'utf8');
+      if (!isLoginHome(passwd, (server?.token_file ?? '').slice(0, -TOKEN_FILE_SUFFIX.length))) {
+        return undefined;
+      }
+    }
+    const value = (await fs.readFile(file, 'ascii')).trim();
     return /^[0-9a-f]{64}$/.test(value) ? value : undefined;
   } catch {
     return undefined;
