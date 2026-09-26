@@ -63,7 +63,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 - with the allowlist: extra allowed and denied hosts, and whether package registries are reachable (`egress.allow`, `egress.deny`, `egress.packages`);
 - the git identity, and extra git config keys to carry over (`git.identity`, `git.host_config`);
-- which of the configured git tokens and SSH key the session gets. The tokens and the key themselves are set in *Settings* only; the form never sends one.
+- which of the configured git tokens and SSH key the session gets. The tokens and the key themselves are set in *Settings* only; the form never sends one. With the allowlist, a git host is allowed because it has a token: a host whose token the session does not get is not reachable either, unless it is also among the allowed hosts.
 
 They are checked like the same keys in the configuration file, listed under the equivalent command, and kept for *Start again*.
 

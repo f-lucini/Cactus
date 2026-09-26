@@ -165,6 +165,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     }
   }, [initialOptions]);
 
+  const tokenHosts = useMemo(() => Array.from(new Set((config?.git?.credentials || []).map((c) => c.host))), [config]);
+
   const options = useMemo<StartSessionOptions>(() => {
     const permissions: string[] = [];
     const policyFiles: string[] = [];
@@ -204,17 +206,19 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       egress_packages: allowlist && egressPackages ? egressPackages === 'true' : null,
       git_identity: gitIdentity === '' ? null : gitIdentity === 'set' ? { name: gitName.trim(), email: gitEmail.trim() } : gitIdentity,
       git_host_config: gitHostConfig,
-      git_credentials: gitCredentials,
+      // Only hosts the loaded config still has a token for: one kept from a
+      // previous org or a recorded session has no checkbox to untick it, and
+      // the server would refuse the start.
+      git_credentials: config && gitCredentials ? gitCredentials.filter((h) => tokenHosts.includes(h)) : gitCredentials,
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
   }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, extensions, tools, reportAfter, monitorEvery,
       launchIde, egressAllow, egressDeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitSshKey,
-      globalPolicyFile, configPath, org, config]);
+      globalPolicyFile, configPath, org, config, tokenHosts]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
   const noFlagSettings = useMemo(() => sessionSettings(options), [options]);
 
-  const tokenHosts = Array.from(new Set((config?.git?.credentials || []).map((c) => c.host)));
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
     const next = chosenHosts.includes(host) ? chosenHosts.filter((h) => h !== host) : [...chosenHosts, host];
@@ -478,7 +482,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               />
             </Field>
           </div>
-          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets.">
+          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets. With the allowlist, a host without its token is not reachable either, unless an allowed host names it.">
             {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
             {tokenHosts.map((host) => (
               <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
