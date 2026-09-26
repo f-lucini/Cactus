@@ -400,6 +400,30 @@ class TestEditorCommand:
         with pytest.raises(EditorError, match="cannot run myeditor"):
             run_editor(tmp_path / "x.json")
 
+    def test_an_editor_back_at_once_is_waited_for_where_it_may_not_block(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("EDITOR", "notepad")
+        monkeypatch.setattr("cactus.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: True)})())
+        target = tmp_path / "x.json"
+        target.write_text("[]")
+        prompts = []
+        monkeypatch.setattr("builtins.input", lambda text: prompts.append(text))
+        monkeypatch.setattr("cactus.permissions.subprocess.run", lambda argv: type("R", (), {"returncode": 0})())
+        monkeypatch.setattr("cactus.permissions.EDITOR_MAY_NOT_WAIT", False)
+        run_editor(target)
+        assert prompts == []  # it blocks: nothing asked
+
+        monkeypatch.setattr("cactus.permissions.EDITOR_MAY_NOT_WAIT", True)
+        run_editor(target)  # back at once, file untouched: the tabbed Notepad
+        assert len(prompts) == 1 and "press Enter" in prompts[0]
+
+        def edits(argv):
+            os.utime(target, ns=(0, 1))
+            return type("R", (), {"returncode": 0})()
+
+        monkeypatch.setattr("cactus.permissions.subprocess.run", edits)
+        run_editor(target)  # the file changed: it did wait
+        assert len(prompts) == 1
+
 
 def test_wildcards_are_accepted_in_every_arn_segment():
     """IAM allows them in the region and account too; a StackSet request needs exactly that."""

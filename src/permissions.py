@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -480,6 +481,11 @@ def ask(prompt_input=input) -> str:
 
 # Notepad on Windows: it blocks until closed, like the terminal editors.
 FALLBACK_EDITORS = ("notepad",) if os.name == "nt" else ("nano", "vi")
+# Windows 11's tabbed Notepad may hand the file to a window already open and
+# return at once: an editor back this fast with the file untouched is waited
+# for on the terminal instead. Elsewhere editors block, or take --wait.
+EDITOR_MAY_NOT_WAIT = os.name == "nt"
+QUICK_EDITOR_RETURN = 2.0
 
 
 @dataclass
@@ -516,6 +522,7 @@ def run_editor(path: Path, preferred: Optional[str] = None) -> None:
     argv = editor_command(preferred)
     if not sys.stdin.isatty():
         raise EditorError("no terminal to open an editor on")
+    before, started = _mtime(path), time.monotonic()
     try:
         # The resolved path: an editor installed as a .cmd is found only with its extension on Windows.
         result = subprocess.run([shutil.which(argv[0]) or argv[0], *argv[1:], str(path)])
@@ -523,6 +530,18 @@ def run_editor(path: Path, preferred: Optional[str] = None) -> None:
         raise EditorError(f"cannot run {argv[0]}: {e.strerror or e}") from e
     if result.returncode != 0:
         raise EditorError(f"{argv[0]} exited with status {result.returncode}")
+    if EDITOR_MAY_NOT_WAIT and time.monotonic() - started < QUICK_EDITOR_RETURN and _mtime(path) == before:
+        try:
+            input(f"{argv[0]} returned at once: press Enter when you have saved and closed {path.name} ")
+        except EOFError:
+            pass
+
+
+def _mtime(path: Path) -> Optional[int]:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 def pretty_statements(statements: list[dict[str, Any]]) -> str:

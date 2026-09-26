@@ -1412,16 +1412,21 @@ class Session:
 
         cutoff = cutoff_now()
         previous = state.policy
-        state.policy = candidate
-        state.params.inline_policy = candidate.inline_document
-        try:
-            with self._lock:
+        failed: Optional[Exception] = None
+        # The policy changes under the lock, rollback included: a renewal in
+        # between would otherwise write credentials with a policy taken back.
+        with self._lock:
+            state.policy = candidate
+            state.params.inline_policy = candidate.inline_document
+            try:
                 self._assume(state)
                 self._write_credentials()
-        except (ClientError, BotoCoreError) as e:
-            state.policy = previous
-            state.params.inline_policy = previous.inline_document
-            message = f"AssumeRole with the new policy failed ({e}); the session keeps its previous policy"
+            except (ClientError, BotoCoreError) as e:
+                state.policy = previous
+                state.params.inline_policy = previous.inline_document
+                failed = e
+        if failed is not None:
+            message = f"AssumeRole with the new policy failed ({failed}); the session keeps its previous policy"
             print(f"Request {request.id}: {message}.")
             channel.log(request.id, STATUS_REJECTED, message, original, original_warnings, answer, extra=edit_record)
             channel.respond(request.id, STATUS_REJECTED, message)
@@ -1526,17 +1531,20 @@ class Session:
             removed = [st for g in mine for st in g.statements]
             cutoff = cutoff_now()
             previous = state.policy
-            state.policy = previous.with_grants(without_statements(previous.grants, removed))
-            state.params.inline_policy = state.policy.inline_document
-            try:
-                with self._lock:
+            failed: Optional[Exception] = None
+            with self._lock:  # as in _handle_request: no renewal between the change and its rollback
+                state.policy = previous.with_grants(without_statements(previous.grants, removed))
+                state.params.inline_policy = state.policy.inline_document
+                try:
                     self._assume(state)
                     self._write_credentials()
-            except (ClientError, BotoCoreError) as e:
-                state.policy = previous
-                state.params.inline_policy = previous.inline_document
-                raise SessionError(f"AssumeRole without the removed permissions failed for {profile} ({e}); "
-                                   f"the session keeps them") from e
+                except (ClientError, BotoCoreError) as e:
+                    state.policy = previous
+                    state.params.inline_policy = previous.inline_document
+                    failed = e
+            if failed is not None:
+                raise SessionError(f"AssumeRole without the removed permissions failed for {profile} ({failed}); "
+                                   f"the session keeps them") from failed
 
             saved = [st for g in mine if g.scope == "workspace" for st in g.statements]
             if saved:
