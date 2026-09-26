@@ -80,6 +80,9 @@ class _Copied:
     base: int
     copied: int
     ident: Optional[tuple[int, int]] = None
+    # (size, mtime) at the last pass: an unchanged file is not opened again
+    # until the next full check.
+    seen: Optional[tuple[int, int]] = None
     changed: bool = False  # a tamper event was recorded: the copy no longer maps byte for byte
     gone: bool = False
 
@@ -136,7 +139,8 @@ class Journal:
         """
         (self.dir / TRANSCRIPTS_DIR).mkdir(parents=True, exist_ok=True)
         for rel, st in self._transcripts():
-            self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, ident=(st.st_dev, st.st_ino))
+            self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, ident=(st.st_dev, st.st_ino),
+                                       seen=(st.st_size, st.st_mtime_ns))
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="cactus-journal", daemon=True)
@@ -290,6 +294,12 @@ class Journal:
             copied = self._files.get(rel)
             if copied is None:
                 copied = self._files[rel] = _Copied(rel=rel, base=0, copied=0)
+            # Unchanged since the last pass (same file, size and mtime): nothing to
+            # copy. An edit that puts the mtime back is found by the full check.
+            if not copied.gone and copied.ident == (st.st_dev, st.st_ino) \
+                    and copied.seen == (st.st_size, st.st_mtime_ns) and copied.copied == st.st_size:
+                continue
+            copied.seen = (st.st_size, st.st_mtime_ns)
             self._copy(copied)
         for rel, copied in self._files.items():
             if rel not in present and not copied.gone and copied.copied > copied.base:

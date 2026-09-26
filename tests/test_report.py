@@ -595,6 +595,39 @@ class TestJournal:
         assert [c["what"] for c in findings["changed"]] == ["truncated"]
         assert [c["input"] for c in findings["unrecorded_tool_calls"]] == ['{"command": "aws s3 rb s3://prod --force"}']
 
+    def test_a_call_the_hook_never_recorded_is_found(self, journaled):
+        layout, m = journaled
+        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        with open(chat_dir / "projects" / "p" / "t.jsonl", "a") as f:
+            f.write(transcript_line("assistant", [{"type": "tool_use", "id": "toolu_bypass", "name": "Bash",
+                                                   "input": {"command": "pkill -f cactus-record"}}], 7) + "\n")
+        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
+        assert [c["id"] for c in findings["unhooked_tool_calls"]] == ["toolu_bypass"]
+        findings_only = deterministic_findings([], {"messages": [], "truncated": False, "requests": []}, [])
+        findings_only["journal"] = findings
+        text = render_report(build_evidence(m, {"messages": [], "truncated": False, "requests": [], "sources": []},
+                                            [], findings_only, {"start": "s", "end": "e"}), None, "skipped")
+        assert "### Tool calls the hook did not record" in text and "toolu\\_bypass" in text
+
+    def test_codex_calls_and_no_hooks_at_all(self, tmp_path):
+        from cactus.agents import CODEX
+        layout = Layout(tmp_path / ".cactus")
+        m = meta(agent="codex")
+        journal = layout.journal_dir(m.session_id)
+        rollout = journal / "transcripts" / "sessions" / "2024" / "05" / "01" / "rollout-x.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("\n".join(TestCodexTranscript.LINES) + "\n")
+        (journal / "events.jsonl").write_text(json.dumps({"kind": "hook", "event": "PreToolUse", "tool_name": "Bash",
+                                                          "tool_use_id": "call_1"}) + "\n")
+        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        assert agent is CODEX
+        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
+        assert [c["id"] for c in findings["unhooked_tool_calls"]] == ["call_2"]  # the local_shell_call
+        assert findings["unrecorded_tool_calls"] == []
+        # An agent whose hooks never ran (an old build) is not flagged call by call.
+        (journal / "events.jsonl").write_text("")
+        assert report_module.journal_findings(layout, m, chat_dir, recorded, agent)["unhooked_tool_calls"] == []
+
     def test_without_a_journal_the_agents_transcript_is_used_and_said(self, tmp_path):
         layout = Layout(tmp_path / ".cactus")
         m = meta()

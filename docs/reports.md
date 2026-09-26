@@ -43,7 +43,7 @@ In the Web UI, use the **Reports** page.
 
 `~/.cactus/sessions/<id>/report.md` has two parts.
 
-**Deterministic findings**, computed by Cactus from CloudTrail and its own records, whatever the model says: write events and how many succeeded, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution), every permission request with its answer, connections refused by the [network allowlist](egress.md), changes to git hooks or config, who ran the session, and from the [chat journal](chat-journal.md): the agent's transcript changed after it was recorded, and tool calls the transcript does not show.
+**Deterministic findings**, computed by Cactus from CloudTrail and its own records, whatever the model says: write events and how many succeeded, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution), every permission request with its answer, connections refused by the [network allowlist](egress.md), changes to git hooks or config, who ran the session, and from the [chat journal](chat-journal.md): the agent's transcript changed after it was recorded, tool calls the transcript does not show, and tool calls the hook did not record.
 
 **The chat** comes from the session's journal, the copy your machine made while the session ran, not from the agent's own transcript, which the container could have changed. A session from before the journal falls back to the agent's transcript, and the report says so. Claude Code's and Codex's transcripts are both read.
 

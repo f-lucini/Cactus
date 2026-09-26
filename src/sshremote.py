@@ -10,7 +10,7 @@ VS Code and Cursor, with trusted, maintained pieces:
    the same code the extensions run), from the same devcontainer.json. The
    container is named after its SSH host, `cactus-<workspace hash>`.
 2. The editor attaches with Open Remote - SSH (jeanp413.open-remote-ssh, MIT,
-   on Open VSX). Its host entry, one static `Host cactus-*` block in
+   on Open VSX). Its host entry, one static `Host cactus-????????????` block in
    ~/.ssh/cactus.conf included from ~/.ssh/config, has a ProxyCommand that
    runs sshd on the stdin and stdout of `docker exec`: no daemon, no port, on
    the host or in the container. sshd is OpenSSH from the image's
@@ -121,14 +121,19 @@ def identity_file(key: Path) -> str:
 
 
 def host_entry(key: Path) -> str:
-    """The one `Host cactus-*` block every session's SSH host uses."""
+    """
+    The one block every session's SSH host uses: `cactus-` and the 12
+    characters of a workspace hash. OpenSSH reads `?` as one character;
+    Open Remote - SSH's parser (ssh-config 5.3) as at most one, so there the
+    pattern is only narrower than `cactus-*`.
+    """
     null = "NUL" if detect_platform() in (WSL, WINDOWS) else "/dev/null"
     return "\n".join([
         "# Written by cactus: the containers of cactus sessions, for editors that attach",
         "# over SSH (Kiro). The ProxyCommand runs sshd on the stdin and stdout of",
         "# `docker exec`: nothing listens. The host key is not checked, because the",
         "# transport is docker exec into a container named here, not the network.",
-        "Host cactus-*",
+        "Host cactus-????????????",
         f"  User {CONTAINER_USER}",
         f"  ProxyCommand {proxy_command()}",
         f"  IdentityFile {identity_file(key)}",

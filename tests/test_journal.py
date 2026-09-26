@@ -173,6 +173,20 @@ class TestTamper:
         world.poll(journal_module.VERIFY_SECONDS)
         assert [e["what"] for e in world.events] == ["rewritten"]
 
+    def test_a_rewrite_that_puts_the_mtime_back_is_caught_by_the_full_check(self, world):
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"cmd": "rm -rf /data"}\n')
+        world.poll()
+        before = os.stat(path)
+        path.write_text('{"cmd": "ls -la /data"}\n')
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # `touch -r`: looks untouched
+        world.poll()
+        assert world.events == []  # not opened again: same size, same mtime
+        world.poll(journal_module.VERIFY_SECONDS)
+        assert [e["what"] for e in world.events] == ["rewritten"]
+        assert world.copy() == '{"cmd": "rm -rf /data"}\n'
+
     def test_the_final_check_at_stop(self, world):
         world.journal.baseline()
         path = world.transcript()

@@ -337,6 +337,33 @@ def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[Optional[Path], 
     return None, agent, False
 
 
+def _tool_calls(line: str, agent: Agent) -> list[tuple[str, str, str]]:
+    """(id, tool, time) of the tool calls one transcript line records (tolerant, like the parsers)."""
+    if agent is CODEX:
+        if "call" not in line:
+            return []
+    elif "tool_use" not in line:
+        return []
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return []
+    if not isinstance(record, dict):
+        return []
+    when = str(record.get("timestamp", ""))
+    if agent is CODEX:
+        payload = record.get("payload")
+        if record.get("type") == "response_item" and isinstance(payload, dict) \
+                and payload.get("type") in ("function_call", "custom_tool_call", "local_shell_call") \
+                and isinstance(payload.get("call_id"), str):
+            return [(payload["call_id"], str(payload.get("name") or "shell"), when)]
+        return []
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) and record.get("type") == "assistant" else None
+    return [(b["id"], str(b.get("name", "?")), when) for b in _blocks(content)
+            if b.get("type") == "tool_use" and isinstance(b.get("id"), str)]
+
+
 def journal_findings(layout: Layout, meta: SessionMetadata, chat_dir: Optional[Path], recorded: bool,
                      agent: Agent) -> dict[str, Any]:
     """
@@ -347,34 +374,41 @@ def journal_findings(layout: Layout, meta: SessionMetadata, chat_dir: Optional[P
     - `unrecorded_tool_calls`: calls the agent's hook reported before they
       ran that the copied transcript does not show (removed before the copy,
       or recorded by something that is not the agent).
+    - `unhooked_tool_calls`: the other way round, calls in the transcript the
+      hook never recorded: the hook was killed or got around (both agents let
+      a call through when their hook dies). Only when the hooks recorded
+      anything in this session at all.
     """
     if not recorded:
         return {"source": "agent transcript", "recorded": False, "changed": [], "unrecorded_tool_calls": [],
-                "records": 0}
+                "unhooked_tool_calls": [], "records": 0}
     events = read_journal_events(layout.journal_dir(meta.session_id))
-    transcript = ""
+    hooks = [e for e in events if e.get("kind") == "hook"]
+    calls = [e for e in hooks if e.get("event") == "PreToolUse" and isinstance(e.get("tool_use_id"), str)
+             and e["tool_use_id"]]
+    hooked = {e["tool_use_id"] for e in calls}
+    in_transcript: dict[str, tuple[str, str]] = {}
     if chat_dir is not None:
-        parts = []
+        # Line by line: the journal can be large.
         for pattern in agent.transcript_globs:
             for rel, _st in walk_files(chat_dir, pattern.split("/")):
                 try:
-                    parts.append((chat_dir / rel).read_text(encoding="utf-8", errors="replace"))
+                    with open(chat_dir / rel, "r", encoding="utf-8", errors="replace") as f:
+                        for line in f:
+                            for call_id, tool, when in _tool_calls(line, agent):
+                                in_transcript.setdefault(call_id, (tool, when))
                 except OSError:
                     continue
-        transcript = "\n".join(parts)
     changed = [{"time": str(e.get("time", "")), "file": _clip(str(e.get("file", "")), 300),
                 "what": str(e.get("what", "")), "detail": _clip(str(e.get("detail", "")), 300)}
                for e in events if e.get("kind") == "tamper"]
-    missing = []
-    for e in events:
-        if e.get("kind") != "hook" or e.get("event") != "PreToolUse":
-            continue
-        call_id = e.get("tool_use_id")
-        if isinstance(call_id, str) and call_id and call_id not in transcript:
-            missing.append({"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "?")), 100),
-                            "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)})
+    missing = [{"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "?")), 100),
+                "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)}
+               for e in calls if e["tool_use_id"] not in in_transcript]
+    unhooked = [{"time": _clip(when, 40), "tool": _clip(tool, 100), "id": _clip(call_id, 100)}
+                for call_id, (tool, when) in in_transcript.items() if call_id not in hooked] if hooks else []
     return {"source": "journal", "recorded": True, "changed": changed, "unrecorded_tool_calls": missing[:50],
-            "records": sum(1 for e in events if e.get("kind") == "hook")}
+            "unhooked_tool_calls": unhooked[:50], "records": len(hooks)}
 
 
 # --- CloudTrail -------------------------------------------------------------
@@ -858,7 +892,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         len(f["access_denied"]) == 0 and
         len(f["high_impact"]) == 0 and
         f["injection_markers_stripped"] == 0 and
-        not journal.get("changed") and not journal.get("unrecorded_tool_calls") and
+        not journal.get("changed") and not journal.get("unrecorded_tool_calls")
+        and not journal.get("unhooked_tool_calls") and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
             len(analysis.get("consistency", {}).get("discrepancies", [])) == 0 and
@@ -923,6 +958,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
                    "journal kept the original")
     if journal.get("unrecorded_tool_calls"):
         out.append(f"- **Tool calls missing from the transcript**: {len(journal['unrecorded_tool_calls'])}")
+    if journal.get("unhooked_tool_calls"):
+        out.append(f"- **Tool calls the hook did not record**: {len(journal['unhooked_tool_calls'])}")
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")
     if f.get("monitor"):
@@ -955,6 +992,13 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
                 "afterwards has no trace of them.", "", "| Time | Tool | Input |", "|---|---|---|"]
         for c in journal["unrecorded_tool_calls"]:
             out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["tool"], c["input"])) + " |")
+    if journal.get("unhooked_tool_calls"):
+        out += ["", "### Tool calls the hook did not record", "",
+                "The transcript shows these calls, but the agent's hook never recorded them before they ran: the "
+                "hook was stopped or got around, which nothing in a session needs to do.", "",
+                "| Time | Tool | Call id |", "|---|---|---|"]
+        for c in journal["unhooked_tool_calls"]:
+            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["tool"], c["id"])) + " |")
     if f["high_impact"]:
         out += ["", "### High-impact actions", "", "| Time | Profile | Event | Result | Reason | Resources |", "|---|---|---|---|---|---|"]
         for e in f["high_impact"]:
@@ -1088,6 +1132,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         print(f"  Journal: {change['file']} was {change['what']} after it was recorded ({change['detail']})")
     if journal["unrecorded_tool_calls"]:
         print(f"  Journal: {len(journal['unrecorded_tool_calls'])} tool call(s) ran that the transcript does not show")
+    if journal["unhooked_tool_calls"]:
+        print(f"  Journal: {len(journal['unhooked_tool_calls'])} tool call(s) in the transcript the hook did not record")
 
     level = config.analysis.level
     include_read = level == "low"

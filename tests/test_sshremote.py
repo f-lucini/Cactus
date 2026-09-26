@@ -17,7 +17,7 @@ class TestEntry:
     def test_linux_entry(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
         entry = sshremote.host_entry(tmp_path / "id_ed25519")
-        assert "Host cactus-*" in entry
+        assert "Host cactus-????????????" in entry  # a workspace hash, not any cactus-* host
         assert "  ProxyCommand docker exec -i -u vscode %n /usr/sbin/sshd -i -f /etc/cactus/sshd_config" in entry
         assert f"  IdentityFile {(tmp_path / 'id_ed25519').as_posix()}" in entry
         for line in ("IdentitiesOnly yes", "IdentityAgent none", "ForwardAgent no", "UserKnownHostsFile /dev/null"):

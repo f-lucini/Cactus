@@ -172,7 +172,7 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         key = state["layout"].base / "ssh" / "id_ed25519"
         config = tmp_path / "ssh_config"
         config.write_text("\n".join([
-            "Host cactus-*", "  User vscode",
+            "Host cactus-????????????", "  User vscode",
             "  ProxyCommand docker exec -i -u vscode %n /usr/sbin/sshd -i -f /etc/cactus/sshd_config",
             f"  IdentityFile {key}", "  IdentitiesOnly yes", "  StrictHostKeyChecking no",
             "  UserKnownHostsFile /dev/null", "  LogLevel ERROR", ""]))

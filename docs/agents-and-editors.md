@@ -65,7 +65,7 @@ Before the first Kiro session:
 - Install the Dev Containers CLI, which needs Node.js: `npm install -g @devcontainers/cli` (without it Cactus runs a pinned release through `npx`).
 - Make sure the `kiro` command is on the `PATH`.
 
-The first Kiro session adds, at the top of your SSH config (`~/.ssh/config`; on WSL the Windows one, which Kiro reads), the line `Include cactus.conf`, and writes `~/.ssh/cactus.conf` with one `Host cactus-*` entry: the `docker exec` connection, Cactus's own key (`~/.cactus/ssh/id_ed25519`, made once, accepted only by Cactus containers), no agent forwarding. Remove both to undo it.
+The first Kiro session adds, at the top of your SSH config (`~/.ssh/config`; on WSL the Windows one, which Kiro reads), the line `Include cactus.conf`, and writes `~/.ssh/cactus.conf` with one `Host cactus-????????????` entry (`cactus-` and a 12-character workspace hash; do not name a host of yours `cactus-…`): the `docker exec` connection, Cactus's own key (`~/.cactus/ssh/id_ed25519`, made once, accepted only by Cactus containers), no agent forwarding. Remove both to undo it.
 
 When Kiro connects it asks whether you trust the remote host: an extension running in a remote can ask the editor for local actions, such as opening a local terminal. The same holds for any editor attached to a container; see [Security overview](../README.md#security-overview).
 
