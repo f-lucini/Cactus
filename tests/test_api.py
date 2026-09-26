@@ -148,7 +148,10 @@ class TestLauncher:
         script = app / "Contents" / "MacOS" / "cactus-ui"
         assert script.stat().st_mode & 0o111
         assert "exec /bin/zsh -lc '/Users/me/venv/bin/python -m api.launcher --port 8420'" in script.read_text()
-        assert "<string>cactus-ui</string>" in (app / "Contents" / "Info.plist").read_text()
+        plist = (app / "Contents" / "Info.plist").read_text()
+        assert "<string>cactus-ui</string>" in plist
+        # A script has no CPU type: without this, Apple silicon with no Rosetta refuses to open it.
+        assert "<key>LSArchitecturePriority</key><array><string>arm64</string>" in plist
         assert (tmp_path / "Desktop" / "Cactus UI").resolve() == app.resolve()
         assert launcher._shortcut_exists_macos()
         launcher._create_shortcut_macos(8420)  # again: the alias is kept, nothing fails

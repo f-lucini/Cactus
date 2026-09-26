@@ -595,7 +595,10 @@ def _create_shortcut_macos(port: int) -> str:
 
     The app runs the launcher through a login shell: an app started from the
     Finder gets only the system PATH, without Homebrew's, so docker, colima
-    and VS Code's `code` would not be found.
+    and VS Code's `code` would not be found. The executable is that script,
+    which has no CPU type: without LSArchitecturePriority the system takes it
+    for Intel code and, on Apple silicon without Rosetta, refuses to open the
+    app (LaunchServices error -10669).
     """
     app = Path.home() / "Applications" / f"{SHORTCUT_NAME}.app"
     contents = app / "Contents"
@@ -611,6 +614,7 @@ def _create_shortcut_macos(port: int) -> str:
   <key>CFBundleIconFile</key><string>cactus</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
