@@ -101,6 +101,21 @@ class TestCopies:
         world.poll()
         assert not (world.dir / "transcripts" / "projects/-w/s.jsonl").exists()
         assert any("reached" in e.get("detail", "") for e in read_events(world.dir))
+        world.hook()
+        world.poll()  # full: nothing more is let through, as when the host does not answer
+        assert os.listdir(world.acks) == []
+
+    def test_forged_records_by_the_thousand_fill_no_disk(self, world, monkeypatch):
+        monkeypatch.setattr(journal_module, "MAX_EVENTS_BYTES", 2000)
+        for i in range(20):
+            world.hook(f"1790000000000-1-{i}")
+        world.poll()
+        assert (world.dir / "events.jsonl").stat().st_size < 2000
+        assert "no more prompts or tool calls" in read_events(world.dir)[-1]["detail"]
+        acks = len(os.listdir(world.acks))
+        world.hook("1790000000001-1-1")
+        world.poll()
+        assert len(os.listdir(world.acks)) == acks and (world.record / "1790000000001-1-1.json").exists()
 
 
 class TestTamper:
@@ -265,6 +280,12 @@ class TestRecords:
         event = read_events(world.dir)[0]
         assert "prompt" not in event and "regular file" in event["error"]
 
+    def test_a_record_that_cannot_be_removed_is_read_once(self, world):
+        (world.record / "1790000000000-1-2.json").mkdir()
+        world.poll()
+        world.poll()
+        assert len(read_events(world.dir)) == 1
+
     def test_old_answers_are_cleaned_up(self, world):
         old = world.acks / "1700000000000-1-1"
         old.write_text("")
@@ -284,6 +305,20 @@ class TestHostileHome:
         world.journal.baseline()
         world.poll()
         assert not (world.dir / "transcripts" / "projects" / "evil").exists()
+
+    def test_a_directory_swapped_for_a_symlink_after_the_walk_is_not_followed(self, world, tmp_path):
+        outside = tmp_path / "host-files"
+        outside.mkdir()
+        (outside / "s.jsonl").write_text('{"secret": 1}\n')
+        world.journal.baseline()
+        world.transcript().write_text('{"n": 1}\n')
+        walked = list(journal_module.walk_files(world.data, ["projects", "*", "*.jsonl"]))
+        assert [rel for rel, _ in walked] == ["projects/-w/s.jsonl"]
+        (world.data / "projects" / "-w" / "s.jsonl").unlink()
+        (world.data / "projects" / "-w").rmdir()
+        (world.data / "projects" / "-w").symlink_to(outside)  # between the walk and the open
+        assert journal_module.open_under(world.data, "projects/-w/s.jsonl") is None
+        assert journal_module.open_under(world.data, "../host-files/s.jsonl") is None
 
     def test_a_symlinked_or_special_transcript_is_skipped(self, world, tmp_path):
         target = tmp_path / "elsewhere.jsonl"

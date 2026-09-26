@@ -30,9 +30,12 @@ Two things close the gap between a line being written and being copied:
   monitoring; both off by default), which decides whether what was taken
   away hid something dangerous.
 
-Everything read from the container is hostile input: files are opened without
-following symlinks, the directory walk never enters a symlinked directory,
-records are size-capped, and the journal has a total size limit.
+Everything read from the container is hostile input: files are opened one
+path component at a time without following symlinks (a directory swapped for
+a symlink between the walk and the open must not lead the host into its own
+files), the directory walk never enters a symlinked directory, records are
+size-capped, and the journal has a total size limit. A full journal answers
+no more hooks: nothing runs unrecorded.
 
 What it cannot do: tell a record written by the agent's hook from one the
 agent forged by writing into `record/` itself. The agent can add to the record
@@ -66,6 +69,7 @@ ACK_KEEP_SECONDS = 120.0
 MAX_RECORD_BYTES = 262144
 MAX_RECORDS_PER_PASS = 500
 MAX_JOURNAL_BYTES = 512 * 1024 * 1024
+MAX_EVENTS_BYTES = 256 * 1024 * 1024
 MAX_FILES = 2000
 MAX_READ_PER_PASS = 8 * 1024 * 1024
 TAIL_CHECK_BYTES = 64 * 1024
@@ -131,7 +135,10 @@ class Journal:
         self.on_event = on_event
         self._files: dict[str, _Copied] = {}
         self._bytes = 0
+        self._events_bytes = 0
         self._full = False
+        # Records that could not be removed (a directory named like one): read once.
+        self._done_records: set[str] = set()
         self._notes: list[str] = []
         self._records = 0
         self._tamper = 0
@@ -216,8 +223,13 @@ class Journal:
         Every record cactus-record dropped: kept as an event, the transcripts
         copied up to now, then answered. Returns how many were answered.
         """
+        if self._full:
+            # Fail closed, as when the host does not answer: cactus-record
+            # refuses the call rather than let it run with no record kept.
+            return 0
         try:
-            names = sorted(e.name for e in os.scandir(self.record_dir) if RECORD_NAME.match(e.name))
+            names = sorted(e.name for e in os.scandir(self.record_dir)
+                           if RECORD_NAME.match(e.name) and e.name not in self._done_records)
         except OSError:
             return 0
         names = names[:MAX_RECORDS_PER_PASS]
@@ -237,7 +249,7 @@ class Journal:
             try:
                 (self.record_dir / name).unlink()
             except OSError:
-                pass
+                self._done_records.add(name)
         self._records += len(names)
         return len(names)
 
@@ -322,8 +334,7 @@ class Journal:
                                    copied.base)
 
     def _copy(self, copied: _Copied) -> None:
-        path = self.data_dir / copied.rel
-        fd = _open_regular(path)
+        fd = open_under(self.data_dir, copied.rel)
         if fd is None:
             return
         try:
@@ -369,7 +380,8 @@ class Journal:
         chunk = data if end < 0 else data[:end + 1]
         if self._bytes + len(chunk) > MAX_JOURNAL_BYTES:
             self._full = True
-            self._note(f"the journal reached {MAX_JOURNAL_BYTES // (1024 * 1024)} MB; later lines are not copied")
+            self._note(f"the journal reached {MAX_JOURNAL_BYTES // (1024 * 1024)} MB; later lines are not copied, "
+                       f"and no more prompts or tool calls are let through")
             return
         dest = self.dir / TRANSCRIPTS_DIR / copied.rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -387,7 +399,7 @@ class Journal:
         for copied in self._files.values():
             if copied.changed or copied.gone or copied.copied <= copied.base:
                 continue
-            fd = _open_regular(self.data_dir / copied.rel)
+            fd = open_under(self.data_dir, copied.rel)
             if fd is None:
                 continue
             try:
@@ -459,7 +471,7 @@ class Journal:
         except OSError:
             return {}
         theirs = b""
-        fd = _open_regular(self.data_dir / copied.rel)
+        fd = open_under(self.data_dir, copied.rel)
         if fd is not None:
             try:
                 theirs = _pread(fd, MAX_COMPARE_BYTES, 0)
@@ -498,10 +510,23 @@ class Journal:
         self._event({"time": _now(), "kind": "note", "detail": message})
 
     def _event(self, event: dict[str, Any]) -> None:
+        line = json.dumps(event, ensure_ascii=False) + "\n"
+        if self._events_bytes + len(line) > MAX_EVENTS_BYTES:
+            if not self._full:
+                # Records the agent forged by the thousand: stop here, and let
+                # nothing more through (see _answer_records).
+                self._full = True
+                message = (f"the journal's events reached {MAX_EVENTS_BYTES // (1024 * 1024)} MB; "
+                           f"no more prompts or tool calls are let through")
+                self._notes.append(message)
+                line = json.dumps({"time": _now(), "kind": "note", "detail": message}) + "\n"
+            else:
+                return
+        self._events_bytes += len(line)
         self.dir.mkdir(parents=True, exist_ok=True)
         path = self.dir / EVENTS_FILE
         with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+            f.write(line)
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -567,6 +592,8 @@ def walk_files(root: Path, parts: list[str], rel: str = "") -> Iterator[tuple[st
         child = f"{rel}/{entry.name}" if rel else entry.name
         try:
             st = entry.stat(follow_symlinks=False)
+            if not st.st_ino:  # Windows: DirEntry.stat() has no inode, lstat does
+                st = os.lstat(entry.path)
         except OSError:
             continue
         if rest:
@@ -574,6 +601,49 @@ def walk_files(root: Path, parts: list[str], rel: str = "") -> Iterator[tuple[st
                 yield from walk_files(root, rest, child)
         elif stat.S_ISREG(st.st_mode):
             yield child, st
+
+
+def open_under(root: Path, rel: str) -> Optional[int]:
+    """
+    A read-only descriptor of the regular file `rel` under `root`, or None.
+    On POSIX each directory is opened relative to the one before without
+    following symlinks, so a directory the container swaps for a symlink after
+    the walk cannot lead outside `root`. Windows has no O_NOFOLLOW or dir_fd:
+    what was opened must still resolve under `root` (a container cannot make
+    a symlink Windows follows on a bind mount, but check anyway).
+    """
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd):
+        fd = _open_regular(root.joinpath(*parts))
+        if fd is not None and not Path(os.path.realpath(root.joinpath(*parts))).is_relative_to(
+                os.path.realpath(root)):
+            os.close(fd)
+            return None
+        return fd
+    try:
+        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = child
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(dir_fd)
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        return None
+    return fd
 
 
 def _open_regular(path: Path) -> Optional[int]:

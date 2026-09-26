@@ -47,6 +47,7 @@ With the analysis off, the journal still keeps everything, and `evidence.json` o
 
 ## Limits
 
+- **A full journal stops the session's work.** The journal takes up to 512 MB of transcripts and 256 MB of records per session. Past that nothing is copied or recorded any more, so, as when the host does not answer, every prompt and tool call is refused. It takes an agent writing junk on purpose; stop the session and start a new one.
 - **A killed hook does not stop the call.** A process in the container can kill `cactus-record` while it waits, and the agent then runs the call. The call still reaches the journal with the transcript, about a second later, and the analysis sees it as not recorded by the hook.
 - **Additions cannot be told from the real thing.** The hook runs as the same user as the agent, so the agent could drop a made-up record of its own next to the real ones; it cannot take a real one back. A forged prompt would stand out against the transcript.
 - **Editors' own AI.** Cursor's and Kiro's built-in assistants keep their chat in the editor on your machine, not in the container: not part of the journal. The journal covers the agent Cactus runs (Claude Code or Codex).
