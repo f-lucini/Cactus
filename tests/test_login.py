@@ -88,6 +88,7 @@ class TestSyncLogin:
         write(path, '{"claudeAiOauth": {"refreshToken": "r"}}', 1_000)
         assert has_login(path)
 
+    @requires_posix  # Windows cannot refuse a symlink here, so the timestamp is left alone there (login.py)
     def test_same_content_only_aligns_timestamps(self, tmp_path):
         shared, local = tmp_path / "shared", tmp_path / "local"
         write(shared, "same", 1_000)
