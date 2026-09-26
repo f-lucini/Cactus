@@ -28,7 +28,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **`WARNING: UNPROTECTED PRIVATE KEY FILE!` on `git push` (Windows)**: Files mounted into the container appear with mode `0777` on Windows, and SSH refuses such a key. Use an HTTPS token (`git.credentials`) instead of `git.ssh_key` ([Git security](git.md)).
 
-**`Cannot connect to the Docker daemon at unix://…/.colima/…/docker.sock` (macOS)**: colima is not running: `colima start --vm-type vz --mount-type virtiofs`. TODO(mac): confirm the message and add what the macOS test finds.
+**`failed to connect to the docker API at unix:///var/run/docker.sock` (macOS)**: colima is not running; while it is stopped, the Docker CLI falls back to its default context, which points there. Run `colima start --vm-type vz --mount-type virtiofs`: it makes `colima` the current context again (`docker context ls`). The same message in VS Code's Dev Containers log, with colima running, means VS Code was opened on the default context: start the session with Cactus, which names colima's context when it opens VS Code.
 
 ## Starting a session
 

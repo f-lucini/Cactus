@@ -70,8 +70,10 @@ The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 |---|---|
 | Windows, WSL shell | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
 | Windows, native | Windows Server 2025 (build 26100), Podman 6.1.2 with the Docker CLI 29.8.1, Python 3.13 |
-| macOS | TODO(mac): versions (colima) |
+| macOS | macOS 26.7 (Apple M1), colima 0.10.3 (Docker Engine 29.5.2) with the Docker CLI 29.8.1, Python 3.13 |
 | Linux | Ubuntu 24.04 LTS, Docker Engine 29.8.1, Python 3.12 |
+
+On macOS, colima shares only your home directory with the containers, and pytest's temporary directories are under `/var/folders`: add `--basetemp ~/e2e-tmp` to the e2e command.
 
 On Podman the confinement checks read the capability set as the kernel sees it in the container, since Podman reports dropped capabilities differently from Docker ([Container engines](container-engines.md#known-differences)).
 

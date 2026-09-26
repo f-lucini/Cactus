@@ -60,7 +60,7 @@ Tested on: Windows Server 2025 (build 26100, the same code base as Windows 11 24
 
 ## macOS
 
-Tested on: macOS TODO(mac): versions, colima TODO(mac): versions, VS Code TODO(mac): versions, Python TODO(mac): versions.
+Tested on: macOS 26.7 on Apple silicon (M1), colima 0.10.3 (Docker Engine 29.5.2 in its virtual machine) with the Docker CLI 29.8.1, VS Code 1.139.1 with Dev Containers 0.469.0, Python 3.13.15, all from Homebrew.
 
 - Install colima and the Docker CLI with Homebrew, then start the virtual machine:
 
@@ -69,9 +69,11 @@ Tested on: macOS TODO(mac): versions, colima TODO(mac): versions, VS Code TODO(m
   colima start --vm-type vz --mount-type virtiofs
   ```
 
-  Run `colima start` again after a restart. Docker Desktop works too, where your organization is licensed for it.
+  Run `colima start` again after a restart. colima becomes the Docker CLI's current context (`docker context ls` marks `colima` with `*`), and Cactus opens VS Code on that same context. Docker Desktop works too, where your organization is licensed for it.
 - Keep projects under your home directory, which colima and Docker Desktop share with the containers by default.
-- The desktop shortcut is a `Cactus UI` app in `~/Applications` (Launchpad, Spotlight, the Dock) with an alias on the Desktop.
+- With colima, a file shared from your Mac appears in the container as owned by whoever looks at it, and the container user can read and write it whatever its mode (read-only mounts stay read-only). Nothing to set up.
+- The desktop shortcut is a `Cactus UI` app in `~/Applications` (Launchpad, Spotlight, the Dock) with an alias on the Desktop; it opens your default browser signed in.
+- Claude Code installed on the Mac itself keeps its login in the macOS Keychain, not in `~/.claude`, so Cactus does not pick it up: sign in once in a session, and every later session is signed in.
 
 ## Linux
 

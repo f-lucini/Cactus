@@ -31,7 +31,7 @@ Tested environments:
 - **Windows with WSL Ubuntu** (Docker Engine inside WSL, VS Code on Windows), the longest tested;
 - **native Linux**: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1;
 - **native Windows**: Windows Server 2025 (build 26100, the Windows 11 24H2 code base), Python 3.13 in PowerShell, Podman 6.1.2 (its WSL 2 machine, rootful) with the static Docker CLI 29.8.1, VS Code 1.139.1;
-- **macOS** with colima: being validated (TODO(mac): versions).
+- **macOS**: macOS 26.7 on Apple silicon (M1), colima 0.10.3 (`--vm-type vz --mount-type virtiofs`, Docker Engine 29.5.2) with the Docker CLI 29.8.1, Python 3.13, VS Code 1.139.1.
 
 The recommended engines are licence-free (Docker Engine, colima, Podman); Docker Desktop works where the organization is licensed. The implementation must not depend on any one platform or engine. Hence:
 
@@ -162,7 +162,7 @@ A **shared-directory channel** (requests one way, answers the other) instead of 
 - ☐ **L9. Other coding agents** (e.g. OpenAI Codex, Gemini CLI): an agent record with its extension, state, instructions and sign-in. The AWS side is already agent-independent; the managed instructions follow each agent's convention (e.g. `AGENTS.md`) and the report reads its transcript.
 - ☐ **L10. Other editors** (e.g. Cursor and other VS Code forks with Dev Containers, JetBrains Gateway): an editor record with its command and remote scheme.
 - ☐ **L11. More sign-in modes**: Google Vertex AI / Agent Platform, Microsoft Foundry, an Anthropic API key through a key helper, an LLM gateway, Bedrock's Mantle endpoint. Same rule as Bedrock: short-lived, delivered read-only, never a copy of host credential files.
-- ◐ **L12. Native Linux, Windows and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine) and native Windows (Windows Server 2025, Podman with the Docker CLI, cactus run from PowerShell); on both, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, a `.lnk` on the Desktop wherever it is on Windows) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Windows limits: mounted files show mode 0777 (read-only mounts still hold), so `git.ssh_key` is not for Windows. Not done: macOS with colima (TODO(mac)).
+- ✅ **L12. Native Linux, Windows and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine), native Windows (Windows Server 2025, Podman with the Docker CLI, cactus run from PowerShell) and macOS (macOS 26 on Apple silicon, colima); on all three, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, a `.lnk` on the Desktop wherever it is on Windows, an app in `~/Applications` with a Desktop alias on macOS) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Windows limits: mounted files show mode 0777 (read-only mounts still hold), so `git.ssh_key` is not for Windows. macOS: VS Code is opened on the Docker CLI's current context (colima's), and colima's file sharing needs no user-id mapping.
 
 ## 6. Non-goals
 

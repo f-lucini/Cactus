@@ -69,7 +69,7 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 
 - Python 3.10 or later, a Docker-compatible container engine with the `docker` CLI (Docker Engine, colima, Podman or Docker Desktop), VS Code with the Dev Containers extension, AWS CLI v2.
 - An IAM Identity Center (SSO) profile that can assume the Cactus role.
-- Platforms: Windows, from a WSL shell or natively from PowerShell (tested on Windows Server 2025 with Podman), macOS (with colima or Docker Desktop) and Linux (tested on Ubuntu 24.04 LTS). See [Platforms](docs/platforms.md) and [Container engines](docs/container-engines.md).
+- Platforms: Windows, from a WSL shell or natively from PowerShell (tested on Windows Server 2025 with Podman), macOS (tested on macOS 26 with colima; Docker Desktop works too) and Linux (tested on Ubuntu 24.04 LTS). See [Platforms](docs/platforms.md) and [Container engines](docs/container-engines.md).
 
 ## Documentation
 
