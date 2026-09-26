@@ -737,7 +737,7 @@ class Session:
         if self.editor.attach == ATTACH_SSH:
             self._start_ssh_container()
         if self.launch_ide:
-            _ok, message = open_in_devcontainer(self.workspace_path, self.editor, self.ws_hash)
+            opened, message = open_in_devcontainer(self.workspace_path, self.editor, self.ws_hash)
             print(message)
 
     def _start_ssh_container(self) -> None:

@@ -30,7 +30,6 @@ credentials and SSH agent into the container by default.
 """
 
 import json
-import os
 import re
 import shutil
 import subprocess
