@@ -25,6 +25,8 @@ venv\Scripts\activate
 pip install -e ".[dev,ui]"
 ```
 
+**Working on Cactus inside a Cactus session.** A session refuses a workspace that contains the Cactus it runs from (with an editable install, its checkout) or its virtual environment: the agent could change the code your machine runs next, the checks and the Web UI page included. Run Cactus from one checkout and give the session another: `git worktree add ../cactus-dev` (or a second clone), then `cactus ../cactus-dev`.
+
 ## Unit tests
 
 ```bash
@@ -84,7 +86,7 @@ npx tsc --noEmit -p ui/web
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API; start the server with `CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser`, since the API accepts only its own page otherwise, and sign the dev page in with the address from `cactus-ui --url`, port changed to 3000.
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API to the Web UI port; start the server with a fixed one, `CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser` (the API port turns browsers away, and the API accepts only its own page otherwise), and sign the dev page in with the address from `cactus-ui --url`, port changed to 3000.
 
 **API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health` (public), and call the rest with the token: `curl -H "Authorization: Bearer $(cat ~/.cactus/api-token)" http://127.0.0.1:8420/api/sessions`. The token changes at every server start. The API's OpenAPI schema is at `http://127.0.0.1:8420/api/openapi.json` (no Swagger page: it would load scripts from a CDN into the origin that holds the token).
 

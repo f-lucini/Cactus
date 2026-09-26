@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +34,8 @@ REQUESTS_MOUNT = "/run/cactus/requests"
 RESPONSES_MOUNT = "/run/cactus/responses"
 PERM_COMMAND = "cactus-perm"
 WORKSPACE_LABEL = "cactus.workspace"
+# The Web UI server's API port (api/launcher.py DEFAULT_PORT).
+UI_API_PORT = 8420
 # Host-to-container signals, read-only in the container: the session window's
 # extension (devcontainer-image/session-window) closes the window when
 # STOP_MARKER appears, before the container is removed.
@@ -132,6 +135,35 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
         raise WorkspaceSafetyError(
             f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
             f"container. Pick a project directory.")
+
+
+def tool_locations() -> list[Path]:
+    """
+    Where the running tool's own code lives on the host: this package (with
+    an editable install, the checkout: its api/ and the Web UI's build are
+    next to it) and the Python environment it runs in.
+    """
+    package = Path(__file__).resolve().parent
+    return [package, package.parent, Path(sys.prefix).resolve()]
+
+
+def check_not_the_tool(workspace: Path, locations: Optional[list[Path]] = None) -> None:
+    """
+    Refuse a workspace that holds the code of the tool that confines it: the
+    container would rewrite what the host runs next (the policies, the checks,
+    the Web UI page that holds the API token). Same rule as the read-only
+    .devcontainer: the container must not edit its own confinement.
+
+    Raises:
+        WorkspaceSafetyError
+    """
+    for location in locations if locations is not None else tool_locations():
+        if workspace == location or workspace in location.parents:
+            raise WorkspaceSafetyError(
+                f"{workspace} contains the cactus that is running ({location}), and the workspace is writable "
+                f"from the container: the agent could change the code your machine runs next. Run cactus from a "
+                f"copy no session mounts, and work on cactus in a second checkout or a worktree "
+                f"(git worktree add ../cactus-dev).")
 
 
 def workspace_hash(workspace_path: str) -> str:
@@ -300,6 +332,9 @@ def generate_devcontainer_json(
                 **({"claudeCode.disableLoginPrompt": True} if bedrock else {}),
             },
         }},
+        # VS Code must not forward a server in the container to the host's
+        # 127.0.0.1:8420, where the Web UI's clients look for the API.
+        "portsAttributes": {str(UI_API_PORT): {"onAutoForward": "ignore"}},
         "runArgs": run_args,
         "mounts": mounts,
         "workspaceMount": f"source=${{localWorkspaceFolder}},target={in_container},type=bind,consistency=cached",

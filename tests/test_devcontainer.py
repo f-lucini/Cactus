@@ -164,6 +164,10 @@ class TestGenerate:
         assert not any("${localEnv" in m or "${localWorkspaceFolder}" in m for m in mounts)
         assert any(m.startswith(f"source={(tmp_path / 'cactus-home').as_posix()}/sessions/") for m in mounts)
 
+    def test_vs_code_does_not_forward_a_container_port_onto_the_api(self, tmp_path):
+        attributes = generate_devcontainer_json(tmp_path, "h")["portsAttributes"]
+        assert attributes == {"8420": {"onAutoForward": "ignore"}}
+
     def test_the_container_carries_the_tools_own_workspace_label(self, tmp_path):
         run_args = generate_devcontainer_json(tmp_path, "abc123def456")["runArgs"]
         assert f"--label={devcontainer.WORKSPACE_LABEL}=abc123def456" in run_args

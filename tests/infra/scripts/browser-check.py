@@ -4,12 +4,18 @@ from playwright.sync_api import sync_playwright
 from api.launcher import signed_in_url
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8420
-base = f"http://127.0.0.1:{port}"
+api = f"http://127.0.0.1:{port}"
+base = signed_in_url(port).split("/#")[0]  # the Web UI's port of this start
 with sync_playwright() as p:
     browser = p.chromium.launch()
     page = browser.new_page()
     ws_frames = []
     page.on("websocket", lambda ws: ws_frames.append(ws.url))
+    # 0. A browser on the API port: a page without scripts saying how to open the Web UI.
+    page.goto(api + "/")
+    page.wait_for_selector("text=desktop shortcut", timeout=15000)
+    assert page.evaluate("document.scripts.length") == 0
+    print("api port turns the browser away: OK")
     # 1. Plain address, never signed in: the page says so.
     page.goto(base + "/")
     page.wait_for_selector("text=Open Cactus from its shortcut", timeout=15000)
@@ -45,7 +51,7 @@ with sync_playwright() as p:
     print("route kept:", p2.url)
     # 6. The API without the token.
     try:
-        urllib.request.urlopen(base + "/api/sessions"); raise SystemExit("anonymous call accepted")
+        urllib.request.urlopen(api + "/api/sessions"); raise SystemExit("anonymous call accepted")
     except urllib.error.HTTPError as e:
         assert e.code == 401
     print("anonymous API call refused: OK")

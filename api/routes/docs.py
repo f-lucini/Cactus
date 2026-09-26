@@ -120,7 +120,8 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
         text = target.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}")
-    return PlainTextResponse(text)
+    # Shown as text by a link from the page: never as anything that runs.
+    return PlainTextResponse(text, headers={"Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 def _plain_relative(relative: str) -> bool:

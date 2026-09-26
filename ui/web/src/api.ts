@@ -26,6 +26,7 @@ import type {
   StartSessionOptions,
 } from './types';
 import { authHeaders } from './auth';
+import type { ThemeMode } from './ui';
 
 const BASE_URL = '';
 
@@ -202,6 +203,16 @@ export async function deleteOrg(name: string): Promise<OrgList> {
 
 // Notifications: raised by a finished analysis, and only when it found
 // dangerous actions or a security problem. An empty list is the normal state.
+// The Web UI's preferences, kept on the host: this page's origin (and its
+// localStorage) is new at every server start.
+export async function getPreferences(): Promise<{ theme: ThemeMode }> {
+  return apiFetch('/preferences');
+}
+
+export async function savePreferences(preferences: { theme: ThemeMode }): Promise<{ theme: ThemeMode }> {
+  return apiFetch('/preferences', { method: 'PUT', body: JSON.stringify(preferences) });
+}
+
 export async function getNotifications(unreadOnly = false): Promise<NotificationList> {
   return apiFetch(`/notifications${query({ unread_only: unreadOnly || undefined })}`);
 }

@@ -15,30 +15,49 @@ import type {
   SessionSummary,
   StartSessionOptions,
 } from './types';
-import { readToken, type ServerInfo } from './auth';
+import { newChallenge, readToken, serverProofHolds, type ServerInfo } from './auth';
+
+const DEFAULT_API_URL = 'http://127.0.0.1:8420';
+// The token goes only to this machine's loopback: a user setting cannot point it elsewhere either.
+const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 
 export class ApiClient {
   private token: string | undefined;
-  private server: ServerInfo | undefined;
 
   get baseUrl(): string {
-    const config = vscode.workspace.getConfiguration('cactus');
-    return config.get('apiUrl', 'http://127.0.0.1:8420');
+    const configured = vscode.workspace.getConfiguration('cactus').get<string>('apiUrl', DEFAULT_API_URL).replace(/\/+$/, '');
+    return LOOPBACK_RE.test(configured) ? configured : DEFAULT_API_URL;
   }
 
-  /** The API token, read again when the server refused the one held (a new token file). */
+  /**
+   * The API token, read again when the server refused the one held (a new
+   * token file). Handed out only after the server on baseUrl has proved it
+   * holds the same token: something else may answer on the port while the
+   * server is down, and must not be sent it.
+   */
   async getToken(refresh = false): Promise<string | undefined> {
     if (refresh || !this.token) {
-      if (!this.server) {
-        try {
-          this.server = (await (await fetch(`${this.baseUrl}/api/health`)).json()) as ServerInfo;
-        } catch {
-          return undefined;
-        }
+      const challenge = newChallenge();
+      let server: ServerInfo;
+      try {
+        server = (await (await fetch(`${this.baseUrl}/api/health?challenge=${challenge}`)).json()) as ServerInfo;
+      } catch {
+        return undefined;
       }
-      this.token = await readToken(this.server);
+      const token = await readToken(server);
+      this.token = token && serverProofHolds(token, challenge, server.proof) ? token : undefined;
     }
     return this.token;
+  }
+
+  /** Where the Web UI is this time (its port changes at every server start). */
+  async uiUrl(): Promise<string | undefined> {
+    try {
+      const { url } = await this.fetch<{ url: string }>('/ui');
+      return /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(url) ? url : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async fetch<T>(path: string, options: RequestInit = {}, retried = false): Promise<T> {
@@ -55,7 +74,6 @@ export class ApiClient {
     });
 
     if (response.status === 401 && !retried) {
-      this.server = undefined;
       return this.fetch(path, options, true);
     }
 

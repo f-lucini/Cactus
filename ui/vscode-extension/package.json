@@ -1,7 +1,7 @@
 {
   "name": "cactus",
   "displayName": "Cactus",
-  "description": "Coding Agents Cloud Temporary User Sessions \u2014 manage Cactus sessions, permissions, and reports from VS Code",
+  "description": "Coding Agents Cloud Temporary User Sessions — manage Cactus sessions, permissions, and reports from VS Code",
   "version": "0.1.0",
   "publisher": "cactus",
   "icon": "media/icon.png",
@@ -25,7 +25,7 @@
       },
       {
         "command": "cactus.startSession",
-        "title": "Start New Session\u2026",
+        "title": "Start New Session…",
         "icon": "$(play)",
         "category": "Cactus"
       },
@@ -60,13 +60,13 @@
       },
       {
         "command": "cactus.generateReport",
-        "title": "Generate Report\u2026",
+        "title": "Generate Report…",
         "icon": "$(file-add)",
         "category": "Cactus"
       },
       {
         "command": "cactus.answerPermission",
-        "title": "Answer Permission Request\u2026",
+        "title": "Answer Permission Request…",
         "icon": "$(shield)",
         "category": "Cactus"
       },
@@ -84,7 +84,7 @@
       },
       {
         "command": "cactus.editPermission",
-        "title": "Edit Statements and Approve\u2026",
+        "title": "Edit Statements and Approve…",
         "icon": "$(edit)",
         "category": "Cactus"
       },
@@ -311,22 +311,26 @@
         "cactus.apiUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8420",
-          "description": "URL of the cactus API server"
+          "description": "URL of the cactus API server, on this machine (http://127.0.0.1:<port> or http://localhost:<port>). A user setting only: a workspace cannot change where the token goes",
+          "scope": "application"
         },
         "cactus.autoStartServer": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically start the API server when the extension activates"
+          "description": "Automatically start the API server when the extension activates",
+          "scope": "application"
         },
         "cactus.showPermissionNotifications": {
           "type": "boolean",
           "default": true,
-          "description": "Show native notifications for permission requests"
+          "description": "Show native notifications for permission requests",
+          "scope": "application"
         },
         "cactus.showAnalysisNotifications": {
           "type": "boolean",
           "default": true,
-          "description": "Show a notification when a finished activity analysis found dangerous actions or a security problem. Clean sessions are never announced."
+          "description": "Show a notification when a finished activity analysis found dangerous actions or a security problem. Clean sessions are never announced.",
+          "scope": "application"
         }
       }
     }

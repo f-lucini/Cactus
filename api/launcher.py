@@ -33,7 +33,7 @@ SHORTCUT_NAME = "Cactus UI"
 
 # What the background server is started as; `--stop` only signals a pid whose
 # command line still looks like this, so a reused pid is never killed.
-SERVER_MODULE = "api.main:app"
+SERVER_MODULE = "api.main"
 
 
 # =============================================================================
@@ -147,14 +147,69 @@ def open_browser(url: str) -> bool:
         return False
 
 
-def signed_in_url(port: int) -> str:
+def verified_token(port: int) -> Optional[str]:
     """
-    The UI's address with a fresh one-time login code (auth.py), so the browser
-    is signed in without asking. The code sits in the fragment, which the
-    browser never sends in a request, and expires in a couple of minutes.
+    The API token, once the server on `port` has proved it holds it (a random
+    challenge, answered with its HMAC under the token: auth.server_proof).
+    None when it does not: whatever answers there is not this user's Cactus,
+    and must not be handed the token.
     """
-    from .auth import load_token, mint_login_code
-    return f"http://127.0.0.1:{port}/#/?login={mint_login_code(load_token())}"
+    import hmac
+    import json
+    import secrets
+    import urllib.request
+    from .auth import load_token, server_proof
+
+    token, challenge = load_token(), secrets.token_hex(16)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health?challenge={challenge}", timeout=5) as r:
+            proof = json.loads(r.read().decode("utf-8")).get("proof")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return token if isinstance(proof, str) and hmac.compare_digest(proof, server_proof(token, challenge)) else None
+
+
+def _api(port: int, method: str, path: str, token: str) -> Optional[dict]:
+    """One call to the API with the token; None when it fails."""
+    import json
+    import urllib.request
+
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api{path}", method=method,
+                                     data=b"" if method == "POST" else None,
+                                     headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except (OSError, ValueError):
+        return None
+
+
+def signed_in_url(port: int) -> Optional[str]:
+    """
+    The Web UI's address this time (its port changes at every start) with a
+    fresh one-time login code (auth.py), so the browser is signed in without
+    asking. The code sits in the fragment, which the browser never sends in
+    a request, and expires in a few minutes. None when the server on `port`
+    cannot prove it is Cactus.
+    """
+    from .auth import mint_login_code
+
+    token = verified_token(port)
+    ui = _api(port, "GET", "/ui", token) if token else None
+    url = ui.get("url") if isinstance(ui, dict) else None
+    if not isinstance(url, str) or not url.startswith("http://127.0.0.1:"):
+        return None
+    return f"{url}/#/?login={mint_login_code(token)}"
+
+
+def open_ui(port: int) -> bool:
+    """Open the Web UI signed in, or say why not."""
+    url = signed_in_url(port)
+    if url is None:
+        print(f"The server on port {port} did not prove it is Cactus: not opening the browser on it.",
+              file=sys.stderr)
+        return False
+    return open_browser(url)
 
 
 def wait_for_server(port: int, timeout: float = 10.0, pid: Optional[int] = None) -> bool:
@@ -189,8 +244,7 @@ def start_server_background(port: int) -> int:
     """
     system = platform.system()
     python = sys.executable
-    command = [python, "-m", "uvicorn", SERVER_MODULE,
-               "--host", "127.0.0.1", "--port", str(port)]
+    command = [python, "-m", SERVER_MODULE, "--port", str(port)]
 
     # Ensure PID file directory exists (private, like the rest of ~/.cactus)
     PID_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -254,17 +308,9 @@ def stop_server(port: int = DEFAULT_PORT) -> bool:
 
 
 def _request_shutdown(port: int) -> bool:
-    """POST /api/shutdown with the API token; False when the server cannot be asked."""
-    import urllib.request
-    from .auth import load_token
-
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/shutdown", data=b"", method="POST",
-                                     headers={"Authorization": f"Bearer {load_token()}"})
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status == 202
-    except (OSError, ValueError):
-        return False
+    """POST /api/shutdown with the API token, to a server that proved it is Cactus; False otherwise."""
+    token = verified_token(port)
+    return token is not None and _api(port, "POST", "/shutdown", token) is not None
 
 
 # =============================================================================
@@ -732,7 +778,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 1
     
     if args.url:
-        print(signed_in_url(args.port))
+        url = signed_in_url(args.port)
+        if url is None:
+            print(f"No Cactus server answers on port {args.port} (start it with cactus-ui).", file=sys.stderr)
+            return 1
+        print(url)
         return 0
 
     if args.create_shortcut:
@@ -750,15 +800,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         if shortcut_path:
             print(f"Created desktop shortcut: {shortcut_path}")
     
-    url = f"http://127.0.0.1:{args.port}"
-
     # Check if already running
     if is_port_in_use(args.port):
         existing_pid = get_running_pid()
         if existing_pid:
             print(f"Server already running (PID {existing_pid})")
             if not args.no_browser:
-                open_browser(signed_in_url(args.port))
+                open_ui(args.port)
             return 0
         # Something else owns the port: opening the browser on it would
         # show whatever that is, not this UI.
@@ -774,13 +822,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             import threading
             def open_later():
                 time.sleep(2)
-                open_browser(signed_in_url(args.port))
+                open_ui(args.port)
             threading.Thread(target=open_later, daemon=True).start()
         run(port=args.port)
         return 0
 
     # Start in background
-    print(f"Starting Cactus UI on {url}")
+    print(f"Starting Cactus UI (API on 127.0.0.1:{args.port})")
     pid = start_server_background(args.port)
 
     # Wait for server to be ready
@@ -795,7 +843,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Server started (PID {pid})")
 
     if not args.no_browser:
-        open_browser(signed_in_url(args.port))
+        open_ui(args.port)
 
     return 0
 

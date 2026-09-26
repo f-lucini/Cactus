@@ -19,18 +19,28 @@ carries a token:
   (`#/?login=...`, never sent in a request line), minted from the token:
   a time stamp, a nonce and their HMAC. The page exchanges it once, within
   LOGIN_CODE_TTL seconds, for the token, and keeps that in the origin's
-  localStorage. A code in a browser's command line is useless once used or
-  expired.
+  localStorage. A code is useless once used or expired.
 - Not a cookie: cookies ignore the port, so the browser would send one to any
   web server on 127.0.0.1, the dev container's forwarded ports included.
   localStorage belongs to one origin, port included.
 - Requests present it as `Authorization: Bearer <token>`; a browser WebSocket,
   which cannot set headers, as the subprotocol `cactus.token.<token>`.
 
+- Clients check the server first: the health check answers a random
+  challenge with an HMAC of it under the token, and the extension and
+  `cactus-ui --stop` send the token only when that proof holds.
+- The Web UI itself is on a port chosen at random at every start
+  (security.py), so whatever a browser kept for an address while something
+  else answered there (a cached page, a service worker) is never used again.
+
 What stays out of reach: another program of the same user can read the file,
-as it can read the SSO cache in ~/.aws and every browser profile. The token
-keeps out the container, other users of the machine and web pages; a
-compromised account is not something a local API can defend against.
+as it can read the SSO cache in ~/.aws and every browser profile. On Linux
+another user of the machine can read a browser's command line, and with it a
+login code for the second before the page uses it (mount /proc with
+`hidepid=2` on a shared machine); on macOS and Windows the address does not
+reach other users. The token keeps out the container, other users and web
+pages; a compromised account is not something a local API can defend
+against.
 """
 
 import hashlib
@@ -134,6 +144,15 @@ def _read_token(path: Path) -> Optional[str]:
 
 def _mac(token: str, message: str) -> str:
     return hmac.new(token.encode("ascii"), message.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def server_proof(token: str, challenge: str) -> str:
+    """
+    What the health check answers to `?challenge=`: proof that this server
+    holds the token, so a client checks whom it is talking to before it sends
+    the token (something else may hold the port while the server is down).
+    """
+    return _mac(token, f"server:{challenge}")
 
 
 def mint_login_code(token: str, now: Optional[float] = None) -> str:

@@ -1800,3 +1800,21 @@ class TestWorkspaceLocationEverywhere:
     def test_a_windows_project_is_fine(self):
         from pathlib import PureWindowsPath
         check_workspace_location(PureWindowsPath("C:/Users/me/src/app"), PureWindowsPath("C:/Users/me"))
+
+
+class TestNotTheTool:
+    """The workspace must not hold the code of the cactus that confines it."""
+
+    def test_the_checkout_its_parents_and_the_venv_are_refused(self, tmp_path):
+        from cactus.devcontainer import check_not_the_tool
+        checkout, venv = tmp_path / "cactus", tmp_path / "cactus" / "venv"
+        locations = [checkout / "src", checkout, venv]
+        for workspace in (checkout, tmp_path, venv, checkout / "src"):
+            with pytest.raises(WorkspaceSafetyError, match="worktree"):
+                check_not_the_tool(workspace, locations)
+        check_not_the_tool(tmp_path / "cactus-dev", locations)  # a second checkout
+        check_not_the_tool(checkout / ".worktrees" / "dev", locations)  # a worktree: the container sees only it
+
+    def test_the_running_tool_is_among_the_locations(self):
+        from cactus import devcontainer
+        assert Path(devcontainer.__file__).resolve().parent in devcontainer.tool_locations()

@@ -19,7 +19,7 @@ export class WebSocketClient {
   private maxReconnectInterval = 30000;
   private outputChannel: vscode.OutputChannel | null = null;
 
-  constructor(private readonly getToken: () => Promise<string | undefined>) {
+  constructor(private readonly getToken: () => Promise<string | undefined>, private readonly getBaseUrl: () => string) {
     this.outputChannel = vscode.window.createOutputChannel('Cactus WebSocket');
   }
 
@@ -29,9 +29,8 @@ export class WebSocketClient {
   }
 
   private getWsUrl(): string {
-    const config = vscode.workspace.getConfiguration('cactus');
-    const apiUrl = config.get('apiUrl', 'http://127.0.0.1:8420');
-    return apiUrl.replace(/^http/, 'ws') + '/api/ws';
+    // The API client's address, checked there: one place decides where the token may go.
+    return this.getBaseUrl().replace(/^http/, 'ws') + '/api/ws';
   }
 
   private getReconnectDelay(): number {

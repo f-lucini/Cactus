@@ -30,7 +30,7 @@ Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), a
    npm run build
    ```
 
-   Without a build, `http://127.0.0.1:8420` shows only a JSON page with the API links.
+   Without a build, the Web UI's address shows only a JSON page with the API links.
 
 ## Starting the Web UI
 
@@ -38,7 +38,7 @@ Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), a
 cactus-ui
 ```
 
-The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Windows a `.lnk` on the Desktop (wherever that folder is, OneDrive included), on Linux an application entry (also on the desktop, when it has a folder), on macOS a `Cactus UI` app in `~/Applications` with an alias on the Desktop. It starts the server in the background if needed and opens the browser on `http://127.0.0.1:8420`.
+The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Windows a `.lnk` on the Desktop (wherever that folder is, OneDrive included), on Linux an application entry (also on the desktop, when it has a folder), on macOS a `Cactus UI` app in `~/Applications` with an alias on the Desktop. It starts the server in the background if needed and opens the browser on the Web UI, signed in. The server's API is on `127.0.0.1:8420`; the Web UI is on a port of its own that changes at every start, so always open it from the shortcut, `cactus-ui` or VS Code (a bookmark to 8420 shows how).
 
 | Command | What it does |
 |---|---|
@@ -100,7 +100,7 @@ code --install-extension cactus-*.vsix
 
 `npm run package` needs Node 20 or later. With an older Node (Ubuntu 24.04 ships 18), run it through a newer one without installing it: `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`.
 
-The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`), with the token from `~/.cactus/api-token` (with VS Code on Windows and the server in WSL, from the distro through `\\wsl.localhost`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
+The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`, a user setting on this machine's loopback only: a workspace cannot change it), with the token from `~/.cactus/api-token` (with VS Code on Windows and the server in WSL, from the distro through `\\wsl.localhost`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
 
 | View | What it does |
 |---|---|
@@ -113,7 +113,8 @@ Notifications from reports and from live monitoring appear as VS Code messages; 
 ## Design notes
 
 - The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page, another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded, is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
-- Every call needs a token, with nothing to type: every server start writes 32 new random bytes to `~/.cactus/api-token` (readable by you only). The shortcut, `cactus-ui` and the extension open the page with a one-time sign-in code in the address, which the page trades for the token and keeps for that address only; the extension reads the file. So a program that merely reaches `127.0.0.1`, such as a container on Docker Desktop, colima or podman (they can reach the host's loopback), or another user of the machine, cannot answer your permission requests. Opening `http://127.0.0.1:8420` by hand in a browser that is not signed in shows how to open it signed in. A new token at every start means a tab left open across a restart asks to be opened again from the shortcut, and a token something else on port 8420 may have caught while the server was down is worthless.
-- Programs running as you on the host can still read the token file, as they can read your AWS SSO cache: the token keeps out containers, other users and web pages, not malware in your own account. Do not run the Web UI on a machine you share with people you do not trust.
+- Every call needs a token, with nothing to type: every server start writes 32 new random bytes to `~/.cactus/api-token` (readable by you only). The extension and `cactus-ui --stop` send it only after the server has proved it holds the same token (it answers a random challenge with its HMAC), so whatever else may answer on port 8420 is never handed it. The shortcut, `cactus-ui` and the extension open the page with a one-time sign-in code in the address, which the page trades for the token and keeps for that address only; the extension reads the file. So a program that merely reaches `127.0.0.1`, such as a container on Docker Desktop, colima or podman (they can reach the host's loopback), or another user of the machine, cannot answer your permission requests. A browser on port 8420 gets a page without scripts saying how to open the Web UI. The Web UI's own port is new at every start: whatever a browser kept for an old address (a cached page, a service worker left there by something else while the server was down) is never used with the real server, and a tab left open across a restart asks to be opened again from the shortcut. The theme you pick is kept on your machine, not in the browser.
+- Programs running as you on the host can still read the token file, as they can read your AWS SSO cache: the token keeps out containers, other users and web pages, not malware in your own account. On Linux, another user of the machine can see a browser's command line, and with it the one-time sign-in code for the second before the page uses it; on a shared machine mount `/proc` with `hidepid=2`, or better, do not run the Web UI on a machine you share with people you do not trust.
+- The extension's commands that answer a permission request act on the request you clicked in its view; invoked any other way they ask you which request, so another extension cannot approve one for you.
 - The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
 - Stopping the server stops every session it started.

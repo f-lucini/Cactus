@@ -51,7 +51,7 @@ class TestLauncher:
 
         assert start_server_background(8420) == 4242
         cmd, kwargs = calls[0]
-        assert cmd[1:4] == ["-m", "uvicorn", "api.main:app"] and cmd[-2:] == ["--port", "8420"]
+        assert cmd[1:3] == ["-m", "api.main"] and cmd[-2:] == ["--port", "8420"]
         assert all(kwargs[k] == v for k, v in detached().items())  # setsid on Unix, a new group on Windows
         assert "preexec_fn" not in kwargs
         assert kwargs["stdout"].closed  # the parent does not keep the log handle
@@ -167,6 +167,26 @@ class TestLauncher:
             monkeypatch.setattr(launcher, "_request_shutdown", lambda port: False)
             assert launcher.stop_server(8420) and signals == [launcher.signal.SIGTERM]
 
+    def test_the_token_goes_only_to_a_server_that_proves_it_holds_it(self, monkeypatch):
+        import io
+        answers = {}
+
+        def urlopen(url, timeout=None):
+            challenge = url.split("challenge=")[1]
+            answers["challenge"] = challenge
+            return io.BytesIO(json.dumps({"proof": answers["proof"](challenge)}).encode())
+
+        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        token = auth.load_token()
+        answers["proof"] = lambda c: auth.server_proof(token, c)
+        assert launcher.verified_token(8420) == token and len(answers["challenge"]) == 32
+        answers["proof"] = lambda c: auth.server_proof("0" * 64, c)  # someone else on the port
+        assert launcher.verified_token(8420) is None
+        called = []
+        monkeypatch.setattr(launcher, "_api", lambda *a: called.append(a))
+        assert launcher._request_shutdown(8420) is False and called == []  # never sent the token
+        assert launcher.signed_in_url(8420) is None
+
     def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
         monkeypatch.setattr(launcher, "get_running_pid", lambda: None)
@@ -183,9 +203,11 @@ class TestLauncher:
         monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
         opened = []
         monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
+        monkeypatch.setattr(launcher, "verified_token", lambda port: auth.load_token())
+        monkeypatch.setattr(launcher, "_api", lambda port, method, path, token: {"url": "http://127.0.0.1:50123"})
         assert launcher.main(["--port", "8420"]) == 0
-        # Signed in: a one-time code in the fragment, never the token itself.
-        assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8420/#/?login=")
+        # Signed in on the Web UI's port of this start: a one-time code in the fragment, never the token.
+        assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:50123/#/?login=")
         code = opened[0].split("login=", 1)[1]
         assert auth.load_token() not in opened[0]
         assert auth.LoginCodes().redeem(auth.load_token(), code)
@@ -268,6 +290,49 @@ class TestToken:
         assert client.post("/api/shutdown").status_code == 202
         time.sleep(0.4)  # scheduled after the answer
         assert raised == [signal_module.SIGINT]
+
+    def test_the_health_check_proves_the_token_to_whoever_asks(self, anonymous):
+        challenge = "ab" * 16
+        body = anonymous.get("/api/health", params={"challenge": challenge}).json()
+        assert body["proof"] == auth.server_proof(auth.load_token(), challenge)
+        assert anonymous.get("/api/health").json()["proof"] is None
+        assert anonymous.get("/api/health", params={"challenge": "not-hex"}).status_code == 422
+
+    def test_the_web_ui_address_needs_the_token(self, anonymous, client, monkeypatch):
+        from api import security
+        monkeypatch.setitem(security.PORTS, "ui", 50123)
+        assert anonymous.get("/api/ui").status_code == 401
+        assert client.get("/api/ui").json() == {"url": "http://127.0.0.1:50123"}
+
+    def test_the_api_port_turns_browsers_away(self, client, monkeypatch):
+        """The Web UI is on the port of this start; a browser on the fixed one gets a page without script."""
+        from api import security
+        monkeypatch.setitem(security.PORTS, "api", 8420)
+        monkeypatch.setitem(security.PORTS, "ui", 50123)
+        page = client.get("/", headers={"sec-fetch-mode": "navigate", "sec-fetch-site": "none"})
+        assert page.status_code == 200 and b"<script" not in page.content and "shortcut" in page.text
+        assert page.headers["content-security-policy"] == "default-src 'none'"
+        assert client.get("/api/sessions", headers={"origin": "http://127.0.0.1:8420"}).status_code == 403
+        assert client.get("/api/sessions", headers={"sec-fetch-site": "same-origin"}).status_code == 403
+        assert client.get("/api/sessions").status_code == 200  # the extension, the CLI
+        with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):
+            with client.websocket_connect("ws://127.0.0.1:8420/api/ws", headers={"origin": "http://127.0.0.1:8420"}):
+                pass
+
+    def test_every_answer_carries_the_security_headers(self, anonymous):
+        r = anonymous.get("/api/health")
+        assert r.headers["x-content-type-options"] == "nosniff" and r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["cross-origin-resource-policy"] == "same-origin"
+        doc = anonymous.get("/api/documentation/file", params={"path": "README.md"})
+        assert "sandbox" in doc.headers["content-security-policy"]
+
+    def test_the_theme_is_kept_on_the_host(self, client, monkeypatch, tmp_path):
+        from api.routes import preferences
+        monkeypatch.setattr(preferences, "preferences_file", lambda: tmp_path / "ui-preferences.json")
+        assert client.get("/api/preferences").json() == {"theme": "auto"}
+        assert client.put("/api/preferences", json={"theme": "light"}).json() == {"theme": "light"}
+        assert client.get("/api/preferences").json() == {"theme": "light"}
+        assert client.put("/api/preferences", json={"theme": "pink"}).status_code == 422
 
     @requires_posix
     def test_the_token_file_is_private_random_and_kept(self, api_token_file):

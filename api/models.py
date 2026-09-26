@@ -475,6 +475,12 @@ class HealthResponse(BaseModel):
     # Windows and the server in WSL this path inside `wsl_distro`.
     token_file: str = ""
     wsl_distro: Optional[str] = None
+    proof: Optional[str] = Field(None, description="HMAC of the challenge under the API token (auth.server_proof)")
+
+
+class UiAddress(BaseModel):
+    """Where the Web UI answers this time."""
+    url: str
 
 
 class LoginExchangeRequest(BaseModel):

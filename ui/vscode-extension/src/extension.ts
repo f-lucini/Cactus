@@ -32,7 +32,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const api = new ApiClient();
   // Read the token file on every (re)connect: a new token then needs no reload.
-  const ws = new WebSocketClient(() => api.getToken(true));
+  const ws = new WebSocketClient(() => api.getToken(true), () => api.baseUrl);
 
   // Tree providers
   const sessionProvider = new SessionTreeProvider(api);
@@ -64,18 +64,22 @@ export async function activate(context: vscode.ExtensionContext) {
   const openWebUI = async (hash = '') => {
     const kind = vscode.window.activeColorTheme.kind;
     const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+    // The Web UI's port changes at every server start: the API says where it is this time.
     const token = await api.getToken(true);
-    const fragment = token ? withLoginCode(hash, mintLoginCode(token)) : hash;
-    return vscode.env.openExternal(vscode.Uri.parse(`${api.baseUrl}/?theme=${light ? 'light' : 'dark'}${fragment}`, true));
+    const ui = token ? await api.uiUrl() : undefined;
+    if (!token || !ui) {
+      vscode.window.showErrorMessage(`No Cactus server proved itself at ${api.baseUrl}: start it with "Cactus: Start API Server".`);
+      return false;
+    }
+    return vscode.env.openExternal(vscode.Uri.parse(`${ui}/?theme=${light ? 'light' : 'dark'}${withLoginCode(hash, mintLoginCode(token))}`, true));
   };
 
-  // Resolve a permission reference from a tree item, a notification payload, or a picker
+  // The request a command acts on: the tree item it was invoked on, else the user picks one.
+  // Nothing else: a command can be invoked by any extension with any argument, and an
+  // object shaped like a request must not become an approval nobody chose.
   const resolvePermission = async (item?: unknown): Promise<PermissionRef | undefined> => {
     if (item instanceof PermissionTreeItem && item.sessionId && item.request) {
       return { sessionId: item.sessionId, request: item.request };
-    }
-    if (item && typeof item === 'object' && 'sessionId' in item && 'request' in item) {
-      return item as PermissionRef;
     }
     const pending = permissionProvider.all();
     if (pending.length === 0) {
@@ -94,9 +98,13 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const respond = async (item: unknown, preset?: AnswerPreset) => {
     const ref = await resolvePermission(item);
-    if (!ref) {
-      return;
+    if (ref) {
+      await answer(ref, preset);
     }
+  };
+
+  // A notification's "Answer…": always through the answer dialog, never a preset.
+  const answer = async (ref: PermissionRef, preset?: AnswerPreset) => {
     try {
       const action = await answerRequest(api, ref, preset);
       if (action) {
@@ -114,7 +122,7 @@ export async function activate(context: vscode.ExtensionContext) {
       if (['permissions_removed', 'credentials_revoked', 'permission_responded', 'permission_analysis'].includes(event.type)) {
         void refreshAll();  // the grants listed under the requests changed
       }
-      return handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, respond);
+      return handleWebSocketEvent(event, sessionProvider, permissionProvider, reportProvider, (ref) => answer(ref));
     })
   );
   ws.connect();
@@ -566,7 +574,7 @@ async function handleWebSocketEvent(
   sessionProvider: SessionTreeProvider,
   permissionProvider: PermissionTreeProvider,
   reportProvider: ReportTreeProvider,
-  respond: (item: PermissionRef, preset?: AnswerPreset) => Promise<void>
+  respond: (ref: PermissionRef) => Promise<void>
 ): Promise<void> {
   const config = vscode.workspace.getConfiguration('cactus');
   const showNotifications = config.get('showPermissionNotifications', true);

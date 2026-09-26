@@ -13,16 +13,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from cactus.host import WSL, detect_platform
 
 from . import auth
-from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse
-from .routes import config, docs, fs, notifications, reports, sessions
-from .security import ALLOWED_HOSTS, OriginGuardMiddleware
+from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse, UiAddress
+from .routes import config, docs, fs, notifications, preferences, reports, sessions
+from .security import (ALLOWED_HOSTS, PORTS, BrowserPortMiddleware, OriginGuardMiddleware,
+                       SecurityHeadersMiddleware)
 from .session_manager import get_session_manager
 from .websocket import get_ws_manager, setup_session_manager_events, websocket_endpoint
 
@@ -35,7 +36,7 @@ except ImportError:
 
 
 # See HealthResponse.api_revision; the Web UI requires the value it was built for.
-API_REVISION = 4
+API_REVISION = 5
 
 # Static files directory (built Web UI)
 STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
@@ -83,6 +84,8 @@ app = FastAPI(
 # Middleware order: the last one added is the outermost.
 app.add_middleware(auth.TokenAuthMiddleware)
 app.add_middleware(OriginGuardMiddleware)
+app.add_middleware(BrowserPortMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
@@ -93,25 +96,38 @@ app.include_router(config.router, prefix="/api")
 app.include_router(fs.router, prefix="/api")
 app.include_router(docs.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
+app.include_router(preferences.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])
-async def health_check(request: Request) -> HealthResponse:
+async def health_check(
+    request: Request,
+    challenge: Optional[str] = Query(None, pattern="^[0-9a-f]{32}$",
+                                     description="Random hex a client sends to check this server holds the token"),
+) -> HealthResponse:
     """Health check endpoint: answered without the token, and says whether the caller has it."""
     manager = get_session_manager()
     headers = {k.lower(): v for k, v in request.headers.raw}
     on_wsl = detect_platform() == WSL
+    token = auth.load_token()
     return HealthResponse(
         status="ok",
         version=__version__,
         sessions_active=manager.get_active_count(),
         platform=sys.platform,
         api_revision=API_REVISION,
-        authenticated=auth.is_valid(auth.presented_token(headers), auth.load_token()),
+        authenticated=auth.is_valid(auth.presented_token(headers), token),
+        proof=auth.server_proof(token, challenge) if challenge else None,
         # Only where a client on the Windows side needs them to find the file.
         token_file=str(auth.token_file()) if on_wsl else "",
         wsl_distro=os.environ.get("WSL_DISTRO_NAME") if on_wsl else None,
     )
+
+
+@app.get("/api/ui", response_model=UiAddress, tags=["health"])
+async def ui_address(request: Request) -> UiAddress:
+    """Where the Web UI is this time: a port chosen at random at every start (security.PORTS)."""
+    return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}")
 
 
 @app.post("/api/shutdown", status_code=202, tags=["health"])
@@ -213,18 +229,35 @@ async def serve_spa(path: str):
     return JSONResponse(NOT_BUILT, status_code=404)
 
 
-def run(host: str = "127.0.0.1", port: int = 8420, reload: bool = False) -> None:
-    """Run the API server."""
+def run(host: str = "127.0.0.1", port: int = 8420, ui_port: int = 0) -> None:
+    """
+    Serve the API on `port` and the Web UI on `ui_port`, 0 being a free port
+    chosen now (security.PORTS): both sockets are bound here, so the Web UI's
+    address is known before the first request. CACTUS_UI_PORT fixes it, for
+    the Vite dev server's proxy.
+    """
+    import socket
+
     import uvicorn
-    
-    uvicorn.run(
-        "api.main:app",
-        host=host,
-        port=port,
-        reload=reload,
-        log_level="info",
-    )
+
+    ui_port = ui_port or int(os.environ.get("CACTUS_UI_PORT", "0") or 0)
+    sockets = []
+    for wanted in (port, ui_port):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name != "nt":  # on Windows SO_REUSEADDR would let another program bind the same port
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, wanted))
+        sockets.append(sock)
+    PORTS.update(api=port, ui=sockets[1].getsockname()[1])
+    server = uvicorn.Server(uvicorn.Config(app, log_level="info"))
+    server.run(sockets=sockets)
 
 
 if __name__ == "__main__":
-    run()
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m api.main", description="The Cactus API and Web UI server")
+    parser.add_argument("--port", type=int, default=8420, help="API port (the extension and the CLI use it)")
+    parser.add_argument("--ui-port", type=int, default=0, help="Web UI port (default: a free one, new every start)")
+    options = parser.parse_args()
+    run(port=options.port, ui_port=options.ui_port)

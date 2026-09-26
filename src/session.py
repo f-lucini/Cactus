@@ -47,6 +47,7 @@ from .devcontainer import (
     ensure_devcontainer_image,
     ensure_network,
     check_workspace_location,
+    check_not_the_tool,
     ensure_mount_sources,
     find_container_by_workspace,
     network_name,
@@ -510,6 +511,7 @@ class Session:
                 the workspace is (or holds) the home directory or its ~/.aws.
         """
         check_workspace_location(Path(self.workspace_path).resolve(), Path.home().resolve())
+        check_not_the_tool(Path(self.workspace_path).resolve())
         active = read_active(self.layout.active_file(self.ws_hash))
         if active and process_alive(int(active["pid"])):
             raise SessionError(

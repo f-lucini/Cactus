@@ -15,7 +15,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
 import { NotificationBanner } from './components/NotificationBanner';
 import { useNotifications, useWebSocket } from './hooks';
-import { getSession, getSessions } from './api';
+import { getPreferences, getSession, getSessions, savePreferences } from './api';
 import { authHeaders } from './auth';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
@@ -25,7 +25,7 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
 // The API revision this build relies on (api/main.py API_REVISION). A server
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send.
-const REQUIRED_API_REVISION = 4;
+const REQUIRED_API_REVISION = 5;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
@@ -62,12 +62,17 @@ export function App() {
   }, []);
 
   // Theme: persist the choice; without one the UI is dark (see resolveTheme).
+  // It is kept on the host too, since this origin is new at every server start.
   const [theme, setTheme] = useState(() => resolveTheme(loadThemeMode()));
   useEffect(() => {
     saveThemeMode(themeMode);
     applyTheme(themeMode);
     setTheme(resolveTheme(themeMode));
   }, [themeMode]);
+  const chooseTheme = useCallback((mode: ThemeMode) => {
+    setThemeMode(mode);
+    savePreferences({ theme: mode }).catch(() => undefined);
+  }, []);
 
   // Check server health, and recount the requests waiting for an answer so the
   // badge is right after a reload too (the events below only count changes).
@@ -86,7 +91,12 @@ export function App() {
           setServerStatus('signed-out');
           return;
         }
-        setServerStatus('online');
+        setServerStatus((previous) => {
+          if (previous !== 'online') {
+            getPreferences().then((p) => setThemeMode(p.theme)).catch(() => undefined);
+          }
+          return 'online';
+        });
         setPendingCount(await countPending());
       } catch {
         setServerStatus('offline');
@@ -184,7 +194,7 @@ export function App() {
             <span style={{ ...styles.statusDot, backgroundColor: isConnected ? colors.success : colors.danger }} />
             {isConnected ? 'Connected' : 'Disconnected'}
           </div>
-          <ThemeSwitch current={theme} onChange={setThemeMode} />
+          <ThemeSwitch current={theme} onChange={chooseTheme} />
           <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
         </div>
       </aside>

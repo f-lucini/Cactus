@@ -31,6 +31,28 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
+# The server's two ports (main.run sets them): the fixed API port, for the
+# extension and the CLI, and the Web UI's, chosen at random at every start. A
+# browser origin that is new each time means nothing a browser kept for an
+# old one (a service worker or a cached page left by whatever held the port
+# while the server was down) is ever used with the real server. A browser is
+# therefore turned away from the fixed port. None: one port for everything
+# (tests, a server started with plain uvicorn).
+PORTS: dict[str, Optional[int]] = {"api": None, "ui": None}
+
+# What a browser that lands on the API port is shown: no script, no link.
+API_PORT_PAGE = (b"<!doctype html><meta charset=utf-8><title>Cactus</title>"
+                 b"<p>Open Cactus from its desktop shortcut, with <code>cactus-ui</code>, "
+                 b"or with <em>Cactus: Open Web UI</em> in VS Code.</p>")
+
+# On every answer. The page adds its CSP (main.py).
+SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+]
+
 # The Vite dev server's origin (e.g. http://localhost:3000), for development only.
 DEV_ORIGIN_ENV = "CACTUS_DEV_ORIGIN"
 
@@ -81,3 +103,56 @@ class OriginGuardMiddleware:
             ],
         })
         await send({"type": "http.response.body", "body": body})
+
+
+def from_a_browser(headers: dict[bytes, bytes]) -> bool:
+    """Browsers send Origin on anything cross-origin and Sec-Fetch-* on everything; other clients neither."""
+    return b"origin" in headers or any(k.startswith(b"sec-fetch-") for k in headers)
+
+
+class BrowserPortMiddleware:
+    """On the API port (PORTS["api"]), browsers get a static page, a 403 or a closed WebSocket."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        api_port = PORTS["api"]
+        server = scope.get("server") or (None, None)
+        if (scope["type"] not in ("http", "websocket") or api_port is None or server[1] != api_port
+                or PORTS["ui"] in (None, api_port) or not from_a_browser(dict(scope.get("headers", [])))):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        page = dict(scope.get("headers", [])).get(b"sec-fetch-mode") == b"navigate"
+        body = API_PORT_PAGE if page else b'{"detail":"Not for browsers: open the Web UI from its shortcut"}'
+        await send({"type": "http.response.start", "status": 200 if page else 403, "headers": [
+            (b"content-type", b"text/html; charset=utf-8" if page else b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"content-security-policy", b"default-src 'none'"),
+            (b"cache-control", b"no-store"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+
+class SecurityHeadersMiddleware:
+    """SECURITY_HEADERS on every HTTP answer."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def with_headers(message):
+            if message["type"] == "http.response.start":
+                present = {k.lower() for k, _ in message.get("headers", [])}
+                message["headers"] = list(message.get("headers", [])) + [
+                    (k, v) for k, v in SECURITY_HEADERS if k not in present]
+            await send(message)
+
+        await self.app(scope, receive, with_headers)

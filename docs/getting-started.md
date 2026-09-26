@@ -46,7 +46,7 @@ pip install -e ".[ui]"
 cactus --help
 ```
 
-To also get the Web UI, install with `pip install --user -e '.[ui]'` and see [Web UI and VS Code](ui.md).
+To also get the Web UI, install with `pip install --user -e '.[ui]'` and see [Web UI and VS Code](ui.md). A session never runs on the directory Cactus itself runs from: keep your projects elsewhere (to work on Cactus, see [Development](development.md)).
 
 ## Step 2: Sign in to AWS
 
