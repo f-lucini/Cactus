@@ -748,11 +748,25 @@ class Session:
         try:
             container = sshremote.start_container(Path(self.workspace_path))
             print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(self.agent),
-                                                                      *self.config.extensions]))
+                                                                      *self.config.extensions],
+                                                  self._ssh_editor_settings()))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
                 print(f"SSH: {change}")
         except (sshremote.SSHRemoteError, OSError) as e:
             raise SessionError(f"{editor.name}: {e}") from e
+
+    def _ssh_editor_settings(self) -> dict:
+        """
+        The editor settings of the devcontainer.json cactus just wrote, as an
+        SSH remote's machine settings, and no ports forwarded on their own, as
+        with the Dev Containers extensions' portsAttributes: the user forwards
+        what they need from the editor's Ports view.
+        """
+        generated = json.loads((Path(self.workspace_path) / ".devcontainer" / "devcontainer.json")
+                               .read_text(encoding="utf-8"))
+        return {**generated["customizations"]["vscode"]["settings"],
+                "remote.portsAttributes": generated.get("portsAttributes", {}),
+                "remote.autoForwardPorts": False}
 
     def wait(self) -> None:
         """Block until Ctrl+C, SIGTERM, or the stop request `cactus stop` writes."""

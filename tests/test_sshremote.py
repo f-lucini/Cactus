@@ -29,9 +29,17 @@ class TestEntry:
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
         entry = sshremote.host_entry(Path("/home/me/.cactus/ssh/id_ed25519"))
         # Forward slashes: the editor splits the line as OpenSSH does, backslashes are escapes there.
-        assert "  ProxyCommand C:/Windows/System32/wsl.exe -d Ubuntu-24.04 -e docker exec -i -u vscode %n " in entry
+        monkeypatch.setattr(sshremote.getpass, "getuser", lambda: "me")
+        entry = sshremote.host_entry(Path("/home/me/.cactus/ssh/id_ed25519"))
+        assert "  ProxyCommand C:/Windows/System32/wsl.exe -d Ubuntu-24.04 -u me -e docker exec -i -u vscode %n " in entry
         assert "  IdentityFile //wsl.localhost/Ubuntu-24.04/home/me/.cactus/ssh/id_ed25519" in entry
         assert "  UserKnownHostsFile NUL" in entry and "\\" not in entry
+
+    def test_a_path_with_a_space_is_quoted(self, monkeypatch):
+        from pathlib import Path
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
+        entry = sshremote.host_entry(Path("/Users/John Smith/.cactus/ssh/id_ed25519"))
+        assert '  IdentityFile "/Users/John Smith/.cactus/ssh/id_ed25519"' in entry
 
     def test_the_include_goes_first_and_is_written_once(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
@@ -44,6 +52,19 @@ class TestEntry:
         assert lines[1] == "Include cactus.conf" and lines[-2:] == ["Host *", "  ForwardAgent yes"]
         assert (ssh / "cactus.conf").read_text() == sshremote.host_entry(tmp_path / "key")
         assert sshremote.ensure_ssh_config(tmp_path / "key", ssh) == []  # idempotent
+
+    @requires_posix
+    def test_a_symlinked_config_is_written_where_it_points_and_keeps_its_mode(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
+        ssh = tmp_path / ".ssh"
+        ssh.mkdir()
+        real = tmp_path / "dotfiles-ssh-config"
+        real.write_text("Host x\n")
+        real.chmod(0o640)
+        (ssh / "config").symlink_to(real)
+        sshremote.ensure_ssh_config(tmp_path / "key", ssh)
+        assert (ssh / "config").is_symlink() and real.read_text().splitlines()[1] == "Include cactus.conf"
+        assert real.stat().st_mode & 0o777 == 0o640
 
     def test_a_new_config(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
@@ -93,10 +114,12 @@ class TestContainer:
     def test_the_server_is_prepared_with_arguments_not_pasted_text(self, monkeypatch):
         monkeypatch.setattr(sshremote, "editor_version", lambda editor: ("1.1.14", "f" * 40))
         calls = self.run_returning(monkeypatch, "Extension 'anthropic.claude-code' v2 was successfully installed.\n")
-        line = sshremote.prepare_editor_server("abc123", KIRO, ["anthropic.claude-code", "bad id; rm -rf /"])
+        line = sshremote.prepare_editor_server("abc123", KIRO, ["anthropic.claude-code", "bad id; rm -rf /"],
+                                               {"git.terminalAuthentication": False})
         command = calls[0]
         assert command[:5] == ["docker", "exec", "-u", "vscode", "abc123"]
-        assert command[-5:] == ["f" * 40, KIRO.server_download, ".kiro-server", "kiro-server", "anthropic.claude-code"]
+        assert command[-6:] == ["f" * 40, KIRO.server_download, ".kiro-server", "kiro-server",
+                                '{"git.terminalAuthentication": false}', "anthropic.claude-code"]
         assert "bad id; rm -rf /" not in command  # not an extension id: dropped
         assert "1 extension(s) installed" in line
 

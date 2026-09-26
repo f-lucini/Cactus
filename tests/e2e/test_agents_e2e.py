@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from cactus import sshremote
+from cactus.host import LINUX, WSL, detect_platform
 from cactus.journal import read_events
 from cactus.launcher import KIRO, editor_version
 from cactus.session import load_metadata
@@ -162,8 +164,23 @@ def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factor
         assert meta.agent == "codex" and meta.journal["tamper"] >= 1
 
 
+@pytest.fixture
+def own_ssh_config():
+    """cactus writes the SSH config Kiro reads (the real one): put it back as it was."""
+    ssh_dir = sshremote.editor_ssh_dir()
+    saved = {name: (ssh_dir / name).read_bytes() if (ssh_dir / name).is_file() else None
+             for name in ("config", sshremote.SSH_CONFIG_NAME)}
+    yield
+    for name, content in saved.items():
+        if content is None:
+            (ssh_dir / name).unlink(missing_ok=True)
+        else:
+            (ssh_dir / name).write_bytes(content)
+
+
 @pytest.mark.network
-def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory, tmp_path):
+def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory, tmp_path, own_ssh_config,
+                                                    monkeypatch):
     version, commit = editor_version(KIRO)
     if not commit:
         pytest.skip("Kiro is not installed on this machine")
@@ -179,12 +196,11 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
                                                check=False).returncode == 0,
                  timeout=900, what="Kiro's server and the extensions in the container")
         key = state["layout"].base / "ssh" / "id_ed25519"
+        # The entry users get; on WSL its Linux form, for the ssh in WSL (Kiro's runs wsl.exe).
+        if detect_platform() == WSL:
+            monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
         config = tmp_path / "ssh_config"
-        config.write_text("\n".join([
-            "Host cactus-????????????", "  User vscode",
-            "  ProxyCommand docker exec -i -u vscode %n /usr/sbin/sshd -i -f /etc/cactus/sshd_config",
-            f"  IdentityFile {key}", "  IdentitiesOnly yes", "  StrictHostKeyChecking no",
-            "  UserKnownHostsFile /dev/null", "  LogLevel ERROR", ""]))
+        config.write_text(sshremote.host_entry(key) + "  LogLevel ERROR\n")
         ssh = ["ssh", "-F", str(config), name]
         out = run([*ssh, f"id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
         assert out.splitlines()[0] == "vscode" and commit in out and "anthropic.claude-code" in out

@@ -29,13 +29,16 @@ DevPod was considered and not used: it has had no stable release since March
 credentials and SSH agent into the container by default.
 """
 
+import getpass
 import json
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional
 
+from .credentials import atomic_write
 from .host import WINDOWS, WSL, detect_platform, windows_home, wsl_distro
 from .launcher import Editor, editor_version
 
@@ -108,15 +111,20 @@ def proxy_command() -> str:
     """
     exec_sshd = f"docker exec -i -u {CONTAINER_USER} %n {' '.join(SSHD_COMMAND)}"
     if detect_platform() == WSL:
-        return f"C:/Windows/System32/wsl.exe -d {wsl_distro()} -e {exec_sshd}"
+        # As this user: wsl.exe would run as the distro's default one, whose
+        # docker context and group may not be cactus's.
+        return f"C:/Windows/System32/wsl.exe -d {wsl_distro()} -u {getpass.getuser()} -e {exec_sshd}"
     return exec_sshd
 
 
 def identity_file(key: Path) -> str:
-    """The key's path as the editor sees it (on WSL, through \\\\wsl.localhost)."""
-    if detect_platform() == WSL:
-        return f"//wsl.localhost/{wsl_distro()}{key.as_posix()}"
-    return key.as_posix()
+    """
+    The key's path as the editor sees it (on WSL, through \\\\wsl.localhost),
+    quoted when it has a space (C:/Users/John Smith): OpenSSH reads every
+    included file whole, and a bad line there breaks every ssh on the machine.
+    """
+    path = f"//wsl.localhost/{wsl_distro()}{key.as_posix()}" if detect_platform() == WSL else key.as_posix()
+    return f'"{path}"' if " " in path else path
 
 
 def host_entry(key: Path) -> str:
@@ -168,8 +176,11 @@ def ensure_ssh_config(key: Path, ssh_dir: Optional[Path] = None) -> list[str]:
     main = ssh_dir / "config"
     current = main.read_text(encoding="utf-8", errors="replace") if main.exists() else ""
     if not any(line.strip() == INCLUDE_LINE for line in current.splitlines()):
-        with open(main, "w", encoding="utf-8", newline=newline) as f:
-            f.write(f"{INCLUDE_COMMENT}\n{INCLUDE_LINE}\n\n{current}")
+        # Replaced whole, never left half-written: it is the user's own file.
+        # A symlinked config (dotfiles) is written where it points.
+        target = main.resolve() if main.is_symlink() else main
+        mode = os.stat(target).st_mode & 0o777 if target.exists() else 0o600
+        atomic_write(target, f"{INCLUDE_COMMENT}\n{INCLUDE_LINE}\n\n{current}".replace("\n", newline), mode)
         changed.append(f"added `{INCLUDE_LINE}` at the top of {main}")
     return changed
 
@@ -208,13 +219,16 @@ def start_container(workspace: Path) -> str:
     return str(outcome["containerId"])
 
 
-def prepare_editor_server(container: str, editor: Editor, extensions: list[str]) -> str:
+def prepare_editor_server(container: str, editor: Editor, extensions: list[str],
+                          settings: Optional[dict] = None) -> str:
     """
     Install the editor's server (the release that matches the editor on the
     host) and the session's extensions in the container, before the editor
     connects: its SSH extension would otherwise start a server with no
     extensions. Everything is downloaded inside the container, through the
-    egress proxy when there is one.
+    egress proxy when there is one. `settings` become the server's machine
+    settings: what the Dev Containers extensions take from devcontainer.json
+    (no askpass for git, no GitHub session), which an SSH remote never reads.
 
     Returns:
         A line for the terminal.
@@ -229,7 +243,9 @@ def prepare_editor_server(container: str, editor: Editor, extensions: list[str])
     # Values are passed as arguments, never pasted into the script.
     script = r'''
 set -eu
-commit="$1"; template="$2"; data="$HOME/$3"; server="$4"; shift 4
+commit="$1"; template="$2"; data="$HOME/$3"; server="$4"; settings="$5"; shift 5
+mkdir -p "$data/data/Machine"
+printf '%s\n' "$settings" > "$data/data/Machine/settings.json"
 case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac
 url="$(printf '%s' "$template" | sed -e "s/\${commit}/$commit/g" -e "s/\${os}/linux/g" -e "s/\${arch}/$arch/g")"
 dir="$data/bin/$commit"
@@ -245,7 +261,8 @@ for ext in "$@"; do args+=(--install-extension "$ext"); done
 if [ ${#args[@]} -gt 0 ]; then "$dir/bin/$server" "${args[@]}"; fi
 '''
     command = ["docker", "exec", "-u", CONTAINER_USER, container, "bash", "-c", script, "cactus-prepare",
-               commit, editor.server_download, editor.server_dir, editor.server_command, *ids]
+               commit, editor.server_download, editor.server_dir, editor.server_command,
+               json.dumps(settings or {}), *ids]
     print(f"Installing the {editor.name} {version} server and {len(ids)} extension(s) in the container...")
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",

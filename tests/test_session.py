@@ -1951,7 +1951,7 @@ class TestAgentEditorAndJournal:
         from cactus import sshremote
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
-        calls = []
+        calls, settings_seen = [], []
         key = tmp_path / "key"
         key.write_text("private")
         key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus\n")
@@ -1959,7 +1959,8 @@ class TestAgentEditorAndJournal:
         monkeypatch.setattr(sshremote, "editor_has_extension", lambda editor: True)
         monkeypatch.setattr(sshremote, "start_container", lambda ws: calls.append(("up", ws)) or "c1")
         monkeypatch.setattr(sshremote, "prepare_editor_server",
-                            lambda c, editor, extensions: calls.append(("prepare", c, extensions)) or "ready")
+                            lambda c, editor, extensions, settings: calls.append(("prepare", c, extensions))
+                            or settings_seen.append(settings) or "ready")
         monkeypatch.setattr(sshremote, "ensure_ssh_config", lambda k: calls.append(("ssh", k)) or [])
         opened = []
         monkeypatch.setattr(session_module, "open_in_devcontainer",
@@ -1971,6 +1972,11 @@ class TestAgentEditorAndJournal:
             assert calls == [("up", workspace), ("prepare", "c1", ["anthropic.claude-code", "ms-vscode.live-server",
                                                                   "hashicorp.terraform"]), ("ssh", key)]
             assert opened == [("kiro", session.ws_hash)]
+            # What the Dev Containers extensions take from devcontainer.json, for the SSH remote.
+            assert settings_seen[0]["git.terminalAuthentication"] is False
+            assert settings_seen[0]["github.gitAuthentication"] is False
+            assert settings_seen[0]["remote.autoForwardPorts"] is False
+            assert settings_seen[0]["remote.portsAttributes"] == {"8420": {"onAutoForward": "ignore"}}
             assert (session.session_dir / "ssh" / "authorized_keys").read_text() == "ssh-ed25519 AAAA cactus\n"
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
             assert f"--name=cactus-{session.ws_hash}" in devcontainer["runArgs"]
