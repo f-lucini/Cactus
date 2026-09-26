@@ -312,12 +312,14 @@ class TestToken:
         from api import security
         monkeypatch.setitem(security.PORTS, "api", 8420)
         monkeypatch.setitem(security.PORTS, "ui", 50123)
-        page = client.get("/", headers={"sec-fetch-mode": "navigate", "sec-fetch-site": "none"})
+        page = client.get("/", headers={"sec-fetch-mode": "navigate", "sec-fetch-site": "none", "sec-fetch-dest": "document"})
         assert page.status_code == 200 and b"<script" not in page.content and "shortcut" in page.text
         assert page.headers["content-security-policy"] == "default-src 'none'"
         assert client.get("/api/sessions", headers={"origin": "http://127.0.0.1:8420"}).status_code == 403
         assert client.get("/api/sessions", headers={"sec-fetch-site": "same-origin"}).status_code == 403
         assert client.get("/api/sessions").status_code == 200  # the extension, the CLI
+        # Node's fetch (the extension's) sends Sec-Fetch-Mode, never Sec-Fetch-Site or -Dest.
+        assert client.get("/api/sessions", headers={"sec-fetch-mode": "cors"}).status_code == 200
         with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):
             with client.websocket_connect("ws://127.0.0.1:8420/api/ws", headers={"origin": "http://127.0.0.1:8420"}):
                 pass

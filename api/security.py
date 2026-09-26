@@ -106,8 +106,12 @@ class OriginGuardMiddleware:
 
 
 def from_a_browser(headers: dict[bytes, bytes]) -> bool:
-    """Browsers send Origin on anything cross-origin and Sec-Fetch-* on everything; other clients neither."""
-    return b"origin" in headers or any(k.startswith(b"sec-fetch-") for k in headers)
+    """
+    Browsers send Origin on anything cross-origin, and Sec-Fetch-Site and
+    Sec-Fetch-Dest on every request. Not Sec-Fetch-Mode alone: Node's fetch
+    (the VS Code extension's) sends that one too.
+    """
+    return b"origin" in headers or b"sec-fetch-site" in headers or b"sec-fetch-dest" in headers
 
 
 class BrowserPortMiddleware:
