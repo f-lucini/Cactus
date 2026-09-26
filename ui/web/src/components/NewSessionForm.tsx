@@ -482,7 +482,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               />
             </Field>
           </div>
-          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets. With the allowlist, a host without its token is not reachable either, unless an allowed host names it.">
+          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets.">
             {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
             {tokenHosts.map((host) => (
               <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>

@@ -194,6 +194,11 @@ def apply_session_settings(config: Config, request: StartSessionRequest) -> dict
         parsed.credentials, parsed.ssh_key = git.credentials, git.ssh_key
         config.git = git = parsed
     if chosen is not None:
+        # Which tokens the session gets, not which hosts it reaches: with the
+        # allowlist a host left without its token stays reachable (public
+        # clones, a browser), as when every token is chosen.
+        kept = [h.split(":", 1)[0] for h in git.hosts if h not in chosen]
+        config.egress.allow = list(dict.fromkeys(config.egress.allow + kept))
         git.credentials = [c for c in git.credentials if c.host in chosen]
     if request.git_ssh_key is False:
         git.ssh_key = None

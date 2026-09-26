@@ -667,6 +667,10 @@ class TestOriginAndHost:
         assert git.credentials[0].token_file == tmp_path / "gh.token" and git.ssh_key is None
         assert seen["options"]["git_credentials"] == ["GitHub.com"] and seen["options"]["git_ssh_key"] is False
         assert seen["options"]["git_identity"] == {"name": "Client Dev", "email": "dev@client.example"}
+        # Unticking a token does not take its host off the allowlist.
+        from cactus.egress import session_policy
+        policy = session_policy(seen["config"])
+        assert "gitlab.example.com" in policy["allow"] and "gitlab.example.com" in policy["allow_private"]
 
         # host_config alone keeps the file's identity; no token at all is [].
         r = client.post("/api/sessions", json={**base, "git_host_config": ["init.defaultBranch"], "git_credentials": []})
