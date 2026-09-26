@@ -468,6 +468,10 @@ class Session:
         # Always taken before _lock.
         self._changes = threading.RLock()
         self._stopped = False
+        # Set once start() has checked that no other session runs on this
+        # workspace: until then the container, the editor window and the active
+        # file stop() would tear down are that other session's.
+        self._owns_workspace = False
         # Run by the Web UI's server (api/session_manager.py): its pid is the
         # server's, so `cactus stop` asks for this session alone to stop.
         self.api_owned = False
@@ -518,6 +522,7 @@ class Session:
                 f"session {active['session_id']} is already active on this workspace (pid {active['pid']}).\n"
                 f"Stop it with: cactus stop {self.workspace_path}"
             )
+        self._owns_workspace = True
 
         print(f"Starting session {self.session_id}")
         print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
@@ -735,6 +740,8 @@ class Session:
         if self._stopped:
             return
         self._stopped = True
+        if not self._owns_workspace:  # refused before it started: nothing here is this session's
+            return
         print("\nStopping session...")
 
         if self.monitor:
@@ -982,6 +989,12 @@ class Session:
 
     def _login_ending(self, profiles: list[str], command: str, expires_at: datetime) -> None:
         """LoginWatch: the SSO login behind these profiles ends within half an hour."""
+        if self._stopped:
+            return
+        if self.credentials_revoked:  # only Claude's profile is still renewed
+            profiles = [p for p in profiles if self._claude and p == self._claude.name]
+            if not profiles:
+                return
         minutes = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds() // 60))
         local = expires_at.astimezone().strftime("%H:%M")
         title = f"AWS SSO login for {', '.join(profiles)} ends in {minutes} min ({local})"
@@ -993,19 +1006,30 @@ class Session:
 
     def _login_renewed(self, profiles: list[str]) -> None:
         """LoginWatch: the user signed in again; renew these profiles' credentials now, not in up to 45 minutes."""
+        renewed: list[str] = []
         with self._lock:
-            if self._stopped or self.credentials_revoked:
+            if self._stopped:
                 return
-            for state in self._states:
-                if state.name in profiles:
-                    self._assume(state)
+            items: list[Any] = [s for s in ([] if self.credentials_revoked else self._states) if s.name in profiles]
             if self._claude and self._claude.name in profiles:
-                self._renew_claude_profile()
+                items.append(self._claude)
+            for item in items:
+                try:  # as in _renew_credentials: one failure must not keep the others' credentials off disk
+                    if item is self._claude:
+                        if self._renew_claude_profile():
+                            renewed.append(item.name)
+                    else:
+                        self._assume(item)
+                        renewed.append(item.name)
+                except Exception as e:
+                    print(f"\nCannot renew credentials for {item.name}: {e}")
+            if not renewed:
+                return
             save_metadata(self.metadata, self.session_dir)
             self._write_credentials()
-        print(f"\nAWS SSO login renewed for {', '.join(profiles)}: the session's credentials were rotated.")
+        print(f"\nAWS SSO login renewed for {', '.join(renewed)}: the session's credentials were rotated.")
         publish(Notification(session_id=self.session_id, severity="info", kind="login",
-                             title=f"AWS SSO login renewed for {', '.join(profiles)}",
+                             title=f"AWS SSO login renewed for {', '.join(renewed)}",
                              reasons=["The session's credentials were rotated."], workspace=self.workspace_path),
                 self.layout.notifications)
 

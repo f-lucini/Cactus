@@ -25,7 +25,7 @@ venv\Scripts\activate
 pip install -e ".[dev,ui]"
 ```
 
-**Working on Cactus inside a Cactus session.** A session refuses a workspace that contains the Cactus it runs from (with an editable install, its checkout) or its virtual environment: the agent could change the code your machine runs next, the checks and the Web UI page included. Run Cactus from one checkout and give the session another: `git worktree add ../cactus-dev` (or a second clone), then `cactus ../cactus-dev`.
+**Working on Cactus inside a Cactus session.** A session refuses a workspace that contains the Cactus it runs from (with an editable install, its checkout) or its virtual environment, or that lies inside its code (`src/`, `api/`, `ui/`): the agent could change the code your machine runs next, the checks and the Web UI page included. Run Cactus from one checkout and give the session another: `git worktree add ../cactus-dev` (or a second clone), then `cactus ../cactus-dev`.
 
 ## Unit tests
 

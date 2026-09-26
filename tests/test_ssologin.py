@@ -95,6 +95,22 @@ def test_an_sso_session_that_cannot_refresh_is_warned_about_once_for_all_its_pro
     assert refreshed == ["dev"]  # one attempt per token
 
 
+def test_a_chained_profile_is_told_to_sign_in_with_the_profile_that_has_the_sso_settings(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(ssologin, "refresh_early", lambda s, p: None)
+    write_token(tmp_path / "cache", "acme", NOW + timedelta(minutes=20), refreshable=True)
+    watch(tmp_path, ["chained"], events).check(NOW)
+    assert events == [("warn", ["chained"], "aws sso login --profile dev")]
+
+
+def test_an_early_refresh_is_bounded_in_time():
+    from botocore.session import Session
+    session = Session()
+    ssologin.refresh_early(session, "missing")  # best effort: no profile, nothing raised
+    config = session.get_default_client_config()
+    assert (config.connect_timeout, config.read_timeout, config.retries) == (5, 10, {"max_attempts": 1})
+
+
 def test_the_rotator_keeps_going_when_the_watch_fails():
     from cactus.credentials import CredentialRotator
     calls = []

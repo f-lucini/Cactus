@@ -147,12 +147,26 @@ def tool_locations() -> list[Path]:
     return [package, package.parent, Path(sys.prefix).resolve()]
 
 
-def check_not_the_tool(workspace: Path, locations: Optional[list[Path]] = None) -> None:
+def tool_code_dirs() -> list[Path]:
     """
-    Refuse a workspace that holds the code of the tool that confines it: the
-    container would rewrite what the host runs next (the policies, the checks,
-    the Web UI page that holds the API token). Same rule as the read-only
-    .devcontainer: the container must not edit its own confinement.
+    The directories whose every file the host runs or serves: this package,
+    and next to it (with an editable install, in the checkout) the API and
+    the Web UI, whose build is the page that holds the API token. A workspace
+    inside one of them is refused too; elsewhere in the checkout (a worktree
+    under it, say) it is not.
+    """
+    package = Path(__file__).resolve().parent
+    return [package, package.parent / "api", package.parent / "ui"]
+
+
+def check_not_the_tool(workspace: Path, locations: Optional[list[Path]] = None,
+                       code_dirs: Optional[list[Path]] = None) -> None:
+    """
+    Refuse a workspace that holds the code of the tool that confines it, or
+    lies inside it: the container would rewrite what the host runs next (the
+    policies, the checks, the Web UI page that holds the API token). Same rule
+    as the read-only .devcontainer: the container must not edit its own
+    confinement.
 
     Raises:
         WorkspaceSafetyError
@@ -161,6 +175,13 @@ def check_not_the_tool(workspace: Path, locations: Optional[list[Path]] = None) 
         if workspace == location or workspace in location.parents:
             raise WorkspaceSafetyError(
                 f"{workspace} contains the cactus that is running ({location}), and the workspace is writable "
+                f"from the container: the agent could change the code your machine runs next. Run cactus from a "
+                f"copy no session mounts, and work on cactus in a second checkout or a worktree "
+                f"(git worktree add ../cactus-dev).")
+    for location in code_dirs if code_dirs is not None else tool_code_dirs():
+        if location in workspace.parents:
+            raise WorkspaceSafetyError(
+                f"{workspace} is inside the cactus that is running ({location}), and the workspace is writable "
                 f"from the container: the agent could change the code your machine runs next. Run cactus from a "
                 f"copy no session mounts, and work on cactus in a second checkout or a worktree "
                 f"(git worktree add ../cactus-dev).")

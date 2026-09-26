@@ -108,7 +108,13 @@ def refresh_early(botocore_session: Any, profile: str) -> None:
     Best effort: any failure just leaves the token as it was.
     """
     try:
+        from botocore.config import Config
         from botocore.tokens import SSOTokenProvider
+
+        # It runs in the rotator's thread: a network that drops packets must not
+        # hold the renewals up for minutes (botocore's defaults, with retries).
+        botocore_session.set_default_client_config(
+            Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 1}))
 
         class EarlyRefresh(SSOTokenProvider):
             _REFRESH_WINDOW = WARN_BEFORE + 5 * 60
@@ -167,7 +173,8 @@ class LoginWatch:
             seen.expires_at = login.expires_at
             if not seen.warned and _left(login, now) < WARN_BEFORE:
                 seen.warned = True
-                self.warn(names, f"aws sso login --profile {names[0]}", login.expires_at)
+                # The profile with the SSO settings: `aws sso login` on a chained one fails.
+                self.warn(names, f"aws sso login --profile {login.profile}", login.expires_at)
 
 
 def _left(login: SsoLogin, now: datetime) -> float:

@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -575,6 +576,39 @@ class TestLifecycle:
         finally:
             session.stop()
 
+    def test_a_renewed_login_writes_what_it_renewed_when_another_profile_fails(
+        self, monkeypatch, quiet_host, layout, workspace, capsys
+    ):
+        ok = boto3.client("sts", region_name="us-east-1")
+        ok_stub = Stubber(ok)
+        ok_stub.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
+        ok_stub.add_response("assume_role", assume_role_response("ASIAOK00000000000"))
+        ok_stub.add_response("assume_role", assume_role_response("ASIAOK00000000001"))
+        ok_stub.activate()
+        failing, failing_stub = stubbed_sts(account="2" * 12)
+        failing_stub.add_client_error("assume_role", service_error_code="AccessDenied")
+        use_aws(monkeypatch, lambda p: {"sts": ok if p == "dev-a" else failing})
+
+        session = make_session(Config(profiles=["dev-a", "dev-b"]), workspace, layout)
+        session.start()
+        try:
+            session._login_renewed(["dev-b", "dev-a"])  # dev-b first: its failure must not stop dev-a's write
+            assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIAOK00000000001"
+            assert "Cannot renew credentials for dev-b" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_no_login_warning_once_stopped(self, monkeypatch, quiet_host, layout, workspace):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        session.stop()
+        published = []
+        monkeypatch.setattr("cactus.session.publish", lambda *a, **k: published.append(a))
+        session._login_ending(["default"], "aws sso login --profile default", datetime.now(timezone.utc))
+        assert published == []
+
     def test_renewal_failure_keeps_old_credentials(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts, stubber = stubbed_sts()
         stubber.add_client_error("assume_role", service_error_code="ExpiredTokenException")
@@ -613,6 +647,24 @@ class TestLifecycle:
         try:
             with pytest.raises(SessionError, match="already active"):
                 make_session(Config(), workspace, layout).start()
+        finally:
+            first.stop()
+
+    def test_a_refused_second_start_leaves_the_running_session_alone(self, monkeypatch, quiet_host, layout, workspace):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        first = make_session(Config(), workspace, layout)
+        first.start()
+        quiet_host.container_for(str(workspace))
+        try:
+            second = make_session(Config(), workspace, layout)
+            try:
+                with pytest.raises(SessionError, match="already active"):
+                    second.start()
+            finally:
+                second.stop()  # as cactus start's finally does
+            assert layout.active_file(first.ws_hash).exists()
+            assert quiet_host.containers == {str(workspace): "abc123def456"}
         finally:
             first.stop()
 
@@ -1814,6 +1866,17 @@ class TestNotTheTool:
                 check_not_the_tool(workspace, locations)
         check_not_the_tool(tmp_path / "cactus-dev", locations)  # a second checkout
         check_not_the_tool(checkout / ".worktrees" / "dev", locations)  # a worktree: the container sees only it
+
+    def test_a_folder_inside_the_code_the_host_runs_is_refused(self, tmp_path):
+        from cactus.devcontainer import check_not_the_tool
+        checkout = tmp_path / "cactus"
+        locations = [checkout / "src", checkout]
+        code_dirs = [checkout / "src", checkout / "api", checkout / "ui"]
+        # The Web UI's build is the page that holds the API token; the API and the package run on the host.
+        for workspace in (checkout / "ui" / "web", checkout / "api" / "routes", checkout / "src" / "sandbox"):
+            with pytest.raises(WorkspaceSafetyError, match="inside the cactus"):
+                check_not_the_tool(workspace, locations, code_dirs)
+        check_not_the_tool(checkout / ".worktrees" / "dev", locations, code_dirs)
 
     def test_the_running_tool_is_among_the_locations(self):
         from cactus import devcontainer
