@@ -187,6 +187,20 @@ class TestTamper:
         assert [e["what"] for e in world.events] == ["rewritten"]
         assert world.copy() == '{"cmd": "rm -rf /data"}\n'
 
+    def test_what_a_change_took_away_is_kept_for_the_analysis(self, world):
+        from cactus.journal import read_hidden
+        world.journal.baseline()
+        path = world.transcript()
+        path.write_text('{"n": 1}\n{"cmd": "rm -rf /data"}\n{"n": 3}\n')
+        world.poll()
+        path.write_text('{"n": 1}\n{"n": 3}\n')  # one line cut out of the middle (a new file)
+        world.poll()
+        [event] = world.events
+        assert event["removed_lines"] == 1 and read_hidden(world.dir, event) == ['{"cmd": "rm -rf /data"}']
+        path.write_text('{"n": 1}\n')  # a second change saves only what it took away itself
+        world.poll()
+        assert read_hidden(world.dir, world.events[1]) == ['{"n": 3}']
+
     def test_the_final_check_at_stop(self, world):
         world.journal.baseline()
         path = world.transcript()

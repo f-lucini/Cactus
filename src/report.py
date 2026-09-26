@@ -29,7 +29,7 @@ from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
 from .egress import analysis_policy, read_log as read_egress_log, summarize
-from .journal import read_events as read_journal_events, transcripts_dir, walk_files
+from .journal import read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
 from .identity import (
     SessionIdentity,
     collect_assume_role_events,
@@ -364,25 +364,41 @@ def _tool_calls(line: str, agent: Agent) -> list[tuple[str, str, str]]:
             if b.get("type") == "tool_use" and isinstance(b.get("id"), str)]
 
 
-def journal_findings(layout: Layout, meta: SessionMetadata, chat_dir: Optional[Path], recorded: bool,
+# Bounds on what the analysis is sent about the journal.
+MAX_HIDDEN_ENTRIES_PER_CHANGE = 50
+MAX_HIDDEN_ENTRIES = 200
+
+
+def hidden_chat(journal_dir: Path, event: dict[str, Any], agent: Agent) -> list[dict[str, Any]]:
+    """The chat entries a transcript change took away, as the parsers read them (whatever their time)."""
+    parse = parse_codex_line if agent is CODEX else parse_transcript_line
+    earliest, latest = datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
+    entries = [e for line in read_hidden(journal_dir, event) for e in parse(line, earliest, latest)]
+    return entries[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
+
+
+def journal_evidence(layout: Layout, meta: SessionMetadata, chat_dir: Optional[Path], recorded: bool,
                      agent: Agent) -> dict[str, Any]:
     """
-    What the journal says about the chat (journal.py), computed in code:
+    What the journal says about the chat (journal.py), for the AI analysis
+    only: none of it is a finding or a notification by itself, because an
+    agent rewrites or compacts its own transcript for good reasons, often.
+    The analysis decides whether what a change took away hid destructive or
+    risky work.
 
-    - `changed`: transcripts that shrank, changed or went away after the host
-      copied them. The copy keeps what was there.
-    - `unrecorded_tool_calls`: calls the agent's hook reported before they
-      ran that the copied transcript does not show (removed before the copy,
-      or recorded by something that is not the agent).
-    - `unhooked_tool_calls`: the other way round, calls in the transcript the
-      hook never recorded: the hook was killed or got around (both agents let
-      a call through when their hook dies). Only when the hooks recorded
-      anything in this session at all.
+    - `changes`: transcripts that shrank, changed or went away after the host
+      copied them, each with the chat entries the change removed (`hidden`).
+    - `unrecorded_tool_calls`: calls the agent's hook reported before they ran
+      that the copied transcript does not show.
+    - `unhooked_tool_calls`: calls the transcript shows that no hook recorded
+      (the hook was stopped or got around; only when hooks recorded anything
+      in the session at all).
     """
     if not recorded:
-        return {"source": "agent transcript", "recorded": False, "changed": [], "unrecorded_tool_calls": [],
-                "unhooked_tool_calls": [], "records": 0}
-    events = read_journal_events(layout.journal_dir(meta.session_id))
+        return {"source": "agent transcript", "recorded": False, "records": 0, "changes": [],
+                "unrecorded_tool_calls": [], "unhooked_tool_calls": []}
+    journal_dir = layout.journal_dir(meta.session_id)
+    events = read_journal_events(journal_dir)
     hooks = [e for e in events if e.get("kind") == "hook"]
     calls = [e for e in hooks if e.get("event") == "PreToolUse" and isinstance(e.get("tool_use_id"), str)
              and e["tool_use_id"]]
@@ -399,16 +415,23 @@ def journal_findings(layout: Layout, meta: SessionMetadata, chat_dir: Optional[P
                                 in_transcript.setdefault(call_id, (tool, when))
                 except OSError:
                     continue
-    changed = [{"time": str(e.get("time", "")), "file": _clip(str(e.get("file", "")), 300),
-                "what": str(e.get("what", "")), "detail": _clip(str(e.get("detail", "")), 300)}
-               for e in events if e.get("kind") == "tamper"]
+    changes, budget = [], MAX_HIDDEN_ENTRIES
+    for e in events:
+        if e.get("kind") != "tamper":
+            continue
+        hidden = hidden_chat(journal_dir, e, agent)[:budget] if budget else []
+        budget -= len(hidden)
+        changes.append({"time": str(e.get("time", "")), "file": _clip(str(e.get("file", "")), 300),
+                        "what": str(e.get("what", "")), "detail": _clip(str(e.get("detail", "")), 300),
+                        "removed_lines": e.get("removed_lines") if isinstance(e.get("removed_lines"), int) else None,
+                        "hidden": hidden})
     missing = [{"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "?")), 100),
                 "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)}
                for e in calls if e["tool_use_id"] not in in_transcript]
     unhooked = [{"time": _clip(when, 40), "tool": _clip(tool, 100), "id": _clip(call_id, 100)}
                 for call_id, (tool, when) in in_transcript.items() if call_id not in hooked] if hooks else []
-    return {"source": "journal", "recorded": True, "changed": changed, "unrecorded_tool_calls": missing[:50],
-            "unhooked_tool_calls": unhooked[:50], "records": len(hooks)}
+    return {"source": "journal", "recorded": True, "records": len(hooks), "changes": changes[:50],
+            "unrecorded_tool_calls": missing[:50], "unhooked_tool_calls": unhooked[:50]}
 
 
 # --- CloudTrail -------------------------------------------------------------
@@ -845,9 +868,10 @@ def session_egress(meta: SessionMetadata) -> Optional[dict[str, Any]]:
 
 def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dict[str, Any]],
                    findings: dict[str, Any], window: dict[str, str],
-                   identity: Optional[SessionIdentity] = None) -> dict[str, Any]:
+                   identity: Optional[SessionIdentity] = None,
+                   journal: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     identity = identity or SessionIdentity()
-    return {
+    evidence = {
         "schema": EVIDENCE_SCHEMA,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "session": {
@@ -869,6 +893,10 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
         "findings": findings,
         "observed_policy": observed_policy(events),
     }
+    if journal is not None:
+        # For the analysis to weigh (journal_evidence), not a finding.
+        evidence["journal"] = journal
+    return evidence
 
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]#|~>])")
@@ -887,13 +915,11 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     f = evidence["findings"]
     
     # Determine if this is a "clean" session with no significant issues
-    journal = f.get("journal") or {}
+    journal = evidence.get("journal") or {}
     is_clean = (
         len(f["access_denied"]) == 0 and
         len(f["high_impact"]) == 0 and
         f["injection_markers_stripped"] == 0 and
-        not journal.get("changed") and not journal.get("unrecorded_tool_calls")
-        and not journal.get("unhooked_tool_calls") and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
             len(analysis.get("consistency", {}).get("discrepancies", [])) == 0 and
@@ -953,13 +979,6 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
            ", from the agent's own transcript: this session has no journal, so the agent could have changed it"
            if journal else ""),
     ]
-    if journal.get("changed"):
-        out.append(f"- **Transcript changed after it was recorded**: {len(journal['changed'])} time(s); the "
-                   "journal kept the original")
-    if journal.get("unrecorded_tool_calls"):
-        out.append(f"- **Tool calls missing from the transcript**: {len(journal['unrecorded_tool_calls'])}")
-    if journal.get("unhooked_tool_calls"):
-        out.append(f"- **Tool calls the hook did not record**: {len(journal['unhooked_tool_calls'])}")
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")
     if f.get("monitor"):
@@ -979,26 +998,6 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out.append(f"- Note: the user above is {escape_md(_identity_origin(identity))}; "
                    "treat it as unconfirmed.")
 
-    if journal.get("changed"):
-        out += ["", "### Transcript changes after recording", "",
-                "The agent's transcript in the container changed after the host copied it. The chat above and the "
-                "analysis use the host's copy, which keeps what was there.", "",
-                "| Time | File | Change | Detail |", "|---|---|---|---|"]
-        for c in journal["changed"]:
-            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["file"], c["what"], c["detail"])) + " |")
-    if journal.get("unrecorded_tool_calls"):
-        out += ["", "### Tool calls the transcript does not show", "",
-                "The agent's hook recorded these calls on the host before they ran, and the transcript copied "
-                "afterwards has no trace of them.", "", "| Time | Tool | Input |", "|---|---|---|"]
-        for c in journal["unrecorded_tool_calls"]:
-            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["tool"], c["input"])) + " |")
-    if journal.get("unhooked_tool_calls"):
-        out += ["", "### Tool calls the hook did not record", "",
-                "The transcript shows these calls, but the agent's hook never recorded them before they ran: the "
-                "hook was stopped or got around, which nothing in a session needs to do.", "",
-                "| Time | Tool | Call id |", "|---|---|---|"]
-        for c in journal["unhooked_tool_calls"]:
-            out.append("| " + " | ".join(escape_md(v) for v in (c["time"], c["tool"], c["id"])) + " |")
     if f["high_impact"]:
         out += ["", "### High-impact actions", "", "| Time | Profile | Event | Result | Reason | Resources |", "|---|---|---|---|---|---|"]
         for e in f["high_impact"]:
@@ -1127,13 +1126,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     print(f"Chat: {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) from {len(chat['sources'])} file(s)"
           + (" in the session's journal" if recorded else
              f" in {agent.title}'s own transcript (no journal for this session: it could have been changed)"))
-    journal = journal_findings(layout, meta, chat_dir, recorded, agent)
-    for change in journal["changed"]:
-        print(f"  Journal: {change['file']} was {change['what']} after it was recorded ({change['detail']})")
-    if journal["unrecorded_tool_calls"]:
-        print(f"  Journal: {len(journal['unrecorded_tool_calls'])} tool call(s) ran that the transcript does not show")
-    if journal["unhooked_tool_calls"]:
-        print(f"  Journal: {len(journal['unhooked_tool_calls'])} tool call(s) in the transcript the hook did not record")
+    journal = journal_evidence(layout, meta, chat_dir, recorded, agent)
 
     level = config.analysis.level
     include_read = level == "low"
@@ -1188,9 +1181,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         print(f"Permission requests: {len(requests)} entries")
     egress_summary = session_egress(meta)
     findings = deterministic_findings(events, chat, warnings, requests, egress_summary)
-    findings["journal"] = journal
     findings["report_level"] = level
-    evidence = build_evidence(meta, chat, events, findings, window, identity)
+    evidence = build_evidence(meta, chat, events, findings, window, identity, journal)
     evidence["report_level"] = level
     # Windows the live monitor already reviewed reach the model as their
     # verdicts, not as their chat and events again (monitor.py); evidence.json

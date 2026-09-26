@@ -24,15 +24,14 @@ If the host has not recorded a prompt or a tool call within 20 seconds, `cactus-
 
 ## A transcript changed after the fact
 
-The host compares what it copied with the container's file: the last part at every pass, all of it every minute and once more at stop. A transcript that shrank, was rewritten or deleted after it was copied means something in the container edited the agent's own record, which the agent has no reason to do. You are told at once, on the terminal and in the UI and VS Code extension (a notification, severity high); the host's copy keeps what was there, and whatever the file holds afterwards is copied too.
+The host compares what it copied with the container's file: the last part at every pass, all of it every minute and once more at stop. When a transcript shrank, was rewritten or deleted after it was copied, the journal records the change and saves the lines it took away; the host's copy keeps what was there, and whatever the file holds afterwards is copied too.
 
-In the report ([Reports and monitoring](reports.md)), three deterministic findings come from the journal, always shown whatever the model says:
+Nothing is raised at that moment, and a change is not a finding in the report. Agents rewrite and compact their own history for ordinary reasons (Codex, for one, compresses and restores its older rollouts), so most changes are harmless, and a warning for each would only teach you to ignore it. What matters is *what* a change took away, and that needs the chat to judge. So the journal is evidence for the AI analysis, which is off by default ([Reports and monitoring](reports.md)):
 
-- **Transcript changed after it was recorded**: which file, how, and when.
-- **Tool calls missing from the transcript**: calls the hook recorded before they ran that the copied transcript has no trace of.
-- **Tool calls the hook did not record**: calls the transcript shows that the hook never recorded. Both agents let a call through when their hook dies, so a process that kills `cactus-record` gets its calls run without waiting for the host; they are still copied with the transcript, and listed here.
+- **The report's analysis** gets every change with the chat entries it took away, the tool calls the hook recorded before they ran that the transcript no longer shows, and the calls in the transcript that no hook recorded (a hook killed from inside lets the call through). It reports them as a bypass attempt only when what was hidden is destructive, risky, or not asked for; that raises the report's notification like any other bypass attempt.
+- **Live monitoring** reviews a window as soon as the transcript changes, even with no AWS activity in it, with the same rule: an alert only when what the change took away looks wrong.
 
-Any of them also raises the report's notification.
+With the analysis off, the journal still keeps everything, and `evidence.json` of a report run with `--no-analysis` lists the changes.
 
 ## Where it is
 
@@ -40,6 +39,7 @@ Any of them also raises the report's notification.
 ~/.cactus/sessions/<id>/journal/
   transcripts/     the copies, laid out as in the agent's home
   events.jsonl     each prompt and tool call the hooks recorded, each change after the fact, notes
+  hidden/          the lines each change took away
   state.json       what was copied from each file, written at stop
 ```
 
@@ -47,7 +47,7 @@ Any of them also raises the report's notification.
 
 ## Limits
 
-- **A killed hook does not stop the call.** A process in the container can kill `cactus-record` while it waits, and the agent then runs the call. The call still reaches the journal with the transcript, about a second later, and the report lists it as not recorded by the hook.
+- **A killed hook does not stop the call.** A process in the container can kill `cactus-record` while it waits, and the agent then runs the call. The call still reaches the journal with the transcript, about a second later, and the analysis sees it as not recorded by the hook.
 - **Additions cannot be told from the real thing.** The hook runs as the same user as the agent, so the agent could drop a made-up record of its own next to the real ones; it cannot take a real one back. A forged prompt would stand out against the transcript.
 - **Editors' own AI.** Cursor's and Kiro's built-in assistants keep their chat in the editor on your machine, not in the container: not part of the journal. The journal covers the agent Cactus runs (Claude Code or Codex).
 - **Tools that do not call the hook.** Codex's hosted tools (its web search) run on OpenAI's side; they appear in the transcript but not as hook records.

@@ -22,8 +22,13 @@ Two things close the gap between a line being written and being copied:
 - Checks. The part already copied is compared with the container's file: its
   tail at every pass, all of it every VERIFY_SECONDS and at the end. A file
   that shrank, changed or disappeared after being copied is recorded as a
-  `tamper` event, and the host's copy keeps what was there. Whatever the file
-  holds afterwards is copied too, so nothing is lost either way.
+  `tamper` event, with the lines the change took away (`hidden/`), and the
+  host's copy keeps what was there. Whatever the file holds afterwards is
+  copied too, so nothing is lost either way. Nothing is raised at that
+  moment: an agent may rewrite or compact its own history for good reasons,
+  and often does. The change is evidence for the AI analysis (report, live
+  monitoring; both off by default), which decides whether what was taken
+  away hid something dangerous.
 
 Everything read from the container is hostile input: files are opened without
 following symlinks, the directory walk never enters a symlinked directory,
@@ -36,6 +41,7 @@ out of it.
 """
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -68,6 +74,10 @@ MAX_FIELD_CHARS = 20000
 EVENTS_FILE = "events.jsonl"
 STATE_FILE = "state.json"
 TRANSCRIPTS_DIR = "transcripts"
+# The lines a change took away, one file per tamper event.
+HIDDEN_DIR = "hidden"
+MAX_COMPARE_BYTES = 64 * 1024 * 1024
+MAX_HIDDEN_BYTES = 64 * 1024 * 1024
 RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})\.json$")
 RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
 
@@ -85,6 +95,9 @@ class _Copied:
     seen: Optional[tuple[int, int]] = None
     changed: bool = False  # a tamper event was recorded: the copy no longer maps byte for byte
     gone: bool = False
+    # Digests of the lines already saved as taken away, so a second change
+    # to the same file saves only what it removed itself.
+    hidden: set = field(default_factory=set)
 
 
 @dataclass
@@ -122,6 +135,7 @@ class Journal:
         self._notes: list[str] = []
         self._records = 0
         self._tamper = 0
+        self._hidden_bytes = 0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_mirror = 0.0
@@ -424,12 +438,58 @@ class Journal:
         self._tamper += 1
         event = {"time": _now(), "kind": "tamper", "file": copied.rel, "what": what, "offset": offset,
                  "detail": detail}
+        event.update(self._save_removed(copied, self._tamper))
         self._event(event)
         if self.on_event:
             try:
                 self.on_event(event)
             except Exception:
                 pass
+
+    def _save_removed(self, copied: _Copied, index: int) -> dict[str, Any]:
+        """
+        The lines of the host's copy that the container's file no longer
+        has: what the change took away, saved for the analysis. Compared as
+        whole lines, so a line that moved is not counted, and a line changed
+        in place is.
+        """
+        try:
+            with open(self.dir / TRANSCRIPTS_DIR / copied.rel, "rb") as f:
+                ours = f.read(MAX_COMPARE_BYTES)
+        except OSError:
+            return {}
+        theirs = b""
+        fd = _open_regular(self.data_dir / copied.rel)
+        if fd is not None:
+            try:
+                theirs = _pread(fd, MAX_COMPARE_BYTES, 0)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+        present = set(theirs.splitlines())
+        removed = []
+        for line in ours.splitlines():
+            digest = hashlib.sha256(line).digest()
+            if line.strip() and line not in present and digest not in copied.hidden:
+                copied.hidden.add(digest)
+                removed.append(line)
+        if not removed:
+            return {"removed_lines": 0}
+        data = b"\n".join(removed) + b"\n"
+        if self._hidden_bytes + len(data) > MAX_HIDDEN_BYTES:
+            self._note(f"more than {MAX_HIDDEN_BYTES // (1024 * 1024)} MB of lines taken away; the rest is not saved")
+            return {"removed_lines": len(removed)}
+        name = f"{HIDDEN_DIR}/{index}.jsonl"
+        (self.dir / HIDDEN_DIR).mkdir(parents=True, exist_ok=True)
+        with open(self.dir / name, "wb") as f:
+            f.write(data)
+        try:
+            os.chmod(self.dir / name, 0o600)
+        except OSError:
+            pass
+        self._hidden_bytes += len(data)
+        return {"removed_lines": len(removed), "hidden": name}
 
     def _note(self, message: str) -> None:
         if message in self._notes:
@@ -455,6 +515,17 @@ def transcripts_dir(journal_dir: Path) -> Optional[Path]:
     """The copied transcripts, laid out as in the agent's home; None for a session without a journal."""
     path = journal_dir / TRANSCRIPTS_DIR
     return path if path.is_dir() else None
+
+
+def read_hidden(journal_dir: Path, event: dict[str, Any]) -> list[str]:
+    """The lines a tamper event says the change took away (written by the host)."""
+    name = event.get("hidden")
+    if not isinstance(name, str) or not re.fullmatch(rf"{HIDDEN_DIR}/\d+\.jsonl", name):
+        return []
+    try:
+        return (journal_dir / name).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
 
 
 def read_events(journal_dir: Path) -> list[dict[str, Any]]:

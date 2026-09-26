@@ -185,3 +185,23 @@ class TestReuseInReport:
     def test_nothing_reviewed_changes_nothing(self):
         evidence = self.evidence()
         assert reuse_in_report(evidence, [], lambda s: {}) == (evidence, {})
+
+
+
+class TestTranscriptChanges:
+    """A change the journal saw opens a window for the model; it never alerts by itself."""
+
+    def test_a_change_is_reviewed_not_raised(self, world):
+        session, monitor = world.session, world.monitor
+        journal = session.layout.journal_dir(session.session_id)
+        (journal / "hidden").mkdir(parents=True)
+        line = json.dumps({"type": "assistant", "timestamp": START.isoformat(), "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "aws s3 rb s3://prod"}}]}})
+        (journal / "hidden" / "1.jsonl").write_text(line + "\n")
+        (journal / "events.jsonl").write_text(json.dumps({"time": "t", "kind": "tamper", "file": "projects/p/s.jsonl",
+                                                          "what": "rewritten", "detail": "d",
+                                                          "hidden": "hidden/1.jsonl"}) + "\n")
+        record = monitor.tick(START + timedelta(minutes=15))
+        assert record is not None and record["alert"] is None  # reviewed; the model saw nothing wrong
+        assert "aws s3 rb s3://prod" in world.prompts[-1] and "transcript_changes" in world.prompts[-1]
+        assert monitor.tick(START + timedelta(minutes=30)) is None  # seen once

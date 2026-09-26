@@ -1928,21 +1928,26 @@ class TestAgentEditorAndJournal:
         meta = load_metadata(layout.session_dir(session.session_id))
         assert meta.journal["files"] == ["projects/-w/old.jsonl"] and meta.journal["tamper"] == 0
 
-    def test_a_tamper_event_reaches_the_terminal_and_the_ui(self, monkeypatch, quiet_host, layout, workspace, capsys):
+    def test_a_transcript_change_is_not_raised(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """Agents rewrite their own history: a change is evidence for the analysis, not an alert."""
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
         session = make_session(Config(), workspace, layout)
+        data = layout.claude_data_dir(session.ws_hash)
+        (data / "projects" / "-w").mkdir(parents=True)
+        path = data / "projects" / "-w" / "s.jsonl"
         session.start()
-        try:
-            session._journal_event({"what": "truncated", "file": "projects/-w/s.jsonl", "detail": "the file shrank"})
-            assert "transcript was truncated after it was recorded" in capsys.readouterr().out
-            [notification] = [json.loads(line) for line in layout.notifications.read_text().splitlines()]
-            assert notification["kind"] == "journal" and notification["severity"] == "high"
-        finally:
-            session.stop()
+        path.write_text('{"n": 1}\n{"n": 2}\n')
+        session.journal.poll(now=1_000_000)
+        path.write_text('{"n": 1}\n')
+        session.stop()
+        assert "after it was recorded" not in capsys.readouterr().out
+        assert not layout.notifications.exists()
+        meta = load_metadata(layout.session_dir(session.session_id))
+        assert meta.journal["tamper"] == 1  # recorded all the same
 
     def test_kiro_starts_the_container_itself_and_attaches_over_ssh(self, monkeypatch, quiet_host, layout,
-                                                                    workspace, tmp_path):
+                                                                    workspace, tmp_path, capsys):
         from cactus import sshremote
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)

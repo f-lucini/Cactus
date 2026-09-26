@@ -1225,8 +1225,7 @@ class Session:
         """The host's copy of the chat (journal.py), from before the container starts."""
         self.journal = Journal(
             self.agent, self.layout.agent_data_dir(self.ws_hash, self.agent), self.layout.journal_dir(self.session_id),
-            self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id),
-            on_event=self._journal_event)
+            self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id))
         self.journal.baseline()
         self.journal.start()
         print(f"Chat journal: every prompt and tool call is recorded on the host before it runs, and the "
@@ -1235,21 +1234,11 @@ class Session:
     def _stop_journal(self) -> None:
         if not self.journal:
             return
+        # A transcript changed after it was copied is not raised here: agents
+        # rewrite and compact their own history, and the AI analysis (when it
+        # is on) weighs what the change took away (journal.py).
         summary = self.journal.stop()
         self.metadata.journal = {"dir": str(self.layout.journal_dir(self.session_id)), **summary.to_dict()}
-        if summary.tamper:
-            print(f"Chat journal: {summary.tamper} change(s) to the agent's transcripts after they were copied; "
-                  f"the journal kept what was there. See the report.")
-
-    def _journal_event(self, event: dict[str, Any]) -> None:
-        """A transcript changed after it was copied: the terminal and the UI say so at once."""
-        title = f"{self.agent.title}'s transcript was {event.get('what')} after it was recorded"
-        print(f"\nWarning: {title}: {event.get('file')} ({event.get('detail')}). The journal kept the original.")
-        publish(Notification(session_id=self.session_id, severity="high", kind="journal", title=title,
-                             reasons=[f"{event.get('file')}: {event.get('detail')}",
-                                      "The host's copy keeps what was there; the report shows it."],
-                             workspace=self.workspace_path),
-                self.layout.notifications)
 
     # --- live monitoring ---------------------------------------------------
 

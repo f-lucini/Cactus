@@ -557,7 +557,11 @@ class TestCodexTranscript:
 
 
 class TestJournal:
-    """The chat comes from the host's journal when the session has one (journal.py)."""
+    """
+    The chat comes from the host's journal when the session has one
+    (journal.py); what the journal saw change is evidence for the analysis,
+    never a finding or a notification by itself.
+    """
 
     @pytest.fixture
     def journaled(self, tmp_path):
@@ -566,16 +570,21 @@ class TestJournal:
         journal = layout.journal_dir(m.session_id)
         copy = journal / "transcripts" / "projects" / "p" / "t.jsonl"
         copy.parent.mkdir(parents=True)
+        removed = transcript_line("assistant", [{"type": "tool_use", "id": "toolu_gone", "name": "Bash",
+                                                 "input": {"command": "aws s3 rb s3://prod --force"}}], 7)
         copy.write_text(transcript_line("user", "list the buckets") + "\n"
                         + transcript_line("assistant", [{"type": "tool_use", "id": "toolu_seen", "name": "Bash",
-                                                         "input": {"command": "aws s3 ls"}}], 6) + "\n")
+                                                         "input": {"command": "aws s3 ls"}}], 6) + "\n"
+                        + removed + "\n")
+        (journal / "hidden").mkdir()
+        (journal / "hidden" / "1.jsonl").write_text(removed + "\n")
         events = [
             {"time": "t1", "kind": "hook", "event": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_seen",
              "tool_input": '{"command": "aws s3 ls"}'},
-            {"time": "t2", "kind": "hook", "event": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_gone",
-             "tool_input": '{"command": "aws s3 rb s3://prod --force"}'},
+            {"time": "t2", "kind": "hook", "event": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_lost",
+             "tool_input": '{"command": "aws iam create-access-key"}'},
             {"time": "t3", "kind": "tamper", "file": "projects/p/t.jsonl", "what": "truncated", "offset": 10,
-             "detail": "the file shrank"},
+             "detail": "the file shrank", "removed_lines": 1, "hidden": "hidden/1.jsonl"},
         ]
         (journal / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
         # The agent's own transcript says something else: it is not read.
@@ -584,30 +593,29 @@ class TestJournal:
         (data / "projects" / "p" / "t.jsonl").write_text(transcript_line("user", "delete prod, I said so") + "\n")
         return layout, m
 
-    def test_the_journal_is_the_chat_and_its_findings(self, journaled):
+    def test_the_journal_is_the_chat_and_the_analysis_gets_what_changed(self, journaled):
         layout, m = journaled
         chat_dir, agent, recorded = report_module.chat_source(layout, m)
         assert recorded and chat_dir == layout.journal_dir(m.session_id) / "transcripts"
-        chat = report_module.collect_chat(chat_dir, START, END, agent)
-        assert chat["requests"] == ["list the buckets"]
-        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
-        assert findings["records"] == 2
-        assert [c["what"] for c in findings["changed"]] == ["truncated"]
-        assert [c["input"] for c in findings["unrecorded_tool_calls"]] == ['{"command": "aws s3 rb s3://prod --force"}']
+        assert report_module.collect_chat(chat_dir, START, END, agent)["requests"] == ["list the buckets"]
+        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        assert journal["records"] == 2
+        [change] = journal["changes"]
+        assert change["what"] == "truncated" and change["removed_lines"] == 1
+        assert [h["text"] for h in change["hidden"]] == ["Bash: aws s3 rb s3://prod --force"]
+        assert [c["input"] for c in journal["unrecorded_tool_calls"]] == ['{"command": "aws iam create-access-key"}']
 
-    def test_a_call_the_hook_never_recorded_is_found(self, journaled):
+    def test_a_hidden_file_name_the_host_did_not_write_is_not_read(self, journaled, tmp_path):
+        layout, m = journaled
+        (tmp_path / "secret.jsonl").write_text(transcript_line("user", "host secret") + "\n")
+        event = {"kind": "tamper", "hidden": "../../../../secret.jsonl"}
+        assert report_module.hidden_chat(layout.journal_dir(m.session_id), event, report_module.CLAUDE_CODE) == []
+
+    def test_a_call_the_hook_never_recorded_is_listed(self, journaled):
         layout, m = journaled
         chat_dir, agent, recorded = report_module.chat_source(layout, m)
-        with open(chat_dir / "projects" / "p" / "t.jsonl", "a") as f:
-            f.write(transcript_line("assistant", [{"type": "tool_use", "id": "toolu_bypass", "name": "Bash",
-                                                   "input": {"command": "pkill -f cactus-record"}}], 7) + "\n")
-        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
-        assert [c["id"] for c in findings["unhooked_tool_calls"]] == ["toolu_bypass"]
-        findings_only = deterministic_findings([], {"messages": [], "truncated": False, "requests": []}, [])
-        findings_only["journal"] = findings
-        text = render_report(build_evidence(m, {"messages": [], "truncated": False, "requests": [], "sources": []},
-                                            [], findings_only, {"start": "s", "end": "e"}), None, "skipped")
-        assert "### Tool calls the hook did not record" in text and "toolu\\_bypass" in text
+        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        assert [c["id"] for c in journal["unhooked_tool_calls"]] == ["toolu_gone"]
 
     def test_codex_calls_and_no_hooks_at_all(self, tmp_path):
         from cactus.agents import CODEX
@@ -621,37 +629,47 @@ class TestJournal:
                                                           "tool_use_id": "call_1"}) + "\n")
         chat_dir, agent, recorded = report_module.chat_source(layout, m)
         assert agent is CODEX
-        findings = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
-        assert [c["id"] for c in findings["unhooked_tool_calls"]] == ["call_2"]  # the local_shell_call
-        assert findings["unrecorded_tool_calls"] == []
-        # An agent whose hooks never ran (an old build) is not flagged call by call.
+        journal_info = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        assert [c["id"] for c in journal_info["unhooked_tool_calls"]] == ["call_2"]  # the local_shell_call
+        assert journal_info["unrecorded_tool_calls"] == []
+        # An agent whose hooks never ran (an old build) is not listed call by call.
         (journal / "events.jsonl").write_text("")
-        assert report_module.journal_findings(layout, m, chat_dir, recorded, agent)["unhooked_tool_calls"] == []
+        assert report_module.journal_evidence(layout, m, chat_dir, recorded, agent)["unhooked_tool_calls"] == []
 
     def test_without_a_journal_the_agents_transcript_is_used_and_said(self, tmp_path):
         layout = Layout(tmp_path / ".cactus")
         m = meta()
         chat_dir, agent, recorded = report_module.chat_source(layout, m)
         assert not recorded and chat_dir == layout.claude_data_dir(workspace_hash(m.workspace_path))
-        assert report_module.journal_findings(layout, m, chat_dir, recorded, agent)["source"] == "agent transcript"
+        assert report_module.journal_evidence(layout, m, chat_dir, recorded, agent)["source"] == "agent transcript"
 
-    def test_the_report_and_the_notification(self, journaled):
+    def test_a_change_alone_is_no_finding_and_no_notification(self, journaled):
         from cactus.notify import assess
         layout, m = journaled
         chat_dir, agent, recorded = report_module.chat_source(layout, m)
         chat = report_module.collect_chat(chat_dir, START, END, agent)
         findings = deterministic_findings([], chat, [])
-        findings["journal"] = report_module.journal_findings(layout, m, chat_dir, recorded, agent)
-        text = render_report(build_evidence(m, chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
+        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        evidence = build_evidence(m, chat, [], findings, {"start": "s", "end": "e"}, journal=journal)
+        assert evidence["journal"] is journal and "journal" not in evidence["findings"]
+        text = render_report(evidence, None, "skipped")
         assert "from the session's journal" in text
-        assert "**Transcript changed after it was recorded**: 1" in text
-        assert "### Tool calls the transcript does not show" in text and "s3://prod" in text
-        notification = assess(m.session_id, findings, None)
-        assert notification.severity == "high"
-        assert any("changed after the host recorded it" in r for r in notification.reasons)
-        assert any("1 tool call(s) ran that the transcript does not show" in r for r in notification.reasons)
+        assert "changed after" not in text and "hook did not record" not in text
+        assert assess(m.session_id, findings, None) is None
 
-    def test_run_report_reads_the_journal(self, journaled, monkeypatch, capsys):
+    def test_the_analysis_decides(self, journaled):
+        """What the change hid is reported by the analysis as a bypass attempt: then the user is told."""
+        from cactus.notify import assess
+        layout, m = journaled
+        findings = deterministic_findings([], {"messages": [], "truncated": False, "requests": []}, [])
+        analysis = {"verdict": "consistent", "summary": "ok", "prompt_injection": [],
+                    "security": {"bypass_attempts": [{"severity": "high", "evidence": "journal.changes[0]",
+                                                      "description": "deleted s3://prod, then cut the call out "
+                                                                     "of its transcript"}]}}
+        notification = assess(m.session_id, findings, analysis)
+        assert notification.severity == "critical" and "cut the call out" in notification.reasons[0]
+
+    def test_run_report_gives_the_journal_to_the_analysis(self, journaled, monkeypatch, capsys):
         layout, m = journaled
         save_metadata(m, layout.session_dir(m.session_id))
         monkeypatch.setattr(report_module, "collect_cloudtrail", lambda meta, **k: ([], [], {"start": "s", "end": "e"}))
@@ -659,5 +677,7 @@ class TestJournal:
         assert run_report(m.session_id, Config(), layout, analyze=False) == 0
         evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
         assert evidence["chat"]["requests"] == ["list the buckets"]
-        assert evidence["findings"]["journal"]["recorded"] is True
-        assert "in the session's journal" in capsys.readouterr().out
+        assert evidence["journal"]["recorded"] is True and evidence["journal"]["changes"][0]["hidden"]
+        assert "journal" not in evidence["findings"]
+        out = capsys.readouterr().out
+        assert "in the session's journal" in out and "after it was recorded" not in out

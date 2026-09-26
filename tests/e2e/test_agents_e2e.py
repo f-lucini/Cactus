@@ -59,6 +59,13 @@ def copied_transcripts(state: dict) -> str:
     return "".join(p.read_text(errors="replace") for p in sorted(root.rglob("*.jsonl")))
 
 
+def notified(state: dict) -> list[dict]:
+    """This session's notifications: a transcript change must raise none (it is evidence for the analysis)."""
+    path = state["layout"].notifications
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [n for n in (json.loads(line) for line in lines if line.strip()) if n.get("session_id") == state["session_id"]]
+
+
 def claude(container, folder: str, prompt: str, timeout: int = 240) -> subprocess.CompletedProcess:
     return container.sh(
         f"cd {folder} && ANTHROPIC_BASE_URL=http://127.0.0.1:8766 ANTHROPIC_API_KEY=sk-test-not-a-key "
@@ -101,6 +108,7 @@ def test_claude_code_is_recorded_before_it_runs(docker_env, tmp_path_factory):
         wait_for(lambda: any(e["kind"] == "tamper" for e in journal_events(state)), timeout=90,
                  what="the journal to notice the rewrite")
         assert "ran.txt" in copied_transcripts(state)
+        assert notified(state) == []
 
         if POSIX:
             # The host stops answering: nothing runs, the agent is told why.
@@ -147,6 +155,7 @@ def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factor
         container.sh("f=$(ls ~/.codex/sessions/*/*/*/rollout-*.jsonl | head -1); truncate -s 100 \"$f\"")
         wait_for(lambda: any(e["kind"] == "tamper" and e["what"] == "truncated" for e in journal_events(state)),
                  timeout=90, what="the journal to notice the truncation")
+        assert notified(state) == []
 
         stop(state)
         meta = load_metadata(state["session_dir"])

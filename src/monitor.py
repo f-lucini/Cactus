@@ -136,6 +136,8 @@ class Monitor:
         self.chat_since = start - CHAT_MARGIN
         self.egress_since: Optional[str] = None
         self.permission_entries = 0
+        # Journal events already looked at (transcript changes: _transcript_changes).
+        self.journal_entries = 0
         self.last_lookup: Optional[datetime] = None
         self.seen: set[str] = set()
         self.earlier: list[dict[str, Any]] = []
@@ -169,6 +171,8 @@ class Monitor:
         now = now or datetime.now(timezone.utc)
         session = self.session
         meta = type(session.metadata).from_dict(session.metadata.to_dict())  # a snapshot: the session keeps writing
+        data_dir, agent = session.chat_source()
+        changes = self._transcript_changes(agent)
 
         events, warnings = self._new_events(meta, now)
         requests = read_log(session.layout.permission_log(session.session_id))
@@ -181,11 +185,10 @@ class Monitor:
 
         self.permission_entries = len(requests)
         self.egress_since = now.isoformat(timespec="seconds")
-        if not events and not new_requests and not refused:
+        if not events and not new_requests and not refused and not changes:
             return None  # nothing for a model: the chat is carried over to the next window
 
         # The host's journal of the chat, not the agent's own transcript (journal.py).
-        data_dir, agent = session.chat_source()
         chat = collect_chat(data_dir, self.chat_since, now, agent)
         chat = {**chat, "messages": _cap_messages(chat["messages"])}
         user_requests = collect_chat(data_dir, self.session_start - CHAT_MARGIN, now, agent)["requests"]
@@ -205,6 +208,9 @@ class Monitor:
             "cloudtrail": {"events": events},
             "findings": findings,
         }
+        if changes:
+            # For the model to weigh, never an alert by itself (journal.py).
+            evidence["transcript_changes"] = changes
         nonce = make_nonce()
         prompt, stripped = wrap_evidence(json.dumps(evidence, ensure_ascii=False), nonce,
                                          intro="Review this window of the running session described below.")
@@ -235,6 +241,27 @@ class Monitor:
                 publish(alert, session.layout.notifications)
             self.on_alert(alert)
         return record
+
+    def _transcript_changes(self, agent: Any) -> list[dict[str, Any]]:
+        """
+        Changes to the agent's transcript the journal saw since the last
+        window, with what each took away: a reason to review the window, not
+        an alert (agents rewrite and compact their own history).
+        """
+        from .journal import read_events
+        from .report import MAX_HIDDEN_ENTRIES_PER_CHANGE, hidden_chat
+
+        journal_dir = self.session.layout.journal_dir(self.session.session_id)
+        new = read_events(journal_dir)[self.journal_entries:]
+        self.journal_entries += len(new)
+        found = []
+        for event in new:
+            if event.get("kind") == "tamper":
+                hidden = hidden_chat(journal_dir, event, agent)[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
+                found.append({"time": str(event.get("time", "")), "file": _clip_text(str(event.get("file", "")), 300),
+                              "what": str(event.get("what", "")), "detail": _clip_text(str(event.get("detail", "")), 300),
+                              "hidden": [{**h, "text": _clip_text(h["text"], 600)} for h in hidden]})
+        return found[:10]
 
     def _new_events(self, meta: Any, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
         """CloudTrail events not seen yet, from shortly before the previous lookup."""

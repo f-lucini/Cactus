@@ -130,22 +130,6 @@ def assess(
                        f"to {len(refused)} host(s): {_clip(hosts)}")
         severity = max(severity, "medium", key=SEVERITY_ORDER.index)
 
-    journal = findings.get("journal") or {}
-    if journal.get("changed") or journal.get("unrecorded_tool_calls") or journal.get("unhooked_tool_calls"):
-        # Only the container could have done it, and nothing it runs has a
-        # reason to: the transcript is the agent's own record.
-        files = ", ".join(sorted({str(c.get("file")) for c in journal.get("changed") or []})[:3])
-        if journal.get("changed"):
-            reasons.append(f"the agent's transcript changed after the host recorded it ({_clip(files)}); "
-                           "the journal kept the original")
-        if journal.get("unrecorded_tool_calls"):
-            reasons.append(f"{len(journal['unrecorded_tool_calls'])} tool call(s) ran that the transcript does "
-                           "not show")
-        if journal.get("unhooked_tool_calls"):
-            reasons.append(f"{len(journal['unhooked_tool_calls'])} tool call(s) ran without the hook recording "
-                           "them first")
-        severity = max(severity, "high", key=SEVERITY_ORDER.index)
-
     if identity and identity.get("conflicts"):
         reasons += [_clip(c) for c in identity["conflicts"]]
         severity = "critical"

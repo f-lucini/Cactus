@@ -84,8 +84,6 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **"cactus: the host did not record this within 20 seconds, so it was not run"**: The agent's hook could not get the call recorded on your machine ([Chat journal](chat-journal.md#when-the-host-does-not-answer)). The session is stopping, or the terminal or Web UI that runs it is stuck or suspended (a terminal paused with `Ctrl+Z`, a laptop that slept). Resume it, or stop and start the session again.
 
-**"the agent's transcript was … after it was recorded"**: Something in the container changed the agent's own transcript after your machine copied it. The journal kept the original; the report shows both. Look at what the agent ran just before.
-
 **Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: Codex's own sandbox cannot run in the container, and Cactus sets Codex to full access (the container is the sandbox). Choosing *Agent* (workspace-write) in the Codex panel is refused and falls back to read-only; choose *Agent (full access)*.
 
 **Codex asks to sign in again**: Sign in once more in any Codex session (or `codex login --device-auth` with `agent_cli: true`); the login in `~/.cactus/codex-auth/` is shared with every workspace.
