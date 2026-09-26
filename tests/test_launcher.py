@@ -250,3 +250,11 @@ class TestEditors:
         answers[:] = [subprocess.CompletedProcess([], 1, stdout="", stderr="something else")]
         calls.clear()
         assert launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc")[0] is False and len(calls) == 1
+
+    def test_cursor_gets_the_docker_context_in_its_own_form(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.MACOS)
+        uri = launcher.devcontainer_uri("/Users/me/proj", launcher.CURSOR, context="colima")
+        encoded = uri.split("dev-container+", 1)[1].split("/", 1)[0]
+        assert json.loads(bytes.fromhex(encoded))["dockerContext"] == "colima"
+        # Kiro needs none: cactus runs docker itself, with the CLI's own context.
+        assert "colima" not in launcher.devcontainer_uri("/Users/me/proj", launcher.KIRO, "abc", context="colima")
