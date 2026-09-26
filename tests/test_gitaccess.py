@@ -196,8 +196,18 @@ class TestGitDirectory:
         assert asked == ["user.name", "user.email"]
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-@requires_posix  # the helper runs in the Linux container
+def _bash_major() -> int:
+    """The major version of the bash on PATH, 0 when there is none (or it is WSL's, on Windows)."""
+    if os.name == "nt" or shutil.which("bash") is None:
+        return 0
+    out = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True, timeout=10)
+    return int(out.stdout.strip() or 0)
+
+
+# The helper runs in the Linux container, with its bash 5. macOS ships bash
+# 3.2, where ${var,,} fails: every "gets nothing" test would pass for the wrong reason.
+@pytest.mark.skipif(_bash_major() < 4, reason="needs bash 4 or later, as in the container")
+@requires_posix
 class TestHelperScript:
     """The helper as the container runs it: git's credential protocol on stdin."""
 
