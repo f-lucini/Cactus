@@ -13,12 +13,34 @@ cactus start ~/my-project --agent codex --ide cursor -p dev=readonly
 
 **Topics**
 
+- [Support status](#support-status)
 - [Claude Code](#claude-code)
 - [Codex](#codex)
 - [VS Code and Cursor](#vs-code-and-cursor)
 - [Kiro](#kiro)
 - [What each agent is told](#what-each-agent-is-told)
 - [Design notes](#design-notes)
+
+## Support status
+
+**Claude Code in VS Code is the supported combination**: every feature (policies, permission requests, reports, live monitoring, the network allowlist, git, sign-in, the chat journal, the Web UI and the VS Code extension) is tested with it on every [platform](platforms.md), with the unit and the end-to-end suites. **Codex, Cursor and Kiro are experimental**: they work and are covered by tests, but not every feature and every platform is checked with them, and they depend on third-party pieces that change without notice.
+
+| | Status | Tested on |
+|---|---|---|
+| Claude Code in VS Code | Supported | WSL, Ubuntu, Windows (Podman), macOS (colima): every feature |
+| Codex | Experimental | The CLI with a scripted model (journal, hooks, full access), in the end-to-end suite on WSL, Ubuntu and Windows (Podman); the extension installed in VS Code (WSL, Ubuntu, Windows), Cursor and Kiro (WSL) |
+| Cursor | Experimental | WSL: attaches, installs the agent's extension, closes at stop. Ubuntu and Windows (unattended, not signed in to Cursor): attaches and installs the extension; the window stayed open at stop (below) |
+| Kiro | Experimental | With Open Remote - SSH 0.3.1 on WSL, Ubuntu and Windows: attaches over SSH and installs the agent's extension; the window closes at stop on WSL and stayed open elsewhere in unattended runs (below) |
+
+What changes with them, and what it can mean for you:
+
+| | How it differs from Claude Code in VS Code | Limits and possible impact |
+|---|---|---|
+| Codex | Its rules and hooks are in `/etc/codex/requirements.toml`, not in a managed CLAUDE.md; it runs in full access mode, because its own sandbox cannot run in the container ([Codex](#codex)) | The container is its only sandbox, as it is for Claude Code. The analyses (report, request review, monitoring) still run on Claude or Nova: in a Codex session they need a Claude login (the one shared by your Claude Code sessions, or `~/.cactus/analyzer-token`) or `analysis.engine: bedrock`, and cannot run without one. Its hosted tools (web search) run at OpenAI and reach the journal only through the transcript. A new Codex release can change its configuration or its hooks: check the journal of your first session after an update |
+| Cursor | Its own Dev Containers extension and URI form; extensions from Cursor's marketplace, not Microsoft's | Cursor's own AI features run in the Cursor application on your machine: their chat and what they do are not in the journal or the report, and Cactus's hooks do not hold their tool calls. An extension version on Cursor's marketplace can lag behind (the Codex extension did by a week), or be missing. The window is closed at stop by the *Cactus session window* extension in the container, which runs only once Cursor's extension host does (Cursor may ask you to sign in first); on WSL Cactus closes it from Windows too. In unattended runs on Ubuntu and Windows it stayed open, and Cursor then tried to create the container again; that container cannot start without the session, and the next session's stop removes it (or `docker rm` it). Close the Cursor window before you stop the session |
+| Kiro | No Dev Containers support: Cactus starts the container with the Dev Containers CLI and Kiro attaches over SSH (`docker exec` into `sshd`); Cactus adds `Include cactus.conf` to your SSH config | Kiro's own AI (specs, its agent) runs in Kiro on your machine, outside the journal. Extensions come from Open VSX. Kiro's remote server is downloaded from Kiro for your Kiro version: a Kiro update that changes it can stop the attach. Kiro starts the extensions in the container (the agent's, and the one that closes the window at stop) only once you have answered its prompt to trust the remote host; until then the agent is not available, and outside WSL the window stays open at stop |
+
+Fixes and reports are welcome: open a pull request, following [Development](development.md) and [Contributing](contributing.md) (in particular, never run a session on the Cactus checkout it is started from). A change to an agent or an editor should come with its end-to-end test, as `tests/e2e/test_agents_e2e.py` does, and say on which platforms it was tried.
 
 ## Claude Code
 
@@ -63,9 +85,11 @@ Before the first Kiro session:
 
 - Install the extension in Kiro: `kiro --install-extension jeanp413.open-remote-ssh` (Open Remote - SSH, MIT, from Open VSX; Kiro checks its signature).
 - Install the Dev Containers CLI, which needs Node.js: `npm install -g @devcontainers/cli` (without it Cactus runs a pinned release through `npx`).
-- Make sure the `kiro` command is on the `PATH`.
+- Make sure the `kiro` command is on the `PATH`. On macOS, run **Shell Command: Install 'kiro' command in PATH** from Kiro's command palette if `kiro --version` is not found; without the command a Kiro session does not start.
 
-The first Kiro session adds, at the top of your SSH config (`~/.ssh/config`; on WSL the Windows one, which Kiro reads), the line `Include cactus.conf`, and writes `~/.ssh/cactus.conf` with one `Host cactus-????????????` entry (`cactus-` and a 12-character workspace hash; do not name a host of yours `cactus-…`): the `docker exec` connection, Cactus's own key (`~/.cactus/ssh/id_ed25519`, made once, accepted only by Cactus containers), no agent forwarding. Remove both to undo it.
+The first Kiro session adds, at the top of your SSH config (`~/.ssh/config`; on WSL the Windows one, which Kiro reads), the line `Include cactus.conf`, and writes `~/.ssh/cactus.conf` with one `Host cactus-????????????` entry (`cactus-` and a 12-character workspace hash; do not name a host of yours `cactus-…`): the `docker exec` connection, Cactus's own key (`~/.cactus/ssh/id_ed25519`, made once, accepted only by Cactus containers), no agent forwarding. Remove both to undo it. Cactus always writes `~/.ssh/config`: a different file set in Kiro's `remote.SSH.configFile` is not used.
+
+Kiro sessions get the same editor settings as VS Code's (no git sign-in from your machine's account in the container), and **no port is forwarded on its own**. Forward a port by hand from Kiro's *Ports* view when you need one.
 
 When Kiro connects it asks whether you trust the remote host: an extension running in a remote can ask the editor for local actions, such as opening a local terminal. The same holds for any editor attached to a container; see [Security overview](../README.md#security-overview).
 

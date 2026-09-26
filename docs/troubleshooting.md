@@ -60,9 +60,11 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **Kiro: "Could not establish connection to cactus-…"**: Check, in this order: Open Remote - SSH is installed in Kiro (`kiro --install-extension jeanp413.open-remote-ssh`); `~/.ssh/config` (on WSL, the Windows one) starts with `Include cactus.conf`; the container runs (`docker ps --filter name=cactus-`). Kiro's log is in *Output → Remote - SSH*. The terminal that started the session prints the manual command.
 
-**The Cursor window stays open after the session stops**: Close it. The *Cactus session window* extension closes it from inside the container, which needs Cursor's extension host to run (Cursor asks you to sign in to Cursor first); on WSL Cactus also closes a window whose title has the workspace name and "Container".
+**The Cursor window stays open after the session stops**: Close it. The *Cactus session window* extension closes it from inside the container, which needs Cursor's extension host to run (Cursor asks you to sign in to Cursor first); on WSL Cactus also closes a window whose title has the workspace name and "Container". Outside WSL the window can stay open (Cursor not signed in, so its extension host never started) and Cursor then tries to create the container again: it stays in the *Created* state, since the session is gone, and the next session's stop removes it (or `docker rm` it). Close the Cursor window before stopping ([Support status](agents-and-editors.md#support-status)).
 
 **`'cursor' command not found` or `'kiro' command not found` on WSL right after installing the editor**: WSL reads the Windows `PATH` when it starts. Open a new WSL terminal (or `wsl --shutdown` from PowerShell), or open the editor with the command Cactus printed.
+
+**Kiro attached, but the agent's panel is missing and the window stays open at stop**: Answer Kiro's prompt to trust the remote host. Until then Kiro starts no extension in the container: neither the agent's nor the one that closes the window at stop.
 
 **Kiro: "Kiro sessions need the Dev Containers CLI"**: Install Node.js and `npm install -g @devcontainers/cli`.
 

@@ -2,7 +2,7 @@
 
 **C**oding **A**gents **C**loud **T**emporary **U**ser **S**essions.
 
-Cactus runs a coding agent, Claude Code or Codex in VS Code, Cursor or Kiro, inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
+Cactus runs a coding agent, Claude Code in VS Code (Codex, Cursor and Kiro are experimental), inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
@@ -49,7 +49,7 @@ You work in your editor as usual; the agent works in the container. The terminal
 | Live monitoring | A running session is reviewed every few minutes; you are alerted only on anomalies | [Reports and monitoring](docs/reports.md#live-monitoring) |
 | Network allowlist | The container reaches only AWS, the model, and the hosts you list | [Network access](docs/egress.md) |
 | Git security | Pushes with a dedicated, repository-scoped token; your own git credentials and VS Code account stay on the host | [Git security](docs/git.md) |
-| Agents and editors | Claude Code or Codex; VS Code, Cursor or Kiro | [Agents and editors](docs/agents-and-editors.md) |
+| Agents and editors | Claude Code in VS Code, supported and tested with every feature; Codex, Cursor and Kiro, experimental | [Agents and editors](docs/agents-and-editors.md#support-status) |
 | Agent sign-in | Your claude.ai or ChatGPT plan, an API key, or Amazon Bedrock in your own account | [Agent sign-in](docs/sign-in.md) |
 | Chat journal | Every prompt and tool call on your machine before it runs; a transcript changed afterwards is caught | [Chat journal](docs/chat-journal.md) |
 | Web UI and VS Code extension | Start sessions, answer requests, read reports, edit settings | [Web UI and VS Code](docs/ui.md) |

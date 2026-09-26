@@ -3,7 +3,7 @@
 Cactus runs on Windows (from a WSL shell or natively from PowerShell), macOS and Linux. Every platform needs:
 
 - A Docker-compatible container engine that the `docker` command reaches. [Container engines](container-engines.md) compares the engines and their licences.
-- VS Code with the Dev Containers extension, on the same machine.
+- VS Code with the Dev Containers extension, on the same machine (Cursor and Kiro work too, as experimental editors: see [Agents and editors](agents-and-editors.md#support-status)).
 - Your projects under your home directory.
 
 **Topics**
