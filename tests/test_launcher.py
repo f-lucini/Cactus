@@ -63,6 +63,23 @@ class TestUri:
         config, _ = decode_uri(devcontainer_uri("/home/user/project"))
         assert config == {"hostPath": "/home/user/project"}
 
+    @requires_posix
+    def test_a_docker_context_goes_into_the_uri(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
+        config, path = decode_uri(devcontainer_uri("/Users/me/project", context="colima"))
+        assert config == {"hostPath": "/Users/me/project", "settings": {"context": "colima"}}
+        assert path == "/workspaces/project"
+
+    @requires_posix
+    def test_open_passes_the_current_context(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/opt/homebrew/bin/code")
+        monkeypatch.setattr(launcher, "docker_context", lambda: "colima")
+        calls = []
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+        assert open_in_devcontainer("/Users/me/project")[0]
+        assert decode_uri(calls[0][2])[0]["settings"] == {"context": "colima"}
+
     def test_unc_conversion(self, monkeypatch):
         monkeypatch.setenv("WSL_DISTRO_NAME", "Debian")
         assert wsl_path_to_unc("/") == "\\\\wsl.localhost\\Debian\\"
@@ -83,6 +100,7 @@ class TestOpen:
     def test_runs_code_with_folder_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")
+        monkeypatch.setattr(launcher, "docker_context", lambda: None)
         calls = []
 
         def fake_run(cmd, **kwargs):

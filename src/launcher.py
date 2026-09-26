@@ -19,6 +19,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 
+from .devcontainer import docker_context
 from .host import WSL, detect_platform, wsl_path_to_unc
 
 
@@ -39,22 +40,28 @@ VSCODE = Editor(name="VS Code", command="code", remote_scheme="vscode-remote",
                 windows_processes=("Code", "Code - Insiders"))
 
 
-def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE) -> str:
+def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, context: Optional[str] = None) -> str:
     """
     vscode-remote://dev-container+<hex(json)>/workspaces/<name>
 
-    Only hostPath goes into the JSON: VS Code finds .devcontainer/devcontainer.json
-    itself, and a configFile entry breaks path conversion on WSL.
+    The JSON has hostPath and, when the docker CLI uses a context other than
+    the default one (colima), that context: without it Dev Containers talks to
+    /var/run/docker.sock, where nothing answers. No configFile entry: VS Code
+    finds .devcontainer/devcontainer.json itself, and one breaks path
+    conversion on WSL.
     """
     workspace = Path(workspace_path)
     host_path = wsl_path_to_unc(str(workspace)) if detect_platform() == WSL else str(workspace)
-    encoded = json.dumps({"hostPath": host_path}, separators=(",", ":")).encode("utf-8").hex()
+    authority: dict = {"hostPath": host_path}
+    if context:
+        authority["settings"] = {"context": context}
+    encoded = json.dumps(authority, separators=(",", ":")).encode("utf-8").hex()
     return f"{editor.remote_scheme}://dev-container+{encoded}/workspaces/{workspace.name}"
 
 
 def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE) -> tuple[bool, str]:
     """Open the editor on the container. Returns (ok, message); the message on failure is the manual recipe."""
-    uri = devcontainer_uri(workspace_path, editor)
+    uri = devcontainer_uri(workspace_path, editor, docker_context())
 
     # The full path: on Windows the command is code.cmd, which CreateProcess
     # finds only when named with its extension.

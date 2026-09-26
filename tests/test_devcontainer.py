@@ -279,6 +279,14 @@ class TestDocker:
         fake_docker.container_for("\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\p", "beef")
         assert find_container_by_workspace("/home/u/p") == "beef"
 
+    def test_docker_context_only_when_not_the_default(self, monkeypatch):
+        answers = {"colima\n": "colima", "default\n": None, "": None}
+        for stdout, expected in answers.items():
+            monkeypatch.setattr(devcontainer, "_docker", lambda *a, out=stdout: subprocess.CompletedProcess(a, 0, out, ""))
+            assert devcontainer.docker_context() == expected
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a: subprocess.CompletedProcess(a, 1, "colima\n", "old CLI"))
+        assert devcontainer.docker_context() is None
+
     def test_docker_missing_is_a_failure_not_a_crash(self, monkeypatch):
         def missing(*a, **k):
             raise FileNotFoundError("docker")

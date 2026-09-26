@@ -491,6 +491,20 @@ def find_container_by_workspace(workspace_path: str) -> Optional[str]:
     return None
 
 
+def docker_context() -> Optional[str]:
+    """
+    The docker CLI's current context when it is not the default one, else None.
+
+    colima (and other engines that are not Docker Desktop) is reached through
+    a context of its own ("colima"), not /var/run/docker.sock. VS Code's Dev
+    Containers takes the context from the folder URI it is opened with and,
+    when the URI names none, forces "default": the editor must be told.
+    """
+    result = _docker("context", "show")
+    name = result.stdout.strip() if result.returncode == 0 else ""
+    return name if name and name != "default" else None
+
+
 def remove_container(container_id: str) -> bool:
     return _docker("rm", "-f", container_id).returncode == 0
 
