@@ -23,6 +23,8 @@ const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 
 export class ApiClient {
   private token: string | undefined;
+  // The server's clock minus this one's, from the last health check (login codes are checked on the server's).
+  private clockOffset = 0;
 
   get baseUrl(): string {
     const configured = vscode.workspace.getConfiguration('cactus').get<string>('apiUrl', DEFAULT_API_URL).replace(/\/+$/, '');
@@ -46,8 +48,14 @@ export class ApiClient {
       }
       const token = await readToken(server);
       this.token = token && serverProofHolds(token, challenge, server.proof) ? token : undefined;
+      this.clockOffset = typeof server.time === 'number' && Number.isFinite(server.time) ? server.time * 1000 - Date.now() : 0;
     }
     return this.token;
+  }
+
+  /** Now on the server's clock, as of the last health check. */
+  serverNow(): number {
+    return Date.now() + this.clockOffset;
   }
 
   /** Where the Web UI is this time (its port changes at every server start). */

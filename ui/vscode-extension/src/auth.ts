@@ -20,10 +20,12 @@ export interface ServerInfo {
   token_file?: string;
   wsl_distro?: string | null;
   proof?: string | null;
+  time?: number | null;
 }
 
 const DISTRO_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const WSL_TOKEN_FILE_RE = /^\/(?:[A-Za-z0-9._-]+\/)*\.cactus\/api-token$/;
+// A home directory's: a deeper .cactus could be one a container wrote through its workspace.
+const WSL_TOKEN_FILE_RE = /^\/(?:home\/[A-Za-z0-9._-]+|root)\/\.cactus\/api-token$/;
 
 /** Where the token file is, seen from this machine. */
 export function tokenFilePath(server: ServerInfo | undefined, clientPlatform: string = process.platform): string {

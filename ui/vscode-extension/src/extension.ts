@@ -71,7 +71,7 @@ export async function activate(context: vscode.ExtensionContext) {
       vscode.window.showErrorMessage(`No Cactus server proved itself at ${api.baseUrl}: start it with "Cactus: Start API Server".`);
       return false;
     }
-    return vscode.env.openExternal(vscode.Uri.parse(`${ui}/?theme=${light ? 'light' : 'dark'}${withLoginCode(hash, mintLoginCode(token))}`, true));
+    return vscode.env.openExternal(vscode.Uri.parse(`${ui}/?theme=${light ? 'light' : 'dark'}${withLoginCode(hash, mintLoginCode(token, api.serverNow()))}`, true));
   };
 
   // The request a command acts on: the tree item it was invoked on, else the user picks one.

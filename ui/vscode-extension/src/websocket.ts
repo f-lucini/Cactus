@@ -10,6 +10,9 @@ export type EventHandler = (event: WSEvent) => void;
 
 export class WebSocketClient {
   private ws: WebSocket | null = null;
+  // A connect() waiting for the token: a second one then would open a second socket, and every event would arrive twice.
+  private connecting = false;
+  private disposed = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private handlers: EventHandler[] = [];
   private subscriptions = new Set<string>();
@@ -44,28 +47,39 @@ export class WebSocketClient {
   }
 
   async connect(): Promise<void> {
-    if (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) {
+    if (this.disposed || this.connecting
+        || this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) {
       return;
     }
 
     const wsUrl = this.getWsUrl();
     this.log(`Connecting to ${wsUrl}`);
-    const token = await this.getToken();
+    let token: string | undefined;
+    this.connecting = true;
+    try {
+      token = await this.getToken();
+    } finally {
+      this.connecting = false;
+    }
+    if (this.disposed) {
+      return;
+    }
 
     try {
-      this.ws = new WebSocket(wsUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+      const socket = new WebSocket(wsUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+      this.ws = socket;
 
-      this.ws.on('open', () => {
+      socket.on('open', () => {
         this.log('Connected');
         this.reconnectAttempts = 0;
         // Re-subscribe to all sessions
         this.subscriptions.forEach((sessionId) => {
           this.log(`Re-subscribing to session ${sessionId}`);
-          this.ws?.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
+          socket.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
         });
       });
 
-      this.ws.on('message', (data) => {
+      socket.on('message', (data) => {
         try {
           const event = JSON.parse(data.toString()) as WSEvent;
           this.log(`Event received: ${event.type} for session ${event.session_id}`);
@@ -81,13 +95,16 @@ export class WebSocketClient {
         }
       });
 
-      this.ws.on('close', (code, reason) => {
+      socket.on('close', (code, reason) => {
         this.log(`Disconnected: code=${code}, reason=${reason?.toString() || 'none'}`);
-        this.ws = null;
-        this.scheduleReconnect();
+        // A socket reconnect() or disconnect() replaced: the current one is not this.
+        if (this.ws === socket) {
+          this.ws = null;
+          this.scheduleReconnect();
+        }
       });
 
-      this.ws.on('error', (error) => {
+      socket.on('error', (error) => {
         this.log(`Error: ${error.message}`);
         // Error handling - reconnect will happen on close
       });
@@ -119,6 +136,7 @@ export class WebSocketClient {
 
   disconnect(): void {
     this.log('Disconnecting');
+    this.disposed = true;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

@@ -185,6 +185,8 @@ class TestLauncher:
         assert launcher.verified_token(8420) == token and len(answers["challenge"]) == 32
         answers["proof"] = lambda c: auth.server_proof("0" * 64, c)  # someone else on the port
         assert launcher.verified_token(8420) is None
+        answers["proof"] = lambda c: "é" * 64  # whatever it sends: refused, not a crash
+        assert launcher.verified_token(8420) is None
         called = []
         monkeypatch.setattr(launcher, "_api", lambda *a: called.append(a))
         assert launcher._request_shutdown(8420) is False and called == []  # never sent the token
@@ -252,6 +254,9 @@ class TestToken:
         assert anonymous.get("/api/health").json()["authenticated"] is False
         assert client.get("/api/health").json()["authenticated"] is True
         assert anonymous.get("/api/documentation/file", params={"path": "README.md"}).status_code == 200
+        # Windows drops a trailing dot or space, which would get past the check on suffixes.
+        for path in ("README.md.", "docs./ui.md", "docs /ui.md"):
+            assert anonymous.get("/api/documentation/file", params={"path": path}).status_code == 404, path
         assert anonymous.get("/api/documentation").status_code == 401  # the page list is fetched with the token
 
     def test_a_login_code_is_traded_for_the_token_once(self, anonymous):
@@ -289,8 +294,10 @@ class TestToken:
         import signal as signal_module
         raised = []
         monkeypatch.setattr(signal_module, "raise_signal", lambda sig: raised.append(sig))
+        monkeypatch.setattr("api.main._stopping", False)
         assert anonymous.post("/api/shutdown").status_code == 401
         assert client.post("/api/shutdown").status_code == 202
+        assert client.post("/api/shutdown").status_code == 202  # a second SIGINT would skip the teardown
         time.sleep(0.4)  # scheduled after the answer
         assert raised == [signal_module.SIGINT]
 

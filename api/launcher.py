@@ -166,7 +166,9 @@ def verified_token(port: int) -> Optional[str]:
             proof = json.loads(r.read().decode("utf-8")).get("proof")
     except (OSError, ValueError, AttributeError):
         return None
-    return token if isinstance(proof, str) and hmac.compare_digest(proof, server_proof(token, challenge)) else None
+    # isascii: compare_digest raises on other text, and whatever answers may send anything.
+    return token if (isinstance(proof, str) and proof.isascii()
+                     and hmac.compare_digest(proof, server_proof(token, challenge))) else None
 
 
 def _api(port: int, method: str, path: str, token: str) -> Optional[dict]:
@@ -822,11 +824,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         # Run in foreground for debugging
         from .main import run
         if not args.no_browser:
-            # Open browser after a short delay
+            # Open the browser once the server is up
             import threading
-            def open_later():
-                time.sleep(2)
-                open_ui(args.port)
+            def open_later():  # once it answers: the proof needs the token it writes at start
+                if wait_for_server(args.port, timeout=30.0):
+                    open_ui(args.port)
             threading.Thread(target=open_later, daemon=True).start()
         run(port=args.port)
         return 0

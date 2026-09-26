@@ -9,6 +9,7 @@ import asyncio
 import os
 import signal
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional
@@ -121,6 +122,7 @@ async def health_check(
         # Only where a client on the Windows side needs them to find the file.
         token_file=str(auth.token_file()) if on_wsl else "",
         wsl_distro=os.environ.get("WSL_DISTRO_NAME") if on_wsl else None,
+        time=time.time(),
     )
 
 
@@ -130,6 +132,9 @@ async def ui_address(request: Request) -> UiAddress:
     return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}")
 
 
+_stopping = False
+
+
 @app.post("/api/shutdown", status_code=202, tags=["health"])
 async def shutdown() -> dict:
     """
@@ -137,7 +142,10 @@ async def shutdown() -> dict:
     `cactus-ui --stop` asks here first, because on Windows a signal from
     another process can only terminate, and that skips the teardown.
     """
-    asyncio.get_running_loop().call_later(0.2, signal.raise_signal, signal.SIGINT)
+    global _stopping
+    if not _stopping:  # a second SIGINT makes uvicorn exit at once, without the lifespan's teardown
+        _stopping = True
+        asyncio.get_running_loop().call_later(0.2, signal.raise_signal, signal.SIGINT)
     return {"status": "stopping"}
 
 

@@ -130,7 +130,10 @@ def _plain_relative(relative: str) -> bool:
     or stream colon changes what the path names, so neither may get past the
     checks on the "/"-split parts. These endpoints answer without the token.
     """
-    return "\\" not in relative and ":" not in relative and "\0" not in relative
+    return ("\\" not in relative and ":" not in relative and "\0" not in relative
+            # Windows drops a trailing dot or space: "x.tfstate." opens x.tfstate
+            # while its suffix, "", passes the check on suffixes.
+            and not any(p.endswith((".", " ")) for p in relative.split("/")))
 
 
 def _inside_repo(target: Path) -> bool:

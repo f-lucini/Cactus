@@ -476,6 +476,9 @@ class HealthResponse(BaseModel):
     token_file: str = ""
     wsl_distro: Optional[str] = None
     proof: Optional[str] = Field(None, description="HMAC of the challenge under the API token (auth.server_proof)")
+    # With VS Code on Windows and the server in WSL the two clocks can differ by
+    # more than a login code allows (WSL's falls behind after a sleep).
+    time: Optional[float] = Field(None, description="The server's clock, in seconds: a client mints login codes on it")
 
 
 class UiAddress(BaseModel):
