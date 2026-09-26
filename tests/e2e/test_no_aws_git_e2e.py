@@ -61,6 +61,11 @@ class TestWithoutAws:
         workspace = f"/workspaces/{session['workspace'].name}"
         assert container.sh(f"touch {workspace}/.devcontainer/x", check=False).returncode != 0
 
+    def test_vscode_can_install_its_server(self, session):
+        """VS Code puts its server in ~/.vscode-server: the container user must own it on every host."""
+        container = session["container"]
+        assert container.sh("mkdir -p ~/.vscode-server/bin ~/.vscode-server/data && echo ok").stdout.strip() == "ok"
+
 
 class TestGit:
     def test_identity_comes_from_the_session_config(self, session):

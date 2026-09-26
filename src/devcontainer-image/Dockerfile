@@ -119,6 +119,11 @@ ENV DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true
 # Closes the VS Code window when the session stops (session-window/extension.js).
 # Placed where the VS Code server keeps its extensions: with no extensions.json
 # there yet, the server adopts the folders it finds on its first start.
+# The parent directories are created first, owned by vscode: COPY --chown
+# leaves the ones it creates to root, and VS Code then cannot install its
+# server in ~/.vscode-server. On Linux hosts Dev Containers' user-id update
+# chowns the home and hides that; on macOS and Windows it does not run.
+RUN install -d -o vscode -g vscode /home/vscode/.vscode-server /home/vscode/.vscode-server/extensions
 COPY --chown=vscode:vscode session-window /home/vscode/.vscode-server/extensions/cactus.session-window-1.0.0
 
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
