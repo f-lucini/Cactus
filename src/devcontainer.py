@@ -399,7 +399,15 @@ def ensure_mount_sources(session_dir: Path) -> None:
     # container's to write to, like the permission requests one.
     for name in (CONTROL_DIR, "record-ack", "context"):
         (session_dir / name).mkdir(mode=0o755, exist_ok=True)
-    (session_dir / "record").mkdir(mode=0o700, exist_ok=True)
+    # 0700 with chmod, not with mkdir's mode: on Windows, Python 3.13 turns that
+    # mode into an ACL for this user alone, and the files the engine's VM writes
+    # there (as another owner) could no longer be read by the host.
+    record = session_dir / "record"
+    record.mkdir(exist_ok=True)
+    try:
+        record.chmod(0o700)
+    except OSError:
+        pass
 
 
 def write_devcontainer_json(

@@ -221,7 +221,10 @@ class Journal:
     def _answer_records(self) -> int:
         """
         Every record cactus-record dropped: kept as an event, the transcripts
-        copied up to now, then answered. Returns how many were answered.
+        copied up to now, then answered. A record the host cannot read or
+        make sense of is noted and not answered: the call is refused rather
+        than run with nothing kept (a real hook always writes valid JSON).
+        Returns how many were answered.
         """
         if self._full:
             # Fail closed, as when the host does not answer: cactus-record
@@ -235,23 +238,28 @@ class Journal:
         names = names[:MAX_RECORDS_PER_PASS]
         if not names:
             return 0
+        readable = []
         for name in names:
-            self._event(self._read_record(self.record_dir / name))
+            event = self._read_record(self.record_dir / name)
+            self._event(event)
+            if "error" not in event:
+                readable.append(name)
         # The transcript already holds the tool call (both agents write it
         # before the hook runs): on the host before the answer.
         self._mirror()
         for name in names:
             record_id = RECORD_NAME.match(name).group(1)
-            try:
-                atomic_write(self.ack_dir / record_id, "", 0o644)
-            except OSError as e:
-                self._note(f"cannot answer record {record_id}: {e}")
+            if name in readable:
+                try:
+                    atomic_write(self.ack_dir / record_id, "", 0o644)
+                except OSError as e:
+                    self._note(f"cannot answer record {record_id}: {e}")
             try:
                 (self.record_dir / name).unlink()
             except OSError:
                 self._done_records.add(name)
-        self._records += len(names)
-        return len(names)
+        self._records += len(readable)
+        return len(readable)
 
     def _read_record(self, path: Path) -> dict[str, Any]:
         """A hook's input as an event, keeping only fields of the expected types, each bounded."""
@@ -525,7 +533,7 @@ class Journal:
         self._events_bytes += len(line)
         self.dir.mkdir(parents=True, exist_ok=True)
         path = self.dir / EVENTS_FILE
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="") as f:  # the same bytes on every platform
             f.write(line)
         try:
             os.chmod(path, 0o600)
