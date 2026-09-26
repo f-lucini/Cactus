@@ -63,7 +63,8 @@ package-dir = {"cactus" = "src", "api" = "api"}
 packages = ["cactus", "api", "api.routes"]
 
 [tool.setuptools.package-data]
-cactus = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*", "egress-proxy/*"]
+cactus = ["py.typed", "sandbox/*", "container-bin/*", "devcontainer-image/*",
+          "devcontainer-image/session-window/*", "egress-proxy/*"]
 api = ["assets/*"]
 
 [tool.pytest.ini_options]

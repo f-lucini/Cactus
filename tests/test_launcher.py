@@ -64,6 +64,15 @@ class TestUri:
         assert config == {"hostPath": "/home/user/project"}
 
     @requires_posix
+    def test_the_folder_name_is_percent_encoded(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        uri = devcontainer_uri("/home/user/R&D #1^x?")
+        config, path = decode_uri(uri)
+        assert config == {"hostPath": "/home/user/R&D #1^x?"}
+        assert path == "/workspaces/R%26D%20%231%5Ex%3F"
+        assert not set("&^#? ") & set(uri)
+
+    @requires_posix
     def test_a_docker_context_goes_into_the_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
         config, path = decode_uri(devcontainer_uri("/Users/me/project", context="colima"))

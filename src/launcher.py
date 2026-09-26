@@ -15,6 +15,7 @@ import base64
 import json
 import shutil
 import subprocess
+import urllib.parse
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
@@ -56,7 +57,11 @@ def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, context: Opti
     if context:
         authority["settings"] = {"context": context}
     encoded = json.dumps(authority, separators=(",", ":")).encode("utf-8").hex()
-    return f"{editor.remote_scheme}://dev-container+{encoded}/workspaces/{workspace.name}"
+    # Percent-encoded, as VS Code decodes it: a # or ? in the folder name would
+    # end the path, and on Windows code.cmd runs through cmd.exe, where an & or
+    # a ^ in it would split or change the command line.
+    name = urllib.parse.quote(workspace.name, safe="")
+    return f"{editor.remote_scheme}://dev-container+{encoded}/workspaces/{name}"
 
 
 def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE) -> tuple[bool, str]:
