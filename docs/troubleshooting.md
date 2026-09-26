@@ -20,6 +20,8 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **`docker` is not recognized as the name of a cmdlet (Windows)**: The Docker CLI is not on your `PATH`: put the static `docker.exe` in a folder on your `PATH` ([Platforms](platforms.md#natively-from-powershell)) and open a new PowerShell.
 
+**`podman machine start` fails with "machine is not listening on ssh port" (Windows)**: Seen after a restart of Windows. Run `wsl --shutdown`, then `podman machine start` again.
+
 **The Podman installer fails with error 1625 (Windows Server)**: The installer is refused by system policy when it is not elevated. Run it from an elevated PowerShell or with *Run as administrator*.
 
 **`podman machine init` fails (Windows)**: The machine runs in WSL 2. Run `wsl --install` from an elevated PowerShell and restart; in a virtual machine, turn on nested virtualization first.
