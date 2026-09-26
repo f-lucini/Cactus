@@ -20,5 +20,8 @@ chown root:wheel /etc/kcpassword
 defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser ec2-user
 pmset -a sleep 0 displaysleep 0 disksleep 0
 sudo -u ec2-user defaults -currentHost write com.apple.screensaver idleTime 0
+# An account's SSM Quick Setup may update the agent as soon as the instance registers: a reboot in
+# the middle leaves the Mac with no agent, so unreachable (there is no SSH). Let it finish first.
+for i in $(seq 1 60); do pgrep -f '[s]sm.*updater|[u]pdater.*ssm' >/dev/null || break; sleep 10; done
 (sleep 5; shutdown -r now) >/dev/null 2>&1 &
 echo "rebooting; after it, 'stat -f %Su /dev/console' must print ec2-user"
