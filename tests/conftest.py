@@ -78,6 +78,22 @@ def api_token_file(monkeypatch, tmp_path_factory):
     return path
 
 
+@pytest.fixture(autouse=True)
+def api_pid_file(monkeypatch, tmp_path_factory):
+    """
+    The launcher's pid file too: `stop_server` removes it, and removing the
+    real one orphans a Web UI server that runs while the tests do (`cactus-ui
+    --stop` then says it is not running, and the next start finds the port taken).
+    """
+    try:
+        from api import launcher
+    except ImportError:
+        return None
+    path = tmp_path_factory.mktemp("api-pid") / "api.pid"
+    monkeypatch.setattr(launcher, "PID_FILE", path)
+    return path
+
+
 def api_headers() -> dict:
     """What the extension sends: the API token as a bearer."""
     from api import auth
