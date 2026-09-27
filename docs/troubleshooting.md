@@ -68,7 +68,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **Kiro: "Kiro sessions need the Dev Containers CLI"**: Install Node.js and `npm install -g @devcontainers/cli`.
 
-**VS Code tries to reopen a container that is gone**: VS Code restores the windows open when it last quit. Set `"window.restoreWindows": "none"` in your VS Code user settings, or open folders directly (`code .`).
+**At start, VS Code, Cursor or Kiro reopens a session that has stopped, and fails with `network cactus-… not found`** (Kiro: *Could not establish connection to cactus-…*): The editor restores the windows open when it last quit, and that session's container and network are gone. Set `"window.restoreWindows": "none"` in the editor's user settings; where the file is on each platform, and how to remove the container the editor tried to create: [Keep the editor from reopening a finished session](platforms.md#keep-the-editor-from-reopening-a-finished-session). Start the session again with Cactus, not from the editor's recent list.
 
 **`Ctrl+C` does not close the VS Code window**: The window is closed from inside the container by the *Cactus session window* extension of the tools image; a tools image built before it existed is rebuilt at the next start. With unsaved files VS Code asks first, and the container is removed two seconds later anyway. On WSL, Cactus also closes a window whose title has the workspace name and "Dev Container" (a custom `window.title` without them defeats that match).
 
@@ -82,7 +82,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **Claude Code asks to sign in again, or "Failed to refresh OAuth token"**: The login is stale. Sign in once more in any session; the new login is shared with every workspace. Check that the terminal running Cactus is alive: it keeps the copies in step.
 
-**The Claude Code extension does not start**: Check the Dev Containers extension on your machine, then **Dev Containers: Rebuild Container**.
+**The Claude Code or Codex extension does not start, or is missing**: Check the Dev Containers extension on your machine (for Cursor, Cursor's own; for Kiro, Open Remote - SSH), then **Dev Containers: Rebuild Container**. In Cursor, an extension version on Cursor's marketplace can lag behind Microsoft's; in Kiro, extensions start only once you answered Kiro's prompt to trust the remote host. With two agents both extensions are installed: look in the editor's sidebar for both icons.
 
 **"cactus: the host did not record this within 20 seconds, so it was not run"**: The agent's hook could not get the call recorded on your machine ([Chat journal](chat-journal.md#when-the-host-does-not-answer)). The session is stopping, or the terminal or Web UI that runs it is stuck or suspended (a terminal paused with `Ctrl+Z`, a laptop that slept). Resume it, or stop and start the session again.
 
@@ -116,7 +116,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **A report shows 0 write events**: CloudTrail usually delivers within about 5 minutes and can take longer; run the report again later. Check that your profile can call `cloudtrail:LookupEvents`; failures are printed as warnings.
 
-**"Analysis failed: no Claude login to run the analysis with"**: Sign in to Claude Code in any session, or create `~/.cactus/analyzer-token` ([Claude sign-in](sign-in.md#the-analysis-login)).
+**"Analysis failed: no Claude login to run the analysis with"**: The analyses run on Claude (or Nova), whatever the agent. Sign in to Claude Code in any session (also a session with both agents), create `~/.cactus/analyzer-token`, or run them on Amazon Nova with `analysis.engine: bedrock` ([Agent sign-in](sign-in.md#the-analysis-login)).
 
 **"Analysis failed … OAuth access token has been revoked"**: The shared login is stale: sign in again inside a session, or use a token in `~/.cactus/analyzer-token`. Then generate the report again.
 
@@ -129,6 +129,8 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 **`cactus-ui: command not found`**: Run `pip install -e '.[ui]'` again from the repository root.
 
 **The browser shows JSON with `"web_ui": "not built"`**: Build the Web UI: `cd ui/web && npm install && npm run build`, then reload.
+
+**"This Web UI build is older than the Cactus server", or options described here are missing from the Web UI (the coding agents, the editor)**: The page was built before your last update of Cactus. Rebuild it: `cd ui/web && npm install && npm run build`, then reload the page; the server needs no restart. The VS Code extension is packaged separately: reinstall it too ([Web UI and VS Code](ui.md#updating)).
 
 **The server does not answer**: `cactus-ui --status`, the log in `~/.cactus/api.log`, then `cactus-ui --stop; cactus-ui`.
 

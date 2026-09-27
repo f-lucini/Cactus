@@ -8,7 +8,8 @@ The Web UI and the VS Code extension are graphical front ends to the same code a
 - [Starting the Web UI](#starting-the-web-ui)
 - [Using the Web UI](#using-the-web-ui)
 - [The VS Code extension](#the-vs-code-extension)
-- [Design notes](#design-notes)
+- [Updating](#updating)
+- [How it works](#how-it-works)
 
 ## Installing
 
@@ -57,7 +58,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the AWS profiles with a session policy for each, and the organization settings to use. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, network access, the coding agent and the editor (`--agent`, `--ide`), the escalation guard slider, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the organization settings to use, the **coding agents** (Claude Code, Codex, or both ticked; none ticked keeps the configuration's) and the **editor** (VS Code, Cursor or Kiro; `--agent`, `--ide`), and the AWS profiles with a session policy for each. Codex, Cursor and Kiro are marked *experimental*; a session without Claude Code whose reports or monitoring are on says what the analyses need instead. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, network access, the escalation guard slider, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
 
 *Advanced* also takes a few settings that have no `cactus start` flag. They apply to this session only and are added to the configuration's:
 
@@ -67,7 +68,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 They are checked like the same keys in the configuration file, listed under the equivalent command, and kept for *Start again*.
 
-Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). A session's details show its profiles, the credential expiry, the git review, *Stop* and *Start again*. A yellow triangle marks a session whose escalation guard was raised automatically.
+Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). Each card names the agents and the editor the session ran (*Claude Code + Codex in VS Code*). A session's details show them too, with its profiles, the credential expiry, the git review, *Stop* and *Start again*. *Start again* uses the options the session was started with; an option left to the configuration then (the agents, say) takes the configuration's current value. A yellow triangle marks a session whose escalation guard was raised automatically.
 
 ### Permissions
 
@@ -85,7 +86,7 @@ When a report or the live monitor finds something that needs a look, a banner ap
 
 ### Settings
 
-The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, agent, editor and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
+The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. Under *Agent, editor and the container*, tick one agent or both (`agent`), and pick the editor (`ide`); the extensions and the allowlist's hosts listed as always there follow what you pick. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, agent, editor and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
 
 ## The VS Code extension
 
@@ -110,11 +111,23 @@ The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:
 
 Notifications from reports and from live monitoring appear as VS Code messages; a monitor alert offers **Revoke AWS session**. The full settings page is the Web UI's; **Cactus: Edit Config File** opens the file in the editor.
 
-## Design notes
+*Customize…* asks, in seven steps, for the workspace, the role, the region, permission requests, the **coding agents** (a multi-select: tick one or both; none keeps the configuration's), the **editor**, and the editor window. *Edit & Start again* on a finished session has the same agent and editor step. The session tree's tooltip and the session's details name the agents and the editor it ran.
 
-- The API listens on `127.0.0.1` only and answers only its own page: a request with a non-local `Host`, or coming from any other page, another website, or another port on `localhost` such as a web server in the dev container that VS Code forwarded, is refused, so no page can answer permission requests for you. The page itself runs only the server's scripts and cannot be framed by another site.
-- Every call needs a token, with nothing to type: every server start writes 32 new random bytes to `~/.cactus/api-token` (readable by you only). The extension and `cactus-ui --stop` send it only after the server has proved it holds the same token (it answers a random challenge with its HMAC), so whatever else may answer on port 8420 is never handed it. The shortcut, `cactus-ui` and the extension open the page with a one-time sign-in code in the address, which the page trades for the token and keeps for that address only; the extension reads the file. So a program that merely reaches `127.0.0.1`, such as a container on Docker Desktop, colima or podman (they can reach the host's loopback), or another user of the machine, cannot answer your permission requests. A browser on port 8420 gets a page without scripts saying how to open the Web UI. The Web UI's own port is new at every start: whatever a browser kept for an old address (a cached page, a service worker left there by something else while the server was down) is never used with the real server, and a tab left open across a restart asks to be opened again from the shortcut. The theme you pick is kept on your machine, not in the browser.
-- Programs running as you on the host can still read the token file, as they can read your AWS SSO cache: the token keeps out containers, other users and web pages, not malware in your own account. On Linux, another user of the machine can see a browser's command line, and with it the one-time sign-in code for the second before the page uses it; on a shared machine mount `/proc` with `hidepid=2`, or better, do not run the Web UI on a machine you share with people you do not trust.
-- The extension's commands that answer a permission request act on the request you clicked in its view; invoked any other way they ask you which request, so another extension cannot approve one for you.
-- The API never exposes credentials. Every answer goes through the same code as the terminal, including validation and the request log.
-- Stopping the server stops every session it started.
+The extension is a VS Code extension; installing it in Cursor or Kiro has not been checked. It manages sessions whatever editor they open.
+
+## Updating
+
+After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources, or it keeps showing the options of the version it was built from:
+
+```bash
+pip install -e '.[ui]'                                  # the Python package, as in Installing
+(cd ui/web && npm install && npm run build)             # the Web UI: reload the page, no restart needed
+(cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
+cactus-ui --stop && cactus-ui                           # restart the server if the page asks for it
+```
+
+The Web UI says when its build is older than the server (*This Web UI build is older than the Cactus server*), and when the server is older than the page (*The Cactus API server is older than this Web UI*). The extension has no such check: reinstall it after every update, then run **Developer: Reload Window**.
+
+## How it works
+
+Why it is built this way: [Web UI and API](design/web-ui.md), in [Architecture and design](design/overview.md).

@@ -10,13 +10,13 @@ When the agent needs an AWS permission the session does not have, it asks you wi
 - [What the agent receives](#what-the-agent-receives)
 - [Taking permissions back](#taking-permissions-back)
 - [Turning requests off](#turning-requests-off)
-- [Design notes](#design-notes)
+- [Design](#design)
 
 ## How it works
 
 Permission requests are on by default (`ask_access: true`). Each session then gets:
 
-- **Instructions for the agent**: a read-only `CLAUDE.md` loaded by Claude Code as managed instructions, with the session's profiles and policies, the rules (report an `AccessDenied`, do not work around it or look for other credentials), and how to ask. Check it in the container with `cat /etc/claude-code/CLAUDE.md`.
+- **Instructions for the agent**, read-only, in the layer of its configuration the agent's own settings cannot override: the session's profiles and policies, the rules (report an `AccessDenied`, do not work around it or look for other credentials), and how to ask. Claude Code loads them as managed instructions (`cat /etc/claude-code/CLAUDE.md` in the container); Codex gets the same text in its administrator requirements (`/etc/codex/requirements.toml`, readable copy `/etc/codex/AGENTS.md`). A session with both agents gives both the same rules.
 - **The `cactus-perm` command**, which the agent uses to send a request and wait for your answer.
 
 A request names the profile, the reason, the statements (up to 10 `Allow` statements with `Action`, `Resource` and an optional `Condition`), and the calls the agent expects to make. It can also give back permissions granted earlier.
@@ -83,7 +83,7 @@ In the Web UI, **Permissions → Granted to running sessions** lists what each r
 |---|---|
 | Trash icon on a grant | New credentials without that grant; a grant saved for the workspace is also removed from it |
 | **Remove all additional permissions** | The same for every grant: the session keeps only the policies it started with |
-| **Revoke AWS session** | Renewal stops and the credential files are deleted: AWS commands in the container fail from then on. The container and VS Code keep running. Git tokens, if any, are removed too |
+| **Revoke AWS session** | Renewal stops and the credential files are deleted: AWS commands in the container fail from then on. The container and the editor keep running. Git tokens, if any, are removed too |
 
 The agent can also give a permission back itself, by naming it in its next request (`"remove": ["<id>"]`).
 
@@ -99,8 +99,6 @@ ask_access: false          # or: cactus start --ask-access false
 
 The session then has neither the instructions nor `cactus-perm`.
 
-## Design notes
+## Design
 
-- **Files, not a network endpoint.** Requests go through two directories shared with the container, one for requests and one, read-only, for answers. Nothing listens on a port, and it works the same on every platform.
-- **Everything from the container is untrusted.** Requests are size-limited, checked field by field, stripped of control characters before they are printed, and never followed through symbolic links. The request text was written by the agent, and is shown to you as data.
-- **Grants cannot exceed the ceiling.** A grant is an `Allow` in the inline session policy: it cannot go beyond the role's policy or lift a deny.
+Why it is built this way: [AWS access](design/aws-access.md#permission-requests), in [Architecture and design](design/overview.md).

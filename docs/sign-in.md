@@ -13,7 +13,7 @@ The agent in the container, Claude Code or Codex (see [Agents and editors](agent
 - [Signing in to Codex](#signing-in-to-codex)
 - [Using Amazon Bedrock](#using-amazon-bedrock)
 - [The analysis login](#the-analysis-login)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## Signing in with claude.ai
 
@@ -21,7 +21,7 @@ The agent in the container, Claude Code or Codex (see [Agents and editors](agent
 auth: login
 ```
 
-In the first session, click the Claude icon in the editor's sidebar and sign in. Cactus keeps the login in `~/.cactus/claude-auth/` and copies it into every workspace before its container starts; a token Claude Code refreshes in one container reaches the others within a second.
+In the first session, click the Claude icon in the editor's sidebar and sign in. Cactus keeps the login in `~/.cactus/claude-auth/` and copies it into every workspace before its container starts; a token Claude Code refreshes in one container reaches the others within a second. A login already made on your machine is picked up at the next start: Claude Code's `~/.claude` (or `$CLAUDE_CONFIG_DIR`) and, on WSL, the Windows one (`%USERPROFILE%\.claude`). On macOS Claude Code keeps its login in the Keychain, which Cactus does not read: sign in once in a session.
 
 > **Note** Every session shares this login. Sign in with an account you are willing to use in every project you run with Cactus.
 
@@ -32,9 +32,11 @@ agent: codex
 auth: login
 ```
 
-In the first Codex session, open the Codex panel and choose **Sign in with ChatGPT** (the editor forwards the sign-in page's local callback into the container), or, with `agent_cli: true`, run `codex login --device-auth` in the container's terminal; `codex login --with-api-key` stores an OpenAI API key instead. Cactus keeps the login in `~/.cactus/codex-auth/auth.json` and shares it between workspaces the same way as Claude's; a login already made on your machine (`~/.codex/auth.json`) is picked up too.
+In the first Codex session, open the Codex panel and choose **Sign in with ChatGPT** (the editor forwards the sign-in page's local callback into the container), or, with `agent_cli: true`, run `codex login --device-auth` in the container's terminal; `codex login --with-api-key` stores an OpenAI API key instead. Cactus keeps the login in `~/.cactus/codex-auth/auth.json` and shares it between workspaces the same way as Claude's. A login already made on your machine is picked up too: `~/.codex/auth.json` (or `$CODEX_HOME`) and, on WSL, the Windows one (`%USERPROFILE%\.codex\auth.json`), so a Codex extension signed in with ChatGPT in VS Code, Cursor or Kiro on Windows signs in your WSL sessions. The start says where it found it (`Codex login: using the newer one found at …`). The account you use to sign in to Cursor or Kiro themselves is the editor's, and is not needed in the container.
 
 With `egress: allowlist`, Codex reaches `chatgpt.com`, `auth.openai.com` and `api.openai.com`.
+
+**Both agents.** With `agent: [claude-code, codex]` each agent keeps its own login, found and shared as above; a session starts signed in to both when both logins exist, and says which one is missing otherwise.
 
 ## Using Amazon Bedrock
 
@@ -75,7 +77,6 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 The analyses run Claude in a sandbox (or Nova, above), whatever the agent. With `auth: login` and Claude Code, reports, reviews and monitoring use the same shared login. To use another account or an API key for them, or to run them in Codex sessions, put a token in `~/.cactus/analyzer-token` (mode `0600`): the output of `claude setup-token`, or an Anthropic API key. The file wins when it exists. To spend no Claude tokens on them at all, run them on Amazon Nova with `analysis.engine: bedrock` and `analysis.profile`.
 
-## Design notes
+## How it works
 
-- **Only temporary credentials reach the container.** With Bedrock, Cactus resolves the agent profile on your machine and writes its temporary credentials, renewed before they expire, next to a profile of the same name in the session's read-only `~/.aws`. The profile's own configuration, your SSO cache and any keys stay on your machine, and so does `analysis.profile`. Cactus does not narrow the agent profile: its permissions are what you gave it.
-- **The login is copied, not mounted.** Each workspace gets its own copy, kept equal to the shared one by the host while the session runs; the one that expires last wins (Claude's `expiresAt`, the expiry of Codex's access token), and a logged-out file never replaces a login.
+Why it is built this way: [Agents and editors](design/agents-and-editors.md#signing-in-once), in [Architecture and design](design/overview.md).

@@ -4,7 +4,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 ## What this is
 
-**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code or Codex, in VS Code, Cursor or Kiro — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat, which the host records as it happens (the journal). Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. Contributors: [docs/development.md](docs/development.md); working on Cactus from a Cactus session: [docs/contributing.md](docs/contributing.md).
+**cactus** (Coding Agents Cloud Temporary User Sessions) runs a coding agent — Claude Code or Codex, in VS Code, Cursor or Kiro — inside a devcontainer with temporary, restricted, auto-rotated AWS credentials, decided on the host. The agent can ask the user for extra permissions (`cactus-perm`); every session can be reviewed afterwards from CloudTrail and the chat, which the host records as it happens (the journal). Status and roadmap: [PROMPT.md](PROMPT.md) (stories, decisions, security invariants). User documentation: [README.md](README.md) (overview) and [docs/](docs/), one page per task or feature, written as a user guide: usage first, implementation left to the code. How it works and why, per area and per platform: [docs/design/](docs/design/overview.md). Contributors: [docs/development.md](docs/development.md); working on Cactus from a Cactus session: [docs/contributing.md](docs/contributing.md).
 
 ## Where things are
 
@@ -30,7 +30,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 - TypeScript: `npx tsc --noEmit -p ui/web` and `-p ui/vscode-extension`.
 - **Platform tests on EC2** (`tests/infra/`, see its README): optional, and **never run unless the user explicitly asks**. Before creating anything, have the user name the AWS profile to use (there is no default), agree on the platforms, on-demand or Spot and the region, give them the expected cost of the run (Price List API, and a Mac host is billed 24 hours at least) and wait for their confirmation; destroy everything at the end.
 - Commits on the local `test` branch, conventional prefixes: `feat(area): …`, `fix(area): …`, `docs(area): …`, a body that says why.
-- Keep README, `docs/` and the statuses in PROMPT.md in sync with the code. The docs are a user guide: usage and configuration first, a few design choices at the end of a page, no implementation history.
+- Keep README, `docs/` and the statuses in PROMPT.md in sync with the code. The docs are a user guide: usage and configuration first, no implementation history; design choices go in `docs/design/` (how it works, without code details), linked from the page's last section. A new page is listed in `api/routes/docs.py` (the Web UI's documentation) and in the README.
 
 ## Rules that matter here
 

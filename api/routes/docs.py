@@ -1,10 +1,12 @@
 """
 The project's documentation, served to the Web UI's Documentation page.
 
-The pages are the repository's own Markdown files (README.md and docs/*.md),
-read from the checkout the API runs from; nothing is copied or generated.
+The pages are the repository's own Markdown files (README.md, docs/*.md and
+docs/design/*.md), read from the checkout the API runs from; nothing is
+copied or generated.
 """
 
+import posixpath
 import re
 from pathlib import Path
 from typing import Optional
@@ -20,10 +22,11 @@ router = APIRouter(prefix="/documentation", tags=["documentation"])
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DOCS_DIR = REPO_ROOT / "docs"
+DESIGN_DIR = DOCS_DIR / "design"
 
 # name -> (section, title, file), in reading order: the overview, then setting
-# up and everyday use, then one page per feature, then the reference. The UI
-# groups the index by section and links each page to the next.
+# up and everyday use, then one page per feature, then the reference, then how
+# it works inside. The UI groups the index by section and links each page to the next.
 PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
@@ -43,11 +46,19 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "platforms": ("Reference", "Platforms", DOCS_DIR / "platforms.md"),
     "container-engines": ("Reference", "Container engines", DOCS_DIR / "container-engines.md"),
     "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
+    "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
+    "design-aws": ("Architecture and design", "AWS access", DESIGN_DIR / "aws-access.md"),
+    "design-container": ("Architecture and design", "The container", DESIGN_DIR / "container.md"),
+    "design-agents": ("Architecture and design", "Agents and editors", DESIGN_DIR / "agents-and-editors.md"),
+    "design-journal": ("Architecture and design", "The journal and the analyses", DESIGN_DIR / "journal-and-analysis.md"),
+    "design-platforms": ("Architecture and design", "Platforms and engines", DESIGN_DIR / "platforms.md"),
+    "design-ui": ("Architecture and design", "Web UI and API", DESIGN_DIR / "web-ui.md"),
 }
 
 # `[text](docs/cli.md#anchor)` in the files -> `#/docs/cli#anchor` in the page,
-# so the links between documents keep working inside the UI.
-_LINK = re.compile(r"\]\((?:\.\./|\./)?(?:docs/)?([A-Za-z0-9_.-]+\.md)(#[^)]*)?\)")
+# so the links between documents keep working inside the UI. A link is
+# resolved against the page's own directory, as a Markdown viewer does.
+_LINK = re.compile(r"\]\(((?:\.\./|\./)*(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md)(#[^)]*)?\)")
 
 
 class DocPage(BaseModel):
@@ -77,14 +88,16 @@ class DocSummary(BaseModel):
 
 
 def _by_file() -> dict[str, str]:
-    return {path.name: name for name, (_, _, path) in PAGES.items()}
+    """Each page's file, relative to the repository (`docs/cli.md`), -> its name."""
+    return {path.relative_to(REPO_ROOT).as_posix(): name for name, (_, _, path) in PAGES.items()}
 
 
-def _rewrite_links(markdown: str) -> str:
+def _rewrite_links(markdown: str, base: str = "docs") -> str:
+    """`base`: the page's directory relative to the repository ("" for README.md)."""
     names = _by_file()
 
     def replace(match: re.Match) -> str:
-        name = names.get(match.group(1))
+        name = names.get(posixpath.normpath(posixpath.join(base, match.group(1))))
         if name is None:
             return match.group(0)
         return f"](#/docs/{name}{match.group(2) or ''})"
@@ -188,6 +201,6 @@ def get_doc(name: str) -> DocPage:
     names = list(PAGES)
     index = names.index(name)
     return DocPage(name=name, section=section, title=title, path=str(path), base="" if base == "." else base,
-                   markdown=_rewrite_links(markdown),
+                   markdown=_rewrite_links(markdown, "" if base == "." else base),
                    previous=names[index - 1] if index > 0 else None,
                    next=names[index + 1] if index + 1 < len(names) else None)

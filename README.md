@@ -2,7 +2,7 @@
 
 **C**oding **A**gents **C**loud **T**emporary **U**ser **S**essions.
 
-Cactus runs a coding agent, Claude Code in VS Code (Codex, Cursor and Kiro are experimental), inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
+Cactus runs a coding agent, Claude Code in VS Code (Codex, both agents side by side, Cursor and Kiro are experimental), inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent can do real work in your AWS accounts, but only what the session allows; when it needs more, it asks you, and you decide. After the session, you can see what it did.
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
@@ -21,7 +21,7 @@ Everything runs locally. In AWS, Cactus only needs an IAM role in each account t
 ## How it works
 
 ```
-your machine                                             dev container (Claude Code or Codex)
+your machine                                             dev container (Claude Code, Codex, or both)
 ───────────────────────────────────────────              ─────────────────────────────────────────
 aws sso login
 cactus start ~/my-project
@@ -36,7 +36,7 @@ cactus start ~/my-project
 cactus report <session>   what the session did, from CloudTrail and the chat
 ```
 
-You work in your editor as usual; the agent works in the container. The terminal (or the Web UI) that started the session is where you answer the agent's requests.
+You work in your editor as usual; the agent works in the container. The terminal (or the Web UI) that started the session is where you answer the agent's requests. How the parts fit together, and why: [Architecture and design](docs/design/overview.md).
 
 ## Features
 
@@ -49,7 +49,7 @@ You work in your editor as usual; the agent works in the container. The terminal
 | Live monitoring | A running session is reviewed every few minutes; you are alerted only on anomalies | [Reports and monitoring](docs/reports.md#live-monitoring) |
 | Network allowlist | The container reaches only AWS, the model, and the hosts you list | [Network access](docs/egress.md) |
 | Git security | Pushes with a dedicated, repository-scoped token; your own git credentials and VS Code account stay on the host | [Git security](docs/git.md) |
-| Agents and editors | Claude Code in VS Code, supported and tested with every feature; Codex, Cursor and Kiro, experimental | [Agents and editors](docs/agents-and-editors.md#support-status) |
+| Agents and editors | Claude Code in VS Code, supported and tested with every feature; Codex (alone or next to Claude Code), Cursor and Kiro, experimental | [Agents and editors](docs/agents-and-editors.md#support-status) |
 | Agent sign-in | Your claude.ai or ChatGPT plan, an API key, or Amazon Bedrock in your own account | [Agent sign-in](docs/sign-in.md) |
 | Chat journal | Every prompt and tool call on your machine before it runs; a transcript changed afterwards is caught | [Chat journal](docs/chat-journal.md) |
 | Web UI and VS Code extension | Start sessions, answer requests, read reports, edit settings | [Web UI and VS Code](docs/ui.md) |
@@ -83,6 +83,7 @@ What Cactus does not replace: your organization's SCPs, branch protection on you
 4. [Web UI and VS Code](docs/ui.md): install and use the graphical front ends.
 5. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Agents and editors](docs/agents-and-editors.md) · [Agent sign-in](docs/sign-in.md) · [Chat journal](docs/chat-journal.md) · [Container tools](docs/container.md) · [Network access](docs/egress.md) · [Git security](docs/git.md)
 6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Container engines](docs/container-engines.md) · [Troubleshooting](docs/troubleshooting.md)
+7. Architecture and design, how it works inside: [How Cactus works](docs/design/overview.md) · [AWS access](docs/design/aws-access.md) · [The container](docs/design/container.md) · [Agents and editors](docs/design/agents-and-editors.md) · [The journal and the analyses](docs/design/journal-and-analysis.md) · [Platforms and engines](docs/design/platforms.md) · [Web UI and API](docs/design/web-ui.md)
 
 Contributors: see [AGENTS.md](AGENTS.md), [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 

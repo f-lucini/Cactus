@@ -9,7 +9,7 @@ The agent keeps its own transcript of the chat in its home in the container (`~/
 - [A transcript changed after the fact](#a-transcript-changed-after-the-fact)
 - [Where it is](#where-it-is)
 - [Limits](#limits)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## What is recorded
 
@@ -37,7 +37,8 @@ With the analysis off, the journal still keeps everything, and `evidence.json` o
 
 ```
 ~/.cactus/sessions/<id>/journal/
-  transcripts/     the copies, laid out as in the agent's home
+  transcripts/     the copies, laid out as in the agent's home (with two agents, one directory each:
+                   claude-code/, codex/)
   events.jsonl     each prompt and tool call the hooks recorded, each change after the fact, notes
   hidden/          the lines each change took away
   state.json       what was copied from each file, written at stop
@@ -53,7 +54,6 @@ With the analysis off, the journal still keeps everything, and `evidence.json` o
 - **Editors' own AI.** Cursor's and Kiro's built-in assistants keep their chat in the editor on your machine, not in the container: not part of the journal. The journal covers the agent Cactus runs (Claude Code or Codex).
 - **Tools that do not call the hook.** Codex's hosted tools (its web search) run on OpenAI's side; they appear in the transcript but not as hook records.
 
-## Design notes
+## How it works
 
-- **Why a copy and a hook, not a read-only file.** The agent must write its transcript, and anything it can write the tools it runs can write too: they run as the same user. An append-only file (`chattr +a`) needs a capability the container does not have and a file system that supports it on every platform. A copy the host makes promptly, plus a hook that holds each call until the copy is done, works the same with every engine and needs no listener: the hook and the host talk through two directories, one the container writes, one it only reads, like [permission requests](permission-requests.md).
-- **Fail closed.** A hook that times out lets the call through in both agents, so `cactus-record` gives up first and refuses the call itself.
+Why it is built this way: [The journal and the analyses](design/journal-and-analysis.md), in [Architecture and design](design/overview.md).

@@ -9,7 +9,7 @@ A session policy decides what a session may do in each AWS account. You choose i
 - [Inline policies](#inline-policies)
 - [Escalation guard](#escalation-guard)
 - [Size limits](#size-limits)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## How permissions are decided
 
@@ -87,8 +87,6 @@ The guard focuses on privilege escalation. Turning off Config, GuardDuty or Secu
 
 AWS STS limits the inline session policy to 2,048 characters, and the whole session token (managed and inline policies together, compressed) to a packed size Cactus reports as a percentage. Cactus warns above 80% of either. Each escalation guard level has a fixed budget (at most 256, 576 and 1,024 characters) so your inline policy and the permissions you grant always have room. When space runs out, prefer a managed policy ARN to a long inline document.
 
-## Design notes
+## How it works
 
-- **Fail-closed.** A profile without a policy it can resolve gets no credentials, and the table you confirm at start shows, per profile, the account, the role and the policies before anything is assumed.
-- **The role denies only role assumption.** Every other deny is per session, so a session that legitimately needs `iam:PassRole` can have it.
-- **Checks use your credentials.** Policy lookups and the escalation check run on the host with your own profile, never with the session's credentials.
+Why it is built this way: [AWS access](design/aws-access.md), in [Architecture and design](design/overview.md).

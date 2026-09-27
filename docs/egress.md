@@ -10,7 +10,7 @@ By default the container reaches the internet as any Docker container does. With
 - [Refused connections](#refused-connections)
 - [The analysis sandbox](#the-analysis-sandbox)
 - [Limits](#limits)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## Turning on the allowlist
 
@@ -32,7 +32,7 @@ HTTPS only (port 443), to:
 | Group | Hosts |
 |---|---|
 | AWS | `*.amazonaws.com`, `*.api.aws`, minus the host names anyone can own under them: EC2 instances, load balancers, API Gateway and AppSync endpoints |
-| The model | With `auth: login`, the agent's sign-in and API: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex. On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
+| The model | With `auth: login`, the agent's sign-in and API: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex; both sets with both agents. On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
 | The editor | What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX |
 | Packages (`egress.packages`, on by default) | PyPI, npm, Yarn, the Terraform registry and HashiCorp releases |
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
@@ -84,9 +84,6 @@ puts the analysis sandbox (reports, request reviews, live monitoring) behind a p
 - **No corporate upstream proxy.** If your network requires one, the allowlist cannot reach the internet yet.
 - **DNS.** Depending on the Docker version, the container may still resolve names even though it cannot connect to them.
 
-## Design notes
+## How it works
 
-- **No route but the proxy.** With the allowlist, the container is attached to an internal Docker network, which has no route out. The only other container on it is the session's proxy, which is also attached to an outbound network. So the limit does not depend on the agent using the proxy.
-- **Why a proxy container.** Firewall rules inside the container would need privileges the container deliberately lacks, and firewall rules on the host differ between Linux, WSL and Docker Desktop on macOS. A small proxy container is plain Docker on every platform and adds no listener on your machine.
-- **The proxy is minimal.** A short, standard-library program on the official Python image, run read-only, as your user, without capabilities. It decides on the host name the client asks for, resolves it itself, and connects to the address it checked, so nothing inside the container can point it elsewhere.
-- **Fail-closed.** If the internal network or the proxy cannot be set up, the session does not start.
+Why it is built this way: [The container](design/container.md#the-network-allowlist), in [Architecture and design](design/overview.md).

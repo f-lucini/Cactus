@@ -48,12 +48,12 @@ The keys are grouped in the same seven sections here, in the example file and on
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent` | `claude-code` | The coding agent in the container: `claude-code` or `codex`. CLI: `--agent`. See [Agents and editors](agents-and-editors.md) |
+| `agent` | `claude-code` | The coding agent in the container: `claude-code` or `codex`, or a list for both side by side (`[claude-code, codex]`, the first being the primary one). CLI: `--agent`. See [Agents and editors](agents-and-editors.md#both-agents-in-one-session) |
 | `ide` | `vscode` | The editor that opens on the container: `vscode`, `cursor` or `kiro`. CLI: `--ide` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` (formerly `claude_profile`, still read) is the host profile prepared for the agent and copied into the container; the analyses then run on Nova with `analysis.profile`. See [Agent sign-in](sign-in.md) |
 | `extensions` | `[]` | Extra editor extensions. CLI: `-e` |
 | `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
-| `agent_cli` | `false` | Also install the agent's CLI (`claude` or `codex`) in the tools image; `claude_cli`, its former name, is still read |
+| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`, or both) in the tools image; `claude_cli`, its former name, is still read |
 
 ## 5. Network and git
 
@@ -111,7 +111,7 @@ Everything lives under `~/.cactus/` (mode `0700`) and stays on your machine unle
 | `sessions/<id>/permission-requests.jsonl` | Every request and answer | Never |
 | `sessions/<id>/journal/` | The chat as the host recorded it ([Chat journal](chat-journal.md)) | Never |
 | `sessions/<id>/record/`, `record-ack/` | The agent's hooks' records, and the host's answers | Read-write, and read-only |
-| `sessions/<id>/context/` | The agent's managed instructions and settings | Read-only, as `/etc/claude-code` or `/etc/codex` |
+| `sessions/<id>/context/` | The agents' managed instructions and settings | Read-only, as `/etc/claude-code` and/or `/etc/codex` |
 | `sessions/<id>/report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl` | Reports and monitoring | Never |
 | `workspaces/<hash>/claude-data/`, `codex-data/` | The workspace's agent state (history, settings) | Read-write, as `~/.claude` or `~/.codex` |
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |

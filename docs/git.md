@@ -12,7 +12,7 @@ Git works in the container for everyday use (commits, branches, diffs) and, when
 - [Settings from your own git config](#settings-from-your-own-git-config)
 - [Protecting your machine's git](#protecting-your-machines-git)
 - [Limits](#limits)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## What git uses in the container
 
@@ -83,7 +83,7 @@ On native Windows, files mounted into the container appear with mode `0777`, and
 
 ## What VS Code would otherwise bring in
 
-The Dev Containers extension is helpful in ways a session does not want, and Cactus switches each of them off:
+The Dev Containers extension is helpful in ways a session does not want, and Cactus switches each of them off. Cursor's Dev Containers extension does the same things and gets the same answers; Kiro, which attaches over SSH, gets the same editor settings as machine settings, and no port is forwarded on its own:
 
 | What VS Code does | In a Cactus session |
 |---|---|
@@ -98,7 +98,7 @@ One path stays open by design. A **VS Code extension you add yourself** (`--exte
 Cactus names the extensions a session adds when it starts, so the decision is in front of you before the dialog is:
 
 ```
-VS Code extensions added to this session: github.vscode-pull-request-github. One can ask your VS Code
+Extensions added to this session: github.vscode-pull-request-github. One can ask your VS Code
 for the GitHub account you are signed in with (it asks you to allow it once); add only extensions you
 would trust with it.
 ```
@@ -142,8 +142,6 @@ Nothing is moved or deleted: a legitimate `git init` looks the same as a malicio
 - With the network allowlist, a git host on a port other than 443 is not reachable.
 - Pushes do not appear in CloudTrail: the activity report sees them only in the chat.
 
-## Design notes
+## How it works
 
-- **Deterministic git.** The container's `GIT_CONFIG_GLOBAL` points to the session's read-only file, and the system file is switched off, so whatever writes `~/.gitconfig` in the container, VS Code or the agent, changes nothing.
-- **A small helper.** Tokens are served by a short credential helper that reads the session's token file and answers only for the listed `owner/repo` globs.
-- **Fail closed.** With no token for a remote, git has nothing to fall back on: no helper, no agent, no prompt. The push fails and says so, instead of quietly using your account.
+Why it is built this way: [The container](design/container.md#hardening), in [Architecture and design](design/overview.md).

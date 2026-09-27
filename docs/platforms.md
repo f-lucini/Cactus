@@ -3,7 +3,8 @@
 Cactus runs on Windows (from a WSL shell or natively from PowerShell), macOS and Linux. Every platform needs:
 
 - A Docker-compatible container engine that the `docker` command reaches. [Container engines](container-engines.md) compares the engines and their licences.
-- VS Code with the Dev Containers extension, on the same machine (Cursor and Kiro work too, as experimental editors: see [Agents and editors](agents-and-editors.md#support-status)).
+- An editor on the same machine: VS Code with the Dev Containers extension, or, as experimental editors, Cursor (its Dev Containers extension) or Kiro (Open Remote - SSH and the Dev Containers CLI). Its command (`code`, `cursor`, `kiro`) must be on the `PATH` of the shell you run Cactus in. See [Agents and editors](agents-and-editors.md).
+- The editor set not to reopen its last windows when it starts: [Keep the editor from reopening a finished session](#keep-the-editor-from-reopening-a-finished-session).
 - Your projects under your home directory.
 
 **Topics**
@@ -12,6 +13,8 @@ Cactus runs on Windows (from a WSL shell or natively from PowerShell), macOS and
 - [macOS](#macos)
 - [Linux](#linux)
 - [On every platform](#on-every-platform)
+- [Keep the editor from reopening a finished session](#keep-the-editor-from-reopening-a-finished-session)
+- [How it works](#how-it-works)
 
 ## Windows
 
@@ -26,7 +29,7 @@ The sessions are Linux containers, and on Windows every engine (Docker Desktop t
 ### What both setups need
 
 - Enable WSL 2: `wsl --install` from an elevated PowerShell, then restart. In a virtual machine, nested virtualization must be on.
-- Install VS Code on Windows, with the Dev Containers extension. In both setups Cactus opens the Windows VS Code.
+- Install VS Code on Windows, with the Dev Containers extension (or Cursor, or Kiro). In both setups Cactus opens the Windows editor, and its settings are the Windows ones.
 - The desktop shortcut is a Windows shortcut on your Windows Desktop.
 
 ### From a WSL shell
@@ -36,7 +39,8 @@ Tested on: Windows with WSL 2 and Ubuntu, Docker Engine inside WSL, VS Code on W
 - Enable systemd in `/etc/wsl.conf` (`[boot]`, `systemd=true`), then run `wsl --shutdown` from PowerShell.
 - Install Docker Engine inside WSL (`sudo apt-get install docker.io`, and add yourself to the `docker` group), or use Docker Desktop.
 - Keep projects on the WSL file system (`/home/...`), not under `/mnt/c`.
-- Run `aws sso login` and `cactus` from the WSL shell. `code` is the Windows VS Code; Cactus opens it on the `\\wsl.localhost\...` path.
+- Run `aws sso login` and `cactus` from the WSL shell. `code` is the Windows VS Code (and `cursor`, `kiro` the Windows Cursor and Kiro); Cactus opens it on the `\\wsl.localhost\...` path. An editor installed after WSL started is on its `PATH` only in a new WSL terminal.
+- The agents' logins made on Windows count: a Claude Code or Codex extension signed in on Windows (`%USERPROFILE%\.claude`, `%USERPROFILE%\.codex`) signs in your sessions in WSL ([Agent sign-in](sign-in.md)).
 
 ### Natively from PowerShell
 
@@ -85,5 +89,51 @@ Tested on: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1, Dev Containe
 
 ## On every platform
 
-- The session's VS Code window closes by itself when the session stops (an extension baked into the tools image closes it just before the container goes away); a window with unsaved files asks first.
+- The session's editor window closes by itself when the session stops (an extension baked into the tools image closes it just before the container goes away); a window with unsaved files asks first. Cursor and Kiro run that extension only once they have started their own in the container (Cursor may ask you to sign in, Kiro to trust the remote host), so outside WSL their window can stay open: close it yourself.
 - The Web UI and the VS Code extension need no password: they sign in with the token in `~/.cactus/api-token` ([Web UI and VS Code](ui.md)). `cactus-ui --url` prints a sign-in address for a browser the launcher cannot open, and `cactus-ui --stop` stops the sessions the server runs before it exits.
+
+## Keep the editor from reopening a finished session
+
+VS Code, Cursor and Kiro reopen, when they start, the windows that were open when they last quit. A session window reopened after its session has stopped fails: the editor tries to start the session's container again, and the network it needs was removed with the session.
+
+```
+docker: Error response from daemon: failed to set up container networking: network cactus-<hash> not found
+```
+
+Kiro says *Could not establish connection to cactus-…* instead. It happens when the editor quit, or the machine restarted, with a session window still open. Turn the restore off in the editor's **user** settings (a workspace or a container cannot set it). In each editor, **Preferences: Open User Settings (JSON)** from the command palette opens the right file; add:
+
+```json
+{
+  "window.restoreWindows": "none"
+}
+```
+
+The editor then starts with an empty window; open folders from **File → Open Recent** as before, and start a session again with Cactus (`cactus start`, or **Start again** in the Web UI), not from a recent *Dev Container* or *SSH: cactus-…* entry.
+
+Where the file is, if you prefer to edit it directly:
+
+| Platform | VS Code | Cursor | Kiro |
+|---|---|---|---|
+| Windows, from WSL | The Windows file below (the editor runs on Windows; the WSL remote's own settings do not apply to this one) | The Windows file below | The Windows file below |
+| Windows, native | `%APPDATA%\Code\User\settings.json` | `%APPDATA%\Cursor\User\settings.json` | `%APPDATA%\Kiro\User\settings.json` |
+| macOS | `~/Library/Application Support/Code/User/settings.json` | `~/Library/Application Support/Cursor/User/settings.json` | `~/Library/Application Support/Kiro/User/settings.json` |
+| Linux | `~/.config/Code/User/settings.json` | `~/.config/Cursor/User/settings.json` | `~/.config/Kiro/User/settings.json` |
+
+From a WSL shell, `%APPDATA%` is `/mnt/c/Users/<you>/AppData/Roaming`. For VS Code Insiders the folder is `Code - Insiders`.
+
+What the operating system adds on top:
+
+- **Windows.** With **Settings → Accounts → Sign-in options → Automatically save my restartable apps and restart them when I sign back in** on, Windows starts the editor again after a restart or an update; with the setting above it opens no session window. WSL itself is not affected: it starts again empty, and the session's container is gone.
+- **macOS.** **Reopen windows when logging back in**, in the dialog of *Log Out* and *Restart*, starts the editor again at login, and the editor then restores its windows unless the setting above says otherwise. colima does not start by itself after a restart: run `colima start` before the next session.
+- **Linux.** Desktops do not start the editor again by themselves unless you set up session saving; the setting above is enough.
+
+If a window was reopened anyway, close it, and remove the container it tried to create (it stays in the *Created* state; the next session on that workspace removes it too):
+
+```bash
+docker ps -a --filter status=created --filter label=cactus.workspace --format '{{.ID}} {{.Names}}'
+docker rm <id>
+```
+
+## How it works
+
+What differs between the platforms and the engines, and how Cactus keeps a session the same on all of them: [Platforms and engines](design/platforms.md), in [Architecture and design](design/overview.md).

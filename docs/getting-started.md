@@ -1,6 +1,6 @@
 # Getting started
 
-This guide takes you from nothing to a working session in one AWS account: you install Cactus, deploy the IAM role the agent assumes, start a session, and stop it. About 5 minutes of work, plus the first image build (usually under 10).
+This guide takes you from nothing to a working session in one AWS account: you install Cactus, deploy the IAM role the agent assumes, start a session, and stop it. About 5 minutes of work, plus the first image build (usually under 10). It uses the supported combination, Claude Code in VS Code; Codex (or both agents), Cursor and Kiro are experimental alternatives, chosen with one option ([Agents and editors](agents-and-editors.md)).
 
 **Topics**
 
@@ -9,7 +9,7 @@ This guide takes you from nothing to a working session in one AWS account: you i
 - [Step 2: Sign in to AWS](#step-2-sign-in-to-aws)
 - [Step 3: Deploy the Cactus role](#step-3-deploy-the-cactus-role)
 - [Step 4: Start a session](#step-4-start-a-session)
-- [Step 5: Sign in to Claude Code](#step-5-sign-in-to-claude-code)
+- [Step 5: Sign in to the agent](#step-5-sign-in-to-the-agent)
 - [Step 6: Stop the session](#step-6-stop-the-session)
 - [Next steps](#next-steps)
 
@@ -19,10 +19,10 @@ This guide takes you from nothing to a working session in one AWS account: you i
 |---|---|
 | AWS CLI v2 | `aws --version` shows `aws-cli/2.x` |
 | A Docker-compatible container engine, reached with the `docker` CLI: Docker Engine, colima, Podman or Docker Desktop ([Container engines](container-engines.md)) | `docker run --rm hello-world` |
-| VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) | `code --version`, from the shell you will use |
+| VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) (or Cursor, or Kiro: [Agents and editors](agents-and-editors.md)) | `code --version` (`cursor --version`, `kiro --version`), from the shell you will use |
 | Python 3.10 or later | `python3 --version` (on Windows, `python --version`) |
 
-Which engine to install and what else your platform needs: [Platforms](platforms.md).
+Which engine to install and what else your platform needs: [Platforms](platforms.md). Set your editor not to reopen its last windows at start (`"window.restoreWindows": "none"`), or it will try to reopen sessions that have ended: [how, on each platform](platforms.md#keep-the-editor-from-reopening-a-finished-session).
 
 You also need an IAM Identity Center (SSO) profile in `~/.aws/config` for the account the agent will work in, with a permission set that can deploy a CloudFormation stack there (an administrator, for this guide). `aws configure sso` creates one.
 
@@ -102,7 +102,7 @@ Cactus then:
 
 3. Assumes the role with that session policy and writes the credentials for the container.
 4. The first time only, builds the tools image (AWS CLI, Terraform, git; a few minutes).
-5. Opens VS Code attached to the container.
+5. Opens the editor attached to the container: VS Code, unless `--ide cursor` or `--ide kiro` (or `ide:` in the configuration) says otherwise.
 
 Leave the terminal open: it renews the credentials, and it is where you answer the agent's permission requests.
 
@@ -110,9 +110,11 @@ The agent's credentials last one hour and are renewed every 45 minutes from your
 
 Profiles are the ones in your `~/.aws/config`; `-p` takes a name or a glob, and repeats. Whatever you ask for stays within the role's ceiling from step 3: it narrows, never widens. See [Session policies](session-policies.md).
 
-## Step 5: Sign in to Claude Code
+## Step 5: Sign in to the agent
 
-The first time, click the Claude icon in the VS Code sidebar and sign in with your claude.ai plan (Pro, Max, Team, Enterprise) or a Claude Console account. The login is kept on your machine and reused by every later session, in any workspace. To use Amazon Bedrock instead, see [Claude sign-in](sign-in.md).
+The first time, click the Claude icon in the VS Code sidebar and sign in with your claude.ai plan (Pro, Max, Team, Enterprise) or a Claude Console account. The login is kept on your machine and reused by every later session, in any workspace; if Claude Code is already signed in on your machine (`~/.claude`, and on WSL the Windows one too), the session is signed in from the start.
+
+With Codex (`--agent codex`, or both with `--agent claude-code,codex`), open the Codex panel and choose **Sign in with ChatGPT**, or use an OpenAI API key; a Codex extension already signed in on your machine counts the same way. To use Amazon Bedrock instead, see [Agent sign-in](sign-in.md).
 
 Check the session from the container's terminal:
 
@@ -122,7 +124,7 @@ aws s3 ls                            # works: reads are allowed
 aws s3 mb s3://cactus-test-$RANDOM   # AccessDenied: the session is read-only
 ```
 
-Now ask Claude to do something in AWS. If it needs a permission the session does not have, a request appears on the terminal that started the session; see [Permission requests](permission-requests.md).
+Now ask the agent to do something in AWS. If it needs a permission the session does not have, a request appears on the terminal that started the session; see [Permission requests](permission-requests.md).
 
 ## Step 6: Stop the session
 
@@ -147,5 +149,7 @@ See [Reports and monitoring](reports.md).
 - [Session policies](session-policies.md): choose what each session may do.
 - [Permission requests](permission-requests.md): how the agent asks for more, and how you answer.
 - [Network access](egress.md) and [Git security](git.md): what the container can reach, and what stays on your machine.
+- [Agents and editors](agents-and-editors.md): Codex, both agents at once, Cursor and Kiro.
 - [Platforms](platforms.md): the setup for Windows, macOS and Linux.
+- [Architecture and design](design/overview.md): how it all works, and why.
 - [Troubleshooting](troubleshooting.md), if something did not work.

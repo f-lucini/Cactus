@@ -12,7 +12,7 @@ Cactus needs one IAM role in every account the agent works in, and, optionally, 
 - [The Athena table](#the-athena-table)
 - [The role template](#the-role-template)
 - [Deploying from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## Deploying with flags
 
@@ -225,8 +225,6 @@ Deployed by hand, the client settings are yours to write too: `role_name` (or `r
 
 **Removing.** To delete a role stack or StackSet, first delete the role's `CactusRevokedSessions` inline policy if it has one: it appears after a revocation, and CloudFormation cannot delete a role that has a policy it does not manage. Cactus removes it on its own at the first session start after its entries have expired.
 
-## Design notes
+## How it works
 
-- **The ceiling is also the boundary.** The role's managed policy is attached and set as its permissions boundary, and the role's denies are managed policies. So the `iam:PutRolePolicy` your permission set uses for revocation can only take access away.
-- **No hopping.** The role always denies `sts:AssumeRole*`: a session cannot leave its session policy behind by assuming another role.
-- **Who ran a session.** Each session records the caller's user name as its STS source identity, which the session cannot change and which CloudTrail stamps on every event. By default the trust policy accepts only the caller's own name, so nobody can start a session in a colleague's name. The template grants `sts:SetSourceIdentity` in a statement of its own: a trust-policy condition on the session name would silently disable it.
+Why it is built this way: [AWS access](design/aws-access.md), in [Architecture and design](design/overview.md).

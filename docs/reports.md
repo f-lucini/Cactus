@@ -14,7 +14,7 @@ Both send session data to a model, so both are **off until you turn them on**.
 - [Events from Athena](#events-from-athena)
 - [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude)
 - [Who ran a session](#who-ran-a-session)
-- [Design notes](#design-notes)
+- [How it works](#how-it-works)
 
 ## Running a report
 
@@ -37,7 +37,7 @@ In the Web UI, use the **Reports** page.
 | `medium` | Also medium and high security findings, and discrepancies with real but limited impact |
 | `low` | Also read events: over-broad reads, reads unrelated to the task |
 
-**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis uses the Claude login your sessions share, or `~/.cactus/analyzer-token` (the output of `claude setup-token`, or an Anthropic API key, mode `0600`); the first report builds the `cactus-analyzer` image. Or it runs on Amazon Nova and spends no Claude tokens: see [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude).
+**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis uses the Claude login your Claude Code sessions share (a Codex-only session has none of its own), or `~/.cactus/analyzer-token` (the output of `claude setup-token`, or an Anthropic API key, mode `0600`); the first report builds the `cactus-analyzer` image. Or it runs on Amazon Nova and spends no Claude tokens: see [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude).
 
 ## What a report contains
 
@@ -141,8 +141,6 @@ Each session has its own name in CloudTrail (`claude-<session id>`), and the rep
 
 To make every session carry the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)).
 
-## Design notes
+## How it works
 
-- **The analysis cannot act.** The model runs once per report, without tools, in a disposable container: read-only file system, no capabilities, resource limits, only the prompt mounted. With `egress.analysis: true` it can reach only the model's API ([Network access](egress.md)). On Bedrock it is a single Converse call with no tools: it can only answer.
-- **Session data is untrusted.** The chat and CloudTrail parameters were partly written by the agent under review. They are wrapped in random delimiters; the model is told to report instructions found in them, never to follow them; its answer is validated against a schema; and the key findings are computed by Cactus, not by the model.
-- **Monitoring runs on your machine**, in the process that runs the session, with your own credentials for CloudTrail.
+Why it is built this way: [The journal and the analyses](design/journal-and-analysis.md#the-analyses), in [Architecture and design](design/overview.md).
