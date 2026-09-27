@@ -24,8 +24,9 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
 
 // The API revision this build relies on (api/main.py API_REVISION). A server
 // started before an upgrade reports a lower one: the page asks for a restart
-// instead of failing on a field that server does not send.
-const REQUIRED_API_REVISION = 5;
+// instead of failing on a field that server does not send. The same number is
+// in index.html, for the other way round: a server newer than this build.
+const REQUIRED_API_REVISION = 6;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },

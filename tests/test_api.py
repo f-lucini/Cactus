@@ -467,6 +467,25 @@ class TestOriginAndHost:
         assert client.get("/%2e%2e/secret.txt").text == "<html>ui</html>"
         assert client.get("/api/nope").status_code == 404
 
+    def test_a_build_older_than_the_server_says_so(self, client, monkeypatch, tmp_path):
+        """A page built before the server's API revision (or before the tag) asks to be rebuilt."""
+        import re
+        from api import main
+        monkeypatch.setattr(main, "STATIC_DIR", tmp_path)
+        page = tmp_path / "index.html"
+        page.write_text("<html><body><div id=root></div></body></html>")
+        r = client.get("/")
+        assert r.text.startswith("<html><body><div role=\"alert\"") and "npm run build" in r.text
+        assert "script-src 'self'" in r.headers["content-security-policy"]
+        page.write_text(f'<html><head><meta name="cactus-api-revision" content="{main.API_REVISION}" /></head>'
+                        f'<body></body></html>')
+        assert "npm run build" not in client.get("/").text
+        # The source page and the build's requirement name the server's revision.
+        root = Path(__file__).resolve().parents[1] / "ui" / "web"
+        assert main.ui_build_revision((root / "index.html").read_bytes()) == main.API_REVISION
+        required = re.search(r"REQUIRED_API_REVISION = (\d+);", (root / "src" / "App.tsx").read_text()).group(1)
+        assert int(required) == main.API_REVISION
+
     def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
         """-p / --policy-file / --role / --region / --ask-access / --no-ide / --yes, parsed by the CLI's own code."""
         seen = {}

@@ -8,6 +8,7 @@ and serves the static Web UI files.
 import asyncio
 import os
 import signal
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from cactus.host import WSL, detect_platform
 
@@ -36,8 +37,18 @@ except ImportError:
     __version__ = "0.0.0"
 
 
-# See HealthResponse.api_revision; the Web UI requires the value it was built for.
-API_REVISION = 5
+# See HealthResponse.api_revision; the Web UI requires the value it was built for,
+# and its index.html names it (UI_REVISION_META): a build made for an earlier
+# revision gets a notice to rebuild it (_index_response).
+API_REVISION = 6
+UI_REVISION_META = re.compile(rb'<meta name="cactus-api-revision" content="(\d{1,6})"')
+STALE_BUILD_NOTICE = (
+    '<div role="alert" style="padding:10px 16px;background:#e8b843;color:#241a03;'
+    'font:14px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">'
+    "This Web UI build is older than the Cactus server: options added since (such as the agents and "
+    "editors) are missing from it. Rebuild it with <code>npm install &amp;&amp; npm run build</code> in "
+    "<code>ui/web</code>, then reload this page (no restart needed).</div>"
+)
 
 # Static files directory (built Web UI)
 STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
@@ -194,14 +205,27 @@ def _static_file(path: str) -> Optional[Path]:
     return file_path if file_path.is_file() else None
 
 
-def _index_response() -> FileResponse:
+def _index_response() -> Response:
     """
     index.html, never cached: the built bundle has a content hash in its name,
     but the page that references it does not, and browsers would otherwise
     keep serving a stale page (heuristic caching on Last-Modified) after a
     rebuild, showing the old UI.
     """
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache", **PAGE_SECURITY_HEADERS})
+    headers = {"Cache-Control": "no-cache", **PAGE_SECURITY_HEADERS}
+    try:
+        page = (STATIC_DIR / "index.html").read_bytes()
+    except OSError:
+        return FileResponse(STATIC_DIR / "index.html", headers=headers)
+    if ui_build_revision(page) < API_REVISION and b"<body>" in page:
+        page = page.replace(b"<body>", b"<body>" + STALE_BUILD_NOTICE.encode(), 1)
+    return Response(page, media_type="text/html; charset=utf-8", headers=headers)
+
+
+def ui_build_revision(page: bytes) -> int:
+    """The API revision a built index.html was made for; 0 for a build from before the tag."""
+    match = UI_REVISION_META.search(page)
+    return int(match.group(1)) if match else 0
 
 
 # The page shows text the container wrote (permission requests, reports): its
