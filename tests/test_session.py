@@ -1895,7 +1895,7 @@ class TestAgentEditorAndJournal:
         import tomllib
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
-        session = make_session(Config(agent="codex"), workspace, layout)
+        session = make_session(Config(agents=["codex"]), workspace, layout)
         session.start()
         try:
             context = layout.context_dir(session.session_id)
@@ -1903,13 +1903,43 @@ class TestAgentEditorAndJournal:
             requirements = tomllib.loads((context / "requirements.toml").read_text())
             assert "cactus-perm" in requirements["additional_developer_instructions"]
             assert (context / "AGENTS.md").read_text().startswith("# Sandbox session (cactus)")
-            assert layout.agent_data_dir(session.ws_hash, session.agent).is_dir()
+            assert layout.agent_data_dir(session.ws_hash, session.agents[0]).is_dir()
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
             assert any("target=/etc/codex,type=bind,readonly" in m for m in devcontainer["mounts"])
             assert devcontainer["customizations"]["vscode"]["extensions"][0] == "openai.chatgpt"
             assert session.metadata.agent == "codex" and session.metadata.ide == "vscode"
         finally:
             session.stop()
+
+    def test_claude_code_and_codex_in_one_session(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        import tomllib
+        from cactus.agents import CODEX
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(agents=["claude-code", "codex"]), workspace, layout)
+        codex_home = layout.agent_data_dir(session.ws_hash, CODEX)
+        session.start()
+        try:
+            context = layout.context_dir(session.session_id)
+            assert sorted(p.name for p in context.iterdir()) == [
+                "AGENTS.md", "CLAUDE.md", "config.toml", "managed-settings.json", "requirements.toml"]
+            assert (context / "CLAUDE.md").read_text() == (context / "AGENTS.md").read_text()
+            assert tomllib.loads((context / "requirements.toml").read_text())["features"]["hooks"] is True
+            assert "hooks" in json.loads((context / "managed-settings.json").read_text())
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            for target in ("/etc/codex", "/etc/claude-code"):
+                assert any(f"target={target},type=bind,readonly" in m for m in devcontainer["mounts"])
+            assert devcontainer["customizations"]["vscode"]["extensions"][:2] == ["anthropic.claude-code",
+                                                                                  "openai.chatgpt"]
+            assert session.metadata.agent == "claude-code" and session.metadata.agents == ["claude-code", "codex"]
+            assert codex_home.is_dir() and layout.claude_data_dir(session.ws_hash).is_dir()
+            assert "Agents: Claude Code and Codex; editor: VS Code" in capsys.readouterr().out
+            (codex_home / "history.jsonl").write_text('{"text": "hi", "ts": 1}\n')
+            assert [agent for _, agent in session.chat_sources()] == list(session.agents)
+        finally:
+            session.stop()
+        copied = layout.journal_dir(session.session_id) / "transcripts" / "codex" / "history.jsonl"
+        assert copied.read_text() == '{"text": "hi", "ts": 1}\n'
 
     def test_the_journal_runs_for_the_whole_session(self, monkeypatch, quiet_host, layout, workspace):
         sts, _ = stubbed_sts()

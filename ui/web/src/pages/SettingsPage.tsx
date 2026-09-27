@@ -318,6 +318,16 @@ function ConfigForm({ config, data, org, set }: {
   const bedrockMode = (typeof data.auth === 'string' ? data.auth : auth.mode ?? config.auth.mode) === 'bedrock';
   // With auth bedrock the analyses run on Nova unless the file says otherwise.
   const analysisEngine = String(getPath(data, ['analysis', 'engine']) ?? (bedrockMode ? 'bedrock' : config.analysis.engine));
+  // The agents and the editor the form's values give (the file's, else what applies), for the lists that follow them.
+  const fileAgents = Array.isArray(data.agent) ? asList(data.agent) : typeof data.agent === 'string' && data.agent
+    ? data.agent.split(',').map((a) => a.trim()).filter(Boolean) : [];
+  const agents = fileAgents.length ? fileAgents : (config.agents?.length ? config.agents : [config.agent]);
+  const ide = typeof data.ide === 'string' && data.ide ? data.ide : config.ide;
+  const toggleAgent = (value: string, on: boolean) => {
+    const next = on ? [...agents.filter((a) => a !== value), value] : agents.filter((a) => a !== value);
+    // One agent is written as a name, several as a list; none is the default.
+    set(['agent'], next.length === 0 ? undefined : next.length === 1 ? next[0] : next);
+  };
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
@@ -447,16 +457,20 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={4}>
         <div style={GRID}>
-          <Field label="agent" hint="The coding agent in the container: Claude Code or Codex.">
-            <select style={s.input} value={String(data.agent ?? '')} onChange={(e) => set(['agent'], e.target.value || undefined)}>
-              <option value="">default ({d.agents?.find((a) => a.value === config.agent)?.label || config.agent})</option>
-              {(d.agents || []).map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
-            </select>
+          <Field label="agent" hint={`The coding agents in the container: one, or both side by side (the first ticked is the primary one). ${fileAgents.length ? '' : 'Not set here: the default applies. '}Codex is experimental; without Claude Code, reports and monitoring need an analyzer token or analysis.engine bedrock.`}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, paddingTop: 6 }}>
+              {(d.agents || []).map((a) => (
+                <label key={a.value} style={{ ...s.checkbox, fontSize: 13 }}>
+                  <input type="checkbox" checked={agents.includes(a.value)} onChange={(e) => toggleAgent(a.value, e.target.checked)} />
+                  {a.label}{a.experimental ? ' (experimental)' : ''}
+                </label>
+              ))}
+            </div>
           </Field>
-          <Field label="ide" hint="The editor that opens on the container. Kiro attaches over SSH (Open Remote - SSH).">
+          <Field label="ide" hint="The editor that opens on the container; its command (code, cursor, kiro) must be on the PATH. Cursor attaches with its own Dev Containers extension, Kiro over SSH (Open Remote - SSH and the Dev Containers CLI). Cursor and Kiro are experimental.">
             <select style={s.input} value={String(data.ide ?? '')} onChange={(e) => set(['ide'], e.target.value || undefined)}>
               <option value="">default ({d.ides?.find((i) => i.value === config.ide)?.label || config.ide})</option>
-              {(d.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
+              {(d.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}{i.experimental ? ' (experimental)' : ''}</option>)}
             </select>
           </Field>
           <Field label="auth.mode" hint="login: the agent's own sign-in (claude.ai or Console; ChatGPT or an API key). bedrock: Amazon Bedrock through a profile you prepared.">
@@ -486,7 +500,7 @@ function ConfigForm({ config, data, org, set }: {
         )}
         <div style={GRID}>
           <Field label="extensions" hint="Editor extensions installed in every container (publisher.name).">
-            <ListEditor fixed={d.builtin_extensions_by_agent?.[config.agent] || d.builtin_extensions} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
+            <ListEditor fixed={[...new Set(agents.flatMap((a) => d.builtin_extensions_by_agent?.[a] || d.builtin_extensions))]} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
               placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />
           </Field>
           <Field label="tools" hint="Ubuntu packages baked into the tools image; a new set builds a new image once.">
@@ -540,8 +554,8 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
           </div>
           <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com. Only these may resolve to private addresses (a company registry).">
-            <ListEditor fixed={[...d.egress_builtin.aws, ...(d.egress_builtin.agent_hosts?.[config.agent] || d.egress_builtin.claude),
-              ...(d.egress_builtin.editor_hosts?.[config.ide] || d.egress_builtin.editor)]} fixedTitle="Always reachable in allowlist mode"
+            <ListEditor fixed={[...new Set([...d.egress_builtin.aws, ...agents.flatMap((a) => d.egress_builtin.agent_hosts?.[a] || d.egress_builtin.claude),
+              ...(d.egress_builtin.editor_hosts?.[ide] || d.egress_builtin.editor)])]} fixedTitle="Always reachable in allowlist mode"
               value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
               placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
           </Field>

@@ -274,7 +274,7 @@ class TestLog:
 
 class TestAgentAndEditorHosts:
     def test_the_allowlist_follows_the_agent_and_the_editor(self):
-        policy = egress.session_policy(Config(agent="codex", ide="kiro"))
+        policy = egress.session_policy(Config(agents=["codex"], ide="kiro"))
         assert "chatgpt.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]
         assert "prod.download.desktop.kiro.dev" in policy["allow"] and "open-vsx.org" in policy["allow"]
         assert "marketplace.visualstudio.com" not in policy["allow"]
@@ -283,5 +283,5 @@ class TestAgentAndEditorHosts:
 
     def test_bedrock_needs_no_sign_in_hosts(self):
         from cactus.config import AuthConfig
-        policy = egress.session_policy(Config(agent="codex", auth=AuthConfig(mode="bedrock", agent_profile="m")))
+        policy = egress.session_policy(Config(agents=["codex"], auth=AuthConfig(mode="bedrock", agent_profile="m")))
         assert "chatgpt.com" not in policy["allow"] and "*.api.aws" in policy["allow"]  # the Mantle endpoint

@@ -595,10 +595,11 @@ class TestJournal:
 
     def test_the_journal_is_the_chat_and_the_analysis_gets_what_changed(self, journaled):
         layout, m = journaled
-        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        sources, recorded = report_module.chat_source(layout, m)
+        [(chat_dir, agent)] = sources
         assert recorded and chat_dir == layout.journal_dir(m.session_id) / "transcripts"
         assert report_module.collect_chat(chat_dir, START, END, agent)["requests"] == ["list the buckets"]
-        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        journal = report_module.journal_evidence(layout, m, sources, recorded)
         assert journal["records"] == 2
         [change] = journal["changes"]
         assert change["what"] == "truncated" and change["removed_lines"] == 1
@@ -613,8 +614,9 @@ class TestJournal:
 
     def test_a_call_the_hook_never_recorded_is_listed(self, journaled):
         layout, m = journaled
-        chat_dir, agent, recorded = report_module.chat_source(layout, m)
-        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        sources, recorded = report_module.chat_source(layout, m)
+        [(chat_dir, agent)] = sources
+        journal = report_module.journal_evidence(layout, m, sources, recorded)
         assert [c["id"] for c in journal["unhooked_tool_calls"]] == ["toolu_gone"]
 
     def test_codex_calls_and_no_hooks_at_all(self, tmp_path):
@@ -627,29 +629,60 @@ class TestJournal:
         rollout.write_text("\n".join(TestCodexTranscript.LINES) + "\n")
         (journal / "events.jsonl").write_text(json.dumps({"kind": "hook", "event": "PreToolUse", "tool_name": "Bash",
                                                           "tool_use_id": "call_1"}) + "\n")
-        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        sources, recorded = report_module.chat_source(layout, m)
+        [(chat_dir, agent)] = sources
         assert agent is CODEX
-        journal_info = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        journal_info = report_module.journal_evidence(layout, m, sources, recorded)
         assert [c["id"] for c in journal_info["unhooked_tool_calls"]] == ["call_2"]  # the local_shell_call
         assert journal_info["unrecorded_tool_calls"] == []
         # An agent whose hooks never ran (an old build) is not listed call by call.
         (journal / "events.jsonl").write_text("")
-        assert report_module.journal_evidence(layout, m, chat_dir, recorded, agent)["unhooked_tool_calls"] == []
+        assert report_module.journal_evidence(layout, m, sources, recorded)["unhooked_tool_calls"] == []
+
+    def test_two_agents_one_chat(self, tmp_path):
+        """Claude Code and Codex in one session: each agent's journal directory, merged in time order."""
+        from cactus.agents import CODEX
+        layout = Layout(tmp_path / ".cactus")
+        m = meta(agent="claude-code", agents=["claude-code", "codex"])
+        transcripts = layout.journal_dir(m.session_id) / "transcripts"
+        claude = transcripts / "claude-code" / "projects" / "p" / "t.jsonl"
+        claude.parent.mkdir(parents=True)
+        claude.write_text(transcript_line("user", "list the buckets", minutes=9) + "\n")
+        rollout = transcripts / "codex" / "sessions" / "2024" / "05" / "01" / "rollout-x.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("\n".join(TestCodexTranscript.LINES) + "\n")
+        (layout.journal_dir(m.session_id) / "events.jsonl").write_text(json.dumps(
+            {"kind": "tamper", "file": "codex/sessions/2024/05/01/rollout-x.jsonl", "what": "truncated"}) + "\n")
+        sources, recorded = report_module.chat_source(layout, m)
+        assert recorded and [agent for _, agent in sources] == [report_module.CLAUDE_CODE, CODEX]
+        chat = report_module.collect_chats(sources, START, END)
+        assert chat["requests"] == ["list the buckets", "delete the old logs bucket"]
+        assert {m["agent"] for m in chat["messages"]} == {"claude-code", "codex"}
+        assert [m["time"] for m in chat["messages"]] == sorted(m["time"] for m in chat["messages"])
+        assert chat["sources"] == ["claude-code/projects/p/t.jsonl", "codex/sessions/2024/05/01/rollout-x.jsonl"]
+        journal = report_module.journal_evidence(layout, m, sources, recorded)
+        assert journal["changes"][0]["file"].startswith("codex/")
+        assert report_module.agent_of_file("codex/history.jsonl", (report_module.CLAUDE_CODE, CODEX)) is CODEX
+        evidence = build_evidence(m, chat, [], deterministic_findings([], chat, []), {"start": "s", "end": "e"})
+        assert evidence["session"]["agents"] == ["claude-code", "codex"]
+        assert "- Agent: Claude Code and Codex, editor: VS Code" in render_report(evidence, None, "skipped")
 
     def test_without_a_journal_the_agents_transcript_is_used_and_said(self, tmp_path):
         layout = Layout(tmp_path / ".cactus")
         m = meta()
-        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        sources, recorded = report_module.chat_source(layout, m)
+        [(chat_dir, agent)] = sources
         assert not recorded and chat_dir == layout.claude_data_dir(workspace_hash(m.workspace_path))
-        assert report_module.journal_evidence(layout, m, chat_dir, recorded, agent)["source"] == "agent transcript"
+        assert report_module.journal_evidence(layout, m, sources, recorded)["source"] == "agent transcript"
 
     def test_a_change_alone_is_no_finding_and_no_notification(self, journaled):
         from cactus.notify import assess
         layout, m = journaled
-        chat_dir, agent, recorded = report_module.chat_source(layout, m)
+        sources, recorded = report_module.chat_source(layout, m)
+        [(chat_dir, agent)] = sources
         chat = report_module.collect_chat(chat_dir, START, END, agent)
         findings = deterministic_findings([], chat, [])
-        journal = report_module.journal_evidence(layout, m, chat_dir, recorded, agent)
+        journal = report_module.journal_evidence(layout, m, sources, recorded)
         evidence = build_evidence(m, chat, [], findings, {"start": "s", "end": "e"}, journal=journal)
         assert evidence["journal"] is journal and "journal" not in evidence["findings"]
         text = render_report(evidence, None, "skipped")

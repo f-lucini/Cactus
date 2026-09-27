@@ -7,6 +7,7 @@ import * as api from '../api';
 import type { ReportContent, ReportLevel, ReportSummary } from '../types';
 import { Button, baseName, colors, formatDate, s } from '../ui';
 import { Markdown } from '../components/Markdown';
+import { agentsAndEditor } from '../cli';
 
 type Level = ReportLevel | 'off';
 
@@ -117,7 +118,9 @@ export function ReportsPage() {
                     {generating === report.session_id ? '…' : report.has_report ? 'Regenerate' : 'Generate'}
                   </Button>
                 </div>
-                <div style={{ ...s.muted, fontSize: 11 }}>{report.session_id}</div>
+                <div style={{ ...s.muted, fontSize: 11 }}>
+                  {report.session_id}{agentsAndEditor(report.agents, report.ide) ? ` · ${agentsAndEditor(report.agents, report.ide)}` : ''}
+                </div>
                 <div style={{ ...s.muted, fontSize: 11 }}>
                   {formatDate(report.start_time)}{report.end_time ? ` → ${formatDate(report.end_time)}` : ' (running)'} · {report.profiles.join(', ')}
                 </div>

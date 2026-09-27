@@ -3,7 +3,10 @@ The coding agent that runs in the container, and how it signs in to its model.
 
 Two agents, chosen per user or per session (`agent:`, `--agent`): Claude Code
 (the default) and OpenAI Codex, each as its VS Code extension and optionally
-its CLI baked into the tools image (`agent_cli`). What the rest of the tool
+its CLI baked into the tools image (`agent_cli`). A session can run both
+(`agent: [claude-code, codex]`): each keeps its own home, login, managed
+files and transcripts, so nothing below is shared between them; the first
+one named is the session's primary agent, which only orders what is shown. What the rest of the tool
 needs to know about an agent - where it keeps its state and its login, where
 it reads managed (organization-level) instructions and settings, which files
 are its transcripts - is the `Agent` record below. The AWS side does not
@@ -57,7 +60,7 @@ gateway (`ANTHROPIC_BASE_URL`).
 
 import json
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Optional, Union
 
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
@@ -110,6 +113,8 @@ class Agent:
     # Hosts the agent needs with auth `login` (egress: allowlist).
     login_hosts: tuple[str, ...]
     auth_modes: tuple[str, ...]
+    # Not every feature and platform is checked with it (docs/agents-and-editors.md).
+    experimental: bool = False
 
 
 CLAUDE_CODE = Agent(
@@ -157,6 +162,7 @@ CODEX = Agent(
     # The ChatGPT sign-in and the API (with an API key too).
     login_hosts=("api.openai.com", "auth.openai.com", "chatgpt.com"),
     auth_modes=AUTH_MODES,
+    experimental=True,
 )
 
 AGENTS = {agent.name: agent for agent in (CLAUDE_CODE, CODEX)}
@@ -169,6 +175,42 @@ def agent_named(name: Optional[str]) -> Agent:
         return AGENTS[name or DEFAULT_AGENT]
     except KeyError:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}") from None
+
+
+def parse_agent_names(value: Union[None, str, Iterable[str]]) -> list[str]:
+    """
+    The agents a config value, a flag or a request names: one name, names
+    separated by commas, or a list of them; None or empty is the default.
+    In the order given, without repeats.
+    """
+    if value is None:
+        return [DEFAULT_AGENT]
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)):
+        raise ValueError(f"agent must be one of {', '.join(AGENTS)}, or a list of them")
+    names: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError(f"agent must be one of {', '.join(AGENTS)}, or a list of them")
+        name = item.strip()
+        if not name:
+            continue
+        if name not in AGENTS:
+            raise ValueError(f"agent must be one of {', '.join(AGENTS)}, or a list of them (got {name!r})")
+        if name not in names:
+            names.append(name)
+    return names or [DEFAULT_AGENT]
+
+
+def as_agents(value: Union[Agent, Iterable[Agent]]) -> tuple[Agent, ...]:
+    """One agent or several, as a tuple: callers pass either."""
+    return (value,) if isinstance(value, Agent) else tuple(value)
+
+
+def agents_title(agents: Union[Agent, Iterable[Agent]]) -> str:
+    """How the text names the session's agents: "Claude Code", "Claude Code and Codex"."""
+    titles = [agent.title for agent in as_agents(agents)]
+    return titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + " and " + titles[-1]
 
 
 @dataclass(frozen=True)

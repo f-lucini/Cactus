@@ -7,7 +7,7 @@ import pytest
 
 from cactus import cli
 from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
-from cactus.cli import build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
+from cactus.cli import agent_args, build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
 from cactus.session import SessionError
 
 
@@ -335,6 +335,11 @@ class TestCommands:
         assert configs[-1].extensions == ["ms-python.python", "hashicorp.terraform"]  # added to the file's
         assert configs[-1].tools == ["jq", "ripgrep"]
         assert build_parser().parse_args(["start", "ws", "-g", "high"]).escalation_guard == "high"
+        args = build_parser().parse_args(["start", "ws", "--agent", "claude-code", "--agent", "codex"])
+        assert agent_args(args.agent) == ["claude-code", "codex"]
+        assert agent_args(build_parser().parse_args(["start", "ws", "--agent", "codex, claude-code"]).agent) == \
+            ["codex", "claude-code"]
+        assert agent_args(build_parser().parse_args(["start", "ws"]).agent) is None
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "ws", "-g", "extreme"])
         assert main(["start", str(tmp_path), "-t", "Not a package"]) == 1

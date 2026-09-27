@@ -66,6 +66,8 @@ class Editor:
     # ${arch}), and the server's command inside the downloaded tree.
     server_download: str = ""
     server_command: str = ""
+    # Not every feature and platform is checked with it (docs/agents-and-editors.md).
+    experimental: bool = False
 
 
 VSCODE = Editor(
@@ -83,6 +85,7 @@ CURSOR = Editor(
     remote_extension="anysphere.remote-containers",
     hosts=("downloads.cursor.com", "cursor.blob.core.windows.net", "marketplace.cursorapi.com",
            "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
+    experimental=True,
 )
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
@@ -91,6 +94,7 @@ KIRO = Editor(
     hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
     server_command="kiro-server",
+    experimental=True,
 )
 
 EDITORS = {editor.key: editor for editor in (VSCODE, CURSOR, KIRO)}

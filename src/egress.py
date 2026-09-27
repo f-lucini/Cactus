@@ -132,7 +132,8 @@ def session_policy(config: Config) -> dict[str, Any]:
     """The work container's allowlist, from the config."""
     allow = list(AWS_HOSTS) + list(config.editor_record.hosts)
     if not config.auth.bedrock:
-        allow += config.agent_record.login_hosts
+        for agent in config.agent_records:
+            allow += agent.login_hosts
     if config.egress.packages:
         allow += PACKAGE_HOSTS
     git_hosts = [h.split(":", 1)[0] for h in config.git.hosts]

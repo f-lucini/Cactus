@@ -37,6 +37,7 @@ from cactus.session import (
     load_metadata,
     list_sessions as core_list_sessions,
     permission_summary,
+    session_agents,
     without_statements,
 )
 
@@ -362,6 +363,7 @@ class SessionManager:
                     start_time=self._get_start_time(managed),
                     end_time=managed.end_time,
                     has_pending_permissions=len(managed.pending_requests) > 0,
+                    **self._agents_and_editor(managed.session.metadata if managed.session else None),
                     error=managed.error,
                     guard_raised=managed.session.metadata.guard_raised if managed.session else {},
                 )
@@ -382,6 +384,7 @@ class SessionManager:
                 start_time=meta.start_time,
                 end_time=meta.end_time,
                 has_pending_permissions=False,
+                **self._agents_and_editor(meta),
                 guard_raised=meta.guard_raised,
             ))
 
@@ -461,6 +464,7 @@ class SessionManager:
             ] if managed.session and managed.status == SessionStatus.RUNNING else [],
             credentials_revoked=bool(managed.session and managed.session.credentials_revoked),
             git_findings=list(managed.session.metadata.git_findings) if managed.session else [],
+            **self._agents_and_editor(managed.session.metadata if managed.session else None),
             error=managed.error,
             guard_raised=managed.session.metadata.guard_raised if managed.session else {},
             start_options=managed.session.metadata.start_options if managed.session else None,
@@ -489,9 +493,17 @@ class SessionManager:
             end_time=meta.end_time,
             pending_permissions=[],
             git_findings=meta.git_findings,
+            **self._agents_and_editor(meta),
             guard_raised=meta.guard_raised,
             start_options=meta.start_options,
         )
+
+    @staticmethod
+    def _agents_and_editor(meta: Optional[SessionMetadata]) -> dict[str, Any]:
+        """The agents and the editor a session ran with, from its record ({} before it has one)."""
+        if meta is None:
+            return {}
+        return {"agents": [agent.name for agent in session_agents(meta)], "ide": meta.ide}
 
     def _get_profiles(self, managed: ManagedSession) -> list[str]:
         if managed.session:

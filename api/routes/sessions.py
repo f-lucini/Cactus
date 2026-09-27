@@ -410,7 +410,7 @@ def remove_all_grants(session_id: str) -> RevocationResult:
     response_model=RevocationResult,
     summary="Revoke the session's AWS credentials, keep the container",
     description="Stops renewal, deletes the credential files, refuses further permission requests and revokes "
-                "every credential the session was issued. The container and VS Code keep running.",
+                "every credential the session was issued. The container and the editor keep running.",
     responses={404: {"model": ErrorResponse, "description": "Session not running"}},
 )
 def revoke_credentials(session_id: str) -> RevocationResult:

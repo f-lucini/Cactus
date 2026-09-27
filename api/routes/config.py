@@ -115,9 +115,10 @@ DEFAULTS: dict[str, Any] = {
     "builtin_extensions": list(BUILTIN_EXTENSIONS),
     # Per agent: its own extension first, then Live Preview.
     "builtin_extensions_by_agent": {name: list(builtin_extensions(agent)) for name, agent in AGENTS.items()},
-    "agents": [{"value": a.name, "label": a.title, "extension": a.vscode_extension} for a in AGENTS.values()],
-    "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension}
-             for e in EDITORS.values()],
+    "agents": [{"value": a.name, "label": a.title, "extension": a.vscode_extension, "experimental": a.experimental}
+               for a in AGENTS.values()],
+    "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension,
+              "command": e.command, "experimental": e.experimental} for e in EDITORS.values()],
     "builtin_tools": list(BUILTIN_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
@@ -260,6 +261,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         region=config.region,
         ask_access=config.ask_access,
         agent=config.agent,
+        agents=list(config.agents),
         ide=config.ide,
         agent_cli=config.agent_cli,
         editor=config.editor,

@@ -101,7 +101,8 @@ def first_positional(argv: list[str]) -> Optional[str]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cactus",
-        description="Run Claude Code in a devcontainer with temporary, restricted AWS credentials.",
+        description="Run a coding agent (Claude Code, Codex) in a devcontainer with temporary, restricted AWS "
+                    "credentials.",
         epilog="cactus [options] <workspace> is shorthand for cactus start [options] <workspace>.",
         allow_abbrev=False,
     )
@@ -112,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,  # --policy must not silently mean --policy-file
         help="start a session and open the editor in the container",
         description="Start a session on a workspace directory and open the editor (VS Code, Cursor or Kiro) on "
-                    "the container, with the coding agent (Claude Code or Codex) in it.",
+                    "the container, with the coding agent (Claude Code, Codex, or both) in it.",
         epilog=(
             "Examples: -p dev=poweruser -p prod   (dev with PowerUserAccess, prod with the configured policy);  "
             "-p 'dev-*=ReadOnlyAccess' -p 'dev-*=AWSLambda_FullAccess'   (two policies for the matching profiles)."
@@ -160,13 +161,15 @@ def build_parser() -> argparse.ArgumentParser:
              "session's proxy, to AWS, the model's API, the editor's servers, package registries and egress.allow",
     )
     start.add_argument(
-        "--agent", choices=sorted(AGENTS), default=None,
-        help="the coding agent in the container (default from config: claude-code): its extension, its managed "
-             "instructions and its sign-in (auth)",
+        "--agent", action="append", metavar="|".join(sorted(AGENTS)), default=None,
+        help="the coding agent in the container (default from config: claude-code; codex is experimental): its "
+             "extension, its managed instructions and its sign-in (auth). Repeat it, or separate names with "
+             "commas, for both in one session (--agent claude-code,codex)",
     )
     start.add_argument(
         "--ide", choices=sorted(EDITORS), default=None,
-        help="the editor that opens on the container (default from config: vscode). VS Code and Cursor attach "
+        help="the editor that opens on the container (default from config: vscode; cursor and kiro are "
+             "experimental). VS Code and Cursor attach "
              "with their Dev Containers extension; Kiro over SSH (Open Remote - SSH, and the Dev Containers CLI "
              "on this machine)",
     )
@@ -297,6 +300,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     workspace = resolve_workspace(args.workspace, create=True, assume_yes=args.yes)
     org = selected_org(args)
     no_aws = wants_no_aws(args.permission or [], args.no_aws)
+    agents = agent_args(args.agent)
     profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
     role_name, roles = parse_role_args(args.role or [])
     if org:
@@ -310,7 +314,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
-            "analysis": _analysis_overrides(args), "agent": args.agent, "ide": args.ide,
+            "analysis": _analysis_overrides(args), "agent": agents, "ide": args.ide,
         },
     )
     if permissions or args.policy_file:
@@ -321,7 +325,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
         config_path=str(args.config) if args.config else None, org=org,
-        report_after=args.report_after, monitor_every=args.monitor_every, agent=args.agent, ide=args.ide,
+        report_after=args.report_after, monitor_every=args.monitor_every,
+        agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
@@ -341,6 +346,11 @@ def cmd_start(args: argparse.Namespace) -> int:
 # `setup` flags that describe a deployment on their own; a setup file says all of it already.
 SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
                       ("--permission-set", "permission_set"), ("--region", "region"), ("-r", "role"))
+
+
+def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
+    """--agent a --agent b, or --agent a,b: the names in order (checked by the config's own parser); None without."""
+    return [name.strip() for value in values or [] for name in value.split(",") if name.strip()] or None
 
 
 def _analysis_overrides(args: argparse.Namespace) -> Optional[dict[str, int]]:

@@ -5,11 +5,12 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional, Union
 
 import yaml
 
-from .agents import AGENTS, AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, DEFAULT_AGENT, Agent, agent_named
+from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, DEFAULT_AGENT, Agent, agent_named,
+                     as_agents, parse_agent_names)
 from .launcher import DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
@@ -165,9 +166,9 @@ LIVE_PREVIEW_EXTENSION = "ms-vscode.live-server"
 BUILTIN_EXTENSIONS = (CLAUDE_CODE.vscode_extension, LIVE_PREVIEW_EXTENSION)
 
 
-def builtin_extensions(agent: Agent = CLAUDE_CODE) -> tuple[str, ...]:
-    """The extensions every container of this agent gets: the agent's own first."""
-    return (agent.vscode_extension, LIVE_PREVIEW_EXTENSION)
+def builtin_extensions(*agents: Agent) -> tuple[str, ...]:
+    """The extensions every container of these agents gets (Claude Code's alone by default): the agents' own first."""
+    return (*(agent.vscode_extension for agent in agents or (CLAUDE_CODE,)), LIVE_PREVIEW_EXTENSION)
 BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 
 KNOWN_KEYS = {
@@ -480,10 +481,11 @@ class Config:
     # the command the agent uses to ask you for an extra AWS permission. One
     # switch, on by default.
     ask_access: bool = True
-    # The coding agent in the container (agents.py) and the editor that
-    # attaches to it (launcher.py). `editor` below is something else: the text
-    # editor for the `e` answer to a permission request.
-    agent: str = DEFAULT_AGENT
+    # The coding agents in the container (agents.py), usually one, the first
+    # being the primary; and the editor that attaches to it (launcher.py).
+    # `editor` below is something else: the text editor for the `e` answer to
+    # a permission request.
+    agents: list[str] = field(default_factory=lambda: [DEFAULT_AGENT])
     ide: str = DEFAULT_EDITOR
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
@@ -508,8 +510,13 @@ class Config:
         return not self.profiles
 
     @property
-    def agent_record(self) -> Agent:
-        return agent_named(self.agent)
+    def agent(self) -> str:
+        """The primary agent: the first of `agents`."""
+        return self.agents[0] if self.agents else DEFAULT_AGENT
+
+    @property
+    def agent_records(self) -> tuple[Agent, ...]:
+        return tuple(agent_named(name) for name in self.agents or [DEFAULT_AGENT])
 
     @property
     def editor_record(self) -> Editor:
@@ -665,11 +672,8 @@ class Config:
                     raise ValueError(f"{key} must be true or false")
                 config.agent_cli = data[key]
 
-        if "agent" in data:
-            value = data["agent"]
-            if value is not None and value not in AGENTS:
-                raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-            config.agent = value or DEFAULT_AGENT
+        if "agent" in data:  # one agent, or a list of them
+            config.agents = parse_agent_names(data["agent"])
 
         if "ide" in data:
             value = data["ide"]
@@ -1594,11 +1598,12 @@ class Layout:
         return self.workspace_dir(workspace_hash) / "policies" / f"{profile}.json"
 
     def ensure(self, workspace_hash: Optional[str] = None, session_id: Optional[str] = None,
-               agent: Agent = CLAUDE_CODE) -> "Layout":
-        """Create the base directories, plus the workspace and session ones when given."""
-        dirs = [self.base, self.sessions, self.claude_auth, self.agent_auth(agent), self.workspaces]
+               agents: Union[Agent, Iterable[Agent]] = CLAUDE_CODE) -> "Layout":
+        """Create the base directories, plus the workspace and session ones (for every agent) when given."""
+        agents = as_agents(agents)
+        dirs = [self.base, self.sessions, self.claude_auth, *(self.agent_auth(a) for a in agents), self.workspaces]
         if workspace_hash:
-            dirs += [self.workspace_dir(workspace_hash), self.agent_data_dir(workspace_hash, agent)]
+            dirs += [self.workspace_dir(workspace_hash), *(self.agent_data_dir(workspace_hash, a) for a in agents)]
         if session_id:
             dirs += [self.session_dir(session_id), self.aws_dir(session_id)]
         self.ensure_dirs(*dirs)

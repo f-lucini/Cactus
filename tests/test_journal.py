@@ -25,7 +25,7 @@ class World:
         for d in (self.data, self.record, self.acks):
             d.mkdir(parents=True)
         self.events = []
-        self.journal = Journal(agent, self.data, self.dir, self.record, self.acks, on_event=self.events.append)
+        self.journal = Journal([(agent, self.data)], self.dir, self.record, self.acks, on_event=self.events.append)
         self.now = 1000.0
 
     def transcript(self, rel="projects/-w/s.jsonl") -> Path:
@@ -82,6 +82,39 @@ class TestCopies:
         copied = sorted(p.relative_to(world.dir / "transcripts").as_posix()
                         for p in (world.dir / "transcripts").rglob("*") if p.is_file())
         assert copied == ["history.jsonl", "sessions/2026/09/25/rollout-a.jsonl"]
+
+    def test_two_agents_are_copied_each_under_its_name(self, tmp_path):
+        """Both keep a history.jsonl: with two agents each one's copies go to a directory of its own."""
+        from cactus.journal import chat_sources
+        world = World(tmp_path)
+        codex_home = tmp_path / "codex-data"
+        codex_home.mkdir()
+        world.journal = Journal([(CLAUDE_CODE, world.data), (CODEX, codex_home)], world.dir, world.record,
+                                world.acks, on_event=world.events.append)
+        world.journal.baseline()
+        world.transcript().write_text('{"claude": 1}\n', newline="")
+        world.transcript("history.jsonl").write_text('{"display": "c"}\n', newline="")
+        (codex_home / "sessions" / "2026" / "09" / "25").mkdir(parents=True)
+        (codex_home / "sessions" / "2026" / "09" / "25" / "rollout-a.jsonl").write_text('{"codex": 1}\n', newline="")
+        (codex_home / "history.jsonl").write_text('{"text": "x"}\n', newline="")
+        record = {**HOOK, "transcript_path": "/home/vscode/.codex/sessions/2026/09/25/rollout-a.jsonl"}
+        (world.record / "1700000000-1-1.json").write_text(json.dumps(record))
+        world.poll()
+        copied = sorted(p.relative_to(world.dir / "transcripts").as_posix()
+                        for p in (world.dir / "transcripts").rglob("*") if p.is_file())
+        assert copied == ["claude-code/history.jsonl", "claude-code/projects/-w/s.jsonl",
+                          "codex/history.jsonl", "codex/sessions/2026/09/25/rollout-a.jsonl"]
+        [hook] = [e for e in read_events(world.dir) if e["kind"] == "hook"]
+        assert hook["agent"] == "codex" and hook["transcript"] == "sessions/2026/09/25/rollout-a.jsonl"
+        # A change is found in either home, and named after its agent.
+        (codex_home / "history.jsonl").write_text("", newline="")
+        world.poll()
+        assert [e["file"] for e in world.events] == ["codex/history.jsonl"]
+        world.journal.stop()
+        assert json.loads((world.dir / "state.json").read_text())["agents"] == ["claude-code", "codex"]
+        assert chat_sources(world.dir / "transcripts", [CLAUDE_CODE, CODEX]) == [
+            (world.dir / "transcripts" / "claude-code", CLAUDE_CODE), (world.dir / "transcripts" / "codex", CODEX)]
+        assert chat_sources(world.dir / "transcripts", [CODEX]) == [(world.dir / "transcripts", CODEX)]
 
     def test_the_summary_and_state_file(self, world):
         world.journal.baseline()

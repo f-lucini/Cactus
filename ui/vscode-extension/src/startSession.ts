@@ -7,8 +7,8 @@
  *    config, ReadOnlyAccess, PowerUserAccess, custom names/ARNs), for every
  *    selected profile or one by one.
  * Then "Start" (workspace: the open folder, everything else from the config)
- * or "Customize…" (workspace, --role, --region, --ask-access, --no-ide,
- * --policy-file, --config).
+ * or "Customize…" (workspace, --role, --region, --ask-access, --agent (one or
+ * both), --ide, --no-ide, --policy-file, --config).
  */
 
 import * as vscode from 'vscode';
@@ -233,7 +233,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   for (const ws of recent.filter((w) => w !== currentFolder)) {
     workspaceItems.push({ label: `$(history) ${ws.split(/[\\/]/).pop()}`, description: ws });
   }
-  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/6): workspace', placeHolder: 'Workspace directory' });
+  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/7): workspace', placeHolder: 'Workspace directory' });
   if (!wsPick) {
     return undefined;
   }
@@ -254,7 +254,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
 
   // Role
   const role = await vscode.window.showInputBox({
-    title: 'Customize (2/6): IAM role (--role)',
+    title: 'Customize (2/7): IAM role (--role)',
     prompt: `Role name assumed in every account; empty keeps the config's (${config?.role_name || 'CactusAgentRole'}). Use PROFILE=ROLE for one profile.`,
     placeHolder: config?.role_name || 'CactusAgentRole',
   });
@@ -265,7 +265,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
 
   // Region
   const region = await vscode.window.showInputBox({
-    title: 'Customize (3/6): region (--region)',
+    title: 'Customize (3/7): region (--region)',
     prompt: "Empty keeps the config's or the profile's own region",
     placeHolder: config?.region || 'from profile',
   });
@@ -281,15 +281,15 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true },
       { label: 'Off', description: 'neither is mounted', value: false },
     ],
-    { title: 'Customize (4/6): permission requests (--ask-access)' }
+    { title: 'Customize (4/7): permission requests (--ask-access)' }
   );
   if (!askPick) {
     return undefined;
   }
   options.ask_access = askPick.value;
 
-  // Agent and editor
-  const choice = await pickAgentAndEditor(config);
+  // Agents and editor
+  const choice = await pickAgentAndEditor(config, 'Customize (5/7)', 'Customize (6/7)');
   if (!choice) {
     return undefined;
   }
@@ -303,7 +303,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: '$(terminal) Do not open the editor (--no-ide)', value: 'no-ide' },
       { label: '$(file) Also pick an inline policy file / config file…', value: 'files' },
     ],
-    { title: 'Customize (6/6): the editor window' }
+    { title: 'Customize (7/7): the editor window' }
   );
   if (!idePick) {
     return undefined;
@@ -337,36 +337,65 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   return options;
 }
 
+// Used when the server does not list them (an older one); its config route is the source otherwise.
 const AGENTS = [
-  { value: 'claude-code', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
+  { value: 'claude-code', label: 'Claude Code', experimental: false },
+  { value: 'codex', label: 'Codex', experimental: true },
 ];
 const EDITORS = [
-  { value: 'vscode', label: 'VS Code', detail: 'Dev Containers' },
-  { value: 'cursor', label: 'Cursor', detail: "Cursor's Dev Containers" },
-  { value: 'kiro', label: 'Kiro', detail: 'over SSH: needs Open Remote - SSH, and the Dev Containers CLI' },
+  { value: 'vscode', label: 'VS Code', attach: 'dev-container', experimental: false },
+  { value: 'cursor', label: 'Cursor', attach: 'dev-container', experimental: true },
+  { value: 'kiro', label: 'Kiro', attach: 'ssh', experimental: true },
 ];
 
-/** --agent and --ide; null keeps the config's. undefined when cancelled. */
-async function pickAgentAndEditor(config?: ConfigInfo): Promise<{ agent: string | null; ide: string | null } | undefined> {
-  const name = (list: { value: string; label: string }[], value?: string) => list.find((i) => i.value === value)?.label || value;
-  const agent = await vscode.window.showQuickPick(
-    [{ label: `From config (${name(AGENTS, config?.agent) || 'Claude Code'})`, value: null as string | null },
-     ...AGENTS.map((a) => ({ label: a.label, value: a.value as string | null }))],
-    { title: 'Customize (5/6): coding agent (--agent)' }
+/** The agents a start option names: one, a list, or none (the config's). */
+export function agentList(agent: string | string[] | null | undefined): string[] {
+  if (!agent) return [];
+  return (Array.isArray(agent) ? agent : agent.split(',')).map((a) => a.trim()).filter(Boolean);
+}
+
+/**
+ * --agent (one or both, a multi-select) and --ide; null keeps the config's.
+ * undefined when cancelled.
+ */
+async function pickAgentAndEditor(
+  config: ConfigInfo | undefined, agentStep: string, editorStep: string, current?: StartSessionOptions,
+): Promise<{ agent: string | string[] | null; ide: string | null } | undefined> {
+  const agents = config?.defaults?.agents?.length ? config.defaults.agents : AGENTS;
+  const editors = config?.defaults?.ides?.length ? config.defaults.ides : EDITORS;
+  const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
+  const ticked = agentList(current?.agent).length ? agentList(current?.agent) : configAgents;
+  const agentPicks = await vscode.window.showQuickPick(
+    agents.map((a) => ({
+      label: a.label,
+      description: [configAgents.includes(a.value) ? 'from config' : '', a.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
+      picked: ticked.includes(a.value),
+      value: a.value,
+    })),
+    { title: `${agentStep}: coding agents (--agent)`, canPickMany: true,
+      placeHolder: 'Tick one or both; none keeps the config\'s. The first ticked is the primary one.' }
   );
-  if (!agent) {
+  if (!agentPicks) {
     return undefined;
   }
+  const names = agentPicks.map((p) => p.value);
+  const agent = names.length === 0 || names.join(',') === configAgents.join(',') ? null
+    : names.length === 1 ? names[0] : names;
+  const name = (value?: string | null) => editors.find((e) => e.value === value)?.label || value;
   const ide = await vscode.window.showQuickPick(
-    [{ label: `From config (${name(EDITORS, config?.ide) || 'VS Code'})`, value: null as string | null },
-     ...EDITORS.map((e) => ({ label: e.label, description: e.detail, value: e.value as string | null }))],
-    { title: 'Customize (5/6): editor (--ide)' }
+    [{ label: `From config (${name(config?.ide) || 'VS Code'})`, value: null as string | null },
+     ...editors.map((e) => ({
+       label: e.label,
+       description: [e.attach === 'ssh' ? 'over SSH: needs Open Remote - SSH, and the Dev Containers CLI' : 'Dev Containers',
+                     e.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
+       value: e.value as string | null,
+     }))],
+    { title: `${editorStep}: editor (--ide)`, placeHolder: current?.ide ? `Currently: ${name(current.ide)}` : undefined }
   );
   if (!ide) {
     return undefined;
   }
-  return { agent: agent.value, ide: ide.value };
+  return { agent, ide: ide.value };
 }
 
 /** The equivalent terminal command, shown while starting. */
@@ -379,7 +408,7 @@ export function describeOptions(o: StartSessionOptions): string {
   for (const r of o.roles || []) parts.push('--role', r);
   if (o.region) parts.push('--region', o.region);
   if (o.ask_access != null) parts.push('--ask-access', String(o.ask_access));
-  if (o.agent) parts.push('--agent', o.agent);
+  if (agentList(o.agent).length) parts.push('--agent', agentList(o.agent).join(','));
   if (o.ide) parts.push('--ide', o.ide);
   if (o.create_workspace) parts.push('--yes');
   if (o.launch_ide === false) parts.push('--no-ide');
@@ -496,7 +525,7 @@ export async function editSessionOptions(
   const askDesc = options.ask_access != null ? String(options.ask_access) : `from config (${config ? String(config.ask_access) : 'true'})`;
   const askPick = await vscode.window.showQuickPick([
     { label: `$(check) Keep current: ${askDesc}`, value: null as boolean | null },
-    { label: 'On', description: 'managed CLAUDE.md and cactus-perm', value: true as boolean | null },
+    { label: 'On', description: "the agent's managed instructions and cactus-perm", value: true as boolean | null },
     { label: 'Off', description: 'neither is mounted', value: false as boolean | null },
   ], { title: 'Edit session: Permission requests' });
   if (!askPick) {
@@ -504,6 +533,24 @@ export async function editSessionOptions(
   }
   if (!askPick.label.includes('Keep current')) {
     options.ask_access = askPick.value;
+  }
+
+  // Edit the agents and the editor
+  const agentsDesc = agentList(options.agent).join(', ') || `from config (${(config?.agents?.length ? config.agents : [config?.agent || 'claude-code']).join(', ')})`;
+  const agentPick = await vscode.window.showQuickPick([
+    { label: `$(check) Keep current: ${agentsDesc}, editor ${options.ide || `from config (${config?.ide || 'vscode'})`}`, value: 'keep' },
+    { label: '$(edit) Change the agents or the editor…', value: 'edit' },
+  ], { title: 'Edit session: Agents and editor' });
+  if (!agentPick) {
+    return undefined;
+  }
+  if (agentPick.value === 'edit') {
+    const choice = await pickAgentAndEditor(config, 'Edit session', 'Edit session', options);
+    if (!choice) {
+      return undefined;
+    }
+    options.agent = choice.agent;
+    options.ide = choice.ide;
   }
 
   // Edit launch_ide

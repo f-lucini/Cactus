@@ -608,6 +608,12 @@ class TestOriginAndHost:
         assert r.status_code == 202 and (seen["config"].agent, seen["config"].ide) == ("claude-code", "cursor")
         assert "agent" not in seen["options"] and "ide" not in seen["options"]
 
+        r = client.post("/api/sessions", json={**base, "agent": ["claude-code", "codex"]})
+        assert r.status_code == 202 and seen["config"].agents == ["claude-code", "codex"]
+        assert seen["options"]["agent"] == ["claude-code", "codex"]
+        r = client.post("/api/sessions", json={**base, "agent": "codex,claude-code"})
+        assert r.status_code == 202 and seen["config"].agents == ["codex", "claude-code"]
+
         r = client.post("/api/sessions", json={**base, "agent": "gemini"})
         assert r.status_code == 400 and "agent must be one of" in r.json()["detail"]
 

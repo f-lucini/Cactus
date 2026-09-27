@@ -10,7 +10,7 @@ import type { PermissionAction, PermissionStatement, SessionDetail, SessionSumma
 import { Button, Modal, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
-import { cliCommand, sessionSettings } from '../cli';
+import { agentsAndEditor, cliCommand, sessionSettings } from '../cli';
 
 const STATUS_COLORS: Record<string, string> = {
   running: colors.success,
@@ -293,7 +293,8 @@ function SessionCard({
       </div>
       <PermissionChips permissions={session.permissions} />
       <div style={{ ...s.muted, marginTop: 4 }}>
-        {formatDate(session.start_time)} · {session.session_id}
+        {formatDate(session.start_time)} · {agentsAndEditor(session.agents, session.ide) && <>{agentsAndEditor(session.agents, session.ide)} · </>}
+        {session.session_id}
       </div>
       {session.error && <div style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>{session.error}</div>}
     </div>
@@ -336,6 +337,7 @@ function SessionDetailView({
           <Row label="Status">
             <span style={{ color: STATUS_COLORS[detail.status] }}>{detail.status}</span>
           </Row>
+          {agentsAndEditor(detail.agents, detail.ide) && <Row label="Agent">{agentsAndEditor(detail.agents, detail.ide)}</Row>}
           <Row label="Permissions"><PermissionChips permissions={detail.permissions} /></Row>
           {detail.granted_permissions.length > 0 && (
             <Row label="Granted">

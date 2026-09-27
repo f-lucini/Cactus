@@ -164,6 +164,39 @@ def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factor
         assert meta.agent == "codex" and meta.journal["tamper"] >= 1
 
 
+def test_claude_code_and_codex_side_by_side(docker_env, tmp_path_factory):
+    """Both agents in one session: each is recorded before it runs, in a journal directory of its own."""
+    workspace = new_workspace(tmp_path_factory, "agent-both")
+    shutil.copy(MOCK, workspace / "mock_models.py")
+    folder = f"/workspaces/{workspace.name}"
+    config = "profiles: []\nagent: [claude-code, codex]\nagent_cli: true\n"
+    with running_session(docker_env, workspace, config) as state:
+        container = state["container"]
+        assert container.sh("echo $CLAUDE_CONFIG_DIR $CODEX_HOME").stdout.split() == ["/home/vscode/.claude",
+                                                                                     "/home/vscode/.codex"]
+        assert set(json.loads(container.sh("cat /etc/claude-code/managed-settings.json").stdout)["hooks"]) == \
+            {"UserPromptSubmit", "PreToolUse"}
+        assert "cli_auth_credentials_store" in container.sh("cat /etc/codex/requirements.toml").stdout
+
+        start_mock(container, folder, "anthropic", 8766, f"echo claude > {folder}/claude.txt")
+        start_mock(container, folder, "openai", 8765, f"echo codex > {folder}/codex.txt")
+        claude_run = claude(container, folder, "claude, run the check")
+        codex_run = codex(container, folder, "codex, run the check")
+        assert (workspace / "claude.txt").exists(), claude_run.stdout
+        assert (workspace / "codex.txt").exists(), codex_run.stdout
+
+        calls = [e for e in journal_events(state) if e["kind"] == "hook" and e.get("event") == "PreToolUse"]
+        assert {e.get("agent") for e in calls} == {"claude-code", "codex"}
+        root = state["layout"].journal_dir(state["session_id"]) / "transcripts"
+        for call in calls:
+            copies = "".join(p.read_text(errors="replace") for p in (root / call["agent"]).rglob("*.jsonl"))
+            assert call["tool_use_id"] in copies  # on the host, under its agent, before the command ran
+
+        stop(state)
+        meta = load_metadata(state["session_dir"])
+        assert meta.agents == ["claude-code", "codex"] and meta.journal["records"] >= 4
+
+
 @pytest.fixture
 def own_ssh_config():
     """cactus writes the SSH config Kiro reads (the real one): put it back as it was."""

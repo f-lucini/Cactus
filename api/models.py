@@ -85,7 +85,9 @@ class StartSessionRequest(BaseModel):
     )
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
-    agent: Optional[str] = Field(None, description="--agent claude-code|codex: the coding agent in the container (default from config)")
+    agent: Optional[Union[str, list[str]]] = Field(
+        None, description="--agent claude-code|codex: the coding agent in the container, or a list of them for "
+                          "several in one session (default from config)")
     ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
     escalation_guard: Optional[str] = Field(
         None, description="--escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
@@ -155,7 +157,18 @@ class StartSessionRequest(BaseModel):
     def validate_org(cls, v: Optional[str]) -> Optional[str]:
         return None if v is None else v.strip()
 
-    @field_validator("region", "escalation_guard", "egress", "agent", "ide")
+    @field_validator("agent")
+    @classmethod
+    def validate_agent(cls, v: Optional[Union[str, list[str]]]) -> Optional[Union[str, list[str]]]:
+        """One name, or several (a list, or names separated by commas); checked by the config's parser."""
+        if v is None:
+            return None
+        names = [n.strip() for item in ([v] if isinstance(v, str) else v) for n in item.split(",") if n.strip()]
+        if not names:
+            return None
+        return names[0] if len(names) == 1 else names
+
+    @field_validator("region", "escalation_guard", "egress", "ide")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()
@@ -290,6 +303,9 @@ class SessionSummary(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     has_pending_permissions: bool = False
+    # The coding agents (the first is the primary one) and the editor it ran with.
+    agents: list[str] = []
+    ide: Optional[str] = None
     error: Optional[str] = None  # why the session failed to start or stop
     # profile -> IAM escalation actions its effective permissions allowed, for
     # the profiles whose escalation guard was raised to medium at start.
@@ -343,6 +359,8 @@ class SessionDetail(BaseModel):
     # The user revoked the session's AWS credentials; the container keeps running.
     credentials_revoked: bool = False
     git_findings: list[str] = []
+    agents: list[str] = []  # as in SessionSummary
+    ide: Optional[str] = None
     error: Optional[str] = None
     guard_raised: dict[str, list[str]] = {}  # as in SessionSummary
     # The `cactus start` options recorded at start (None for sessions older
@@ -362,6 +380,8 @@ class ReportSummary(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     profiles: list[str] = []
+    agents: list[str] = []
+    ide: Optional[str] = None
     has_report: bool = False
     report_generated_at: Optional[str] = None
 
@@ -381,9 +401,11 @@ class ConfigResponse(BaseModel):
     roles: dict[str, str]
     region: Optional[str]
     ask_access: bool
-    # The coding agent (claude-code, codex) and the editor (vscode, cursor,
-    # kiro); `editor` is the text editor for editing a permission request.
+    # The coding agents (claude-code, codex; usually one), `agent` the first
+    # of them, and the editor (vscode, cursor, kiro); `editor` is the text
+    # editor for editing a permission request.
     agent: str = "claude-code"
+    agents: list[str] = ["claude-code"]
     ide: str = "vscode"
     agent_cli: bool
     editor: Optional[str]

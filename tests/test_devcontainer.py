@@ -376,7 +376,7 @@ class TestAgentsAndEditors:
 
     def test_codex_home_managed_directory_and_extension(self, tmp_path):
         from cactus.agents import CODEX
-        config = generate_devcontainer_json(tmp_path, agent=CODEX, agent_cli=True)
+        config = generate_devcontainer_json(tmp_path, agents=CODEX, agent_cli=True)
         base = (Path.home() / ".cactus").as_posix()
         assert mount_for(config, "/home/vscode/.codex") == \
             f"source={base}/workspaces/hash123/codex-data,target=/home/vscode/.codex,type=bind"
@@ -386,6 +386,32 @@ class TestAgentsAndEditors:
         assert "DISABLE_AUTOUPDATER" not in config["containerEnv"]  # Claude Code's switch
         assert config["customizations"]["vscode"]["extensions"][0] == "openai.chatgpt"
         assert config["image"] == "cactus-devcontainer-cli-codex" and config["name"] == "Codex Session hash123"
+
+    def test_both_agents(self, tmp_path):
+        from cactus.agents import CLAUDE_CODE, CODEX
+        config = generate_devcontainer_json(tmp_path, agents=(CLAUDE_CODE, CODEX), agent_cli=True, bedrock=True)
+        for home in ("/home/vscode/.claude", "/home/vscode/.codex"):
+            assert mount_for(config, home).endswith(f"target={home},type=bind")
+        # One context directory, each agent's managed directory: their files have different names.
+        assert mount_for(config, "/etc/claude-code").split(",")[0] == mount_for(config, "/etc/codex").split(",")[0]
+        assert config["containerEnv"]["CLAUDE_CONFIG_DIR"] == "/home/vscode/.claude"
+        assert config["containerEnv"]["CODEX_HOME"] == "/home/vscode/.codex"
+        assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"
+        assert config["customizations"]["vscode"]["extensions"][:3] == ["anthropic.claude-code", "openai.chatgpt",
+                                                                        "ms-vscode.live-server"]
+        assert config["customizations"]["vscode"]["settings"]["claudeCode.disableLoginPrompt"] is True
+        assert config["image"] == "cactus-devcontainer-cli-claude-code-codex"
+        assert config["name"] == "Claude Code and Codex Session hash123"
+        assert devcontainer.devcontainer_image(True, None, (CODEX, CLAUDE_CODE)) == config["image"]  # not by order
+
+    def test_both_clis_in_one_build(self, monkeypatch):
+        from cactus.agents import CLAUDE_CODE, CODEX
+        calls = []
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: calls.append(a) or
+                            subprocess.CompletedProcess(a, 1 if a[0] == "image" else 0, "", ""))
+        devcontainer.ensure_devcontainer_image("img", agent_cli=True, agents=(CLAUDE_CODE, CODEX))
+        build = next(c for c in calls if c[0] == "build")
+        assert "AGENT_CLI_PACKAGE=@anthropic-ai/claude-code @openai/codex" in build
 
     def test_the_journal_channel(self, tmp_path):
         config = generate_devcontainer_json(tmp_path)

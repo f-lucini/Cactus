@@ -323,12 +323,27 @@ class TestAgentConfig:
         config = Config._from_dict({"agent": "codex", "ide": "cursor", "claude_cli": True,
                                     "auth": {**BEDROCK}, "analysis": NOVA})
         assert (config.agent, config.ide, config.agent_cli, config.auth.agent_profile) == ("codex", "cursor", True, "claude")
-        assert config.agent_record.title == "Codex" and config.editor_record.name == "Cursor"
+        assert [a.title for a in config.agent_records] == ["Codex"] and config.editor_record.name == "Cursor"
         assert Config().agent == "claude-code" and Config().ide == "vscode"
         assert Config._from_dict({"agent": None, "ide": None}).agent == "claude-code"
 
+    @pytest.mark.parametrize("value, names", [
+        (["claude-code", "codex"], ["claude-code", "codex"]),
+        (["codex", "claude-code"], ["codex", "claude-code"]),  # the first is the primary
+        ("codex, claude-code", ["codex", "claude-code"]),
+        (["codex", "codex"], ["codex"]),
+        ([], ["claude-code"]),
+    ])
+    def test_several_agents(self, value, names):
+        config = Config._from_dict({"agent": value})
+        assert config.agents == names and config.agent == names[0]
+        assert [a.name for a in config.agent_records] == names
+
     @pytest.mark.parametrize("data, match", [
         ({"agent": "gemini"}, "agent must be one of"),
+        ({"agent": ["codex", "gemini"]}, "agent must be one of"),
+        ({"agent": {"name": "codex"}}, "agent must be one of"),
+        ({"agent": ["codex", 3]}, "agent must be one of"),
         ({"ide": "emacs"}, "ide must be one of"),
         ({"agent_cli": "yes"}, "agent_cli must be true or false"),
         ({"auth": {"mode": "bedrock", "agent_profile": "a", "claude_profile": "b"}, "analysis": NOVA},

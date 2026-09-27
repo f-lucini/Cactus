@@ -11,7 +11,7 @@ import * as vscode from 'vscode';
 import { ApiClient } from './api';
 import { mintLoginCode, withLoginCode } from './auth';
 import { WebSocketClient } from './websocket';
-import { SessionTreeProvider, SessionTreeItem, describePermissions } from './sessionTreeProvider';
+import { SessionTreeProvider, SessionTreeItem, describeAgents, describePermissions } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
 import { ReportTreeProvider, ReportTreeItem } from './reportTreeProvider';
 import { answerRequest, showRequestDetails, type AnswerPreset, type PermissionRef } from './permissions';
@@ -299,6 +299,9 @@ export async function activate(context: vscode.ExtensionContext) {
         { label: 'Workspace', description: detail.workspace || 'Unknown' },
         { label: 'Permissions', description: describePermissions(detail.permissions) },
       ];
+      if (describeAgents(detail.agents, detail.ide)) {
+        items.push({ label: 'Agent', description: describeAgents(detail.agents, detail.ide) });
+      }
       if (detail.start_time) {
         items.push({ label: 'Started', description: new Date(detail.start_time).toLocaleString() });
       }
@@ -391,7 +394,7 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     const analysis = await vscode.window.showQuickPick(
       [
-        { label: 'Evidence + sandboxed Claude analysis', value: false },
+        { label: 'Evidence + AI analysis', description: 'Claude in the sandbox, or Amazon Nova (analysis.engine)', value: false },
         { label: 'Evidence only (--no-analysis)', value: true },
       ],
       { title: 'Analysis' }

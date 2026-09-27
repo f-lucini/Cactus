@@ -18,18 +18,19 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .agents import CLAUDE_CODE, CODEX, Agent, agent_named
+from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agents_title, as_agents
+from .launcher import EDITORS
 from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wrap_evidence
 from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
 from .egress import analysis_policy, read_log as read_egress_log, summarize
-from .journal import read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
+from .journal import chat_sources as journal_chat_sources, read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
 from .identity import (
     SessionIdentity,
     collect_assume_role_events,
@@ -42,7 +43,7 @@ from .login import CREDENTIALS_FILE
 from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
-from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_role_name
+from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_agents, session_role_name
 
 
 EVIDENCE_SCHEMA = "cactus-evidence/1"
@@ -305,7 +306,11 @@ def collect_chat(data_dir: Path, start: datetime, end: datetime, agent: Agent = 
         if requests:
             sources.append(agent.history_file)
 
-    truncated = False
+    return _capped_chat(requests, messages, sources)
+
+
+def _capped_chat(requests: list[str], messages: list[dict[str, Any]], sources: list[str],
+                 truncated: bool = False) -> dict[str, Any]:
     if len(messages) > MAX_CHAT_MESSAGES:
         messages, truncated = messages[:MAX_CHAT_MESSAGES], True
     total = 0
@@ -319,22 +324,51 @@ def collect_chat(data_dir: Path, start: datetime, end: datetime, agent: Agent = 
     return {"requests": list(dict.fromkeys(requests)), "messages": kept, "truncated": truncated, "sources": sources}
 
 
-def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[Optional[Path], Agent, bool]:
+def collect_chats(sources: list[tuple[Path, Agent]], start: datetime, end: datetime) -> dict[str, Any]:
     """
-    Where a session's chat is read: (directory, agent, recorded). `recorded`
-    is True for the host's journal; False for the agent's own transcript (a
-    session from before the journal), which the agent could have changed.
+    `collect_chat` over every agent of the session, merged in time order;
+    with several agents each entry says whose it is (`agent`), and each
+    source file is named after its agent.
     """
-    try:
-        agent = agent_named(meta.agent)
-    except ValueError:
-        agent = CLAUDE_CODE
+    if len(sources) == 1:
+        return collect_chat(sources[0][0], start, end, sources[0][1])
+    requests: list[str] = []
+    messages: list[dict[str, Any]] = []
+    files: list[str] = []
+    truncated = False
+    for data_dir, agent in sources:
+        chat = collect_chat(data_dir, start, end, agent)
+        requests += chat["requests"]
+        messages += [{**m, "agent": agent.name} for m in chat["messages"]]
+        files += [f"{agent.name}/{rel}" for rel in chat["sources"]]
+        truncated = truncated or chat["truncated"]
+    messages.sort(key=lambda m: m["time"])
+    return _capped_chat(requests, messages, files, truncated)
+
+
+def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[list[tuple[Path, Agent]], bool]:
+    """
+    Where a session's chat is read: ([(directory, agent) for each agent],
+    recorded). `recorded` is True for the host's journal; False for the
+    agents' own transcripts (a session from before the journal), which the
+    agent could have changed. No directory at all when neither is known.
+    """
+    agents = session_agents(meta)
     journal = transcripts_dir(layout.journal_dir(meta.session_id))
     if journal is not None:
-        return journal, agent, True
+        return journal_chat_sources(journal, agents), True
     if meta.workspace_path:
-        return layout.agent_data_dir(workspace_hash(meta.workspace_path), agent), agent, False
-    return None, agent, False
+        return [(layout.agent_data_dir(workspace_hash(meta.workspace_path), agent), agent) for agent in agents], False
+    return [], False
+
+
+def agent_of_file(rel: str, agents: tuple[Agent, ...]) -> Agent:
+    """The agent a file under the journal's transcripts/ belongs to (journal.py lays several out by name)."""
+    if len(agents) > 1:
+        for agent in agents:
+            if rel.startswith(agent.name + "/"):
+                return agent
+    return agents[0]
 
 
 def _tool_calls(line: str, agent: Agent) -> list[tuple[str, str, str]]:
@@ -369,16 +403,17 @@ MAX_HIDDEN_ENTRIES_PER_CHANGE = 50
 MAX_HIDDEN_ENTRIES = 200
 
 
-def hidden_chat(journal_dir: Path, event: dict[str, Any], agent: Agent) -> list[dict[str, Any]]:
+def hidden_chat(journal_dir: Path, event: dict[str, Any], agents: Union[Agent, tuple[Agent, ...]]) -> list[dict[str, Any]]:
     """The chat entries a transcript change took away, as the parsers read them (whatever their time)."""
+    agent = agent_of_file(str(event.get("file", "")), as_agents(agents))
     parse = parse_codex_line if agent is CODEX else parse_transcript_line
     earliest, latest = datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
     entries = [e for line in read_hidden(journal_dir, event) for e in parse(line, earliest, latest)]
     return entries[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
 
 
-def journal_evidence(layout: Layout, meta: SessionMetadata, chat_dir: Optional[Path], recorded: bool,
-                     agent: Agent) -> dict[str, Any]:
+def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[Path, Agent]],
+                     recorded: bool) -> dict[str, Any]:
     """
     What the journal says about the chat (journal.py), for the AI analysis
     only: none of it is a finding or a notification by itself, because an
@@ -404,7 +439,8 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, chat_dir: Optional[P
              and e["tool_use_id"]]
     hooked = {e["tool_use_id"] for e in calls}
     in_transcript: dict[str, tuple[str, str]] = {}
-    if chat_dir is not None:
+    agents = session_agents(meta)
+    for chat_dir, agent in sources:
         # Line by line: the journal can be large.
         for pattern in agent.transcript_globs:
             for rel, _st in walk_files(chat_dir, pattern.split("/")):
@@ -419,7 +455,7 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, chat_dir: Optional[P
     for e in events:
         if e.get("kind") != "tamper":
             continue
-        hidden = hidden_chat(journal_dir, e, agent)[:budget] if budget else []
+        hidden = hidden_chat(journal_dir, e, agents)[:budget] if budget else []
         budget -= len(hidden)
         changes.append({"time": str(e.get("time", "")), "file": _clip(str(e.get("file", "")), 300),
                         "what": str(e.get("what", "")), "detail": _clip(str(e.get("detail", "")), 300),
@@ -879,6 +915,8 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
             "start_time": meta.start_time,
             "end_time": meta.end_time,
             "workspace": meta.workspace_path,
+            "agents": [agent.name for agent in session_agents(meta)],
+            "editor": meta.ide,
             "profiles": meta.profiles,
             "accounts": meta.accounts,
             "regions": meta.regions,
@@ -932,6 +970,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out = [f"# Session report: {escape_md(s['id'])}", ""]
     out += [
         f"- Workspace: {escape_md(s['workspace'])}",
+        *([f"- Agent: {escape_md(agents_title(tuple(AGENTS[n] for n in s['agents'] if n in AGENTS)))}"
+           f", editor: {escape_md(EDITORS[s['editor']].name if s.get('editor') in EDITORS else str(s.get('editor') or '?'))}"]
+          if s.get("agents") else []),
         f"- User: {escape_md(identity.get('user') or 'unknown')}"
         + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else ""),
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
@@ -1120,13 +1161,15 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     print(f"Session {session_id}: {start.isoformat(timespec='seconds')} -> {end.isoformat(timespec='seconds')}")
 
     chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
-    chat_dir, agent, recorded = chat_source(layout, meta)
-    if chat_dir is not None:
-        chat = collect_chat(chat_dir, start - WINDOW_MARGIN, end + WINDOW_MARGIN, agent)
-    print(f"Chat: {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) from {len(chat['sources'])} file(s)"
+    sources, recorded = chat_source(layout, meta)
+    if sources:
+        chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN)
+    title = agents_title(session_agents(meta))
+    print(f"Chat ({title}): {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) "
+          f"from {len(chat['sources'])} file(s)"
           + (" in the session's journal" if recorded else
-             f" in {agent.title}'s own transcript (no journal for this session: it could have been changed)"))
-    journal = journal_evidence(layout, meta, chat_dir, recorded, agent)
+             " in the agent's own transcript (no journal for this session: it could have been changed)"))
+    journal = journal_evidence(layout, meta, sources, recorded)
 
     level = config.analysis.level
     include_read = level == "low"
@@ -1189,7 +1232,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     # keeps everything either way.
     prompt_evidence, reused = reuse_in_report(
         evidence, load_windows(session_dir),
-        lambda since: collect_chat(chat_dir, since, end + WINDOW_MARGIN, agent) if chat_dir else
+        lambda since: collect_chats(sources, since, end + WINDOW_MARGIN) if sources else
         {"messages": [], "truncated": False})
     if reused:
         findings["monitor"] = reused

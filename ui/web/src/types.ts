@@ -30,6 +30,9 @@ export interface SessionSummary {
   start_time?: string | null;
   end_time?: string | null;
   has_pending_permissions: boolean;
+  /** The coding agents it ran (the first is the primary one) and the editor; absent from older servers. */
+  agents?: string[];
+  ide?: string | null;
   error?: string | null;
   /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -88,6 +91,9 @@ export interface SessionDetail {
   /** The user revoked the session's AWS credentials; the container keeps running. */
   credentials_revoked: boolean;
   git_findings: string[];
+  /** As in SessionSummary. */
+  agents?: string[];
+  ide?: string | null;
   error?: string | null;
   /** As in SessionSummary: profiles whose escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -110,7 +116,7 @@ export interface StartSessionOptions {
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
   egress?: EgressMode | null; // --egress open|allowlist
-  agent?: string | null;    // --agent claude-code|codex
+  agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
   extensions?: string[];    // --extension ID
   tools?: string[];         // --tool PACKAGE
@@ -192,6 +198,8 @@ export interface ReportSummary {
   start_time?: string | null;
   end_time?: string | null;
   profiles: string[];
+  agents?: string[];
+  ide?: string | null;
   has_report: boolean;
   report_generated_at?: string | null;
 }
@@ -332,8 +340,9 @@ export interface ConfigResponse {
   roles: Record<string, string>;
   region: string | null;
   ask_access: boolean;
-  /** The coding agent in the container, and the editor that opens on it. */
+  /** The coding agents in the container (`agent` is the first), and the editor that opens on it. */
   agent: string;
+  agents?: string[];
   ide: string;
   /** The agent's CLI baked into the image (was claude_cli). */
   agent_cli: boolean;
@@ -390,8 +399,8 @@ export interface ConfigResponse {
     tools: string[];
     builtin_extensions: string[];
     builtin_extensions_by_agent: Record<string, string[]>;
-    agents: { value: string; label: string; extension: string }[];
-    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string }[];
+    agents: { value: string; label: string; extension: string; experimental?: boolean }[];
+    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string; command?: string; experimental?: boolean }[];
     builtin_tools: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };

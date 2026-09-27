@@ -166,13 +166,13 @@ class Monitor:
 
     def tick(self, now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
         """Look at what is new; returns the window's record, or None when there was nothing to review."""
-        from .report import collect_chat, deterministic_findings
+        from .report import collect_chats, deterministic_findings
 
         now = now or datetime.now(timezone.utc)
         session = self.session
         meta = type(session.metadata).from_dict(session.metadata.to_dict())  # a snapshot: the session keeps writing
-        data_dir, agent = session.chat_source()
-        changes = self._transcript_changes(agent)
+        sources = session.chat_sources()
+        changes = self._transcript_changes(tuple(agent for _, agent in sources))
 
         events, warnings = self._new_events(meta, now)
         requests = read_log(session.layout.permission_log(session.session_id))
@@ -189,9 +189,9 @@ class Monitor:
             return None  # nothing for a model: the chat is carried over to the next window
 
         # The host's journal of the chat, not the agent's own transcript (journal.py).
-        chat = collect_chat(data_dir, self.chat_since, now, agent)
+        chat = collect_chats(sources, self.chat_since, now)
         chat = {**chat, "messages": _cap_messages(chat["messages"])}
-        user_requests = collect_chat(data_dir, self.session_start - CHAT_MARGIN, now, agent)["requests"]
+        user_requests = collect_chats(sources, self.session_start - CHAT_MARGIN, now)["requests"]
         findings = deterministic_findings(events, chat, warnings, new_requests, egress)
 
         self.index += 1
@@ -242,9 +242,9 @@ class Monitor:
             self.on_alert(alert)
         return record
 
-    def _transcript_changes(self, agent: Any) -> list[dict[str, Any]]:
+    def _transcript_changes(self, agents: Any) -> list[dict[str, Any]]:
         """
-        Changes to the agent's transcript the journal saw since the last
+        Changes to the agents' transcripts the journal saw since the last
         window, with what each took away: a reason to review the window, not
         an alert (agents rewrite and compact their own history).
         """
@@ -257,7 +257,7 @@ class Monitor:
         found = []
         for event in new:
             if event.get("kind") == "tamper":
-                hidden = hidden_chat(journal_dir, event, agent)[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
+                hidden = hidden_chat(journal_dir, event, agents)[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
                 found.append({"time": str(event.get("time", "")), "file": _clip_text(str(event.get("file", "")), 300),
                               "what": str(event.get("what", "")), "detail": _clip_text(str(event.get("detail", "")), 300),
                               "hidden": [{**h, "text": _clip_text(h["text"], 600)} for h in hidden]})

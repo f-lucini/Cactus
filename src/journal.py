@@ -37,6 +37,11 @@ files), the directory walk never enters a symlinked directory, records are
 size-capped, and the journal has a total size limit. A full journal answers
 no more hooks: nothing runs unrecorded.
 
+A session with more than one agent (agents.py) copies each one's transcripts
+under `transcripts/<agent name>/`, since their files can share a name
+(both keep a `history.jsonl`); with one agent the copies are laid out as
+its home, as they always were (see `chat_sources`).
+
 What it cannot do: tell a record written by the agent's hook from one the
 agent forged by writing into `record/` itself. The agent can add to the record
 (a forged prompt would stand out against the transcript), not take anything
@@ -54,7 +59,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from .agents import Agent
 from .credentials import atomic_write, same_file
@@ -90,9 +95,12 @@ RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
 class _Copied:
     """One transcript file being copied: where this session's part starts, and how far it is on the host."""
 
-    rel: str
+    rel: str  # under transcripts/: `src`, prefixed with the agent's name when the session has several
     base: int
     copied: int
+    # The agent's home on the host, and the file's path in it.
+    data_dir: Path = Path()
+    src: str = ""
     ident: Optional[tuple[int, int]] = None
     # (size, mtime) at the last pass: an unchanged file is not opened again
     # until the next full check.
@@ -118,17 +126,18 @@ class JournalSummary:
 
 
 class Journal:
-    """The host's copy of the agent's transcripts for one session, and the hooks' answers."""
+    """The host's copy of the agents' transcripts for one session, and the hooks' answers."""
 
-    def __init__(self, agent: Agent, data_dir: Path, journal_dir: Path, record_dir: Path, ack_dir: Path,
+    def __init__(self, sources: Sequence[tuple[Agent, Path]], journal_dir: Path, record_dir: Path, ack_dir: Path,
                  on_event: Optional[Callable[[dict[str, Any]], None]] = None):
         """
         Args:
-            data_dir: the agent's home on the host (the container's ~/.claude or ~/.codex).
+            sources: (agent, its home on the host: the container's ~/.claude
+                or ~/.codex) for each agent of the session.
             on_event: called with each tamper event, for the terminal and the UI.
         """
-        self.agent = agent
-        self.data_dir = data_dir
+        self.sources = list(sources)
+        self.agents = [agent for agent, _ in self.sources]
         self.dir = journal_dir
         self.record_dir = record_dir
         self.ack_dir = ack_dir
@@ -159,9 +168,9 @@ class Journal:
         what is appended from now on.
         """
         (self.dir / TRANSCRIPTS_DIR).mkdir(parents=True, exist_ok=True)
-        for rel, st in self._transcripts():
-            self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, ident=(st.st_dev, st.st_ino),
-                                       seen=(st.st_size, st.st_mtime_ns))
+        for rel, data_dir, src, st in self._transcripts():
+            self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, data_dir=data_dir, src=src,
+                                       ident=(st.st_dev, st.st_ino), seen=(st.st_size, st.st_mtime_ns))
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="cactus-journal", daemon=True)
@@ -180,7 +189,8 @@ class Journal:
             try:
                 atomic_write(self.dir / STATE_FILE, json.dumps({
                     **summary.to_dict(),
-                    "agent": self.agent.name,
+                    "agent": self.agents[0].name,
+                    "agents": [agent.name for agent in self.agents],
                     "copies": {rel: {"base": f.base, "copied": f.copied, "changed": f.changed, "gone": f.gone}
                                for rel, f in self._files.items() if f.copied > f.base or f.changed or f.gone},
                 }, indent=2) + "\n", 0o600)
@@ -290,8 +300,12 @@ class Journal:
                 text = str(data["tool_input"])
             event["tool_input"] = _clip(text, MAX_FIELD_CHARS)
         transcript = data.get("transcript_path")
-        if isinstance(transcript, str) and transcript.startswith(self.agent.home + "/"):
-            event["transcript"] = _clip(transcript[len(self.agent.home) + 1:], 500)
+        for agent in self.agents:
+            if isinstance(transcript, str) and transcript.startswith(agent.home + "/"):
+                event["transcript"] = _clip(transcript[len(agent.home) + 1:], 500)
+                if len(self.agents) > 1:
+                    event["agent"] = agent.name
+                break
         return event
 
     def _clean_acks(self) -> None:
@@ -308,26 +322,30 @@ class Journal:
 
     # --- the transcripts ------------------------------------------------------------------
 
-    def _transcripts(self) -> Iterator[tuple[str, os.stat_result]]:
-        """(relative path, lstat) of every regular file matching the agent's transcript patterns."""
-        patterns = [*self.agent.transcript_globs, self.agent.history_file]
+    def _transcripts(self) -> Iterator[tuple[str, Path, str, os.stat_result]]:
+        """
+        (path under transcripts/, the agent's home, path in it, lstat) of every
+        regular file matching an agent's transcript patterns.
+        """
         seen = 0
-        for pattern in patterns:
-            for rel, st in walk_files(self.data_dir, pattern.split("/")):
-                seen += 1
-                if seen > MAX_FILES:
-                    self._note(f"more than {MAX_FILES} transcript files; the rest is not copied")
-                    return
-                yield rel, st
+        for agent, data_dir in self.sources:
+            prefix = f"{agent.name}/" if len(self.sources) > 1 else ""
+            for pattern in [*agent.transcript_globs, agent.history_file]:
+                for src, st in walk_files(data_dir, pattern.split("/")):
+                    seen += 1
+                    if seen > MAX_FILES:
+                        self._note(f"more than {MAX_FILES} transcript files; the rest is not copied")
+                        return
+                    yield prefix + src, data_dir, src, st
 
     def _mirror(self) -> None:
         """Copy what was appended to every transcript since the last pass, and check each copy's tail."""
         present = set()
-        for rel, st in self._transcripts():
+        for rel, data_dir, src, st in self._transcripts():
             present.add(rel)
             copied = self._files.get(rel)
             if copied is None:
-                copied = self._files[rel] = _Copied(rel=rel, base=0, copied=0)
+                copied = self._files[rel] = _Copied(rel=rel, base=0, copied=0, data_dir=data_dir, src=src)
             # Unchanged since the last pass (same file, size and mtime): nothing to
             # copy. An edit that puts the mtime back is found by the full check.
             if not copied.gone and copied.ident == (st.st_dev, st.st_ino) \
@@ -342,7 +360,7 @@ class Journal:
                                    copied.base)
 
     def _copy(self, copied: _Copied) -> None:
-        fd = open_under(self.data_dir, copied.rel)
+        fd = open_under(copied.data_dir, copied.src)
         if fd is None:
             return
         try:
@@ -407,7 +425,7 @@ class Journal:
         for copied in self._files.values():
             if copied.changed or copied.gone or copied.copied <= copied.base:
                 continue
-            fd = open_under(self.data_dir, copied.rel)
+            fd = open_under(copied.data_dir, copied.src)
             if fd is None:
                 continue
             try:
@@ -479,7 +497,7 @@ class Journal:
         except OSError:
             return {}
         theirs = b""
-        fd = open_under(self.data_dir, copied.rel)
+        fd = open_under(copied.data_dir, copied.src)
         if fd is not None:
             try:
                 theirs = _pread(fd, MAX_COMPARE_BYTES, 0)
@@ -545,9 +563,20 @@ class Journal:
 
 
 def transcripts_dir(journal_dir: Path) -> Optional[Path]:
-    """The copied transcripts, laid out as in the agent's home; None for a session without a journal."""
+    """The copied transcripts; None for a session without a journal."""
     path = journal_dir / TRANSCRIPTS_DIR
     return path if path.is_dir() else None
+
+
+def chat_sources(transcripts: Path, agents: Sequence[Agent]) -> list[tuple[Path, Agent]]:
+    """
+    Where each agent's copies are under `transcripts` (the journal's
+    transcripts directory): laid out as the agent's home with one agent, in
+    a directory of its own for each agent with several.
+    """
+    if len(agents) == 1:
+        return [(transcripts, agents[0])]
+    return [(transcripts / agent.name, agent) for agent in agents]
 
 
 def read_hidden(journal_dir: Path, event: dict[str, Any]) -> list[str]:

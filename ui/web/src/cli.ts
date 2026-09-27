@@ -22,7 +22,8 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.ask_access != null) parts.push('--ask-access', String(options.ask_access));
   if (options.escalation_guard) parts.push('--escalation-guard', options.escalation_guard);
   if (options.egress) parts.push('--egress', options.egress);
-  if (options.agent) parts.push('--agent', options.agent);
+  const agents = agentList(options.agent);
+  if (agents.length) parts.push('--agent', agents.join(','));
   if (options.ide) parts.push('--ide', options.ide);
   for (const e of options.extensions || []) parts.push('--extension', shellQuote(e));
   for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
@@ -32,6 +33,23 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (createWorkspace) parts.push('--yes');
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');
+}
+
+// Display names; the server's config route has the full records (defaults.agents, defaults.ides).
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const EDITOR_NAMES: Record<string, string> = { vscode: 'VS Code', cursor: 'Cursor', kiro: 'Kiro' };
+
+/** "Claude Code + Codex in VS Code": what a session ran, or '' when the server did not say. */
+export function agentsAndEditor(agents?: string[] | null, ide?: string | null): string {
+  if (!agents?.length) return '';
+  const names = agents.map((a) => AGENT_NAMES[a] || a).join(' + ');
+  return ide ? `${names} in ${EDITOR_NAMES[ide] || ide}` : names;
+}
+
+/** The agents a start option names: one, a list, or none (the config's). */
+export function agentList(agent: string | string[] | null | undefined): string[] {
+  if (!agent) return [];
+  return (Array.isArray(agent) ? agent : agent.split(',')).map((a) => a.trim()).filter(Boolean);
 }
 
 /**

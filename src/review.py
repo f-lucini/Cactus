@@ -67,15 +67,15 @@ def build_evidence(request: Any, warnings: list[str], policy: dict[str, Any], ch
     }
 
 
-def session_chat(data_dir: Path, agent: Any, session_start: str) -> dict[str, Any]:
-    """The chat of the running session, from the host's journal of it (parsed tolerantly)."""
-    from .report import collect_chat  # the transcript parser the report uses
+def session_chat(sources: list[tuple[Path, Any]], session_start: str) -> dict[str, Any]:
+    """The chat of the running session, from the host's journal of it (parsed tolerantly), every agent's."""
+    from .report import collect_chats  # the transcript parser the report uses
 
     try:
         start = datetime.fromisoformat(session_start) - CHAT_MARGIN
     except (TypeError, ValueError):
         start = datetime.now(timezone.utc) - timedelta(hours=1)
-    return collect_chat(data_dir, start, datetime.now(timezone.utc) + CHAT_MARGIN, agent)
+    return collect_chats(sources, start, datetime.now(timezone.utc) + CHAT_MARGIN)
 
 
 def review_prompt(evidence: dict[str, Any]) -> str:

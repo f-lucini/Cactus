@@ -172,7 +172,7 @@ export function PermissionsPage() {
           onRevoke={() => revoke(
             `${d.session_id}:revoke`,
             `Revoke all AWS credentials of ${baseName(d.workspace)}?\n\n`
-              + 'The container and VS Code keep running, but with no AWS access: renewal stops, the credential files '
+              + 'The container and the editor keep running, but with no AWS access: renewal stops, the credential files '
               + 'are deleted, further requests are refused and every credential issued so far is revoked. '
               + 'Start a new session to get AWS access again.',
             () => api.revokeCredentials(d.session_id),
@@ -183,7 +183,7 @@ export function PermissionsPage() {
       <div style={{ marginTop: 24, padding: 16, backgroundColor: colors.bg, borderRadius: 8 }}>
         <h4 style={{ ...s.h4, marginTop: 0 }}>About permission requests</h4>
         <p style={{ ...s.muted, margin: 0 }}>
-          When Claude needs AWS permissions beyond the session policy, it asks with <code style={s.mono}>cactus-perm</code>.
+          When the agent needs AWS permissions beyond the session policy, it asks with <code style={s.mono}>cactus-perm</code>.
           Approve for this session, approve for the workspace (saved for later sessions), edit the statements first, or deny.
           Taking a permission back revokes the credentials issued before it in AWS (a deny on the role for this session's older
           credentials), so it does not live on in a copy of them.

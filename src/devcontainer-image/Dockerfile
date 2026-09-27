@@ -49,8 +49,8 @@ RUN set -eux; \
 
 # --- The agent's CLI (optional) ---------------------------------------------
 # Off by default: the VS Code extensions need no CLI. With agent_cli, Node.js and
-# the agent's npm package (@anthropic-ai/claude-code or @openai/codex) are
-# installed here (one-time build cost, not a per-start one).
+# the agents' npm packages (@anthropic-ai/claude-code, @openai/codex, or both,
+# separated by a space) are installed here (one-time build cost, not a per-start one).
 # NPM_CONFIG_IGNORE_SCRIPTS is deliberately NOT set at build time: both packages'
 # postinstall fetches their native binary and must run. The runtime container
 # still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a user's
@@ -60,7 +60,7 @@ RUN set -eux; \
     if [ -n "${AGENT_CLI_PACKAGE}" ]; then \
       curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; \
       apt-get install -y --no-install-recommends nodejs; \
-      npm install -g "${AGENT_CLI_PACKAGE}"; \
+      npm install -g ${AGENT_CLI_PACKAGE}; \
       npm cache clean --force; \
       npm ls -g --depth=0; \
     fi

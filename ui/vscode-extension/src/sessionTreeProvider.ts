@@ -115,6 +115,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
       md.appendMarkdown(`**Workspace:** ${session.workspace}\n\n`);
     }
     md.appendMarkdown(`**Permissions:** ${describePermissions(session.permissions)}\n\n`);
+    if (describeAgents(session.agents, session.ide)) {
+      md.appendMarkdown(`**Agent:** ${describeAgents(session.agents, session.ide)}\n\n`);
+    }
     if (session.start_time) {
       md.appendMarkdown(`**Started:** ${new Date(session.start_time).toLocaleString()}\n\n`);
     }
@@ -128,6 +131,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
     }
     return md;
   }
+}
+
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const EDITOR_NAMES: Record<string, string> = { vscode: 'VS Code', cursor: 'Cursor', kiro: 'Kiro' };
+
+/** "Claude Code + Codex in VS Code": what a session ran, or '' when the server did not say. */
+export function describeAgents(agents?: string[] | null, ide?: string | null): string {
+  if (!agents?.length) return '';
+  const names = agents.map((a) => AGENT_NAMES[a] || a).join(' + ');
+  return ide ? `${names} in ${EDITOR_NAMES[ide] || ide}` : names;
 }
 
 /** `dev=PowerUserAccess, prod=ReadOnlyAccess`, or "no AWS access". */

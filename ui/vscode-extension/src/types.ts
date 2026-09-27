@@ -16,6 +16,9 @@ export interface SessionSummary {
   start_time?: string | null;
   end_time?: string | null;
   has_pending_permissions: boolean;
+  /** The coding agents it ran (the first is the primary one) and the editor; absent from older servers. */
+  agents?: string[];
+  ide?: string | null;
   error?: string | null;
   /** profile -> IAM escalation actions: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -70,6 +73,8 @@ export interface SessionDetail {
   granted_permissions: GrantInfo[];
   credentials_revoked: boolean;
   git_findings: string[];
+  agents?: string[];
+  ide?: string | null;
   error?: string | null;
   start_options?: StartSessionOptions | null;
 }
@@ -83,7 +88,7 @@ export interface StartSessionOptions {
   roles?: string[];         // [PROFILE=]ROLE
   region?: string | null;
   ask_access?: boolean | null;
-  agent?: string | null;    // --agent claude-code|codex
+  agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
   launch_ide?: boolean;
   create_workspace?: boolean;
@@ -107,9 +112,15 @@ export interface ConfigInfo {
   role_name: string;
   region: string | null;
   ask_access: boolean;
-  /** The coding agent and the editor sessions get unless the start says otherwise. */
+  /** The coding agents (`agent` the first) and the editor sessions get unless the start says otherwise. */
   agent?: string;
+  agents?: string[];
   ide?: string;
+  /** The records the server knows (label, whether experimental); absent from older servers. */
+  defaults?: {
+    agents?: { value: string; label: string; experimental?: boolean }[];
+    ides?: { value: string; label: string; attach?: string; extension?: string; experimental?: boolean }[];
+  };
   config_path: string;
   config_exists: boolean;
   /** The organization settings file in use, when one is selected. */

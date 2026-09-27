@@ -145,8 +145,9 @@ def resolve_auth(token_file: Path, login_file: Optional[Path], work_dir: Path) -
     state = "was logged out" if login_file is not None and login_file.exists() else "is missing"
     raise AnalysisError(
         f"no Claude login to run the analysis with (the shared login {login_file} {state}): sign in to "
-        f"Claude Code in a session (its login is reused here), or put the output of `claude setup-token` "
-        f"or an Anthropic API key in {token_file}, mode 0600."
+        f"Claude Code in a session (its login is reused here, also with Codex: `agent: [claude-code, codex]`), "
+        f"put the output of `claude setup-token` or an Anthropic API key in {token_file}, mode 0600, or run the "
+        f"analyses on Amazon Nova instead (analysis.engine: bedrock)."
     )
 
 

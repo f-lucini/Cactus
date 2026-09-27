@@ -41,9 +41,9 @@ class FakeSession:
                                         profiles=["default"], accounts=["111111111111"], access_key_ids=["ASIA1"],
                                         access_keys={"default": ["ASIA1"]}, regions={"default": "eu-west-1"})
 
-    def chat_source(self):
-        """Like Session.chat_source for a session without a journal: the agent's own home."""
-        return self.layout.claude_data_dir(self.ws_hash), CLAUDE_CODE
+    def chat_sources(self):
+        """Like Session.chat_sources for a session without a journal: the agent's own home."""
+        return [(self.layout.claude_data_dir(self.ws_hash), CLAUDE_CODE)]
 
 
 @pytest.fixture

@@ -87,12 +87,16 @@ policy_validation:
 # ============================================================================
 
 # The coding agent in the container: claude-code (Claude Code) or codex
-# (OpenAI Codex). CLI: --agent
+# (OpenAI Codex, experimental), or both side by side: [claude-code, codex]
+# (the first is the primary one). Without Claude Code, the analyses need
+# ~/.cactus/analyzer-token or analysis.engine: bedrock. CLI: --agent
 agent: claude-code
 
-# The editor that opens on the container: vscode, cursor, or kiro (Kiro
-# attaches over SSH: Open Remote - SSH, and the Dev Containers CLI on this
-# machine). `editor` (section 3) is the text editor for permission requests.
+# The editor that opens on the container: vscode, cursor, or kiro (both
+# experimental; Kiro attaches over SSH: Open Remote - SSH, and the Dev
+# Containers CLI on this machine). `editor` (section 3) is the text editor
+# for permission requests. Set the editor's own "window.restoreWindows":
+# "none", or it reopens sessions that have ended (docs/platforms.md).
 # CLI: --ide
 ide: vscode
 

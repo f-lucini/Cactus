@@ -55,7 +55,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import CLAUDE_CODE, BedrockAccess, agent_named, managed_files
+from .agents import CLAUDE_CODE, AGENTS, Agent, BedrockAccess, agents_title, managed_files
 from .egress import (
     EgressError,
     EgressSetup,
@@ -70,7 +70,7 @@ from .gitguard import describe_findings, snapshot_git_state
 from .host import detached, process_alive
 from .monitor import Monitor
 from .notify import Notification, desktop_hint, publish
-from .journal import Journal
+from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import ATTACH_SSH, close_editor_window, open_in_devcontainer
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
 from . import sshremote
@@ -160,8 +160,11 @@ class SessionMetadata:
     # apart from `access_keys`: those credentials are the agent's model access,
     # not the session's AWS access.
     agent_auth: dict[str, Any] = field(default_factory=dict)
-    # The coding agent (agents.py) and the editor (launcher.py) of the session.
+    # The coding agents (agents.py) and the editor (launcher.py) of the
+    # session. `agent` is the primary one, the first of `agents`; a session
+    # from before several agents has `agent` alone (see `session_agents`).
     agent: str = CLAUDE_CODE.name
+    agents: list[str] = field(default_factory=list)
     ide: str = "vscode"
     # The chat as the host recorded it (journal.py): the transcripts copied,
     # the hooks' records and any change to a transcript after it was copied.
@@ -180,6 +183,13 @@ class SessionMetadata:
     def from_dict(cls, data: dict[str, Any]) -> "SessionMetadata":
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def session_agents(meta: Optional[SessionMetadata]) -> tuple[Agent, ...]:
+    """The agents a session ran, from its record (Claude Code when it names none this version knows)."""
+    names = (meta.agents or [meta.agent]) if meta else []
+    known = tuple(AGENTS[name] for name in names if name in AGENTS)
+    return known or (CLAUDE_CODE,)
 
 
 def save_metadata(metadata: SessionMetadata, session_dir: Path) -> None:
@@ -216,7 +226,7 @@ def start_options(
     egress: Optional[str] = None,
     report_after: Optional[int] = None,
     monitor_every: Optional[int] = None,
-    agent: Optional[str] = None,
+    agent: Optional[Any] = None,
     ide: Optional[str] = None,
 ) -> dict[str, Any]:
     """
@@ -453,10 +463,10 @@ class Session:
         self.assume_yes = assume_yes
         self.session_id = generate_session_id()
         self.ws_hash = workspace_hash(self.workspace_path)
-        # The coding agent and the editor (agents.py, launcher.py).
-        self.agent = config.agent_record
+        # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
+        self.agents = config.agent_records
         self.editor = config.editor_record
-        self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id, self.agent)
+        self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id, self.agents)
         self.session_dir = self.layout.session_dir(self.session_id)
         self.aws_dir = self.layout.aws_dir(self.session_id)
         self.network: Optional[str] = network_name(self.ws_hash)
@@ -489,7 +499,7 @@ class Session:
         # Run by the Web UI's server (api/session_manager.py): its pid is the
         # server's, so `cactus stop` asks for this session alone to stop.
         self.api_owned = False
-        self._login_warned = False
+        self._login_warned: set[str] = set()  # the agents whose login sync failed, said once
         # Permissions granted on top of the configured policies (the workspace's
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
@@ -514,7 +524,8 @@ class Session:
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
             start_options=options,
-            agent=self.agent.name,
+            agent=self.agents[0].name,
+            agents=[agent.name for agent in self.agents],
             ide=self.editor.key,
         )
 
@@ -543,7 +554,7 @@ class Session:
         print(f"Starting session {self.session_id}")
         print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
 
-        moved = migrate_shared_auth(self.layout.claude_auth) if self.agent is CLAUDE_CODE else []
+        moved = migrate_shared_auth(self.layout.claude_auth) if CLAUDE_CODE in self.agents else []
         if moved:
             print(f"Moved {len(moved)} shared Claude file(s) to {self.layout.claude_auth.parent / 'claude-auth-legacy'}:")
             print(f"  {', '.join(moved)}  (only {CREDENTIALS_FILE} stays shared)")
@@ -551,16 +562,20 @@ class Session:
         # becomes the shared one, then the workspace's copy is brought up to date
         # before the container reads it.
         self.metadata.agent_auth = {"mode": self.config.auth.mode}
-        print(f"Agent: {self.agent.title}; editor: {self.editor.name}")
+        print(f"{'Agents' if len(self.agents) > 1 else 'Agent'}: {agents_title(self.agents)}; "
+              f"editor: {self.editor.name}")
         if self.config.auth.bedrock:
-            print(f"{self.agent.title} signs in to Amazon Bedrock with profile {self.config.auth.agent_profile} "
-                  f"(no sign-in of its own in the container).")
+            print(f"{agents_title(self.agents)} {'sign' if len(self.agents) > 1 else 'signs'} in to Amazon Bedrock "
+                  f"with profile {self.config.auth.agent_profile} (no sign-in of {'their' if len(self.agents) > 1 else 'its'} "
+                  f"own in the container).")
         else:
-            self._adopt_login()
+            for agent in self.agents:
+                self._adopt_login(agent)
             self._sync_login()
-            if not has_login(self._shared_login, self.agent):
-                print(f"{self.agent.title} login: none yet. Sign in once inside the container; it is kept for "
-                      f"every workspace.")
+            for agent in self.agents:
+                if not has_login(self._shared_login(agent), agent):
+                    print(f"{agent.title} login: none yet. Sign in once inside the container; it is kept for "
+                          f"every workspace.")
 
         if self.config.no_aws:
             self._start_without_aws()
@@ -630,8 +645,9 @@ class Session:
             self._open_channel()
             if self.checks_enabled and not self.config.analysis.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
-            print(f"{PERM_COMMAND}: enabled ({self.agent.title} gets the session's rules as managed instructions, "
-                  f"{self.layout.context_dir(self.session_id) / self.agent.instructions_file}, and can ask for extra "
+            files = ", ".join(str(self.layout.context_dir(self.session_id) / a.instructions_file) for a in self.agents)
+            print(f"{PERM_COMMAND}: enabled ({agents_title(self.agents)} {'get' if len(self.agents) > 1 else 'gets'} "
+                  f"the session's rules as managed instructions, {files}, and can ask for extra "
                   f"AWS permissions; you answer on this terminal)")
         else:
             print(f"{PERM_COMMAND}: disabled (no managed instructions, no permission requests)")
@@ -682,8 +698,8 @@ class Session:
         failure here is not fatal: the message is printed and `devcontainer up`
         surfaces it clearly.
         """
-        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agent)
-        _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agent)
+        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents)
+        _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents)
         print(message)
 
     def _write_container_config(self, aws_credentials: bool) -> None:
@@ -713,7 +729,7 @@ class Session:
             bedrock=self.config.auth.bedrock,
             proxy_env=self.egress.env() if self.egress else None,
             cactus_home=self.layout.base,
-            agent=self.agent,
+            agents=self.agents,
             editor=self.editor,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
@@ -747,7 +763,7 @@ class Session:
                   f"needs to attach: {editor.command} --install-extension {editor.remote_extension}")
         try:
             container = sshremote.start_container(Path(self.workspace_path))
-            print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(self.agent),
+            print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(*self.agents),
                                                                       *self.config.extensions],
                                                   self._ssh_editor_settings()))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
@@ -1128,7 +1144,7 @@ class Session:
                                          "account_id": identity["Account"], "region": region, "model": auth.model,
                                          "access_keys": [credentials.access_key_id]})
         self.layout.ensure_dirs(self.aws_dir)
-        print(f"{self.agent.title} on Amazon Bedrock: profile {auth.agent_profile} ({identity['Arn']}) in {region}, "
+        print(f"{agents_title(self.agents)} on Amazon Bedrock: profile {auth.agent_profile} ({identity['Arn']}) in {region}, "
               f"copied into the container with its temporary credentials, renewed with the session.")
 
     def _renew_agent_profile(self) -> bool:
@@ -1174,32 +1190,32 @@ class Session:
             self._write_credentials()
             return min(self._expirations())
 
-    @property
-    def _shared_login(self) -> Path:
-        """The agent's login shared between workspaces (claude-auth/.credentials.json, codex-auth/auth.json)."""
-        return self.layout.agent_auth(self.agent) / self.agent.login_file
+    def _shared_login(self, agent: Agent) -> Path:
+        """An agent's login shared between workspaces (claude-auth/.credentials.json, codex-auth/auth.json)."""
+        return self.layout.agent_auth(agent) / agent.login_file
 
-    def _adopt_login(self) -> None:  # auth `login` only
+    def _adopt_login(self, agent: Agent) -> None:  # auth `login` only
         """The newest login among the workspaces' copies and the host's own becomes the shared one; see login.py."""
         try:
-            adopted = refresh_shared_login(self._shared_login, self.layout.workspaces, self.agent)
+            adopted = refresh_shared_login(self._shared_login(agent), self.layout.workspaces, agent)
         except Exception as e:  # the workspaces' copies were written by containers: never fatal
-            print(f"Warning: cannot refresh the shared {self.agent.title} login: {e}")
+            print(f"Warning: cannot refresh the shared {agent.title} login: {e}")
             return
         if adopted:
-            print(f"{self.agent.title} login: using the newer one found at {adopted}")
+            print(f"{agent.title} login: using the newer one found at {adopted}")
 
     def _sync_login(self) -> None:
-        """Keep the shared login and this workspace's copy equal (newest wins); see login.py."""
+        """Keep each agent's shared login and this workspace's copy equal (newest wins); see login.py."""
         if self.config.auth.bedrock:
-            return  # the agent has no sign-in of its own, so none is copied into the workspace
-        try:
-            sync_login(self._shared_login,
-                       self.layout.agent_data_dir(self.ws_hash, self.agent) / self.agent.login_file, self.agent)
-        except Exception as e:  # the copy was written by the container: whatever is in it, never fatal
-            if not self._login_warned:
-                self._login_warned = True
-                print(f"\nWarning: cannot sync the {self.agent.title} login with {self._shared_login.parent}: {e}")
+            return  # the agents have no sign-in of their own, so none is copied into the workspace
+        for agent in self.agents:
+            try:
+                sync_login(self._shared_login(agent),
+                           self.layout.agent_data_dir(self.ws_hash, agent) / agent.login_file, agent)
+            except Exception as e:  # the copy was written by the container: whatever is in it, never fatal
+                if agent.name not in self._login_warned:
+                    self._login_warned.add(agent.name)
+                    print(f"\nWarning: cannot sync the {agent.title} login with {self._shared_login(agent).parent}: {e}")
 
     # --- the agent's managed directory, cactus-perm, the journal -----------
 
@@ -1214,15 +1230,18 @@ class Session:
             instructions = render_context(
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
-                agent_profile=self.config.auth.agent_profile, agent_title=self.agent.title)
+                agent_profile=self.config.auth.agent_profile, agent_title=agents_title(self.agents))
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
         context_dir = self.layout.context_dir(self.session_id)
         self.layout.ensure_dirs(context_dir)
-        for name, content in managed_files(self.agent, instructions, bedrock).items():
-            # The container user is mapped to the host user, like the credential files.
-            atomic_write(context_dir / name, content, 0o600)
+        # One directory for every agent, mounted as each one's managed directory:
+        # their files have different names (agents.py).
+        for agent in self.agents:
+            for name, content in managed_files(agent, instructions, bedrock).items():
+                # The container user is mapped to the host user, like the credential files.
+                atomic_write(context_dir / name, content, 0o600)
 
     def _open_record_channel(self) -> None:
         """cactus-record, the agents' hook command, copied where the container mounts it read-only."""
@@ -1238,7 +1257,8 @@ class Session:
     def _start_journal(self) -> None:
         """The host's copy of the chat (journal.py), from before the container starts."""
         self.journal = Journal(
-            self.agent, self.layout.agent_data_dir(self.ws_hash, self.agent), self.layout.journal_dir(self.session_id),
+            [(agent, self.layout.agent_data_dir(self.ws_hash, agent)) for agent in self.agents],
+            self.layout.journal_dir(self.session_id),
             self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id))
         self.journal.baseline()
         self.journal.start()
@@ -1322,7 +1342,7 @@ class Session:
             raise SessionError(f"egress allowlist: {e}") from e
         self.metadata.egress = self.egress.to_dict()
         print(f"Egress: allowlist through {self.egress.name}: AWS, "
-              f"{'Bedrock' if self.config.auth.bedrock else self.agent.title + ' sign-in and API'}, {self.editor.name}"
+              f"{'Bedrock' if self.config.auth.bedrock else agents_title(self.agents) + ' sign-in and API'}, {self.editor.name}"
               f"{', package registries' if self.config.egress.packages else ''}"
               f"{', ' + ', '.join(self.config.egress.allow + self.config.git.hosts) if self.config.egress.allow or self.config.git.hosts else ''}. "
               f"Refusals are logged to {self.egress.log_file}")
@@ -1351,9 +1371,10 @@ class Session:
         first time and remembers the answer, so the moment to think about it is
         when the session starts, not when the dialog appears.
         """
-        extra = [e for e in self.config.extensions if e not in builtin_extensions(self.agent)]
+        extra = [e for e in self.config.extensions if e not in builtin_extensions(*self.agents)]
         if extra:
-            print(f"VS Code extensions added to this session: {', '.join(extra)}. One can ask your VS Code for the "
+            editor = self.editor.name
+            print(f"Extensions added to this session: {', '.join(extra)}. One can ask your {editor} for the "
                   f"GitHub account you are signed in with (it asks you to allow it once); add only extensions you "
                   f"would trust with it.")
 
@@ -1706,7 +1727,7 @@ class Session:
                             "have been copied (the container could read them)")
         if self._agent_profile:
             print(f"AWS credentials of the session revoked; the container keeps running with only "
-                  f"{self.agent.title}'s own Bedrock profile {self._agent_profile.name} (stop the session to end "
+                  f"{agents_title(self.agents)}'s own Bedrock profile {self._agent_profile.name} (stop the session to end "
                   f"that too).")
         else:
             print("AWS credentials revoked; the container keeps running without AWS access.")
@@ -1794,15 +1815,15 @@ class Session:
                 outcome.errors.append(f"AI review: {error}")
         return outcome
 
-    def chat_source(self) -> tuple[Path, Any]:
+    def chat_sources(self) -> list[tuple[Path, Agent]]:
         """
         Where the analyses read the chat while the session runs: the host's
-        journal (journal.py), not the agent's own transcript, which the
-        container can rewrite. (directory, agent).
+        journal (journal.py), not the agents' own transcripts, which the
+        container can rewrite. (directory, agent) for each agent.
         """
         if self.journal:
-            return self.layout.journal_dir(self.session_id) / "transcripts", self.agent
-        return self.layout.agent_data_dir(self.ws_hash, self.agent), self.agent
+            return chat_sources(self.layout.journal_dir(self.session_id) / TRANSCRIPTS_DIR, self.agents)
+        return [(self.layout.agent_data_dir(self.ws_hash, agent), agent) for agent in self.agents]
 
     @property
     def checks_enabled(self) -> bool:
@@ -1828,7 +1849,7 @@ class Session:
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:
-            chat = session_chat(*self.chat_source(), self.metadata.start_time)
+            chat = session_chat(self.chat_sources(), self.metadata.start_time)
             evidence = build_evidence(request, warnings, policy, chat)
             print(f"AI review of request {request.id} running (up to a few minutes)...")
             if self.config.analysis.bedrock:
@@ -2017,15 +2038,12 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     active_file.unlink(missing_ok=True)
     teardown_container(workspace_path, ws_hash, layout.session_dir(active["session_id"]) if active else None)
     crashed = load_metadata(layout.session_dir(active["session_id"])) if active else None
-    try:
-        agent = agent_named(crashed.agent if crashed else None)
-    except ValueError:
-        agent = CLAUDE_CODE
-    try:  # a login refreshed after the crash is still worth keeping
-        sync_login(layout.agent_auth(agent) / agent.login_file,
-                   layout.agent_data_dir(ws_hash, agent) / agent.login_file, agent)
-    except Exception as e:  # the workspace's copy was written by the container
-        print(f"Warning: cannot sync the {agent.title} login: {e}")
+    for agent in session_agents(crashed):
+        try:  # a login refreshed after the crash is still worth keeping
+            sync_login(layout.agent_auth(agent) / agent.login_file,
+                       layout.agent_data_dir(ws_hash, agent) / agent.login_file, agent)
+        except Exception as e:  # the workspace's copy was written by the container
+            print(f"Warning: cannot sync the {agent.title} login: {e}")
 
     if active:
         session_dir = layout.session_dir(active["session_id"])

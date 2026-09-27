@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
 from cactus.config import Config, Layout
-from cactus.session import load_metadata, list_sessions
+from cactus.session import load_metadata, list_sessions, session_agents
 
 from ..models import ErrorResponse, ReportContent, ReportSummary, validate_session_id
 from ..session_manager import get_session_manager
@@ -63,6 +63,8 @@ def list_reports() -> list[ReportSummary]:
             start_time=meta.start_time,
             end_time=meta.end_time,
             profiles=meta.profiles,
+            agents=[agent.name for agent in session_agents(meta)],
+            ide=meta.ide,
             has_report=has_report,
             report_generated_at=generated_at,
         ))

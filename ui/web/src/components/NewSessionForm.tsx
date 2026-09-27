@@ -25,7 +25,7 @@ import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
-import { cliCommand, sessionSettings } from '../cli';
+import { agentList, cliCommand, sessionSettings } from '../cli';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -67,7 +67,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   );
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
-  const [agent, setAgent] = useState(initialOptions?.agent || '');
+  // [] = the config's agents; otherwise the ones ticked, the first being the primary one.
+  const [agents, setAgents] = useState<string[]>(agentList(initialOptions?.agent));
   const [ide, setIde] = useState(initialOptions?.ide || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
@@ -194,7 +195,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       ask_access: askAccess === 'true',
       escalation_guard: escalation,
       egress: egress || null,
-      agent: agent || null,
+      agent: agents.length === 0 ? null : agents.length === 1 ? agents[0] : agents,
       ide: ide || null,
       extensions,
       tools,
@@ -216,7 +217,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       git_credentials: config && gitCredentials ? gitCredentials.filter((h) => tokenHosts.includes(h)) : gitCredentials,
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agent, ide, extensions, tools, reportAfter, monitorEvery,
+  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
       launchIde, egressAllow, egressDeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
@@ -297,6 +298,18 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const agentLabel = (value?: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value || 'Claude Code';
   const ideLabel = (value?: string) => config?.defaults.ides?.find((i) => i.value === value)?.label || value || 'VS Code';
   const chosenIde = config?.defaults.ides?.find((i) => i.value === (ide || config?.ide));
+  const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
+  const chosenAgents = agents.length ? agents : configAgents;
+  const toggleAgent = (value: string, on: boolean) =>
+    setAgents((current) => {
+      const base = current.length ? current : configAgents;
+      const next = on ? [...base.filter((a) => a !== value), value] : base.filter((a) => a !== value);
+      // Back to "from config" when the choice is the config's again.
+      return next.length === 0 || next.join(',') === configAgents.join(',') ? [] : next;
+    });
+  // The analyses run on Claude (or Nova): a session without Claude Code needs a Claude login of its own for them.
+  const analysisNeedsClaude = !chosenAgents.includes('claude-code') && config?.analysis.engine !== 'bedrock'
+    && ((minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0 || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0);
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -326,6 +339,44 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           </select>
         </Field>
       )}
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <Field
+          label="Coding agents (--agent)"
+          hint={`${agents.length ? 'Ticked for this session' : `From config (${configAgents.map(agentLabel).join(' and ')})`}: `
+            + "each agent's extension runs in the container, with the session's rules as its managed instructions. "
+            + 'Tick both to have them side by side.'}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, paddingTop: 4 }}>
+            {(config?.defaults.agents || [{ value: 'claude-code', label: 'Claude Code', extension: '' }]).map((a) => (
+              <label key={a.value} style={{ ...s.row, gap: 6, cursor: 'pointer' }}>
+                <input type="checkbox" checked={chosenAgents.includes(a.value)} onChange={(e) => toggleAgent(a.value, e.target.checked)} />
+                <span>{a.label}</span>
+                {a.experimental && <span style={styles.experimental}>experimental</span>}
+              </label>
+            ))}
+          </div>
+          {analysisNeedsClaude && (
+            <div style={{ ...styles.note, marginTop: 6 }}>
+              Reports and monitoring run on Claude: without Claude Code in the session they need{' '}
+              <code style={s.mono}>~/.cactus/analyzer-token</code>, or <code style={s.mono}>analysis.engine: bedrock</code>.
+            </div>
+          )}
+        </Field>
+        <Field
+          label="Editor (--ide)"
+          hint={chosenIde?.attach === 'ssh'
+            ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} and the ${chosenIde.command || chosenIde.value} command on this machine, and the Dev Containers CLI.`
+            : `${chosenIde?.label || 'The editor'} attaches with its Dev Containers extension; the ${chosenIde?.command || 'code'} command must be on this machine's PATH.`}
+        >
+          <select style={s.input} value={ide} onChange={(e) => setIde(e.target.value)}>
+            <option value="">From config ({ideLabel(config?.ide)})</option>
+            {(config?.defaults.ides || []).map((i) => (
+              <option key={i.value} value={i.value}>{i.label}{i.experimental ? ' (experimental)' : ''}</option>
+            ))}
+          </select>
+        </Field>
+      </div>
 
       <Field
         label="AWS profiles and session policies (-p)"
@@ -373,23 +424,6 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Coding agent (--agent)" hint="The agent's extension runs in the container, with the session's rules as its managed instructions.">
-              <select style={s.input} value={agent} onChange={(e) => setAgent(e.target.value)}>
-                <option value="">From config ({agentLabel(config?.agent)})</option>
-                {(config?.defaults.agents || []).map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
-              </select>
-            </Field>
-            <Field label="Editor (--ide)" hint={chosenIde?.attach === 'ssh'
-              ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} on this machine, and the Dev Containers CLI.`
-              : 'The editor attaches with its Dev Containers extension.'}>
-              <select style={s.input} value={ide} onChange={(e) => setIde(e.target.value)}>
-                <option value="">From config ({ideLabel(config?.ide)})</option>
-                {(config?.defaults.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
-              </select>
-            </Field>
-          </div>
-
           <Field label="Escalation guard for this session's policy (--escalation-guard)">
             {escalating.length > 0 && !noAws && (
               <div style={styles.guardWarning}>
@@ -414,8 +448,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Field label="Extensions in the container (--extension)" hint="The config's extensions are always installed; add more for this session.">
               <ListEditor
-                fixed={[...(config?.defaults.builtin_extensions_by_agent?.[agent || config?.agent || 'claude-code']
-                  || config?.defaults.builtin_extensions || ['anthropic.claude-code', 'ms-vscode.live-server']), ...(config?.extensions || [])]}
+                fixed={[...new Set([...chosenAgents.flatMap((a) => config?.defaults.builtin_extensions_by_agent?.[a]
+                  || config?.defaults.builtin_extensions || ['anthropic.claude-code', 'ms-vscode.live-server']), ...(config?.extensions || [])])]}
                 fixedTitle="Installed in every session (built in, or from the config)"
                 value={extensions}
                 onChange={setExtensions}
@@ -587,4 +621,12 @@ const styles: Record<string, CSSProperties> = {
     border: `1px solid ${LEVEL_COLORS.medium}`,
     backgroundColor: 'rgba(249, 115, 22, 0.08)',
   },
+  experimental: {
+    fontSize: 11,
+    padding: '0 6px',
+    borderRadius: 8,
+    color: colors.onWarning,
+    backgroundColor: colors.warning,
+  },
+  note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
 };
