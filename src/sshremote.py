@@ -16,7 +16,9 @@ VS Code and Cursor, with trusted, maintained pieces:
    the host or in the container. sshd is OpenSSH from the image's
    distribution, with a root-owned configuration (devcontainer-image/ssh)
    that refuses agent and X11 forwarding, remote forwards and tunnels, and
-   lets the editor forward only to the container's loopback.
+   lets the editor forward only to the container's loopback. It is started
+   by a wrapper there that hands it the container's environment
+   (devcontainer.json's containerEnv): sshd's sessions would start without.
 3. The editor's server and the session's extensions are installed in the
    container before the editor opens: the server from the address the editor
    itself publishes (Kiro's product.json), the extensions from Open VSX with
@@ -46,7 +48,9 @@ KEY_NAME = "id_ed25519"
 SSH_CONFIG_NAME = "cactus.conf"
 INCLUDE_LINE = f"Include {SSH_CONFIG_NAME}"
 INCLUDE_COMMENT = "# cactus: the SSH hosts of cactus sessions, for editors that attach over SSH (Kiro)"
-SSHD_COMMAND = ("/usr/sbin/sshd", "-i", "-f", "/etc/cactus/sshd_config")
+# sshd -i with the container's environment (devcontainer-image/ssh/sshd): sshd
+# alone would start the editor's server without containerEnv.
+SSHD_COMMAND = ("/etc/cactus/sshd",)
 CONTAINER_USER = "vscode"
 DEVCONTAINER_CLI = "@devcontainers/cli@0.89.0"
 UP_TIMEOUT = 15 * 60

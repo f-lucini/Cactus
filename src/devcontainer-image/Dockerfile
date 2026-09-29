@@ -119,17 +119,19 @@ ENV DISABLE_IAM_POLICY_AUTOPILOT_TELEMETRY=true
 # --- sshd, for editors that attach over SSH (Kiro) ---------------------------
 # The binary and a root-owned configuration only (ssh/sshd_config): no service
 # is started and nothing listens. An editor's ProxyCommand runs `sshd -i` through
-# `docker exec`, one connection on its stdin and stdout, as the container user.
+# `docker exec`, one connection on its stdin and stdout, as the container user,
+# through ssh/sshd, which hands the container's environment to the session.
 # The host key is made here, per build, root-owned and readable: sshd runs as
 # the container user, and verification means little when the transport is
 # `docker exec` into a container the host names. The package's own host keys
 # are removed.
-COPY ssh/sshd_config /etc/cactus/sshd_config
+COPY ssh/sshd_config ssh/sshd /etc/cactus/
 RUN set -eux; \
     apt-get update; apt-get install -y --no-install-recommends openssh-server; \
     rm -f /etc/ssh/ssh_host_*; \
     ssh-keygen -q -t ed25519 -N '' -C cactus-container -f /etc/cactus/ssh_host_ed25519_key; \
     chmod 0644 /etc/cactus/ssh_host_ed25519_key /etc/cactus/sshd_config; \
+    chmod 0755 /etc/cactus/sshd; \
     # Checked as the container user, the way it runs: sshd refuses a key that
     # is readable by others only when it belongs to the user running sshd.
     runuser -u vscode -- /usr/sbin/sshd -t -f /etc/cactus/sshd_config; \

@@ -1,8 +1,9 @@
 # sshd for editors that attach over SSH (Kiro, through Open Remote - SSH).
 #
 # Never started as a daemon and never listening: the editor's ProxyCommand runs
-#   docker exec -i -u vscode <container> /usr/sbin/sshd -i -f /etc/cactus/sshd_config
-# which serves one connection on the stdin and stdout of `docker exec`, as the
+#   docker exec -i -u vscode <container> /etc/cactus/sshd
+# (sshd -i -f this file, with the container's environment as SetEnv), which
+# serves one connection on the stdin and stdout of `docker exec`, as the
 # container user (no root, so no privilege separation to set up). Being able to
 # run `docker exec` is the real authentication; the key only satisfies sshd.
 HostKey /etc/cactus/ssh_host_ed25519_key

@@ -1,0 +1,26 @@
+#!/bin/bash
+# sshd for editors that attach over SSH (Kiro), with the container's environment.
+#
+# The editor's ProxyCommand runs this through `docker exec`, which starts it
+# with the container's environment: devcontainer.json's containerEnv (the
+# agents' homes, git's own config, the egress proxy, the time zone) and the
+# image's. sshd gives its sessions a fresh one, so without this the editor's
+# server, and every extension and terminal it starts, would run without them.
+# They are handed to sshd as one SetEnv (sshd keeps only its first); a value
+# that cannot be quoted there is left out. Root-owned, like sshd_config.
+set -u
+setenv=""
+while IFS= read -r -d '' entry; do
+  name=${entry%%=*}
+  value=${entry#*=}
+  case "$name" in
+    HOME | HOSTNAME | PWD | OLDPWD | SHLVL | _ | USER | LOGNAME | SHELL | MAIL | TERM) continue ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+  [[ "$value" == *[\"\\$'\n\r']* ]] && continue
+  setenv+=" \"$name=$value\""
+done < <(env -0)
+if [[ -n "$setenv" ]]; then
+  exec /usr/sbin/sshd -i -f /etc/cactus/sshd_config -o "SetEnv$setenv"
+fi
+exec /usr/sbin/sshd -i -f /etc/cactus/sshd_config
