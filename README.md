@@ -23,7 +23,7 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 
 ## Is this vibe coded?
 
-The code is implemented by coding agents, but architectural choices and design reviews are made by people only. Agents are good at carrying out a well-defined change, less so at deciding what the software should be and how its parts fit together: that stays with people, who steer each change instead of accepting whatever comes out. Extensive tests and a documented architecture make this work: they let a person review what the agents built at the level of behaviour and design, spot what is wrong or missing, and improve it without reading every line. The time no longer spent writing code goes into design, testing and review. In addition, a security review of the code is always done, together with one of the use case: how Cactus could be turned against its user.
+The code is implemented by coding agents, but architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation then make the result reviewable by its behaviour and design, without reading every line, so what is wrong or missing is found and improved. In addition, a security review of the code and of the use case is always done.
 
 ## Documentation
 
