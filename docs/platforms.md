@@ -127,6 +127,14 @@ What the operating system adds on top:
 - **macOS.** **Reopen windows when logging back in**, in the dialog of *Log Out* and *Restart*, starts the editor again at login, and the editor then restores its windows unless the setting above says otherwise. colima does not start by itself after a restart: run `colima start` before the next session.
 - **Linux.** Desktops do not start the editor again by themselves unless you set up session saving; the setting above is enough.
 
+**The "Reopen in Container" prompt.** A workspace that had a session keeps the `.devcontainer/devcontainer.json` Cactus wrote, so opening the folder in VS Code or Cursor outside a session shows *Folder contains a Dev Container configuration file. Reopen folder to develop in a container*. Reopening there starts a container with no credentials, no session rules and no journal: always start sessions with Cactus. To stop the prompt:
+
+- **VS Code:** click **Don't Show Again…** in the prompt, then **Current Folder** (this workspace) or **Any Folder** (every folder). VS Code keeps that choice in its own state, not in a settings file.
+- **Cursor:** `"dev.containers.showReopenInContainerPrompt": false` in the user settings (every folder) or in the folder's `.vscode/settings.json` (this workspace only).
+- **Kiro** has no Dev Containers support and does not ask.
+
+Cactus opens its own sessions directly in the container, so neither choice affects them.
+
 If a window was reopened anyway, close it, and remove the container it tried to create (it stays in the *Created* state; the next session on that workspace removes it too):
 
 ```bash
