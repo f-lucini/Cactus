@@ -36,7 +36,7 @@ your editor (VS Code, Cursor, Kiro) attaches to the container   analysis sandbox
 
 ## A session's life
 
-1. **Start.** Cactus checks the workspace (not your home, not the tool's own checkout), resolves every profile's session policy, and shows you the table of accounts, roles and policies before anything is assumed. A profile whose policy cannot be resolved gets no credentials: the start stops.
+1. **Start.** Cactus checks the workspace (not your home or a directory with your credentials), resolves every profile's session policy, and shows you the table of accounts, roles and policies before anything is assumed. A profile whose policy cannot be resolved gets no credentials: the start stops.
 2. **Credentials.** For each AWS profile it assumes the role with the session policy, and writes the temporary credentials where the container reads them. It renews them before they expire, for as long as the session runs.
 3. **The container.** Cactus writes the container's configuration itself (the mounts, the capabilities it drops, the agent's managed files) and opens the editor on it. The container cannot change that configuration.
 4. **Work.** The agent works with what the session allows. When it needs more, it writes a request; you answer on the terminal or in the Web UI, and a grant is applied by renewing the credentials with a wider session policy, never beyond the role.

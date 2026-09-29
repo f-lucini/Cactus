@@ -25,7 +25,7 @@ venv\Scripts\activate
 pip install -e ".[dev,ui]"
 ```
 
-**Working on Cactus inside a Cactus session:** give the session a second clone or a worktree, never the checkout Cactus runs from. See [Contributing with Cactus](contributing.md).
+**Working on Cactus inside a Cactus session:** a session can run on this checkout, the one Cactus runs from included; then read what the agent changed before your machine runs Cactus again. See [Contributing with Cactus](contributing.md).
 
 ## Unit tests
 

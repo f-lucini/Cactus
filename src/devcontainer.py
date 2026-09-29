@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
@@ -154,37 +153,6 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
         raise WorkspaceSafetyError(
             f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
             f"container. Pick a project directory.")
-
-
-def tool_locations() -> tuple[Path, Path]:
-    """
-    Where the running tool's own code lives on the host: the directory that
-    holds this package (with an editable install, the checkout, with api/ and
-    the Web UI's build) and the Python environment it runs in.
-    """
-    return Path(__file__).resolve().parent.parent, Path(sys.prefix).resolve()
-
-
-def check_not_the_tool(workspace: Path, locations: Optional[tuple[Path, Path]] = None) -> None:
-    """
-    Refuse a workspace that overlaps the code of the cactus that confines it:
-    the container would rewrite what the host runs next (the policies, the
-    checks, the Web UI page that holds the API token). The checkout counts
-    with its parents and its folders, except a git working tree of its own
-    inside it (a worktree: the host runs nothing from there); the environment
-    with its parents only (a system Python's /usr holds more than cactus).
-    How to work on cactus in a session: docs/contributing.md.
-
-    Raises:
-        WorkspaceSafetyError
-    """
-    code, environment = locations or tool_locations()
-    inside = code in workspace.parents and not (workspace / ".git").exists()
-    if workspace in (code, environment) or inside or workspace in code.parents or workspace in environment.parents:
-        raise WorkspaceSafetyError(
-            f"{workspace} overlaps the cactus that is running ({code}), and the workspace is writable from the "
-            f"container: the agent could change the code your machine runs next. Give the session a second "
-            f"clone or a worktree (git worktree add ../cactus-dev); see docs/contributing.md.")
 
 
 def workspace_hash(workspace_path: str) -> str:

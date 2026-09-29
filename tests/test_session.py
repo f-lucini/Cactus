@@ -1858,36 +1858,6 @@ class TestWorkspaceLocationEverywhere:
         check_workspace_location(PureWindowsPath("C:/Users/me/src/app"), PureWindowsPath("C:/Users/me"))
 
 
-class TestNotTheTool:
-    """The workspace must not overlap the code of the cactus that confines it (docs/contributing.md)."""
-
-    def test_the_checkout_its_parents_its_folders_and_the_venv_are_refused(self, tmp_path):
-        from cactus.devcontainer import check_not_the_tool
-        checkout, venv = tmp_path / "cactus", tmp_path / "venv"
-        for workspace in (checkout, tmp_path, checkout / "ui" / "web", checkout / "api", checkout / "src" / "sandbox",
-                          venv):
-            with pytest.raises(WorkspaceSafetyError, match="worktree"):
-                check_not_the_tool(workspace, (checkout, venv))
-
-    def test_a_second_clone_and_a_worktree_are_fine(self, tmp_path):
-        from cactus.devcontainer import check_not_the_tool
-        checkout, venv = tmp_path / "cactus", tmp_path / "venv"
-        check_not_the_tool(tmp_path / "cactus-dev", (checkout, venv))
-        worktree = checkout / ".claude" / "worktrees" / "dev"  # its own git working tree: the host runs nothing there
-        worktree.mkdir(parents=True)
-        (worktree / ".git").write_text("gitdir: ../../../.git/worktrees/dev\n")
-        check_not_the_tool(worktree, (checkout, venv))
-
-    def test_a_project_under_a_system_python_is_fine(self, tmp_path):
-        from cactus.devcontainer import check_not_the_tool
-        usr = tmp_path / "usr"  # sys.prefix of a system Python
-        check_not_the_tool(usr / "local" / "src" / "app", (tmp_path / "home" / "cactus", usr))
-
-    def test_the_running_tool_is_among_the_locations(self):
-        from cactus import devcontainer
-        assert Path(devcontainer.__file__).resolve().parent.parent == devcontainer.tool_locations()[0]
-
-
 class TestAgentEditorAndJournal:
     """Codex in the container, Kiro on the outside, and the host's journal of the chat (L7, L9, L10)."""
 
