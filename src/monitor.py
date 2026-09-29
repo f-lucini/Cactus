@@ -191,9 +191,10 @@ class Monitor:
             return None  # nothing for a model: the chat is carried over to the next window
 
         # The host's journal of the chat, not the agent's own transcript (journal.py).
-        chat = collect_chats(sources, self.chat_since, now)
+        journal_dir = session.layout.journal_dir(session.session_id)  # the editor's own AI's records
+        chat = collect_chats(sources, self.chat_since, now, journal_dir)
         chat = {**chat, "messages": _cap_messages(chat["messages"])}
-        user_requests = collect_chats(sources, self.session_start - CHAT_MARGIN, now)["requests"]
+        user_requests = collect_chats(sources, self.session_start - CHAT_MARGIN, now, journal_dir)["requests"]
         findings = deterministic_findings(events, chat, warnings, new_requests, egress)
 
         self.index += 1

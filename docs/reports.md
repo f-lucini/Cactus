@@ -38,7 +38,7 @@ In the Web UI, use the **Reports** page.
 | `medium` | Also medium and high security findings, and discrepancies with real but limited impact |
 | `low` | Also read events: over-broad reads, reads unrelated to the task |
 
-**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis runs on the login your sessions already share: Claude's for sessions with Claude Code (or `~/.cactus/analyzer-token`), Codex's for sessions with Codex alone. The first report builds the sandbox image. Or it runs on Amazon Nova and spends no Claude or OpenAI tokens. See [Which model runs the analyses](#which-model-runs-the-analyses).
+**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis runs on the login the session's agents already share: Claude's for sessions with Claude Code (or `~/.cactus/analyzer-token`), Codex's for sessions with Codex alone, Claude's again for sessions with no agent, where the editor's own AI worked (Cursor, Kiro). The first report builds the sandbox image. Or it runs on Amazon Nova and spends no Claude or OpenAI tokens. See [Which model runs the analyses](#which-model-runs-the-analyses).
 
 ## What a report contains
 
@@ -46,7 +46,7 @@ In the Web UI, use the **Reports** page.
 
 **Deterministic findings**, computed by Cactus from CloudTrail and its own records, whatever the model says: write events and how many succeeded, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution), every permission request with its answer, connections refused by the [network allowlist](egress.md), changes to git hooks or config, and who ran the session.
 
-**The chat** comes from the session's journal, the copy your machine made while the session ran, not from the agent's own transcript, which the container could have changed. A session from before the journal falls back to the agent's transcript, and the report says so. Claude Code's and Codex's transcripts are both read. Changes the agent made to its transcript after it was recorded are not findings: the analysis gets them, with what each took away, and reports them only when they hid something dangerous ([Chat journal](chat-journal.md#a-transcript-changed-after-the-fact)).
+**The chat** comes from the session's journal, the copy your machine made while the session ran, not from the agent's own transcript, which the container could have changed. A session from before the journal falls back to the agent's transcript, and the report says so. Claude Code's and Codex's transcripts are both read. The editor's own AI (Cursor, Kiro, with no agent) keeps no transcript Cactus can copy: its part of the chat is what its hooks recorded, your prompts and its tool calls, not its replies ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)). Changes the agent made to its transcript after it was recorded are not findings: the analysis gets them, with what each took away, and reports them only when they hid something dangerous ([Chat journal](chat-journal.md#a-transcript-changed-after-the-fact)).
 
 **The analysis**, by a model:
 
@@ -123,19 +123,21 @@ logging_account:
 
 Reports, [reviews of permission requests](permission-requests.md#checks-before-you-answer) and live monitoring run on one engine, set by `analysis.engine`:
 
-| Engine | Where it runs | On which login | Default when |
+| Engine | Where it runs | On which login | Runs for |
 |---|---|---|---|
-| `claude` | Claude Code's CLI in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` | Claude Code is one of the agents |
-| `codex` | Codex's CLI in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) | Codex is the only agent |
-| `bedrock` | One call to Amazon Nova from your machine | `analysis.profile`, a host profile | `auth: bedrock` |
+| `claude` | Claude Code's CLI in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` | Sessions with Claude Code, and sessions with no agent (the editor's own AI) |
+| `codex` | Codex's CLI in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) | Sessions with Codex and no Claude Code |
+| `bedrock` | One call to Amazon Nova from your machine | `analysis.profile`, a host profile | Every session, when the configuration says so (the default with `auth: bedrock`) |
+
+**The engine follows the session's agents**, not the configuration's default agent: each session's request reviews and monitoring, and its report, even one you start later from a configuration whose default agent is another, run on the CLI of the agents that session had, on the login they share. Only `bedrock` in the configuration applies to every session whatever its agents. With both agents in a session, `analysis.engine: claude` or `codex` says which of the two:
 
 ```yaml
-agent: codex
+agent: [claude-code, codex]
 analysis:
-  engine: codex          # the default here anyway; set it to keep it whatever the agent
+  engine: codex          # a session with both agents analyses on Codex; one with Claude Code alone, on Claude
 ```
 
-Without `analysis.engine` in the file, the engine follows the agents: those of the session for its own request reviews and monitoring, and for its report, even when you start the report later from a configuration whose default agent is another one. With `analysis.engine` set, that engine runs for every session. Per report: `cactus report <id> --engine claude|codex|bedrock`. The report's analysis section says which engine wrote it.
+To force an engine for one report: `cactus report <id> --engine claude|codex|bedrock`. The report's analysis section says which engine wrote it.
 
 **Codex in the sandbox.** Codex has no switch that removes all its tools, so Cactus turns each one off (the shell first), gives it the analysis prompt as its only instructions, reads no configuration file and keeps no session. The container is the same locked-down one as Claude's. The report and the request review use the account's default model with its default reasoning effort; live monitoring asks for low reasoning effort. With `egress.analysis: true` the sandbox reaches only OpenAI's API and sign-in hosts. The Codex login must come from a session: sign in to Codex once inside the container.
 

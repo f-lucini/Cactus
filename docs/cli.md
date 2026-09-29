@@ -46,7 +46,7 @@ cactus ~/proj --report-after 5 --monitor-every 15   # an automatic report, and a
 | `-a`, `--ask-access true\|false` | Let the agent ask you for more permissions (default `true`). See [Permission requests](permission-requests.md) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | Privilege-escalation denies for this session. See [Session policies](session-policies.md#escalation-guard) |
 | `--egress open\|allowlist` | Network access of the container for this session. See [Network access](egress.md) |
-| `--agent claude-code\|codex` | The coding agent in the container (default from `agent`: Claude Code). Both in one session: `--agent claude-code,codex`, or the option twice. See [Agents and editors](agents-and-editors.md) |
+| `--agent claude-code\|codex\|none` | The coding agent in the container (default from `agent`: Claude Code, or none with Cursor and Kiro). Both in one session: `--agent claude-code,codex`, or the option twice; `none` for the editor's own AI only. See [Agents and editors](agents-and-editors.md) |
 | `--ide vscode\|cursor\|kiro` | The editor that opens on the container (default from `ide`: VS Code). Kiro attaches over SSH: see [Kiro](agents-and-editors.md#kiro) |
 | `--report-after MINUTES` | Run the activity report that many minutes after this session ends; `0` is off. Default from `analysis.auto_minutes` |
 | `--monitor-every MINUTES` | Review the session's new activity every that many minutes while it runs (5 to 240); `0` is off. Default from `analysis.monitor_minutes` |
@@ -119,11 +119,11 @@ egress: open                 # open | allowlist
 analysis:
   auto: false                # the activity report after every session
   monitor_minutes: 0         # live monitoring every N minutes; 0 = off
-agent: claude-code           # or codex, or [claude-code, codex]
+agent: claude-code           # or codex, [claude-code, codex], or none (the default with cursor and kiro)
 ide: vscode                  # or cursor, kiro
 auth: login                  # or {mode: bedrock, agent_profile: <profile for the agent>}
 analysis:
-  engine: claude             # or codex, or bedrock with profile: <profile for Nova>; default: follows the agent
+  engine: claude             # a preference between a session's agents, or bedrock with profile: <profile for Nova>
 ```
 
 Unknown keys produce a warning; invalid values stop the command before any AWS call. The Web UI's **Settings** page edits the same file. Every key is described in the [Configuration reference](configuration.md), and [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example.

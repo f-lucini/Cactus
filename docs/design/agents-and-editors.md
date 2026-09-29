@@ -40,7 +40,9 @@ With `auth: login`, each agent's login is kept on your machine (`~/.cactus/claud
 
 With `auth: bedrock`, the agent uses an AWS profile you prepared for it. The host resolves it to temporary credentials and writes them, renewed, next to a profile of the same name in the session's read-only `~/.aws`; the profile's configuration, your SSO cache and any keys stay on your machine. Cactus does not narrow that profile: its permissions are what you gave it.
 
-The analyses (report, request review, monitoring) run in the analysis sandbox on the agent the session has a login for: Claude when Claude Code is one of the agents, Codex when it is the only one, unless `analysis.engine` picks one (Nova included).
+The analyses (report, request review, monitoring) run in the analysis sandbox on the agent the session has a login for: Claude when Claude Code is one of the agents, Codex when it is the only one, Claude with no agent; `analysis.engine` can only pick between two agents, or send every session to Nova.
+
+**The editor's own AI.** Cursor and Kiro have an AI of their own, so a session with them installs no agent unless one is chosen. What an agent gets from its managed files, their AI gets through the editor's own layer, where the editor's user and project settings do not reach and the container cannot write: Kiro's global steering and global hooks in the container's home, Cursor's administrator hooks file. The hooks are the same `cactus-record` with the editor's name, so the journal keeps those records apart; the editor leaves no transcript to copy, so the records are that AI's chat for the analyses. It is weaker than an agent's managed settings: an editor can let its user switch a hook off, and Kiro runs hooks only in a trusted workspace.
 
 ## How each editor attaches
 
@@ -49,7 +51,7 @@ The analyses (report, request review, monitoring) run in the analysis sandbox on
 | Attaches with | Microsoft's Dev Containers extension | Cursor's own Dev Containers extension | Open Remote - SSH, over `docker exec` |
 | Who starts the container | The editor, from the configuration Cactus wrote | The editor | Cactus, with the Dev Containers command-line tool |
 | Extensions from | Microsoft's marketplace | Cursor's marketplace | Open VSX |
-| Its own AI | None in the way | In the Cursor application, outside the journal | In the container (Kiro runs it with the other extensions), on your shared Kiro login; outside the journal |
+| Its own AI | None in the way | Its tools run in the container; with no agent it gets the session's rules and the journal's hooks through the administrator's hooks file there | In the container (Kiro runs it with the other extensions), on your shared Kiro login; with no agent it gets the rules as global steering and the journal's hooks as global hooks |
 
 **Kiro without Dev Containers.** Kiro has no Dev Containers support, so Cactus starts the container itself with the reference Dev Containers tool, from the same configuration, installs Kiro's remote server for your Kiro version and the session's extensions, and adds one SSH host per workspace to your SSH configuration. That host's connection is an SSH server run on the standard input and output of `docker exec`: no daemon, no port, on your machine or in the container. Its tunnels can reach only the container's own loopback. An SSH server gives its sessions a clean environment, so the container's (the agent's home, git's own configuration, the allowlist's proxy) would not reach Kiro's server: a small wrapper in the image starts `sshd` with that environment, the one the Dev Containers extension gives VS Code.
 

@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
-from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent, agents_title, as_agents
+from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent, agents_title, as_agents, editor_ai_files
 from .config import BASE_DIR_NAME, builtin_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
@@ -248,6 +248,10 @@ def generate_devcontainer_json(
         # Managed instructions (ask_access) and settings: the journal's hooks,
         # Bedrock, and for Codex its sandbox mode.
         mounts.append(f"source={session}/context,target={agent.managed_dir},type=bind,readonly")
+    for path, (name, _content) in editor_ai_files(editor.key, "" if ask_access else None, record).items():
+        # The same for the editor's own AI, one file each where it reads them
+        # (agents.py): Kiro's steering and hooks, Cursor's administrator hooks.
+        mounts.append(f"source={session}/context/{name},target={path},type=bind,readonly")
     if ask_access:
         mounts += [
             f"source={session}/bin/{PERM_COMMAND},target={PERM_COMMAND_MOUNT},type=bind,readonly",
@@ -332,14 +336,14 @@ def generate_devcontainer_json(
 
     # The built-in extensions (the agents' first, then Live Preview) are always
     # installed; the config's `extensions` are added after them, de-duplicated.
-    extension_ids = list(dict.fromkeys([*builtin_extensions(*agents), *(extensions or [])]))
+    extension_ids = list(dict.fromkeys([*builtin_extensions(*agents, editor=editor), *(extensions or [])]))
 
     # No postStartCommand: every tool is already in the image and the login needs
     # no wiring inside the container, so nothing runs at start.
     return {
         # The name ends up in the editor's window title ("[Dev Container: ...]"),
         # which is how the tool finds this session's window to close it at stop.
-        "name": f"{agents_title(agents)} Session {ws_hash}",
+        "name": f"{agents_title(agents) if agents else editor.name} Session {ws_hash}",
         "image": devcontainer_image(agent_cli, tools, agents),
         "init": True,
         "updateRemoteUserUID": True,

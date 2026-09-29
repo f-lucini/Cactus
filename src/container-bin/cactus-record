@@ -10,6 +10,10 @@
 # then does the call go on. No answer in time and the call is refused (exit 2):
 # nothing runs unrecorded. Files only, no network; needs nothing but bash and
 # coreutils. The host validates everything.
+#
+# `cactus-record kiro` (or cursor): the hook of the editor's own AI, whose
+# records the host keeps apart from the agents' (it has no transcript of its
+# own there): the name goes in the record's file name.
 set -u
 
 RECORD=/run/cactus/record
@@ -27,6 +31,10 @@ if [ ! -d "$RECORD" ] || [ ! -w "$RECORD" ]; then
 fi
 
 id="$(date +%s%N)-$$-$RANDOM"
+source=""
+case "${1:-}" in
+  kiro | cursor) source=".$1" ;;
+esac
 tmp="$RECORD/.$id.tmp"
 # Past the limit the host gets a truncated record and says so; the rest of the
 # input is still read, so the agent is not left writing into a closed pipe.
@@ -34,7 +42,7 @@ if ! { head -c "$((MAX_BYTES + 1))" > "$tmp"; cat > /dev/null; }; then
   rm -f -- "$tmp"
   refuse "cannot write the record, so this was not run."
 fi
-mv -f -- "$tmp" "$RECORD/$id.json" || refuse "cannot write the record, so this was not run."
+mv -f -- "$tmp" "$RECORD/$id$source.json" || refuse "cannot write the record, so this was not run."
 
 for ((i = 0; i < WAIT_TENTHS; i++)); do
   if [ -e "$ACKS/$id" ]; then

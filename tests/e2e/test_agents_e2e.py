@@ -221,7 +221,9 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         pytest.skip("needs the OpenSSH client")
     workspace = new_workspace(tmp_path_factory, "editor-kiro")
     # agent_cli: the CLI variant of the tools image, already built by the tests above.
-    with running_session(docker_env, workspace, "profiles: []\nide: kiro\nagent_cli: true\n", up=False) as state:
+    # Kiro brings its own AI and gets no agent unless asked: here Claude Code is asked for.
+    with running_session(docker_env, workspace, "profiles: []\nide: kiro\nagent: claude-code\nagent_cli: true\n",
+                         up=False) as state:
         name = f"cactus-{state['ws_hash']}"
         # cactus started the container itself, under its SSH host's name, and installs Kiro's server in it.
         assert state["container"].inspect()["Name"] == f"/{name}"
@@ -244,6 +246,14 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         run([*ssh, "echo t > ~/.aws/sso/cache/kiro-auth-token.json"], timeout=60)
         kiro_data = state["layout"].workspace_dir(state["ws_hash"]) / "kiro-data"
         assert (kiro_data / "kiro-auth-token.json").read_text() == "t\n"
+        # Kiro's own AI: its global hooks, read-only, record on the host through cactus-record, apart from the agent's.
+        hooks = run([*ssh, "cat ~/.kiro/hooks/cactus.json; touch ~/.kiro/hooks/cactus.json 2>&1 || true"],
+                    timeout=60).stdout
+        assert '"UserPromptSubmit"' in hooks and "cactus-record kiro" in hooks and "Read-only" in hooks
+        run([*ssh, "echo '{\"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"hello from kiro\"}' "
+                   "| /usr/local/bin/cactus-record kiro"], timeout=60)
+        events = read_events(state["layout"].journal_dir(state["session_id"]))
+        assert any(e.get("editor") == "kiro" and e.get("prompt") == "hello from kiro" for e in events), events
         # Nothing listens in the container (but Docker's own DNS resolver on
         # 127.0.0.11, on every user-defined network), and nothing forwards back to the host.
         listening = [line for line in run([*ssh, "ss -ltn | tail -n +2 || true"], timeout=60).stdout.splitlines()

@@ -40,7 +40,7 @@ except ImportError:
 # See HealthResponse.api_revision; the Web UI requires the value it was built for,
 # and its index.html names it (UI_REVISION_META): a build made for an earlier
 # revision gets a notice to rebuild it (_index_response).
-API_REVISION = 6
+API_REVISION = 7
 UI_REVISION_META = re.compile(rb'<meta name="cactus-api-revision" content="(\d{1,6})"')
 STALE_BUILD_NOTICE = (
     '<div role="alert" style="padding:10px 16px;background:#e8b843;color:#241a03;'

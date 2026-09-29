@@ -1,15 +1,17 @@
 # Agents and editors
 
-A session runs a coding agent in the container, or two side by side, and opens one editor on it. Both are a choice per user, per organization or per session; everything else (credentials, policies, permission requests, reports) works the same whichever you pick.
+A session runs a coding agent in the container, or two side by side, or none, and opens one editor on it. Both are a choice per user, per organization or per session; everything else (credentials, policies, permission requests, reports) works the same whichever you pick.
 
 | | Choices | Set with |
 |---|---|---|
-| Agent | `claude-code` (default): Claude Code · `codex`: OpenAI Codex · both: `[claude-code, codex]` | `agent:` in the configuration, `--agent`, **Coding agents** in the Web UI's start form and **Settings**, *Customize* in the VS Code extension |
+| Agent | `claude-code` (the default with VS Code): Claude Code · `codex`: OpenAI Codex · both: `[claude-code, codex]` · `none` (the default with Cursor and Kiro): the editor's own AI only | `agent:` in the configuration, `--agent`, **Coding agents** in the Web UI's start form and **Settings**, *Customize* in the VS Code extension |
 | Editor | `vscode` (default): VS Code · `cursor`: Cursor · `kiro`: Kiro | `ide:` in the configuration, `--ide`, **Editor** in the Web UI's start form and **Settings**, *Customize* in the VS Code extension |
 
 ```bash
 cactus start ~/my-project --agent codex --ide cursor -p dev=readonly
 cactus start ~/my-project --agent claude-code,codex       # both agents in one session
+cactus start ~/my-project --ide kiro                       # Kiro's own AI, no agent installed
+cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude Code next to its AI
 ```
 
 The session list (Web UI, extension) and the report say which agents and editor each session ran.
@@ -22,6 +24,7 @@ The session list (Web UI, extension) and the report say which agents and editor 
 - [VS Code and Cursor](#vs-code-and-cursor)
 - [Kiro](#kiro)
 - [Both agents in one session](#both-agents-in-one-session)
+- [The editor's own AI](#the-editors-own-ai)
 - [What each agent is told](#what-each-agent-is-told)
 - [How it works](#how-it-works)
 
@@ -42,8 +45,8 @@ What changes with them, and what it can mean for you:
 | | How it differs from Claude Code in VS Code | Limits and possible impact |
 |---|---|---|
 | Codex | Its rules and hooks are in `/etc/codex/requirements.toml`, not in a managed CLAUDE.md; it runs in full access mode, because its own sandbox cannot run in the container ([Codex](#codex)) | The container is its only sandbox, as it is for Claude Code. The analyses (report, request review, monitoring) run on Codex in the analysis sandbox when Codex is the only agent, on its shared login; Codex's tools are turned off one by one there, as it has no single switch for them ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)). Its hosted tools (web search) run at OpenAI and reach the journal only through the transcript. A new Codex release can change its configuration or its hooks: check the journal of your first session after an update |
-| Cursor | Its own Dev Containers extension and URI form; extensions from Cursor's marketplace, not Microsoft's | Cursor's own AI features run in the Cursor application on your machine: their chat and what they do are not in the journal or the report, and Cactus's hooks do not hold their tool calls. An extension version on Cursor's marketplace can lag behind (the Codex extension did by a week), or be missing. The window is closed at stop by the *Cactus session window* extension in the container, which runs only once Cursor's extension host does (Cursor may ask you to sign in first); on WSL Cactus closes it from Windows too. In unattended runs on Ubuntu and Windows it stayed open, and Cursor then tried to create the container again; that container cannot start without the session, and the next session's stop removes it (or `docker rm` it). Close the Cursor window before you stop the session, and keep Cursor from reopening it ([Platforms](platforms.md#keep-the-editor-from-reopening-a-finished-session)) |
-| Kiro | No Dev Containers support: Cactus starts the container with the Dev Containers CLI and Kiro attaches over SSH (`docker exec` into `sshd`); Cactus adds `Include cactus.conf` to your SSH config | Kiro's own AI (specs, its agent) runs in the container, signed in with your Kiro login ([Kiro's own AI](sign-in.md#kiros-own-ai)), and is not recorded in the journal: the report does not see its chat, only its AWS activity. Extensions come from Open VSX. Kiro's remote server is downloaded from Kiro for your Kiro version: a Kiro update that changes it can stop the attach. Kiro starts the extensions in the container (the agent's, and the one that closes the window at stop) only once you have answered its prompt to trust the remote host; until then the agent is not available, and outside WSL the window stays open at stop |
+| Cursor | Its own Dev Containers extension and URI form; extensions from Cursor's marketplace, not Microsoft's | With no agent (the default in Cursor), Cursor's own AI gets the journal's hooks and the session's rules through Cursor's administrator hooks file in the container ([The editor's own AI](#the-editors-own-ai)); this is not yet checked in the Cursor window. An extension version on Cursor's marketplace can lag behind (the Codex extension did by a week), or be missing. The window is closed at stop by the *Cactus session window* extension in the container, which runs only once Cursor's extension host does (Cursor may ask you to sign in first); on WSL Cactus closes it from Windows too. In unattended runs on Ubuntu and Windows it stayed open, and Cursor then tried to create the container again; that container cannot start without the session, and the next session's stop removes it (or `docker rm` it). Close the Cursor window before you stop the session, and keep Cursor from reopening it ([Platforms](platforms.md#keep-the-editor-from-reopening-a-finished-session)) |
+| Kiro | No Dev Containers support: Cactus starts the container with the Dev Containers CLI and Kiro attaches over SSH (`docker exec` into `sshd`); Cactus adds `Include cactus.conf` to your SSH config | Kiro's own AI (specs, its agent) runs in the container, signed in with your Kiro login ([Kiro's own AI](sign-in.md#kiros-own-ai)); with no agent (the default in Kiro) it gets the session's rules as global steering and the journal's hooks as global hooks ([The editor's own AI](#the-editors-own-ai)): the journal holds its prompts and tool calls, not its replies. Extensions come from Open VSX. Kiro's remote server is downloaded from Kiro for your Kiro version: a Kiro update that changes it can stop the attach. Kiro starts the extensions in the container (the agent's, and the one that closes the window at stop) only once you have answered its prompt to trust the remote host; until then the agent is not available, and outside WSL the window stays open at stop |
 
 Fixes and reports are welcome: open a pull request, following [Development](development.md) and [Contributing](contributing.md). A change to an agent or an editor should come with its end-to-end test, as `tests/e2e/test_agents_e2e.py` does, and say on which platforms it was tried.
 
@@ -72,7 +75,7 @@ Both attach with their own Dev Containers extension, which builds and starts the
 
 Cactus opens the editor on the container directly (`code --folder-uri …`, `cursor --folder-uri …`); the `code` or `cursor` command must be on the `PATH`. Both editors forward the gpg-agent and X11 sockets into the containers they start; Cactus blocks both in every session ([Container tools](container.md)).
 
-Cursor's own AI features run in the Cursor application on your machine, not in the container: their chat is not part of the session's journal or report. Use the agent's extension for work you want Cactus to record.
+Cursor brings its own AI, so a Cursor session installs no agent unless you choose one; see [The editor's own AI](#the-editors-own-ai).
 
 ## Kiro
 
@@ -109,6 +112,25 @@ agent: [claude-code, codex]      # the first is the primary one: it is listed fi
 Both extensions are installed, each agent gets its own home, login and managed configuration, with the same session rules, and the journal records both. Nothing else changes: the same policies, the same `cactus-perm`, the same report, which reads both agents' chats merged in time order. With `agent_cli: true` the tools image has both command-line tools (a separate image, built once). With `egress: allowlist` both agents' sign-in hosts are reachable. With `auth: login` each agent keeps its own login; with `auth: bedrock` both use the agent profile.
 
 Codex is still experimental, so a session with both is too ([Support status](#support-status)).
+
+## The editor's own AI
+
+Cursor and Kiro bring an AI of their own, so a session with either installs **no agent** unless you choose one (`agent:`, `--agent`, the **Coding agents** boxes; `agent: none` says it explicitly with VS Code too). Nothing is installed that you did not pick: not the agents' extensions, not Live Preview. Their AI then gets what the agents get from their managed files, through the editor's own mechanism, in files the container cannot change:
+
+| | Kiro | Cursor |
+|---|---|---|
+| The session's rules (`ask_access`) | Global steering, `~/.kiro/steering/cactus.md`, always included | The additional context of its `sessionStart` hook |
+| The journal's hooks (prompts, tool calls) | Global hooks, `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | The administrator's hooks file, `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
+| Status | Checked in the end-to-end suite: the files are read-only in the container, a hook's record reaches the host | Written from Cursor's own code (it reads that file from the container); not yet checked in the Cursor window |
+
+What it covers, and what it does not:
+
+- **Permission requests.** The rules tell the editor's AI about `cactus-perm`, as they tell an agent; you answer the request the same way.
+- **The journal and the report.** Each prompt and each tool call is on the host's record before it runs, as with an agent. The editor keeps no transcript Cactus can copy, so the report's chat for its AI is those records: your prompts and its tool calls with their input, not its replies ([Chat journal](chat-journal.md)).
+- **Weaker than an agent's managed settings.** The editor's user and project settings cannot remove these files, but Kiro runs its hooks only in a workspace it trusts, and lets you switch a hook off in its settings. If a hook does not run, its prompts and tool calls are not recorded; the AWS activity still is, in CloudTrail.
+- **The analyses** run on Claude in the sandbox (a Claude login from an earlier session, or `~/.cactus/analyzer-token`), or on Nova with `analysis.engine: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
+
+With an agent chosen as well, both work side by side: the agent with its managed files, the editor's AI with its own, each recorded apart.
 
 ## What each agent is told
 

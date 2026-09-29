@@ -73,9 +73,14 @@ class TestAnalysisEngine:
         """The sessions share a Codex login and none of Claude's: the analyses run on the one they have."""
         assert Config._from_dict({"agent": "codex"}).analysis.codex
         assert Config._from_dict({"agent": ["codex", "claude-code"]}).analysis.engine == "claude"
-        assert Config._from_dict({"agent": "codex", "analysis": {"engine": "claude"}}).analysis.engine == "claude"
+        # The file's claude or codex is a preference among the session's agents; bedrock is kept.
+        assert Config._from_dict({"agent": "codex", "analysis": {"engine": "claude"}}).analysis.engine == "codex"
+        assert Config._from_dict({"agent": ["claude-code", "codex"], "analysis": {"engine": "codex"}}).analysis.codex
+        assert Config._from_dict({"agent": "codex", "analysis": {"engine": "bedrock", "profile": "ai"}}).analysis.bedrock
+        # No agent (the editor's own AI): Claude, on a login or token of the user's.
+        assert Config._from_dict({"ide": "kiro"}).analysis.engine == "claude"
         assert Config._from_dict({"agent": "codex", "auth": BEDROCK, "analysis": NOVA}).analysis.bedrock
-        assert Config._from_dict({"analysis": {"engine": "codex"}}).analysis.codex
+        assert Config._from_dict({"analysis": {"engine": "codex"}}).analysis.engine == "claude"  # no Codex here
 
     def test_monitor_on_codex_asks_for_little_reasoning(self, monkeypatch, tmp_path):
         from cactus import monitor
@@ -380,11 +385,13 @@ class TestAgentConfig:
         (["codex", "claude-code"], ["codex", "claude-code"]),  # the first is the primary
         ("codex, claude-code", ["codex", "claude-code"]),
         (["codex", "codex"], ["codex"]),
-        ([], ["claude-code"]),
+        ([], []),  # none: the editor's own AI only
+        ("none", []),
+        ("", ["claude-code"]),
     ])
     def test_several_agents(self, value, names):
         config = Config._from_dict({"agent": value})
-        assert config.agents == names and config.agent == names[0]
+        assert config.agents == names and config.agent == (names[0] if names else "none")
         assert [a.name for a in config.agent_records] == names
 
     @pytest.mark.parametrize("data, match", [
@@ -400,3 +407,69 @@ class TestAgentConfig:
     def test_invalid(self, data, match):
         with pytest.raises(ValueError, match=match):
             Config._from_dict(data)
+
+
+class TestEditorOwnAi:
+    """Cursor and Kiro bring their own AI: no agent unless chosen, and the session's rules and hooks natively."""
+
+    def test_no_agent_by_default_with_cursor_and_kiro(self):
+        from cactus.config import builtin_extensions
+        from cactus.launcher import CURSOR, KIRO, VSCODE
+        assert Config._from_dict({"ide": "kiro"}).agents == [] and Config._from_dict({"ide": "cursor"}).agent == "none"
+        assert Config._from_dict({"ide": "kiro", "agent": "claude-code"}).agents == ["claude-code"]
+        assert Config._from_dict({"agent": "none"}).agent_records == ()
+        assert Config._from_dict({}).agents == ["claude-code"]
+        assert builtin_extensions(editor=KIRO) == () and builtin_extensions(editor=CURSOR) == ()
+        assert builtin_extensions(CLAUDE_CODE, editor=KIRO) == ("anthropic.claude-code",)
+        assert builtin_extensions(CLAUDE_CODE, editor=VSCODE) == ("anthropic.claude-code", "ms-vscode.live-server")
+
+    def test_kiro_gets_global_steering_and_hooks(self):
+        from cactus.agents import KIRO_HOOKS, KIRO_STEERING, RECORD_COMMAND, editor_ai_files
+        files = editor_ai_files("kiro", "RULES")
+        name, steering = files[KIRO_STEERING]
+        assert name == "kiro-steering.md" and steering.startswith("---\ninclusion: always\n---") and "RULES" in steering
+        hooks = json.loads(files[KIRO_HOOKS][1])
+        assert hooks["version"] == "v1"
+        assert [(h["trigger"], h["action"]) for h in hooks["hooks"]] == [
+            ("UserPromptSubmit", {"type": "command", "command": f"{RECORD_COMMAND} kiro"}),
+            ("PreToolUse", {"type": "command", "command": f"{RECORD_COMMAND} kiro"})]
+        assert list(editor_ai_files("kiro", None)) == [KIRO_HOOKS]  # without ask_access: the hooks only
+        assert editor_ai_files("vscode", "RULES") == {}
+
+    def test_cursor_gets_the_administrators_hooks(self):
+        from cactus.agents import CURSOR_HOOKS, CURSOR_SESSION_CONTEXT, RECORD_COMMAND, editor_ai_files
+        files = editor_ai_files("cursor", "RULES")
+        hooks = json.loads(files[CURSOR_HOOKS][1])["hooks"]
+        assert hooks["preToolUse"][0]["command"] == hooks["beforeSubmitPrompt"][0]["command"] == f"{RECORD_COMMAND} cursor"
+        assert hooks["sessionStart"][0]["command"] == f"cat {CURSOR_SESSION_CONTEXT}"
+        assert json.loads(files[CURSOR_SESSION_CONTEXT][1]) == {"additional_context": "RULES"}
+
+    def test_the_container_mounts_them_read_only(self, tmp_path):
+        from cactus.launcher import KIRO
+        config = generate_devcontainer_json(tmp_path, "h", "s1", ask_access=True, agents=(), editor=KIRO)
+        assert config["customizations"]["vscode"]["extensions"] == []
+        assert config["name"] == "Kiro Session h"
+        targets = {m.split("target=")[1].split(",")[0]: m for m in config["mounts"]}
+        assert targets["/home/vscode/.kiro/steering/cactus.md"].endswith("/context/kiro-steering.md,"
+                                                                          "target=/home/vscode/.kiro/steering/cactus.md,"
+                                                                          "type=bind,readonly")
+        assert "/home/vscode/.kiro/hooks/cactus.json" in targets and "/etc/claude-code" not in targets
+
+    def test_a_kiro_session_with_no_agent(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
+        from cactus import sshremote
+        use_aws(monkeypatch, lambda profile: pytest.fail("no AWS in this session"))
+        key = tmp_path / "key"
+        key.write_text("private")
+        key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus\n")
+        monkeypatch.setattr(sshremote, "client_key", lambda base: key)
+        session = make_session(Config._from_dict({"ide": "kiro", "profiles": "none"}), workspace, layout)
+        monkeypatch.setattr(session, "_start_ssh_container", lambda: None)
+        session.start()
+        try:
+            context = layout.context_dir(session.session_id)
+            assert sorted(p.name for p in context.iterdir()) == ["kiro-hooks.json"]  # no AWS: nothing to ask for
+            meta = load_metadata(session.session_dir)
+            assert (meta.agent, meta.agents) == ("none", [])
+            assert not (layout.workspace_dir(session.ws_hash) / "claude-data").exists()
+        finally:
+            session.stop()

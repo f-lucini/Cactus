@@ -27,13 +27,13 @@ The session tells the agent which hosts it can reach, that its tools are already
 
 ## What is reachable
 
-HTTPS only (port 443), to:
+HTTPS only (port 443), to the groups below, for the agents and the editor of that session only: a Kiro session with no agent reaches Kiro's hosts and AWS, not Anthropic or OpenAI. The Web UI shows the list that applies, as fixed entries next to `egress.allow`: in **Settings** for the configuration's agents and editor, and in the start form for the ones you chose.
 
 | Group | Hosts |
 |---|---|
 | AWS | `*.amazonaws.com`, `*.api.aws`, minus the host names anyone can own under them: EC2 instances, load balancers, API Gateway and AppSync endpoints |
-| The model | With `auth: login`, the agent's sign-in and API: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex; both sets with both agents. On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
-| The editor | What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX, and for Kiro's own AI, which runs in the container, its service (`runtime.*.kiro.dev`) and sign-in (`prod.us-east-1.auth.desktop.kiro.dev`; AWS covers an IAM Identity Center one) |
+| The model | Only the session's agents, with `auth: login`: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex; both sets with both agents; none with no agent (the editor's own AI). On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
+| The editor | Only the editor of the session. What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX, and for Kiro's own AI, which runs in the container, its service (`runtime.*.kiro.dev`) and sign-in (`prod.us-east-1.auth.desktop.kiro.dev`; AWS covers an IAM Identity Center one) |
 | Packages (`egress.packages`, on by default) | PyPI, npm, Yarn, the Terraform registry and HashiCorp releases |
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
 | Yours | `egress.allow` |

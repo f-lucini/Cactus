@@ -272,6 +272,16 @@ class TestRecords:
         assert json.loads(event["tool_input"]) == {"command": "aws s3 ls"}
         assert event["transcript"] == "projects/-w/s.jsonl" and event["tool_use_id"] == "toolu_1"
 
+    def test_the_editors_own_ai_is_told_apart(self, world):
+        """`cactus-record kiro`: the record's name says whose it is, and the answer goes to the same id."""
+        world.hook(record_id="1790000000000-1-3.kiro", data={"hook_event_name": "PreToolUse", "tool_name": "executeBash",
+                                                              "tool_input": {"command": "aws s3 ls"}})
+        world.hook(record_id="1790000000000-1-4.other", data=HOOK)  # not a name cactus-record writes
+        world.poll()
+        assert os.listdir(world.acks) == ["1790000000000-1-3"]
+        [event] = read_events(world.dir)
+        assert event["editor"] == "kiro" and event["tool_name"] == "executeBash"
+
     def test_a_prompt_is_kept(self, world):
         world.hook(data={"hook_event_name": "UserPromptSubmit", "prompt": "list my buckets"})
         world.poll()

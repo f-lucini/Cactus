@@ -54,7 +54,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import CLAUDE_CODE, AGENTS, Agent, BedrockAccess, agents_title, managed_files
+from .agents import CLAUDE_CODE, AGENTS, NO_AGENT, Agent, BedrockAccess, agents_title, editor_ai_files, managed_files
 from .egress import (
     EgressError,
     EgressSetup,
@@ -185,8 +185,13 @@ class SessionMetadata:
 
 
 def session_agents(meta: Optional[SessionMetadata]) -> tuple[Agent, ...]:
-    """The agents a session ran, from its record (Claude Code when it names none this version knows)."""
+    """
+    The agents a session ran, from its record: none for the editor's own AI
+    alone (`none`), Claude Code when it names none this version knows.
+    """
     names = (meta.agents or [meta.agent]) if meta else []
+    if names == [NO_AGENT]:
+        return ()
     known = tuple(AGENTS[name] for name in names if name in AGENTS)
     return known or (CLAUDE_CODE,)
 
@@ -525,7 +530,7 @@ class Session:
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
             start_options=options,
-            agent=self.agents[0].name,
+            agent=self.agents[0].name if self.agents else NO_AGENT,
             agents=[agent.name for agent in self.agents],
             ide=self.editor.key,
         )
@@ -562,9 +567,9 @@ class Session:
         # becomes the shared one, then the workspace's copy is brought up to date
         # before the container reads it.
         self.metadata.agent_auth = {"mode": self.config.auth.mode}
-        print(f"{'Agents' if len(self.agents) > 1 else 'Agent'}: {agents_title(self.agents)}; "
-              f"editor: {self.editor.name}")
-        if self.config.auth.bedrock:
+        print(f"{'Agents' if len(self.agents) > 1 else 'Agent'}: "
+              f"{agents_title(self.agents) if self.agents else f'none, {self.ai_title} only'}; editor: {self.editor.name}")
+        if self.config.auth.bedrock and self.agents:
             print(f"{agents_title(self.agents)} {'sign' if len(self.agents) > 1 else 'signs'} in to Amazon Bedrock "
                   f"with profile {self.config.auth.agent_profile} (no sign-in of {'their' if len(self.agents) > 1 else 'its'} "
                   f"own in the container).")
@@ -650,8 +655,11 @@ class Session:
             self._open_channel()
             if self.checks_enabled and not self.config.analysis.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
-            files = ", ".join(str(self.layout.context_dir(self.session_id) / a.instructions_file) for a in self.agents)
-            print(f"{PERM_COMMAND}: enabled ({agents_title(self.agents)} {'get' if len(self.agents) > 1 else 'gets'} "
+            with_rules, without = editor_ai_files(self.editor.key, ""), editor_ai_files(self.editor.key, None)
+            names = [a.instructions_file for a in self.agents] + [
+                name for path, (name, _) in with_rules.items() if path not in without]
+            files = ", ".join(str(self.layout.context_dir(self.session_id) / n) for n in names)
+            print(f"{PERM_COMMAND}: enabled ({self.ai_title} {'get' if len(self.agents) > 1 else 'gets'} "
                   f"the session's rules as managed instructions, {files}, and can ask for extra "
                   f"AWS permissions; you answer on this terminal)")
         else:
@@ -771,7 +779,7 @@ class Session:
                   f"needs to attach: {editor.command} --install-extension {editor.remote_extension}")
         try:
             container = sshremote.start_container(Path(self.workspace_path))
-            print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(*self.agents),
+            print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(*self.agents, editor=editor),
                                                                       *self.config.extensions],
                                                   self._ssh_editor_settings()))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
@@ -1131,7 +1139,7 @@ class Session:
         alone reach the container; its configuration, SSO cache and keys do
         not. Renewed with the session's profiles; deleted at stop.
         """
-        if not self.config.auth.bedrock:
+        if not self.config.auth.bedrock or not self.agents:  # the editor's own AI has its own sign-in
             return
         auth = self.config.auth
         boto_session = boto3.Session(profile_name=auth.agent_profile, region_name=auth.region)
@@ -1198,6 +1206,11 @@ class Session:
             self._write_credentials()
             return min(self._expirations())
 
+    @property
+    def ai_title(self) -> str:
+        """Who the session's rules are for, as the text says it: the agents, or the editor's own AI."""
+        return agents_title(self.agents) if self.agents else f"{self.editor.name}'s own AI"
+
     def _logins(self) -> list[LoginOwner]:
         """The logins this session shares: each agent's with `auth: login`, and the editor's own AI's (Kiro)."""
         owners: list[LoginOwner] = [] if self.config.auth.bedrock else list(self.agents)
@@ -1248,7 +1261,7 @@ class Session:
             instructions = render_context(
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
-                agent_profile=self.config.auth.agent_profile, agent_title=agents_title(self.agents))
+                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title)
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
@@ -1260,6 +1273,9 @@ class Session:
             for name, content in managed_files(agent, instructions, bedrock).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
+        # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it.
+        for name, content in editor_ai_files(self.editor.key, instructions).values():
+            atomic_write(context_dir / name, content, 0o600)
 
     def _open_record_channel(self) -> None:
         """cactus-record, the agents' hook command, copied where the container mounts it read-only."""
@@ -1359,8 +1375,10 @@ class Session:
         except EgressError as e:
             raise SessionError(f"egress allowlist: {e}") from e
         self.metadata.egress = self.egress.to_dict()
-        print(f"Egress: allowlist through {self.egress.name}: AWS, "
-              f"{'Bedrock' if self.config.auth.bedrock else agents_title(self.agents) + ' sign-in and API'}, {self.editor.name}"
+        model = ("" if not self.agents else "Bedrock, " if self.config.auth.bedrock
+                 else f"{agents_title(self.agents)} sign-in and API, ")
+        ai = " (and its own AI)" if self.editor.own_ai else ""
+        print(f"Egress: allowlist through {self.egress.name}: AWS, {model}{self.editor.name}{ai}"
               f"{', package registries' if self.config.egress.packages else ''}"
               f"{', ' + ', '.join(self.config.egress.allow + self.config.git.hosts) if self.config.egress.allow or self.config.git.hosts else ''}. "
               f"Refusals are logged to {self.egress.log_file}")
@@ -1389,7 +1407,7 @@ class Session:
         first time and remembers the answer, so the moment to think about it is
         when the session starts, not when the dialog appears.
         """
-        extra = [e for e in self.config.extensions if e not in builtin_extensions(*self.agents)]
+        extra = [e for e in self.config.extensions if e not in builtin_extensions(*self.agents, editor=self.editor)]
         if extra:
             editor = self.editor.name
             print(f"Extensions added to this session: {', '.join(extra)}. One can ask your {editor} for the "
@@ -1867,7 +1885,7 @@ class Session:
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:
-            chat = session_chat(self.chat_sources(), self.metadata.start_time)
+            chat = session_chat(self.chat_sources(), self.metadata.start_time, self.layout.journal_dir(self.session_id))
             evidence = build_evidence(request, warnings, policy, chat)
             print(f"AI review of request {request.id} running (up to a few minutes)...")
             if self.config.analysis.bedrock:

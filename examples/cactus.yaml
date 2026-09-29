@@ -88,8 +88,10 @@ policy_validation:
 
 # The coding agent in the container: claude-code (Claude Code) or codex
 # (OpenAI Codex, experimental), or both side by side: [claude-code, codex]
-# (the first is the primary one). With Codex alone, the analyses run on
-# Codex (see analysis.engine). CLI: --agent
+# (the first is the primary one), or none: the editor's own AI only, the
+# default with ide: cursor or kiro (their AI gets the session's rules and the
+# journal's hooks natively). The analyses run on the session's own agent (see
+# analysis.engine). CLI: --agent
 agent: claude-code
 
 # The editor that opens on the container: vscode, cursor, or kiro (both
@@ -175,7 +177,7 @@ analysis:
   monitor_minutes: 0    # live review every N minutes (5-240)
   level: critical       # critical, medium, or low (also analyses read events)
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
-  # engine: bedrock     # claude, codex or bedrock; default: codex with Codex alone, else claude
+  # engine: bedrock     # bedrock for every session; claude or codex only picks between a session's two agents
   # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
   # region: eu-west-1      # bedrock: default region, then the profile's
 

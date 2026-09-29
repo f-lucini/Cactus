@@ -68,6 +68,9 @@ class Editor:
     server_command: str = ""
     # Not every feature and platform is checked with it (docs/agents-and-editors.md).
     experimental: bool = False
+    # It brings an AI of its own: a session then needs no agent of cactus's,
+    # and gets none unless one is chosen (agents.py, editor_ai_files).
+    own_ai: bool = False
 
 
 VSCODE = Editor(
@@ -86,6 +89,7 @@ CURSOR = Editor(
     hosts=("downloads.cursor.com", "cursor.blob.core.windows.net", "marketplace.cursorapi.com",
            "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
     experimental=True,
+    own_ai=True,
 )
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
@@ -99,6 +103,7 @@ KIRO = Editor(
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
     server_command="kiro-server",
     experimental=True,
+    own_ai=True,
 )
 
 EDITORS = {editor.key: editor for editor in (VSCODE, CURSOR, KIRO)}

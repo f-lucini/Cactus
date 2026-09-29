@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-from .agents import Agent
+from .agents import NO_AGENT, Agent
 from .credentials import atomic_write, same_file
 
 # What cactus-record waits for an answer; it refuses the call after that.
@@ -87,7 +87,8 @@ TRANSCRIPTS_DIR = "transcripts"
 HIDDEN_DIR = "hidden"
 MAX_COMPARE_BYTES = 64 * 1024 * 1024
 MAX_HIDDEN_BYTES = 64 * 1024 * 1024
-RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})\.json$")
+# `<id>.json` from an agent's hook, `<id>.<editor>.json` from the editor's own AI's (cactus-record).
+RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})(?:\.(kiro|cursor))?\.json$")
 RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
 
 
@@ -189,7 +190,7 @@ class Journal:
             try:
                 atomic_write(self.dir / STATE_FILE, json.dumps({
                     **summary.to_dict(),
-                    "agent": self.agents[0].name,
+                    "agent": self.agents[0].name if self.agents else NO_AGENT,
                     "agents": [agent.name for agent in self.agents],
                     "copies": {rel: {"base": f.base, "copied": f.copied, "changed": f.changed, "gone": f.gone}
                                for rel, f in self._files.items() if f.copied > f.base or f.changed or f.gone},
@@ -287,6 +288,10 @@ class Journal:
             return {**event, "error": "not a JSON object"}
         name = data.get("hook_event_name")
         event["event"] = name if name in RECORDED_EVENTS else _clip(str(name), 100)
+        source = RECORD_NAME.match(path.name)
+        if source and source.group(2):
+            # The editor's own AI: its chat is these records, with no transcript here.
+            event["editor"] = source.group(2)
         for key, limit in (("session_id", 200), ("tool_name", 200), ("tool_use_id", 200), ("turn_id", 200)):
             if isinstance(data.get(key), str):
                 event[key] = _clip(data[key], limit)

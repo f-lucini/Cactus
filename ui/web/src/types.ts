@@ -343,6 +343,8 @@ export interface ConfigResponse {
   /** The coding agents in the container (`agent` is the first), and the editor that opens on it. */
   agent: string;
   agents?: string[];
+  /** Whether the file names the agents; if not, they follow the editor (none with Cursor and Kiro). */
+  agents_set?: boolean;
   ide: string;
   /** The agent's CLI baked into the image (was claude_cli). */
   agent_cli: boolean;
@@ -362,6 +364,8 @@ export interface ConfigResponse {
     monitor_minutes: number;
     /** Where the analyses run: Claude or Codex in the sandbox, or Amazon Nova on Bedrock (no Claude or OpenAI tokens). */
     engine: AnalysisEngine;
+    /** The engine the file names, if any: claude or codex is a preference among a session's agents, bedrock is kept. */
+    engine_preference?: AnalysisEngine | null;
     /** Whether the file names the engine; if not, a session with other agents gets their default (Codex alone: codex). */
     engine_set: boolean;
     /** bedrock: host profile Nova runs on; never copied into the container. */
@@ -401,8 +405,11 @@ export interface ConfigResponse {
     tools: string[];
     builtin_extensions: string[];
     builtin_extensions_by_agent: Record<string, string[]>;
+    /** What each editor adds to the agents' extensions (Live Preview in VS Code; nothing in Cursor and Kiro). */
+    editor_extensions?: Record<string, string[]>;
     agents: { value: string; label: string; extension: string; experimental?: boolean }[];
-    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string; command?: string; experimental?: boolean }[];
+    /** own_ai: the editor brings its own AI, so a session gets no agent unless one is chosen. */
+    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string; command?: string; experimental?: boolean; own_ai?: boolean }[];
     builtin_tools: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };

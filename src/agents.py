@@ -56,6 +56,17 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
 Not supported yet (documented, not implemented): Google Vertex AI / Agent
 Platform, Microsoft Foundry, an Anthropic API key through `apiKeyHelper`, an LLM
 gateway (`ANTHROPIC_BASE_URL`).
+
+A session can also run no agent of cactus's (`agent: none`, the default with
+Cursor and Kiro, whose own AI is there already). Their AI then gets, where the
+editor has a way that its user and project files do not override, what the
+agents get from their managed files (editor_ai_files): Kiro reads global
+steering (`~/.kiro/steering/`) and global hooks (`~/.kiro/hooks/*.json`, the
+same contract as Claude Code's: JSON on stdin, exit 2 refuses) in the
+container, where its AI runs; Cursor reads an administrator's hooks file,
+`/etc/cursor/hooks.json`, from the container too. Both files are mounted
+read-only, and the hooks run `cactus-record` naming the editor, so the
+journal keeps their prompts and tool calls apart from an agent's.
 """
 
 import json
@@ -167,6 +178,8 @@ CODEX = Agent(
 
 AGENTS = {agent.name: agent for agent in (CLAUDE_CODE, CODEX)}
 DEFAULT_AGENT = CLAUDE_CODE.name
+# `agent: none`: no agent of cactus's, the editor's own AI only.
+NO_AGENT = "none"
 
 
 def agent_named(name: Optional[str]) -> Agent:
@@ -180,14 +193,17 @@ def agent_named(name: Optional[str]) -> Agent:
 def parse_agent_names(value: Union[None, str, Iterable[str]]) -> list[str]:
     """
     The agents a config value, a flag or a request names: one name, names
-    separated by commas, or a list of them; None or empty is the default.
-    In the order given, without repeats.
+    separated by commas, or a list of them; None or an empty string is the
+    default. `none`, or an empty list, is no agent at all (the editor's own
+    AI). In the order given, without repeats.
     """
     if value is None:
         return [DEFAULT_AGENT]
     items = value.split(",") if isinstance(value, str) else value
     if not isinstance(items, (list, tuple)):
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}, or a list of them")
+    if list(items) == [] or [str(i).strip() for i in items] == [NO_AGENT]:
+        return []
     names: list[str] = []
     for item in items:
         if not isinstance(item, str):
@@ -210,6 +226,8 @@ def as_agents(value: Union[Agent, Iterable[Agent]]) -> tuple[Agent, ...]:
 def agents_title(agents: Union[Agent, Iterable[Agent]]) -> str:
     """How the text names the session's agents: "Claude Code", "Claude Code and Codex"."""
     titles = [agent.title for agent in as_agents(agents)]
+    if not titles:
+        return "no coding agent"
     return titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + " and " + titles[-1]
 
 
@@ -341,3 +359,50 @@ def toml_string(value: str) -> str:
         else:
             out.append(ch)
     return '"' + "".join(out) + '"'
+
+
+# --- The editor's own AI (Kiro, Cursor) -------------------------------------------
+
+KIRO_STEERING = "/home/vscode/.kiro/steering/cactus.md"
+KIRO_HOOKS = "/home/vscode/.kiro/hooks/cactus.json"
+CURSOR_HOOKS = "/etc/cursor/hooks.json"
+CURSOR_SESSION_CONTEXT = "/etc/cursor/cactus-session-start.json"
+
+
+def editor_ai_files(editor: str, instructions: Optional[str] = None,
+                    record: bool = True) -> dict[str, tuple[str, str]]:
+    """
+    What the editor's own AI reads of the session, as {path in the container:
+    (name in the session's context directory, content)}; mounted read-only.
+    Nothing for an editor with no AI of its own (VS Code).
+
+    Kiro: the instructions as global steering, always included, and its v2
+    hooks, which hand the hook the prompt or the tool call as Claude Code
+    does. Cursor: the administrator's hooks file; the instructions go in as
+    the additional context of its sessionStart hook, since Cursor reads
+    user rules from the host's home, not the container's.
+    """
+    record_command = f"{RECORD_COMMAND} {editor}"
+    if editor == "kiro":
+        files = {}
+        if instructions is not None:
+            files[KIRO_STEERING] = ("kiro-steering.md", "---\ninclusion: always\n---\n\n" + instructions)
+        if record:
+            hooks = [{"name": f"cactus: record the {what} on the host", "trigger": trigger,
+                      "action": {"type": "command", "command": record_command}, "timeout": RECORD_HOOK_TIMEOUT}
+                     for what, trigger in (("prompt", "UserPromptSubmit"), ("tool call", "PreToolUse"))]
+            files[KIRO_HOOKS] = ("kiro-hooks.json", json.dumps({"version": "v1", "hooks": hooks}, indent=2) + "\n")
+        return files
+    if editor == "cursor":
+        files, hooks = {}, {}
+        if record:
+            hooks = {step: [{"type": "command", "command": record_command, "timeout": RECORD_HOOK_TIMEOUT}]
+                     for step in ("beforeSubmitPrompt", "preToolUse")}
+        if instructions is not None:
+            files[CURSOR_SESSION_CONTEXT] = ("cursor-session-start.json",
+                                             json.dumps({"additional_context": instructions}) + "\n")
+            hooks["sessionStart"] = [{"type": "command", "command": f"cat {CURSOR_SESSION_CONTEXT}"}]
+        if hooks:
+            files[CURSOR_HOOKS] = ("cursor-hooks.json", json.dumps({"version": 1, "hooks": hooks}, indent=2) + "\n")
+        return files
+    return {}

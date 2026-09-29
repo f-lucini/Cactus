@@ -624,7 +624,8 @@ class TestOriginAndHost:
         assert (seen["options"]["agent"], seen["options"]["ide"]) == ("codex", "kiro")  # kept for Start again
 
         r = client.post("/api/sessions", json={**base, "agent": "", "ide": None})
-        assert r.status_code == 202 and (seen["config"].agent, seen["config"].ide) == ("claude-code", "cursor")
+        # Cursor brings its own AI: no agent unless one is asked for.
+        assert r.status_code == 202 and (seen["config"].agent, seen["config"].ide) == ("none", "cursor")
         assert "agent" not in seen["options"] and "ide" not in seen["options"]
 
         r = client.post("/api/sessions", json={**base, "agent": ["claude-code", "codex"]})

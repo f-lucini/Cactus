@@ -113,12 +113,14 @@ DEFAULTS: dict[str, Any] = {
     "extensions": [],
     "tools": [],
     "builtin_extensions": list(BUILTIN_EXTENSIONS),
-    # Per agent: its own extension first, then Live Preview.
+    # Per agent: its own extension first, then Live Preview (VS Code's; see editor_extensions).
     "builtin_extensions_by_agent": {name: list(builtin_extensions(agent)) for name, agent in AGENTS.items()},
+    # What each editor adds to the agents' extensions: Live Preview in VS Code, nothing in the editors with an AI.
+    "editor_extensions": {key: list(builtin_extensions(editor=e)) for key, e in EDITORS.items()},
     "agents": [{"value": a.name, "label": a.title, "extension": a.vscode_extension, "experimental": a.experimental}
                for a in AGENTS.values()],
     "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension,
-              "command": e.command, "experimental": e.experimental} for e in EDITORS.values()],
+              "command": e.command, "experimental": e.experimental, "own_ai": e.own_ai} for e in EDITORS.values()],
     "builtin_tools": list(BUILTIN_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
@@ -128,6 +130,7 @@ DEFAULTS: dict[str, Any] = {
         "monitor_minutes": DEFAULT_MONITOR_MINUTES,
         "engine": ANALYSIS_ENGINE_CLAUDE,
         "engine_set": False,
+        "engine_preference": None,
         "profile": None,
         "region": None,
     },
@@ -263,6 +266,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         ask_access=config.ask_access,
         agent=config.agent,
         agents=list(config.agents),
+        agents_set=config.agents_set,
         ide=config.ide,
         agent_cli=config.agent_cli,
         editor=config.editor,
@@ -283,7 +287,8 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "notify": config.analysis.notify,
             "monitor_minutes": config.analysis.monitor_minutes,
             "engine": config.analysis.engine,
-            "engine_set": config.analysis.engine_set,
+            "engine_set": config.analysis.engine_preference is not None,
+            "engine_preference": config.analysis.engine_preference,
             "profile": config.analysis.profile,
             "region": config.analysis.region,
         },

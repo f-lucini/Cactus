@@ -366,20 +366,23 @@ async function pickAgentAndEditor(
   const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
   const ticked = agentList(current?.agent).length ? agentList(current?.agent) : configAgents;
   const agentPicks = await vscode.window.showQuickPick(
-    agents.map((a) => ({
+    [...agents.map((a) => ({
       label: a.label,
       description: [configAgents.includes(a.value) ? 'from config' : '', a.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
       picked: ticked.includes(a.value),
       value: a.value,
     })),
+    { label: 'None: the editor\'s own AI', description: 'Cursor, Kiro: no agent installed; the rules and the journal\'s hooks go to the editor\'s AI',
+      picked: current?.agent === 'none', value: 'none' }],
     { title: `${agentStep}: coding agents (--agent)`, canPickMany: true,
-      placeHolder: 'Tick one or both; none keeps the config\'s. The first ticked is the primary one.' }
+      placeHolder: 'Tick one or both; none ticked keeps the default (the config\'s; with Cursor and Kiro, none). The first ticked is the primary one.' }
   );
   if (!agentPicks) {
     return undefined;
   }
   const names = agentPicks.map((p) => p.value);
-  const agent = names.length === 0 || names.join(',') === configAgents.join(',') ? null
+  const agent = names.includes('none') ? 'none'
+    : names.length === 0 || names.join(',') === configAgents.join(',') ? null
     : names.length === 1 ? names[0] : names;
   const name = (value?: string | null) => editors.find((e) => e.value === value)?.label || value;
   const ide = await vscode.window.showQuickPick(

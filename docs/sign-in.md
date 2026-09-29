@@ -88,7 +88,7 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 ## The analysis login
 
-With `auth: login` the analyses run in a sandbox on the login your sessions share: Claude's when Claude Code is one of the agents, Codex's when Codex is the only one ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)). For Claude, to use another account or an API key, put a token in `~/.cactus/analyzer-token` (mode `0600`): the output of `claude setup-token`, or an Anthropic API key. The file wins when it exists. Codex uses its shared login only. To spend no Claude or OpenAI tokens on the analyses, run them on Amazon Nova with `analysis.engine: bedrock` and `analysis.profile`.
+With `auth: login` the analyses run in a sandbox on the login the session's agents share: Claude's when Claude Code is one of them, Codex's when Codex is the only one, Claude's with no agent (the editor's own AI) ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)). For Claude, to use another account or an API key, put a token in `~/.cactus/analyzer-token` (mode `0600`): the output of `claude setup-token`, or an Anthropic API key. The file wins when it exists. Codex uses its shared login only. To spend no Claude or OpenAI tokens on the analyses, run them on Amazon Nova with `analysis.engine: bedrock` and `analysis.profile`.
 
 ## How it works
 

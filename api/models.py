@@ -406,6 +406,8 @@ class ConfigResponse(BaseModel):
     # editor for editing a permission request.
     agent: str = "claude-code"
     agents: list[str] = ["claude-code"]
+    # Whether the file names the agents; if not, they follow the editor (none with Cursor and Kiro).
+    agents_set: bool = False
     ide: str = "vscode"
     agent_cli: bool
     editor: Optional[str]

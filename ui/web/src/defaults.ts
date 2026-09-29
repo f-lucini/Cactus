@@ -1,0 +1,61 @@
+/**
+ * What a session gets by default for the agents and the editor chosen, as the
+ * server decides it (config.py, egress.py): the forms show it before the
+ * start, for the choice in the form rather than the config's alone.
+ */
+
+import type { AnalysisEngine, ConfigResponse } from './types';
+
+type Defaults = ConfigResponse['defaults'];
+
+/** The editor brings its own AI (Cursor, Kiro): a session then gets no agent unless one is chosen. */
+export function editorHasOwnAi(defaults: Defaults | undefined, ide: string): boolean {
+  return !!defaults?.ides?.find((i) => i.value === ide)?.own_ai;
+}
+
+/** The agents a session gets when none is ticked: the file's, else none with Cursor and Kiro, else Claude Code. */
+export function defaultAgents(config: ConfigResponse | null | undefined, ide: string): string[] {
+  if (!config) return ['claude-code'];
+  if (config.agents_set) return config.agents ?? [config.agent];
+  return editorHasOwnAi(config.defaults, ide) ? [] : ['claude-code'];
+}
+
+/** The extensions installed whatever the config says: the agents' own, and what the editor adds (Live Preview in VS Code). */
+export function builtinExtensions(defaults: Defaults | undefined, agents: string[], ide: string): string[] {
+  const own = agents.map((a) => defaults?.agents?.find((x) => x.value === a)?.extension).filter((e): e is string => !!e);
+  const editor = defaults?.editor_extensions?.[ide] ?? (editorHasOwnAi(defaults, ide) ? [] : ['ms-vscode.live-server']);
+  return [...new Set([...own, ...editor])];
+}
+
+/**
+ * The hosts an allowlist session always reaches: AWS, the agents' sign-in and
+ * API (none on Bedrock, where the model is an AWS endpoint), the editor's
+ * servers (and Kiro's own AI), and the package registries when they are on.
+ */
+export function builtinEgressHosts(defaults: Defaults | undefined, agents: string[], ide: string,
+                                   bedrock: boolean, packages: boolean): string[] {
+  const b = defaults?.egress_builtin;
+  if (!b) return [];
+  return [...new Set([
+    ...b.aws,
+    ...(bedrock ? [] : agents.flatMap((a) => b.agent_hosts?.[a] ?? [])),
+    ...(b.editor_hosts?.[ide] ?? b.editor),
+    ...(packages ? b.packages : []),
+  ])];
+}
+
+/**
+ * Where the analyses run for a session of these agents (config.sandbox_engine_for):
+ * bedrock when the config says so; otherwise the preferred CLI when its agent is
+ * there, else Claude when Claude Code is, else Codex when Codex is; Claude with
+ * no agent at all.
+ */
+export function analysisEngineFor(config: ConfigResponse | null | undefined, agents: string[]): AnalysisEngine {
+  if (config?.analysis.engine === 'bedrock') return 'bedrock';
+  const present: Record<string, boolean> = { claude: agents.includes('claude-code'), codex: agents.includes('codex') };
+  const preferred = config?.analysis.engine_preference;
+  if (preferred && present[preferred]) return preferred;
+  if (present.claude) return 'claude';
+  if (present.codex) return 'codex';
+  return preferred === 'codex' ? 'codex' : 'claude';
+}

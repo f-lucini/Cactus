@@ -483,9 +483,34 @@ class TestRunReport:
         assert seen["login_file"] == layout.agent_auth(CODEX) / "auth.json" and seen["token_file"] is None
         assert "## Analysis (Codex, sandboxed)" in (layout.session_dir(m.session_id) / "report.md").read_text()
 
-        # An engine the file names is kept whatever the session ran.
+        # The file's claude is only a preference: the session had no Claude Code.
         run_report(m.session_id, Config._from_dict({"analysis": {"engine": "claude"}}), layout)
+        assert seen["image"] == "cactus-analyzer-codex"
+        # `cactus report --engine claude` forces it.
+        forced = Config()
+        forced.analysis.engine_forced = True
+        run_report(m.session_id, forced, layout)
         assert seen["image"] == "cactus-analyzer" and seen["agent"] is not CODEX
+
+    def test_the_editors_own_ai_chat_comes_from_its_hook_records(self, prepared):
+        """Kiro alone leaves no transcript: its prompts and tool calls are the journal's records of its hooks."""
+        layout, m = prepared
+        m.agent, m.agents, m.ide = "none", [], "kiro"
+        save_metadata(m, layout.session_dir(m.session_id))
+        journal = layout.journal_dir(m.session_id)
+        journal.mkdir(parents=True)
+        at = lambda minutes: (START + timedelta(minutes=minutes)).isoformat()  # noqa: E731
+        (journal / "events.jsonl").write_text("\n".join(json.dumps(e) for e in [
+            {"time": at(2), "kind": "hook", "event": "UserPromptSubmit", "prompt": "list my buckets", "editor": "kiro"},
+            {"time": at(3), "kind": "hook", "event": "PreToolUse", "tool_name": "executeBash",
+             "tool_input": '{"command": "aws s3 ls"}', "tool_use_id": "t1", "editor": "kiro"},
+        ]) + "\n")
+        assert run_report(m.session_id, Config(), layout, analyze=False) == 0
+        evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
+        assert evidence["chat"]["requests"] == ["list my buckets"]
+        assert [(x["role"], x["agent"]) for x in evidence["chat"]["messages"]] == [("user", "kiro"), ("tool_use", "kiro")]
+        assert "aws s3 ls" in evidence["chat"]["messages"][1]["text"]
+        assert evidence["journal"]["recorded"] and evidence["journal"]["unrecorded_tool_calls"] == []
 
     def test_windows_reviewed_live_are_reused_not_resent(self, prepared, monkeypatch):
         layout, m = prepared

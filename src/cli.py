@@ -23,7 +23,7 @@ from .config import (
     parse_role_args,
     read_active_org,
 )
-from .agents import AGENTS
+from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
 from .launcher import EDITORS
 from .session import Session, SessionError, list_sessions, start_options, stop_workspace
@@ -161,10 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
              "session's proxy, to AWS, the model's API, the editor's servers, package registries and egress.allow",
     )
     start.add_argument(
-        "--agent", action="append", metavar="|".join(sorted(AGENTS)), default=None,
-        help="the coding agent in the container (default from config: claude-code; codex is experimental): its "
-             "extension, its managed instructions and its sign-in (auth). Repeat it, or separate names with "
-             "commas, for both in one session (--agent claude-code,codex)",
+        "--agent", action="append", metavar="|".join([*sorted(AGENTS), NO_AGENT]), default=None,
+        help="the coding agent in the container (default from config: claude-code, or none with cursor and "
+             "kiro, which bring their own AI; codex is experimental): its extension, its managed instructions and "
+             "its sign-in (auth). Repeat it, or separate names with commas, for both in one session "
+             "(--agent claude-code,codex); none for the editor's own AI only",
     )
     start.add_argument(
         "--ide", choices=sorted(EDITORS), default=None,
@@ -452,7 +453,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     if args.athena is not None:
         config.logging_account.athena.enabled = args.athena
     if args.engine is not None:
-        config.analysis.engine, config.analysis.engine_set = args.engine, True
+        config.analysis.engine, config.analysis.engine_forced = args.engine, True
     if args.no_notify:
         config.analysis.notify = False
     if config.logging_account.athena.enabled and not config.logging_account.profile:

@@ -19,6 +19,7 @@ import { Button, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
+import { builtinEgressHosts, builtinExtensions, editorHasOwnAi } from '../defaults';
 
 type Data = Record<string, unknown>;
 
@@ -319,15 +320,20 @@ function ConfigForm({ config, data, org, set }: {
   // The agents and the editor the form's values give (the file's, else what applies), for the lists that follow them.
   const fileAgents = Array.isArray(data.agent) ? asList(data.agent) : typeof data.agent === 'string' && data.agent
     ? data.agent.split(',').map((a) => a.trim()).filter(Boolean) : [];
-  const agents = fileAgents.length ? fileAgents : (config.agents?.length ? config.agents : [config.agent]);
-  // Unless the file names one, the analyses run on Nova with auth bedrock, on Codex when it is the only agent.
-  const analysisEngine = String(getPath(data, ['analysis', 'engine'])
-    ?? (bedrockMode ? 'bedrock' : agents.includes('claude-code') ? 'claude' : 'codex'));
   const ide = typeof data.ide === 'string' && data.ide ? data.ide : config.ide;
+  // `agent: none` (or []): the editor's own AI only. Not set: none with Cursor and Kiro, else Claude Code.
+  const fileNone = (Array.isArray(data.agent) && data.agent.length === 0) || fileAgents.join(',') === 'none';
+  const ownAi = editorHasOwnAi(d, ide);
+  const defaultAgentList = ownAi ? [] : ['claude-code'];
+  const agents = fileNone ? [] : fileAgents.length ? fileAgents : defaultAgentList;
+  // Unless the file names one, the analyses run on Nova with auth bedrock, else on the agents' own CLI.
+  const analysisEngine = String(getPath(data, ['analysis', 'engine'])
+    ?? (bedrockMode ? 'bedrock' : agents.includes('claude-code') || !agents.includes('codex') ? 'claude' : 'codex'));
   const toggleAgent = (value: string, on: boolean) => {
     const next = on ? [...agents.filter((a) => a !== value), value] : agents.filter((a) => a !== value);
-    // One agent is written as a name, several as a list; none is the default.
-    set(['agent'], next.length === 0 ? undefined : next.length === 1 ? next[0] : next);
+    // One agent is written as a name, several as a list, none as `none`; the editor's default is left unset.
+    set(['agent'], next.join(',') === defaultAgentList.join(',') ? undefined
+      : next.length === 0 ? 'none' : next.length === 1 ? next[0] : next);
   };
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
@@ -458,7 +464,7 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={4}>
         <div style={GRID}>
-          <Field label="agent" hint={`The coding agents in the container: one, or both side by side (the first ticked is the primary one). ${fileAgents.length ? '' : 'Not set here: the default applies. '}Codex is experimental; with Codex alone, reports and monitoring run on Codex unless analysis.engine says otherwise.`}>
+          <Field label="agent" hint={`The coding agents in the container: one, or both side by side (the first ticked is the primary one). ${fileAgents.length || fileNone ? '' : `Not set here: the default for ${ide} applies (${ownAi ? 'none: its own AI' : 'Claude Code'}). `}None ticked: the editor's own AI only (Cursor, Kiro), which gets the rules and the journal's hooks natively. Codex is experimental; reports and monitoring run on the session's own agent unless analysis.engine is bedrock.`}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, paddingTop: 6 }}>
               {(d.agents || []).map((a) => (
                 <label key={a.value} style={{ ...s.checkbox, fontSize: 13 }}>
@@ -501,7 +507,7 @@ function ConfigForm({ config, data, org, set }: {
         )}
         <div style={GRID}>
           <Field label="extensions" hint="Editor extensions installed in every container (publisher.name).">
-            <ListEditor fixed={[...new Set(agents.flatMap((a) => d.builtin_extensions_by_agent?.[a] || d.builtin_extensions))]} fixedTitle="Always installed" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
+            <ListEditor fixed={builtinExtensions(d, agents, ide)} fixedTitle="Always installed, for the agents and the editor above" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
               placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />
           </Field>
           <Field label="tools" hint="Ubuntu packages baked into the tools image; a new set builds a new image once.">
@@ -555,8 +561,8 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
           </div>
           <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com. Only these may resolve to private addresses (a company registry).">
-            <ListEditor fixed={[...new Set([...d.egress_builtin.aws, ...agents.flatMap((a) => d.egress_builtin.agent_hosts?.[a] || d.egress_builtin.claude),
-              ...(d.egress_builtin.editor_hosts?.[ide] || d.egress_builtin.editor)])]} fixedTitle="Always reachable in allowlist mode"
+            <ListEditor fixed={builtinEgressHosts(d, agents, ide, bedrockMode,
+              (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false)} fixedTitle="Always reachable in allowlist mode, for the agents and the editor above"
               value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
               placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
           </Field>
@@ -573,7 +579,7 @@ function ConfigForm({ config, data, org, set }: {
           sandbox, or Amazon Nova on Bedrock, which spends no Claude or OpenAI tokens. Both are off by default.
         </div>
         <div style={GRID}>
-          <Field label="analysis.engine" hint="claude: the sandbox, on your Claude login. codex: the sandbox, on your Codex login (default when Codex is the only agent). bedrock: Amazon Nova, cheaper, no Claude or OpenAI tokens (default with auth bedrock).">
+          <Field label="analysis.engine" hint="Where reports, request reviews and monitoring run. claude or codex: the sandbox, on that agent's shared login; only a preference, since each session uses the CLI of its own agents. bedrock: Amazon Nova, whatever the agents, cheaper, no Claude or OpenAI tokens (default with auth bedrock).">
             <select style={s.input} value={analysisEngine} onChange={(e) => set(['analysis', 'engine'], e.target.value)}>
               {d.analysis_engines.map((m: AnalysisEngine) => <option key={m} value={m}>{m}</option>)}
             </select>

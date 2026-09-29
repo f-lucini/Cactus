@@ -48,10 +48,10 @@ The keys are grouped in the same seven sections here, in the example file and on
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent` | `claude-code` | The coding agent in the container: `claude-code` or `codex`, or a list for both side by side (`[claude-code, codex]`, the first being the primary one). CLI: `--agent`. See [Agents and editors](agents-and-editors.md#both-agents-in-one-session) |
+| `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | The coding agent in the container: `claude-code` or `codex`, a list for both side by side (`[claude-code, codex]`, the first being the primary one), or `none` for the editor's own AI only. CLI: `--agent`. See [Agents and editors](agents-and-editors.md#the-editors-own-ai) |
 | `ide` | `vscode` | The editor that opens on the container: `vscode`, `cursor` or `kiro`. CLI: `--ide` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` (formerly `claude_profile`, still read) is the host profile prepared for the agent and copied into the container; the analyses then run on Nova with `analysis.profile`. See [Agent sign-in](sign-in.md) |
-| `extensions` | `[]` | Extra editor extensions. CLI: `-e` |
+| `extensions` | `[]` | Extra editor extensions, besides the agents' own (and Live Preview in VS Code). CLI: `-e` |
 | `tools` | `[]` | Extra Ubuntu packages in the tools image. CLI: `-t` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`, or both) in the tools image; `claude_cli`, its former name, is still read |
 
@@ -77,7 +77,7 @@ The keys are grouped in the same seven sections here, in the example file and on
 | `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
 | `analysis.notify` | `true` | Notify the Web UI and VS Code when a report or the monitor finds something |
 | `analysis.monitor_minutes` | `0` (off) | Live monitoring every N minutes, 5 to 240. CLI: `--monitor-every`. See [Reports and monitoring](reports.md#live-monitoring) |
-| `analysis.engine` | `claude`; `codex` when Codex is the only agent; `bedrock` with `auth: bedrock` | Where reports, request reviews and monitoring run: `claude` or `codex` in the sandbox, on that agent's shared login, or `bedrock`: Amazon Nova instead, no Claude or OpenAI tokens. CLI: `cactus report --engine`. See [Which model runs the analyses](reports.md#which-model-runs-the-analyses) |
+| `analysis.engine` | The session's agents: `claude`, or `codex` with Codex alone; `bedrock` with `auth: bedrock` | Where reports, request reviews and monitoring run: `bedrock` (Amazon Nova, no Claude or OpenAI tokens) for every session; `claude` or `codex` only picks between a session's two agents, since each session uses its own agents' CLI in the sandbox. CLI: `cactus report --engine` forces one. See [Which model runs the analyses](reports.md#which-model-runs-the-analyses) |
 | `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required); never copied into a container |
 | `analysis.region` | `region`, then the profile's | `bedrock`: the region Nova is called in |
 | `logging_account.profile` | none | Host profile of the organization's log archive account |

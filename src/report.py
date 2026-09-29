@@ -24,7 +24,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agents_title, as_agents
-from .launcher import EDITORS
+from .launcher import EDITORS, editor_named
 from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
 from .config import Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
@@ -323,13 +323,16 @@ def _capped_chat(requests: list[str], messages: list[dict[str, Any]], sources: l
     return {"requests": list(dict.fromkeys(requests)), "messages": kept, "truncated": truncated, "sources": sources}
 
 
-def collect_chats(sources: list[tuple[Path, Agent]], start: datetime, end: datetime) -> dict[str, Any]:
+def collect_chats(sources: list[tuple[Path, Agent]], start: datetime, end: datetime,
+                  journal_dir: Optional[Path] = None) -> dict[str, Any]:
     """
     `collect_chat` over every agent of the session, merged in time order;
     with several agents each entry says whose it is (`agent`), and each
-    source file is named after its agent.
+    source file is named after its agent. With `journal_dir`, the editor's
+    own AI's chat (editor_chat) joins them, its entries named after the editor.
     """
-    if len(sources) == 1:
+    editor = editor_chat(journal_dir, start, end) if journal_dir is not None else None
+    if len(sources) == 1 and not (editor and editor["messages"]):
         return collect_chat(sources[0][0], start, end, sources[0][1])
     requests: list[str] = []
     messages: list[dict[str, Any]] = []
@@ -341,8 +344,45 @@ def collect_chats(sources: list[tuple[Path, Agent]], start: datetime, end: datet
         messages += [{**m, "agent": agent.name} for m in chat["messages"]]
         files += [f"{agent.name}/{rel}" for rel in chat["sources"]]
         truncated = truncated or chat["truncated"]
+    if editor:
+        requests += editor["requests"]
+        messages += editor["messages"]
+        files += editor["sources"]
     messages.sort(key=lambda m: m["time"])
     return _capped_chat(requests, messages, files, truncated)
+
+
+def editor_chat(journal_dir: Path, start: datetime, end: datetime) -> dict[str, Any]:
+    """
+    The chat of the editor's own AI (Kiro, Cursor), which leaves no
+    transcript the host can copy: its hooks' records in the journal
+    (agents.editor_ai_files), the prompts as the user's messages and the tool
+    calls with their input. Its own replies are not in them.
+    """
+    requests: list[str] = []
+    messages: list[dict[str, Any]] = []
+    editors: list[str] = []
+    for event in read_journal_events(journal_dir):
+        editor = event.get("editor")
+        if event.get("kind") != "hook" or not isinstance(editor, str):
+            continue
+        when = parse_timestamp(event.get("time"))
+        if when is None or not (start <= when <= end):
+            continue
+        stamp = when.isoformat(timespec="seconds")
+        if isinstance(event.get("prompt"), str):
+            text = _clip(event["prompt"], MAX_TEXT_CHARS)
+            requests.append(text)
+            messages.append({"time": stamp, "role": "user", "text": text, "agent": editor})
+        elif isinstance(event.get("tool_name"), str):
+            text = _clip(f"{event['tool_name']}: {event.get('tool_input', '')}", MAX_TOOL_RESULT_CHARS)
+            messages.append({"time": stamp, "role": "tool_use", "text": text, "agent": editor})
+        else:
+            continue
+        if editor not in editors:
+            editors.append(editor)
+    return {"requests": requests, "messages": messages, "truncated": False,
+            "sources": [f"journal: {editor}'s hook records" for editor in editors]}
 
 
 def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[list[tuple[Path, Agent]], bool]:
@@ -356,6 +396,8 @@ def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[list[tuple[Path,
     journal = transcripts_dir(layout.journal_dir(meta.session_id))
     if journal is not None:
         return journal_chat_sources(journal, agents), True
+    if not agents and layout.journal_dir(meta.session_id).is_dir():
+        return [], True  # the editor's own AI alone: the journal holds its hooks' records only
     if meta.workspace_path:
         return [(layout.agent_data_dir(workspace_hash(meta.workspace_path), agent), agent) for agent in agents], False
     return [], False
@@ -367,7 +409,7 @@ def agent_of_file(rel: str, agents: tuple[Agent, ...]) -> Agent:
         for agent in agents:
             if rel.startswith(agent.name + "/"):
                 return agent
-    return agents[0]
+    return agents[0] if agents else CLAUDE_CODE
 
 
 def _tool_calls(line: str, agent: Agent) -> list[tuple[str, str, str]]:
@@ -434,8 +476,9 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
     journal_dir = layout.journal_dir(meta.session_id)
     events = read_journal_events(journal_dir)
     hooks = [e for e in events if e.get("kind") == "hook"]
+    # The editor's own AI has no transcript to compare its records with.
     calls = [e for e in hooks if e.get("event") == "PreToolUse" and isinstance(e.get("tool_use_id"), str)
-             and e["tool_use_id"]]
+             and e["tool_use_id"] and not e.get("editor")]
     hooked = {e["tool_use_id"] for e in calls}
     in_transcript: dict[str, tuple[str, str]] = {}
     agents = session_agents(meta)
@@ -1161,19 +1204,20 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
 
     chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
     sources, recorded = chat_source(layout, meta)
-    if sources:
-        chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN)
-    title = agents_title(session_agents(meta))
+    journal_dir = layout.journal_dir(meta.session_id) if recorded or not sources else None
+    if sources or journal_dir is not None:
+        chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN, journal_dir)
+    title = agents_title(session_agents(meta)) if session_agents(meta) else f"{editor_named(meta.ide).name}'s own AI"
     print(f"Chat ({title}): {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) "
           f"from {len(chat['sources'])} file(s)"
           + (" in the session's journal" if recorded else
              " in the agent's own transcript (no journal for this session: it could have been changed)"))
     journal = journal_evidence(layout, meta, sources, recorded)
 
-    if not config.analysis.engine_set and not config.analysis.bedrock:
+    if not config.analysis.engine_forced and not config.analysis.bedrock:
         # The session's agents, not the config's: a session started with Codex
         # alone shares Codex's login, maybe with no Claude login anywhere.
-        config.analysis.engine = sandbox_engine_for(session_agents(meta))
+        config.analysis.engine = sandbox_engine_for(session_agents(meta), config.analysis.engine_preference)
 
     level = config.analysis.level
     include_read = level == "low"
@@ -1236,8 +1280,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     # keeps everything either way.
     prompt_evidence, reused = reuse_in_report(
         evidence, load_windows(session_dir),
-        lambda since: collect_chats(sources, since, end + WINDOW_MARGIN) if sources else
-        {"messages": [], "truncated": False})
+        lambda since: collect_chats(sources, since, end + WINDOW_MARGIN, journal_dir)
+        if sources or journal_dir is not None else {"messages": [], "truncated": False})
     if reused:
         findings["monitor"] = reused
         print(f"Live monitoring: reusing {reused['reviewed']} reviewed window(s); "

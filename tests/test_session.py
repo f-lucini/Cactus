@@ -1969,8 +1969,9 @@ class TestAgentEditorAndJournal:
                                launch_ide=True)
         session.start()
         try:
-            assert calls == [("up", workspace), ("prepare", "c1", ["anthropic.claude-code", "ms-vscode.live-server",
-                                                                  "hashicorp.terraform"]), ("ssh", key)]
+            # The agent asked for, and nothing else unasked: Kiro gets no Live Preview.
+            assert calls == [("up", workspace), ("prepare", "c1", ["anthropic.claude-code", "hashicorp.terraform"]),
+                             ("ssh", key)]
             assert opened == [("kiro", session.ws_hash)]
             # What the Dev Containers extensions take from devcontainer.json, for the SSH remote.
             assert settings_seen[0]["git.terminalAuthentication"] is False

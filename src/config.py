@@ -9,8 +9,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 
 import yaml
 
-from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, DEFAULT_AGENT, Agent, agent_named,
-                     as_agents, parse_agent_names)
+from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, NO_AGENT, Agent,
+                     agent_named, as_agents, parse_agent_names)
 from .launcher import DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
@@ -164,15 +164,18 @@ MAX_EXTENSIONS = 30
 MAX_TOOLS = 30
 
 # What every container has, whatever the config says (shown as fixed by the UI):
-# the agent's extension and Microsoft's Live Preview (a local web server for
-# static pages from the editor); the AWS CLI, Terraform and git in the tools image.
+# the agents' extensions and, in VS Code, Microsoft's Live Preview (a local web
+# server for static pages from the editor); the AWS CLI, Terraform and git in
+# the tools image. Cursor and Kiro bring their own AI and get nothing the user
+# did not choose.
 LIVE_PREVIEW_EXTENSION = "ms-vscode.live-server"
 BUILTIN_EXTENSIONS = (CLAUDE_CODE.vscode_extension, LIVE_PREVIEW_EXTENSION)
 
 
-def builtin_extensions(*agents: Agent) -> tuple[str, ...]:
-    """The extensions every container of these agents gets (Claude Code's alone by default): the agents' own first."""
-    return (*(agent.vscode_extension for agent in agents or (CLAUDE_CODE,)), LIVE_PREVIEW_EXTENSION)
+def builtin_extensions(*agents: Agent, editor: Optional[Editor] = None) -> tuple[str, ...]:
+    """The extensions every container of these agents gets in `editor` (VS Code by default): the agents' own first."""
+    own = tuple(agent.vscode_extension for agent in agents)
+    return own if editor is not None and editor.own_ai else (*own, LIVE_PREVIEW_EXTENSION)
 BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 
 KNOWN_KEYS = {
@@ -243,9 +246,11 @@ class AnalysisConfig:
     # `profile` and `region`: where Nova runs, the host's own profile, never
     # copied into a container.
     engine: str = ANALYSIS_ENGINE_CLAUDE
-    # Whether the file named the engine; if not, a session started with other
-    # agents gets the default for those (the Web UI's form says which).
-    engine_set: bool = False
+    # The engine the file names, if any. claude or codex is a preference among
+    # the session's own agents (sandbox_engine_for); bedrock is kept whatever
+    # the agents. `cactus report --engine` forces one (engine_forced).
+    engine_preference: Optional[str] = None
+    engine_forced: bool = False
     profile: Optional[str] = None
     region: Optional[str] = None
 
@@ -497,6 +502,8 @@ class Config:
     # `editor` below is something else: the text editor for the `e` answer to
     # a permission request.
     agents: list[str] = field(default_factory=lambda: [DEFAULT_AGENT])
+    # Whether the file (or a flag) names the agents; if not, they follow the editor.
+    agents_set: bool = False
     ide: str = DEFAULT_EDITOR
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
@@ -522,12 +529,13 @@ class Config:
 
     @property
     def agent(self) -> str:
-        """The primary agent: the first of `agents`."""
-        return self.agents[0] if self.agents else DEFAULT_AGENT
+        """The primary agent: the first of `agents`, or `none`."""
+        return self.agents[0] if self.agents else NO_AGENT
 
     @property
     def agent_records(self) -> tuple[Agent, ...]:
-        return tuple(agent_named(name) for name in self.agents or [DEFAULT_AGENT])
+        """The agents, none for the editor's own AI alone (`agent: none`, the default with Cursor and Kiro)."""
+        return tuple(agent_named(name) for name in self.agents)
 
     @property
     def editor_record(self) -> Editor:
@@ -692,6 +700,11 @@ class Config:
                 raise ValueError(f"ide must be one of {', '.join(EDITORS)} (`editor` is the text editor for "
                                  f"permission requests)")
             config.ide = value or DEFAULT_EDITOR
+
+        config.agents_set = "agent" in data
+        if not config.agents_set and config.editor_record.own_ai:
+            # Cursor and Kiro bring their own AI: an agent of cactus's only when asked for.
+            config.agents = []
 
         if "editor" in data:
             value = data["editor"]
@@ -1061,27 +1074,39 @@ def _parse_auth(value: Any) -> AuthConfig:
     return auth
 
 
-def sandbox_engine_for(agents: Sequence[Agent]) -> str:
-    """`claude` when Claude Code is among the agents, else `codex`: the CLI whose login the sessions share."""
-    return ANALYSIS_ENGINE_CLAUDE if CLAUDE_CODE in agents else ANALYSIS_ENGINE_CODEX
+def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None) -> str:
+    """
+    The sandbox's engine for a session of these agents, the CLI whose login
+    the sessions share: `preferred` when its agent is among them, else
+    `claude` when Claude Code is, else `codex` when Codex is. With no agent
+    of cactus's (the editor's own AI) `preferred`, or `claude`: a Claude
+    login or token the user has from other sessions.
+    """
+    present = {ANALYSIS_ENGINE_CLAUDE: CLAUDE_CODE in agents, ANALYSIS_ENGINE_CODEX: CODEX in agents}
+    if present.get(preferred or ""):
+        return preferred
+    for engine, there in present.items():
+        if there:
+            return engine
+    return preferred if preferred in present else ANALYSIS_ENGINE_CLAUDE
 
 
 def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     """
-    `analysis.engine` once `auth` and the agents are known: unless the file
-    sets one, `bedrock` with `auth: bedrock` (no login of the agent's to run
-    on), `codex` when Codex is the only agent (the sessions share its login,
-    and none of Claude's), else `claude`.
+    `analysis.engine` once `auth` and the agents are known: `bedrock` when
+    the file says so, or sets none with `auth: bedrock` (no login of the
+    agent's to run on); otherwise the agents' own CLI, the file's claude or
+    codex being a preference among them (sandbox_engine_for).
 
     Raises:
         ValueError: Nova without a profile to run on, or on the Claude profile.
     """
     analysis = config.analysis
-    analysis.engine_set = explicit
+    analysis.engine_preference = analysis.engine if explicit else None
     if not explicit and config.auth.bedrock:
         analysis.engine = ANALYSIS_ENGINE_BEDROCK
-    elif not explicit:
-        analysis.engine = sandbox_engine_for(config.agent_records)
+    elif not analysis.bedrock:
+        analysis.engine = sandbox_engine_for(config.agent_records, analysis.engine_preference)
     if not analysis.bedrock:
         if analysis.profile or analysis.region:
             raise ValueError("analysis.profile and analysis.region apply to analysis.engine bedrock only")

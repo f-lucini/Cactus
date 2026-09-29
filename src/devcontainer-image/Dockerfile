@@ -155,6 +155,13 @@ COPY --chown=vscode:vscode session-window /home/vscode/.vscode-server/extensions
 COPY --chown=vscode:vscode session-window /home/vscode/.cursor-server/extensions/cactus.session-window-1.0.0
 COPY --chown=vscode:vscode session-window /home/vscode/.kiro-server/extensions/cactus.session-window-1.0.0
 
+# --- The editor's own AI --------------------------------------------------------
+# Kiro's AI reads its global steering and hooks under ~/.kiro in the container,
+# where the session mounts its own two files read-only (agents.py,
+# editor_ai_files). Made here, owned by vscode: Docker would make the missing
+# directories root's, and Kiro could then write none of its own there.
+RUN install -d -o vscode -g vscode /home/vscode/.kiro /home/vscode/.kiro/steering /home/vscode/.kiro/hooks
+
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
 # Dev Containers CLI drives it exactly as it would the plain base image.
 RUN apt-get clean; rm -rf /var/lib/apt/lists/*

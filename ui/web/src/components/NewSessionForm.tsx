@@ -26,6 +26,7 @@ import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { agentList, cliCommand, sessionSettings } from '../cli';
+import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, editorHasOwnAi } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -67,7 +68,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   );
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
-  // [] = the config's agents; otherwise the ones ticked, the first being the primary one.
+  // [] = the default agents (the config's, else those of the editor); ['none'] = none, the editor's
+  // own AI only; otherwise the ones ticked, the first being the primary one.
   const [agents, setAgents] = useState<string[]>(agentList(initialOptions?.agent));
   const [ide, setIde] = useState(initialOptions?.ide || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
@@ -298,24 +300,26 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const agentLabel = (value?: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value || 'Claude Code';
   const ideLabel = (value?: string) => config?.defaults.ides?.find((i) => i.value === value)?.label || value || 'VS Code';
   const chosenIde = config?.defaults.ides?.find((i) => i.value === (ide || config?.ide));
-  const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
-  const chosenAgents = agents.length ? agents : configAgents;
+  const chosenIdeKey = ide || config?.ide || 'vscode';
+  const configAgents = defaultAgents(config, chosenIdeKey);
+  const noAgent = agents[0] === 'none';
+  const chosenAgents = noAgent ? [] : agents.length ? agents : configAgents;
   const toggleAgent = (value: string, on: boolean) =>
     setAgents((current) => {
-      const base = current.length ? current : configAgents;
+      const base = current[0] === 'none' ? [] : current.length ? current : configAgents;
       const next = on ? [...base.filter((a) => a !== value), value] : base.filter((a) => a !== value);
-      // Back to "from config" when the choice is the config's again.
-      return next.length === 0 || next.join(',') === configAgents.join(',') ? [] : next;
+      // Back to the default when the choice is the default again; none ticked is the editor's own AI.
+      if (next.join(',') === configAgents.join(',')) return [];
+      return next.length === 0 ? ['none'] : next;
     });
-  // Where this session's analyses run: the file's engine, else the default for the agents ticked
-  // (Nova with auth bedrock, Codex when it is the only agent, else Claude), as the server resolves it.
-  const analysisEngine = config?.analysis.engine_set || config?.auth.mode === 'bedrock' ? config?.analysis.engine
-    : chosenAgents.includes('claude-code') ? 'claude' : 'codex';
+  const ownAi = editorHasOwnAi(config?.defaults, chosenIdeKey);
+  // Where this session's analyses run, as the server resolves it: bedrock when the config says so,
+  // else the CLI of the agents ticked (the config's claude or codex only a preference among them).
+  const analysisEngine = analysisEngineFor(config, chosenAgents);
   const analysisOn = (minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0
     || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
-  // An engine set to one agent's CLI needs that agent's login: without the agent in the session there may be none.
-  const analysisNeedsLogin = analysisOn && ((analysisEngine === 'claude' && !chosenAgents.includes('claude-code'))
-    || (analysisEngine === 'codex' && !chosenAgents.includes('codex')));
+  const bedrock = config?.auth.mode === 'bedrock';
+  const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -349,9 +353,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <Field
           label="Coding agents (--agent)"
-          hint={`${agents.length ? 'Ticked for this session' : `From config (${configAgents.map(agentLabel).join(' and ')})`}: `
+          hint={`${agents.length ? 'Ticked for this session' : `Default (${configAgents.length ? configAgents.map(agentLabel).join(' and ')
+              : `none: ${ideLabel(chosenIdeKey)}'s own AI`})`}: `
             + "each agent's extension runs in the container, with the session's rules as its managed instructions. "
-            + 'Tick both to have them side by side.'}
+            + (ownAi ? `${ideLabel(chosenIdeKey)} brings its own AI: with no agent ticked it gets the rules and the journal's hooks natively, and nothing is installed.`
+              : 'Tick both to have them side by side.')}
         >
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, paddingTop: 4 }}>
             {(config?.defaults.agents || [{ value: 'claude-code', label: 'Claude Code', extension: '' }]).map((a) => (
@@ -366,9 +372,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             <div style={{ ...styles.note, marginTop: 6 }}>
               Reports and monitoring run on {analysisEngine === 'bedrock' ? 'Amazon Nova' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
               {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>).
-              {analysisNeedsLogin && (analysisEngine === 'claude'
-                ? <> Without Claude Code in the session they need a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>
-                : <> Without Codex in the session they need a Codex login from an earlier session.</>)}
+              {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && (
+                <> With no agent in the session they need a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>)}
             </div>
           )}
         </Field>
@@ -459,8 +464,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Field label="Extensions in the container (--extension)" hint="The config's extensions are always installed; add more for this session.">
               <ListEditor
-                fixed={[...new Set([...chosenAgents.flatMap((a) => config?.defaults.builtin_extensions_by_agent?.[a]
-                  || config?.defaults.builtin_extensions || ['anthropic.claude-code', 'ms-vscode.live-server']), ...(config?.extensions || [])])]}
+                fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...(config?.extensions || [])])]}
                 fixedTitle="Installed in every session (built in, or from the config)"
                 value={extensions}
                 onChange={setExtensions}
@@ -493,10 +497,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           {(egress || config?.egress?.mode) === 'allowlist' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. The built-in groups are always reachable.">
+              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. Fixed: what this session reaches anyway, for the agents and the editor chosen, and the config's.">
                 <ListEditor
-                  fixed={config?.egress?.allow || []}
-                  fixedTitle="From the config"
+                  fixed={[...new Set([...builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn),
+                    ...(config?.egress?.allow || [])])]}
+                  fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
                   value={egressAllow}
                   onChange={setEgressAllow}
                   placeholder="registry.example.com or *.example.com"
