@@ -881,7 +881,7 @@ class TestOriginAndHost:
     def test_documentation_pages(self, client):
         pages = client.get("/api/documentation").json()
         assert [p["name"] for p in pages][:2] == ["readme", "getting-started"] and all(p["available"] for p in pages)
-        assert [p["section"] for p in pages][-1] == "Architecture and design"
+        assert [p["section"] for p in pages][-3] == "Architecture and design" and pages[-1]["name"] == "contributing"
         # A design page's links resolve against docs/design: to its section, and back to the guide.
         design = client.get("/api/documentation/design-container").json()
         assert design["base"] == "docs/design"

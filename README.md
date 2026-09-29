@@ -1,73 +1,40 @@
 # Cactus
 
-**C**oding **A**gents **C**loud **T**emporary **U**ser **S**essions.
+**C**oding **A**gents **C**loud **T**emporary **U**ser **S**essions
 
-Cactus runs a coding agent (Claude Code in VS Code; Codex, both agents side by side, Cursor and Kiro are experimental) inside a dev container that holds **temporary, restricted AWS credentials**, decided on your machine and renewed while you work. The agent does real work in your AWS accounts, but only what the session allows; when it needs more, it asks and you decide. Afterwards you can see what it did.
+Cactus runs a coding agent (like Claude Code or Codex) in an IDE (VS Code, Cursor or Kiro) inside a dev container that holds temporary, restricted AWS credentials.
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
 ## Why
 
-A coding agent with a shell uses the AWS CLI like you do, with whatever credentials it finds, and it is steered by whatever it reads: your code, an issue, a web page, the output of a command. On your own machine that means:
+A coding agent works through a shell, and in a shell it can use the AWS CLI with whatever credentials your machine holds. That is usually far more than the task needs: every profile in your configuration and, after an SSO sign-in, every account and permission set assigned to you. What the agent does with that access is steered by what it reads, including text nobody has checked, such as a dependency's README or a web page. When commands run without confirmation, as in bypass or auto modes, an instruction planted in that text acts with your full access before you see it.
 
-- **Every profile is one flag away.** `~/.aws/config` lists your accounts; `--profile prod` works for the agent as well as for you.
-- **An SSO login is more than one profile.** After `aws sso login`, the token cached in `~/.aws/sso/cache` gets credentials for every account and permission set you are assigned (`aws sso list-accounts`, `get-role-credentials`), not only the ones in your config, for as long as your SSO session lasts. An agent that can read that directory potentially holds all of your AWS access.
-- **Nobody reviews the commands in bypass or auto mode.** With permission prompts off (Claude Code's bypass permissions, Codex's full access) or decided by a classifier (auto mode), an injected instruction can run `aws iam create-access-key` or delete a stack before you see it. Even with prompts on, an `aws` command is only as safe as the credentials behind it, and approving hundreds of them wears attention down.
-
-What you want instead: an agent that sees only the accounts of the task, with less than your own permissions, that asks when it needs more, and whose actions you can tell apart from yours afterwards.
+Cactus gives the agent its own, narrower access for each session, and keeps a record of how it was used.
 
 ## How
 
-- **A container.** The agent runs in a hardened dev container with the workspace and the session's own files. Your `~/.aws`, SSO cache, git credentials and Cactus configuration stay on your machine; the container's `~/.aws` holds only the profiles of the session, read-only.
-- **A dedicated role.** A session policy can be applied only when a role is assumed, not to your SSO credentials, so each account gets one IAM role, `CactusAgentRole`, whose policy is the **ceiling** of every session. Each session assumes it with a session policy (read-only unless you choose otherwise), and credentials last at most an hour, renewed on the host while the session runs.
-- **Requests you answer.** When the agent needs more, `cactus-perm` sends you the exact statements and the reason. You approve for the session or the workspace, edit, or deny; you can take a grant back, or revoke the session, at any time.
-- **An identity only agents use.** Every action in CloudTrail is `assumed-role/CactusAgentRole/…`, stamped with your user name as the source identity: the agent's work is attributable, and separate from yours.
-- **A record and its analysis.** Every prompt and tool call is copied to your machine before it runs, where the agent cannot rewrite it. If you turn it on, a report compares what you asked for with what CloudTrail shows, and live monitoring alerts you on anomalies while the session runs.
+- **Isolated.** The agent works in a container that sees the project and the session's credentials, and nothing else of your machine: not your AWS configuration, your SSO login or your git credentials.
+- **Restricted.** In each account the agent uses a dedicated role. Each session narrows it further with a policy you choose, read-only by default, and its credentials expire within the hour.
+- **Asked, not assumed.** When the agent needs more, it sends you a request with the exact permissions and the reason. You approve, change or deny it, and can take it back at any time.
+- **Accountable.** The dedicated role gives the agent an identity of its own in CloudTrail, separate from yours, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened in AWS, after the session or while it runs.
 
-Everything runs locally. In AWS Cactus needs only the role in each account (and, optionally, an Athena table over your organization's trail for reports). How the parts fit together, and why: [Architecture and design](docs/design/overview.md).
-
-What Cactus does not replace: your SCPs, branch protection, and reading the code the agent writes before you run it on your machine. A container is containment, not a virtual machine.
+Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
 
 ## Is this vibe coded?
 
-The code is written by coding agents, in Cactus sessions. The architecture, the security model and every design decision are human: each change is reviewed against a written design ([PROMPT.md](PROMPT.md): stories, decisions, security invariants), before and after the agent implements it. Behind it: an extensive unit suite, end-to-end scenarios on real containers on every supported platform, documentation kept in step with the code, and security reviews of both the code and the use case (what an agent steered against you could try, and what stops it).
-
-## Features
-
-| Feature | What it gives you |
-|---|---|
-| [Session policies](docs/session-policies.md) | Per-session, per-profile permissions within the role's ceiling; several accounts at once; a graded [escalation guard](docs/session-policies.md#escalation-guard) |
-| [Permission requests](docs/permission-requests.md) | The agent asks, you approve, edit or deny; revoke at any time, in AWS too |
-| [Reports and monitoring](docs/reports.md) | What was asked, what was done in AWS, and whether they match; live alerts on anomalies |
-| [Chat journal](docs/chat-journal.md) | Every prompt and tool call on your machine before it runs; a rewritten transcript is caught |
-| [Network access](docs/egress.md) | Optional allowlist: AWS, the model, and the hosts you list |
-| [Git security](docs/git.md) | Pushes with a repository-scoped token; your git credentials stay on the host |
-| [Agents and editors](docs/agents-and-editors.md) | Claude Code in VS Code (supported); Codex, Cursor and Kiro (experimental); [sign-in](docs/sign-in.md) with your plan, an API key or Bedrock |
-| [Web UI and VS Code](docs/ui.md) | Start sessions, answer requests, read reports, edit settings |
-| [Organizations](docs/aws-setup.md) | Roles as StackSets on OUs; shared settings per organization |
+No. Vibe coding means accepting whatever a model produces without taking part in the process. Here coding agents write the code, in Cactus sessions, but people own the vision: the architecture, the security model and every design decision are human, written down before the code in [PROMPT.md](PROMPT.md) (stories, decisions, security invariants), and each change is checked against them before and after an agent implements it. The effort goes into the ideas and into proving that the code holds to them: an extensive unit suite, end-to-end scenarios on real containers on every supported platform, documentation kept in step with the code, and security reviews of both the code and the use case (what an agent steered against you could try, and what stops it).
 
 ## Documentation
 
-1. [Getting started](docs/getting-started.md) · [Setting up AWS](docs/aws-setup.md)
-2. Use: [the terminal](docs/cli.md) · [Web UI and VS Code](docs/ui.md)
-3. Features: [Session policies](docs/session-policies.md) · [Permission requests](docs/permission-requests.md) · [Reports and monitoring](docs/reports.md) · [Agents and editors](docs/agents-and-editors.md) · [Agent sign-in](docs/sign-in.md) · [Chat journal](docs/chat-journal.md) · [Container tools](docs/container.md) · [Network access](docs/egress.md) · [Git security](docs/git.md)
-4. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Container engines](docs/container-engines.md) · [Troubleshooting](docs/troubleshooting.md)
-5. Architecture and design: [How Cactus works](docs/design/overview.md) · [The container, agents and editors](docs/design/container.md) · [Platforms and the Web UI](docs/design/platforms.md)
+1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
+2. [Setting up AWS](docs/aws-setup.md): one account or a whole organization, from the command line or the AWS console.
+3. [Using the terminal](docs/cli.md), or [the Web UI and VS Code](docs/ui.md).
+4. [Session policies](docs/session-policies.md) and [permission requests](docs/permission-requests.md): what a session may do, and how the agent asks for more.
+5. [Reports and monitoring](docs/reports.md): what a session did.
+6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Troubleshooting](docs/troubleshooting.md).
 
-Contributors: [AGENTS.md](AGENTS.md), [Development](docs/development.md), [Contributing with Cactus](docs/contributing.md).
-
-## Getting started
-
-You need Python 3.10+, AWS CLI v2, a Docker-compatible engine with the `docker` CLI (Docker Engine, colima, Podman or Docker Desktop), VS Code with Dev Containers (or Cursor, or Kiro), and an IAM Identity Center profile. Windows (WSL or native), macOS and Linux are tested: [Platforms](docs/platforms.md).
-
-```bash
-pip install --user -e .                    # from a checkout of this repository
-aws sso login --profile dev
-cactus setup -p dev=poweruser              # the role, once per account (or from the AWS console)
-cactus start ~/my-project -p dev           # read-only session; the editor opens on the container
-```
-
-The full walk-through, with the options for organizations: [Getting started](docs/getting-started.md).
+How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 
 ## License
 

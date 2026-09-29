@@ -26,7 +26,7 @@ DESIGN_DIR = DOCS_DIR / "design"
 
 # name -> (section, title, file), in reading order: the overview, then setting
 # up and everyday use, then one page per feature, then the reference, then how
-# it works inside. The UI groups the index by section and links each page to the next.
+# it works inside, then how to work on it. The UI groups the index by section and links each page to the next.
 PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
@@ -49,6 +49,8 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
     "design-container": ("Architecture and design", "The container, agents and editors", DESIGN_DIR / "container.md"),
     "design-platforms": ("Architecture and design", "Platforms and the Web UI", DESIGN_DIR / "platforms.md"),
+    "development": ("Contribute", "Development", DOCS_DIR / "development.md"),
+    "contributing": ("Contribute", "Contributing with Cactus", DOCS_DIR / "contributing.md"),
 }
 
 # `[text](docs/cli.md#anchor)` in the files -> `#/docs/cli#anchor` in the page,
