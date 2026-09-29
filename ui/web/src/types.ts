@@ -345,6 +345,8 @@ export interface ConfigResponse {
   agents?: string[];
   /** Whether the file names the agents; if not, they follow the editor (none with Cursor and Kiro). */
   agents_set?: boolean;
+  /** The agents the file names (Claude Code when none): a session with no agent analyses on their CLI. */
+  config_agents?: string[];
   ide: string;
   /** The agent's CLI baked into the image (was claude_cli). */
   agent_cli: boolean;

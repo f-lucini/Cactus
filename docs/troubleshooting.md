@@ -118,7 +118,7 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **A report shows 0 write events**: CloudTrail usually delivers within about 5 minutes and can take longer; run the report again later. Check that your profile can call `cloudtrail:LookupEvents`; failures are printed as warnings.
 
-**"Analysis failed: no Claude login to run the analysis with"**: the session had Claude Code, or no agent at all (the editor's own AI), and no session has signed in to Claude Code yet. Sign in to Claude Code once in a session, create `~/.cactus/analyzer-token`, or run the analyses on Amazon Nova with `analysis.engine: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
+**"Analysis failed: no Claude login to run the analysis with"**: the session had Claude Code, or no agent at all (the editor's own AI) with a configuration whose `agent` is Claude Code or not set, and no session has signed in to Claude Code yet. Sign in to Claude Code once in a session, create `~/.cactus/analyzer-token`, or run the analyses on Amazon Nova with `analysis.engine: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 
 **"Analysis failed: no Codex login to run the analysis with"**: the engine is `codex` (Codex was the only agent, or the file says so), and no session has signed in to Codex yet. Sign in to Codex once inside a session, or choose another engine with `analysis.engine`.
 

@@ -466,6 +466,10 @@ class EscalationConfig:
         return _parse_escalation(level)
 
 
+# `_from_dict`'s file_agent when the data given is the file itself (no flags laid over it).
+_FROM_DATA = object()
+
+
 @dataclass
 class Config:
     """Settings for a session. Precedence: CLI flag > config file > default."""
@@ -504,6 +508,10 @@ class Config:
     agents: list[str] = field(default_factory=lambda: [DEFAULT_AGENT])
     # Whether the file (or a flag) names the agents; if not, they follow the editor.
     agents_set: bool = False
+    # The agents the file names, whatever a flag or the editor chose for one
+    # session (Claude Code when it names none): the CLI a session with no
+    # agent of its own (the editor's AI) runs its analyses on.
+    config_agents: list[str] = field(default_factory=lambda: [DEFAULT_AGENT])
     ide: str = DEFAULT_EDITOR
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
@@ -591,6 +599,7 @@ class Config:
         if org is not None:
             data = overlay(data, cls._read_file(org_config_path(org, base_dir)))
         data["orgs_dir"] = str(base_dir)
+        file_agent = data.get("agent")  # before the flags: the analyses' fallback (config_agents)
 
         for key, value in (cli_overrides or {}).items():
             if value is None:
@@ -607,7 +616,7 @@ class Config:
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
             data[key] = value
 
-        config = cls._from_dict(data)
+        config = cls._from_dict(data, file_agent=file_agent)
         config.org = org
         return config
 
@@ -636,8 +645,10 @@ class Config:
         return data
 
     @classmethod
-    def _from_dict(cls, data: dict[str, Any]) -> "Config":
+    def _from_dict(cls, data: dict[str, Any], file_agent: Any = _FROM_DATA) -> "Config":
         config = cls()
+        named = data.get("agent") if file_agent is _FROM_DATA else file_agent
+        config.config_agents = (parse_agent_names(named) if named is not None else []) or [DEFAULT_AGENT]
 
         if "source_profile" in data:
             value = data["source_profile"]
@@ -1074,13 +1085,14 @@ def _parse_auth(value: Any) -> AuthConfig:
     return auth
 
 
-def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None) -> str:
+def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None,
+                       fallback: Sequence[Agent] = ()) -> str:
     """
     The sandbox's engine for a session of these agents, the CLI whose login
     the sessions share: `preferred` when its agent is among them, else
     `claude` when Claude Code is, else `codex` when Codex is. With no agent
-    of cactus's (the editor's own AI) `preferred`, or `claude`: a Claude
-    login or token the user has from other sessions.
+    of cactus's (the editor's own AI), the same over `fallback`, the agents
+    the config names (Config.config_agents); `claude` with none either.
     """
     present = {ANALYSIS_ENGINE_CLAUDE: CLAUDE_CODE in agents, ANALYSIS_ENGINE_CODEX: CODEX in agents}
     if present.get(preferred or ""):
@@ -1088,7 +1100,7 @@ def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None)
     for engine, there in present.items():
         if there:
             return engine
-    return preferred if preferred in present else ANALYSIS_ENGINE_CLAUDE
+    return sandbox_engine_for(fallback, preferred) if fallback else ANALYSIS_ENGINE_CLAUDE
 
 
 def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
@@ -1106,7 +1118,8 @@ def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     if not explicit and config.auth.bedrock:
         analysis.engine = ANALYSIS_ENGINE_BEDROCK
     elif not analysis.bedrock:
-        analysis.engine = sandbox_engine_for(config.agent_records, analysis.engine_preference)
+        analysis.engine = sandbox_engine_for(config.agent_records, analysis.engine_preference,
+                                             tuple(agent_named(name) for name in config.config_agents))
     if not analysis.bedrock:
         if analysis.profile or analysis.region:
             raise ValueError("analysis.profile and analysis.region apply to analysis.engine bedrock only")

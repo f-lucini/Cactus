@@ -38,7 +38,7 @@ In the Web UI, use the **Reports** page.
 | `medium` | Also medium and high security findings, and discrepancies with real but limited impact |
 | `low` | Also read events: over-broad reads, reads unrelated to the task |
 
-**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis runs on the login the session's agents already share: Claude's for sessions with Claude Code (or `~/.cactus/analyzer-token`), Codex's for sessions with Codex alone, Claude's again for sessions with no agent, where the editor's own AI worked (Cursor, Kiro). The first report builds the sandbox image. Or it runs on Amazon Nova and spends no Claude or OpenAI tokens. See [Which model runs the analyses](#which-model-runs-the-analyses).
+**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis runs on the login the session's agents already share: Claude's for sessions with Claude Code (or `~/.cactus/analyzer-token`), Codex's for sessions with Codex alone; for sessions with no agent, where the editor's own AI worked (Cursor, Kiro), the login of the agent your configuration names (`agent:`, Claude Code when it names none). The first report builds the sandbox image. Or it runs on Amazon Nova and spends no Claude or OpenAI tokens. See [Which model runs the analyses](#which-model-runs-the-analyses).
 
 ## What a report contains
 
@@ -125,8 +125,8 @@ Reports, [reviews of permission requests](permission-requests.md#checks-before-y
 
 | Engine | Where it runs | On which login | Runs for |
 |---|---|---|---|
-| `claude` | Claude Code's CLI in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` | Sessions with Claude Code, and sessions with no agent (the editor's own AI) |
-| `codex` | Codex's CLI in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) | Sessions with Codex and no Claude Code |
+| `claude` | Claude Code's CLI in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` | Sessions with Claude Code; sessions with no agent when the configuration's `agent` is Claude Code (or not set) |
+| `codex` | Codex's CLI in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) | Sessions with Codex and no Claude Code; sessions with no agent when the configuration's `agent` is Codex |
 | `bedrock` | One call to Amazon Nova from your machine | `analysis.profile`, a host profile | Every session, when the configuration says so (the default with `auth: bedrock`) |
 
 **The engine follows the session's agents**, not the configuration's default agent: each session's request reviews and monitoring, and its report, even one you start later from a configuration whose default agent is another, run on the CLI of the agents that session had, on the login they share. Only `bedrock` in the configuration applies to every session whatever its agents. With both agents in a session, `analysis.engine: claude` or `codex` says which of the two:

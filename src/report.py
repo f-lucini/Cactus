@@ -23,7 +23,7 @@ from typing import Any, Callable, Optional, Union
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agents_title, as_agents
+from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agent_named, agents_title, as_agents
 from .launcher import EDITORS, editor_named
 from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
 from .config import Config, Layout, sandbox_engine_for
@@ -1217,7 +1217,9 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     if not config.analysis.engine_forced and not config.analysis.bedrock:
         # The session's agents, not the config's: a session started with Codex
         # alone shares Codex's login, maybe with no Claude login anywhere.
-        config.analysis.engine = sandbox_engine_for(session_agents(meta), config.analysis.engine_preference)
+        # A session with no agent (the editor's own AI): the config's agent.
+        config.analysis.engine = sandbox_engine_for(session_agents(meta), config.analysis.engine_preference,
+                                                    tuple(agent_named(name) for name in config.config_agents))
 
     level = config.analysis.level
     include_read = level == "low"

@@ -373,7 +373,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               Reports and monitoring run on {analysisEngine === 'bedrock' ? 'Amazon Nova' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
               {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>).
               {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && (
-                <> With no agent in the session they need a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>)}
+                <> With no agent in the session they run on the configuration's agent, so they need its login from an earlier session
+                  {analysisEngine === 'claude' && <> (or <code style={s.mono}>~/.cactus/analyzer-token</code>)</>}.</>)}
             </div>
           )}
         </Field>

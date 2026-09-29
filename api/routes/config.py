@@ -267,6 +267,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         agent=config.agent,
         agents=list(config.agents),
         agents_set=config.agents_set,
+        config_agents=list(config.config_agents),
         ide=config.ide,
         agent_cli=config.agent_cli,
         editor=config.editor,

@@ -77,8 +77,18 @@ class TestAnalysisEngine:
         assert Config._from_dict({"agent": "codex", "analysis": {"engine": "claude"}}).analysis.engine == "codex"
         assert Config._from_dict({"agent": ["claude-code", "codex"], "analysis": {"engine": "codex"}}).analysis.codex
         assert Config._from_dict({"agent": "codex", "analysis": {"engine": "bedrock", "profile": "ai"}}).analysis.bedrock
-        # No agent (the editor's own AI): Claude, on a login or token of the user's.
+        # No agent (the editor's own AI): the config's agent, Claude Code when it names none.
         assert Config._from_dict({"ide": "kiro"}).analysis.engine == "claude"
+        assert Config._from_dict({"ide": "kiro", "agent": "none"}).analysis.engine == "claude"
+
+    def test_no_agent_analyses_on_the_configs_agent(self, tmp_path, monkeypatch):
+        """`--agent none` for one session of a config whose agent is Codex: its analyses run on Codex."""
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("agent: codex\nide: kiro\n")
+        config = Config.load(config_path=cfg, cli_overrides={"agent": ["none"]})
+        assert config.agents == [] and config.config_agents == ["codex"] and config.analysis.codex
+        cfg.write_text("ide: kiro\n")
+        assert Config.load(config_path=cfg).analysis.engine == "claude"
         assert Config._from_dict({"agent": "codex", "auth": BEDROCK, "analysis": NOVA}).analysis.bedrock
         assert Config._from_dict({"analysis": {"engine": "codex"}}).analysis.engine == "claude"  # no Codex here
 

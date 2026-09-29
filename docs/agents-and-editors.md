@@ -128,7 +128,7 @@ What it covers, and what it does not:
 - **Permission requests.** The rules tell the editor's AI about `cactus-perm`, as they tell an agent; you answer the request the same way.
 - **The journal and the report.** Each prompt and each tool call is on the host's record before it runs, as with an agent. The editor keeps no transcript Cactus can copy, so the report's chat for its AI is those records: your prompts and its tool calls with their input, not its replies ([Chat journal](chat-journal.md)).
 - **Weaker than an agent's managed settings.** The editor's user and project settings cannot remove these files, but Kiro runs its hooks only in a workspace it trusts, and lets you switch a hook off in its settings. If a hook does not run, its prompts and tool calls are not recorded; the AWS activity still is, in CloudTrail.
-- **The analyses** run on Claude in the sandbox (a Claude login from an earlier session, or `~/.cactus/analyzer-token`), or on Nova with `analysis.engine: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
+- **The analyses** run in the sandbox on the agent your configuration names (`agent:`, Claude Code when it names none), on its login from an earlier session (for Claude, or `~/.cactus/analyzer-token`), or on Nova with `analysis.engine: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 
 With an agent chosen as well, both work side by side: the agent with its managed files, the editor's AI with its own, each recorded apart.
 

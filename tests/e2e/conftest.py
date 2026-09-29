@@ -30,14 +30,24 @@ from typing import Iterator
 
 import pytest
 
-from cactus.config import Layout
+from cactus.config import DEFAULT_ROLE_NAME, Config, Layout
 from cactus.devcontainer import network_name, workspace_hash
 from cactus.egress import outbound_network, proxy_name
 from cactus.host import MACOS, WSL, detect_platform
 from cactus.session import read_active
 
 PROFILE = os.environ.get("CACTUS_E2E_PROFILE", "default")
-ROLE_NAME = os.environ.get("CACTUS_E2E_ROLE", "CactusAgentRole")
+
+
+def configured_role(profile: str) -> str:
+    """The role your own config assumes for `profile` (role_name, roles:), as `cactus start` would."""
+    try:
+        return Config.load().role_for(profile)
+    except ValueError:
+        return DEFAULT_ROLE_NAME
+
+
+ROLE_NAME = os.environ.get("CACTUS_E2E_ROLE") or configured_role(PROFILE)
 CONTAINER_USER = "vscode"
 PLATFORM = detect_platform()
 

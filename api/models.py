@@ -408,6 +408,8 @@ class ConfigResponse(BaseModel):
     agents: list[str] = ["claude-code"]
     # Whether the file names the agents; if not, they follow the editor (none with Cursor and Kiro).
     agents_set: bool = False
+    # The agents the file names (Claude Code when none): a session with no agent analyses on their CLI.
+    config_agents: list[str] = ["claude-code"]
     ide: str = "vscode"
     agent_cli: bool
     editor: Optional[str]

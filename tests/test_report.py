@@ -512,6 +512,19 @@ class TestRunReport:
         assert "aws s3 ls" in evidence["chat"]["messages"][1]["text"]
         assert evidence["journal"]["recorded"] and evidence["journal"]["unrecorded_tool_calls"] == []
 
+    def test_a_session_with_no_agent_analyses_on_the_configs_agent(self, prepared, monkeypatch):
+        layout, m = prepared
+        m.agent, m.agents, m.ide = "none", [], "kiro"
+        save_metadata(m, layout.session_dir(m.session_id))
+        seen = {}
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "run_analysis", lambda prompt_text, prompt_file, image, *a, **k:
+                            seen.update(image=image) and None)
+        run_report(m.session_id, Config._from_dict({"agent": "codex"}), layout)
+        assert seen["image"] == "cactus-analyzer-codex"
+        run_report(m.session_id, Config._from_dict({"ide": "kiro"}), layout)
+        assert seen["image"] == "cactus-analyzer"
+
     def test_windows_reviewed_live_are_reused_not_resent(self, prepared, monkeypatch):
         layout, m = prepared
         session_dir = layout.session_dir(m.session_id)
