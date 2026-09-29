@@ -48,13 +48,15 @@ export function builtinEgressHosts(defaults: Defaults | undefined, agents: strin
  * Where the analyses run for a session of these agents (config.sandbox_engine_for):
  * bedrock when the config says so; otherwise the preferred CLI when its agent is
  * there, else Claude when Claude Code is, else Codex when Codex is; with no
- * agent at all, the same over the agents the config names (Claude Code when none).
+ * agent at all, the preferred CLI when the config names one, else the same over
+ * the agents the config names (Claude Code when none).
  */
 export function analysisEngineFor(config: ConfigResponse | null | undefined, agents: string[]): AnalysisEngine {
   if (config?.analysis.engine === 'bedrock') return 'bedrock';
+  const preferred = config?.analysis.engine_preference;
+  if (!agents.length && (preferred === 'claude' || preferred === 'codex')) return preferred;
   const chosen = agents.length ? agents : (config?.config_agents?.length ? config.config_agents : ['claude-code']);
   const present: Record<string, boolean> = { claude: chosen.includes('claude-code'), codex: chosen.includes('codex') };
-  const preferred = config?.analysis.engine_preference;
   if (preferred && present[preferred]) return preferred;
   return present.claude ? 'claude' : present.codex ? 'codex' : 'claude';
 }

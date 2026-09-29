@@ -524,6 +524,9 @@ class TestRunReport:
         assert seen["image"] == "cactus-analyzer-codex"
         run_report(m.session_id, Config._from_dict({"ide": "kiro"}), layout)
         assert seen["image"] == "cactus-analyzer"
+        # The engine the file names decides for such a session, whatever its agent.
+        run_report(m.session_id, Config._from_dict({"agent": "claude-code", "analysis": {"engine": "codex"}}), layout)
+        assert seen["image"] == "cactus-analyzer-codex"
 
     def test_windows_reviewed_live_are_reused_not_resent(self, prepared, monkeypatch):
         layout, m = prepared

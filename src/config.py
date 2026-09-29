@@ -247,8 +247,8 @@ class AnalysisConfig:
     # copied into a container.
     engine: str = ANALYSIS_ENGINE_CLAUDE
     # The engine the file names, if any. claude or codex is a preference among
-    # the session's own agents (sandbox_engine_for); bedrock is kept whatever
-    # the agents. `cactus report --engine` forces one (engine_forced).
+    # the session's own agents, and the choice for a session with none
+    # (sandbox_engine_for); bedrock is kept whatever the agents. `cactus report --engine` forces one (engine_forced).
     engine_preference: Optional[str] = None
     engine_forced: bool = False
     profile: Optional[str] = None
@@ -1091,8 +1091,9 @@ def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None,
     The sandbox's engine for a session of these agents, the CLI whose login
     the sessions share: `preferred` when its agent is among them, else
     `claude` when Claude Code is, else `codex` when Codex is. With no agent
-    of cactus's (the editor's own AI), the same over `fallback`, the agents
-    the config names (Config.config_agents); `claude` with none either.
+    of cactus's (the editor's own AI) there is no session login to follow:
+    `preferred` when the file names one, else the same over `fallback`, the
+    agents the config names (Config.config_agents); `claude` with none either.
     """
     present = {ANALYSIS_ENGINE_CLAUDE: CLAUDE_CODE in agents, ANALYSIS_ENGINE_CODEX: CODEX in agents}
     if present.get(preferred or ""):
@@ -1100,7 +1101,9 @@ def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None,
     for engine, there in present.items():
         if there:
             return engine
-    return sandbox_engine_for(fallback, preferred) if fallback else ANALYSIS_ENGINE_CLAUDE
+    if preferred in present:
+        return preferred
+    return sandbox_engine_for(fallback) if fallback else ANALYSIS_ENGINE_CLAUDE
 
 
 def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:

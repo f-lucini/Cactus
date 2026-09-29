@@ -80,6 +80,9 @@ class TestAnalysisEngine:
         # No agent (the editor's own AI): the config's agent, Claude Code when it names none.
         assert Config._from_dict({"ide": "kiro"}).analysis.engine == "claude"
         assert Config._from_dict({"ide": "kiro", "agent": "none"}).analysis.engine == "claude"
+        # ... unless the file names the engine: with no agent it is the choice, not a preference.
+        assert Config._from_dict({"ide": "kiro", "analysis": {"engine": "codex"}}).analysis.codex
+        assert Config._from_dict({"ide": "cursor", "agent": "none", "analysis": {"engine": "codex"}}).analysis.codex
 
     def test_no_agent_analyses_on_the_configs_agent(self, tmp_path, monkeypatch):
         """`--agent none` for one session of a config whose agent is Codex: its analyses run on Codex."""

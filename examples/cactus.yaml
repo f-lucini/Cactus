@@ -177,7 +177,8 @@ analysis:
   monitor_minutes: 0    # live review every N minutes (5-240)
   level: critical       # critical, medium, or low (also analyses read events)
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
-  # engine: bedrock     # bedrock for every session; claude or codex only picks between a session's two agents
+  # engine: bedrock     # bedrock for every session; claude or codex picks between a session's two agents,
+                        # and is the one used by sessions with no agent (the editor's own AI)
   # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
   # region: eu-west-1      # bedrock: default region, then the profile's
 
