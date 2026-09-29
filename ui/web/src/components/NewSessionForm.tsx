@@ -16,7 +16,7 @@
  * the config: here one only chooses among them.
  */
 
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import * as api from '../api';
 import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, OrgList, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
@@ -321,6 +321,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const bedrock = config?.auth.mode === 'bedrock';
   const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
   const egressBuiltin = builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn);
+  const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -369,15 +370,6 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               </label>
             ))}
           </div>
-          {analysisOn && (
-            <div style={{ ...styles.note, marginTop: 6 }}>
-              Reports and monitoring run on {analysisEngine === 'bedrock' ? 'Amazon Nova' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
-              {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>).
-              {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && (
-                <> With no agent in the session they run on the configuration's agent, so they need its login from an earlier session
-                  {analysisEngine === 'claude' && <> (or <code style={s.mono}>~/.cactus/analyzer-token</code>)</>}.</>)}
-            </div>
-          )}
         </Field>
         <Field
           label="Editor (--ide)"
@@ -416,176 +408,197 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       </Button>
       {showAdvanced && (
         <div style={{ marginTop: 8, paddingLeft: 12, borderLeft: `2px solid ${colors.border}` }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
-            <Field label="IAM role, every profile (--role)">
-              <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
-            </Field>
-            <Field label="Region (--region)">
-              <input style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />
-            </Field>
-            <Field label="Permission requests (--ask-access)">
-              <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
-                <option value="true">On: managed instructions + cactus-perm</option>
-                <option value="false">Off</option>
-              </select>
-            </Field>
-            <Field label="Network (--egress)">
-              <DefaultSelect value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
-                options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist: AWS, model, editor, registries' }]} />
-            </Field>
-          </div>
-
-          <Field label="Escalation guard for this session's policy (--escalation-guard)">
-            {escalating.length > 0 && !noAws && (
-              <div style={styles.guardWarning}>
-                <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
-                <span>
-                  <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
-                  (roles, policies, <span style={s.mono}>iam:PassRole</span>), so the guard is set to{' '}
-                  <b>medium</b> for this session. Move it back to <b>off</b> to start without it.
-                </span>
-              </div>
-            )}
-            <EscalationSlider
-              value={escalation}
-              onChange={setEscalation}
-              levels={config?.defaults.escalation_levels || SESSION_LEVELS}
-              defaultLevel={config?.escalation_guard.level || 'off'}
-              costs={config?.defaults.escalation_costs}
-              maxChars={config?.defaults.inline_policy_max_chars}
-            />
-          </Field>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Extensions in the container (--extension)" hint="The config's extensions are always installed; add more for this session.">
-              <ListEditor
-                fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...(config?.extensions || [])])]}
-                fixedTitle="Installed in every session (built in, or from the config)"
-                value={extensions}
-                onChange={setExtensions}
-                placeholder="publisher.name, e.g. ms-python.python"
-                pattern={EXTENSION_ID}
-                hint="publisher.name"
-              />
-            </Field>
-            <Field label="Tools in the image (--tool)" hint="Ubuntu packages baked into the tools image; a new set builds a new image once.">
-              <ListEditor
-                fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...(config?.tools || [])]}
-                fixedTitle="In every image (built in, or from the config)"
-                value={tools}
-                onChange={setTools}
-                placeholder="package name, e.g. jq ripgrep"
-                pattern={PACKAGE_NAME}
-                hint="an Ubuntu package name"
-              />
-            </Field>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Report after the session, minutes (--report-after)" hint="0: off. The report sends the session's chat and AWS activity to a model; it also turns on the checks and the AI review of permission requests.">
-              <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
-            </Field>
-            <Field label="Live monitoring every, minutes (--monitor-every)" hint="0: off, or 5-240. Reviews the new AWS activity while the session runs and alerts only on anomalies.">
-              <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />
-            </Field>
-          </div>
-
-          {(egress || config?.egress?.mode) === 'allowlist' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. Fixed: what this session reaches anyway, for the agents and the editor chosen, and the config's. Deny wins over allow: hover a built-in host and click ✕ to deny it for this session.">
-                <ListEditor
-                  fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
-                  takeBack={egressBuiltin}
-                  struck={(h) => deniedBy(h, [...(config?.egress?.deny || []), ...egressDeny])}
-                  onTakeBack={(h) => setEgressDeny((d) => (d.includes(h) ? d : [...d, h]))}
-                  fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
-                  value={egressAllow}
-                  onChange={setEgressAllow}
-                  placeholder="registry.example.com or *.example.com"
-                  pattern={EGRESS_HOST}
-                  hint="a host name or *.domain"
-                />
+          <Group title="AWS">
+            <div style={styles.grid3}>
+              <Field label="IAM role, every profile (--role)">
+                <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
               </Field>
-              <Field label="Extra denied hosts (egress.deny)" hint="No flag: never reachable in this session, built-in and allowed hosts included (deny is checked first). Remove an entry to allow the host again.">
-                <ListEditor
-                  fixed={config?.egress?.deny || []}
-                  fixedTitle="From the config"
-                  value={egressDeny}
-                  onChange={setEgressDeny}
-                  placeholder="marketplace.visualstudio.com"
-                  pattern={EGRESS_HOST}
-                  hint="a host name or *.domain"
-                />
+              <Field label="Region (--region)">
+                <input style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />
               </Field>
-              <Field label="Package registries (egress.packages)" hint="PyPI, npm and the Terraform registry.">
-                <DefaultSelect value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
-                  configValue={config?.egress?.packages === false ? 'false' : 'true'}
-                  options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
+              <Field label="Permission requests (--ask-access)">
+                <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
+                  <option value="true">On: cactus-perm and the session's instructions</option>
+                  <option value="false">Off</option>
+                </select>
               </Field>
             </div>
-          )}
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Git identity (git.identity)" hint="No flag: for this session only. host copies user.name and user.email from your git config.">
-              <DefaultSelect value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
-                configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
-                options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
-              {gitIdentity === 'set' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
-                  <input style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
-                  <input style={{ ...s.input, ...s.mono }} placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
+            <Field label="Escalation guard (--escalation-guard)">
+              {escalating.length > 0 && !noAws && (
+                <div style={styles.guardWarning}>
+                  <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
+                  <span>
+                    <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
+                    (roles, policies, <span style={s.mono}>iam:PassRole</span>), so the guard is set to{' '}
+                    <b>medium</b> for this session. Move it back to <b>off</b> to start without it.
+                  </span>
                 </div>
               )}
-            </Field>
-            <Field label="Git config carried over (git.host_config)" hint="No flag: keys of your global git config added to the config's. Keys that run a command or hand out credentials are refused.">
-              <ListEditor
-                fixed={config?.git?.host_config || []}
-                fixedTitle="From the config"
-                value={gitHostConfig}
-                onChange={setGitHostConfig}
-                placeholder="pull.rebase"
-                pattern={GIT_CONFIG_KEY}
-                hint="a git config key, section.name"
+              <EscalationSlider
+                value={escalation}
+                onChange={setEscalation}
+                levels={config?.defaults.escalation_levels || SESSION_LEVELS}
+                defaultLevel={config?.escalation_guard.level || 'off'}
+                costs={config?.defaults.escalation_costs}
+                maxChars={config?.defaults.inline_policy_max_chars}
               />
             </Field>
-          </div>
-          <Field label="Git access (git.credentials, git.ssh_key)" hint="Tokens and the key are set in Settings, as files on the host; here you only choose which this session gets.">
-            {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
-            {tokenHosts.map((host) => (
-              <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
-                <span>HTTPS token for <code style={s.mono}>{host}</code></span>
-              </label>
-            ))}
-            {config?.git?.ssh_key && (
-              <label style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
-                <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code> (whatever runs in the container can read it)</span>
-              </label>
+            <Field label="Inline policy file for every profile (--policy-file PATH)">
+              <InlinePolicyInput value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />
+            </Field>
+          </Group>
+
+          <Group title="Container">
+            <div style={styles.grid2}>
+              <Field label="Extensions (--extension)" hint="Added to the built-in ones and the config's.">
+                <ListEditor
+                  fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...(config?.extensions || [])])]}
+                  fixedTitle="Installed in every session (built in, or from the config)"
+                  value={extensions}
+                  onChange={setExtensions}
+                  placeholder="publisher.name, e.g. ms-python.python"
+                  pattern={EXTENSION_ID}
+                  hint="publisher.name"
+                />
+              </Field>
+              <Field label="Tools in the image (--tool)" hint="Ubuntu packages; a new set builds a new image once.">
+                <ListEditor
+                  fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...(config?.tools || [])]}
+                  fixedTitle="In every image (built in, or from the config)"
+                  value={tools}
+                  onChange={setTools}
+                  placeholder="package name, e.g. jq ripgrep"
+                  pattern={PACKAGE_NAME}
+                  hint="an Ubuntu package name"
+                />
+              </Field>
+            </div>
+            <label style={{ ...s.row, gap: 8, marginBottom: 12, cursor: 'pointer' }}>
+              <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
+              <span>Do not open the editor (<code style={s.mono}>--no-ide</code>)</span>
+            </label>
+          </Group>
+
+          <Group title="Network">
+            <div style={styles.grid3}>
+              <Field label="Network (--egress)" hint={allowlistOn ? 'HTTPS only, to the hosts below.' : 'Open: nothing is refused.'}>
+                <DefaultSelect value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
+                  options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
+              </Field>
+              {allowlistOn && (
+                <Field label="Package registries (egress.packages)" hint="PyPI, npm and the Terraform registry.">
+                  <DefaultSelect value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
+                    configValue={config?.egress?.packages === false ? 'false' : 'true'}
+                    options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
+                </Field>
+              )}
+            </div>
+            {allowlistOn && (
+              <div style={styles.grid2}>
+                <Field label="Allowed hosts (egress.allow)" hint="Added to what this session reaches anyway. Hover a built-in host and click ✕ to deny it.">
+                  <ListEditor
+                    fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
+                    takeBack={egressBuiltin}
+                    struck={(h) => deniedBy(h, [...(config?.egress?.deny || []), ...egressDeny])}
+                    onTakeBack={(h) => setEgressDeny((d) => (d.includes(h) ? d : [...d, h]))}
+                    fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
+                    value={egressAllow}
+                    onChange={setEgressAllow}
+                    placeholder="registry.example.com or *.example.com"
+                    pattern={EGRESS_HOST}
+                    hint="a host name or *.domain"
+                  />
+                </Field>
+                <Field label="Denied hosts (egress.deny)" hint="Checked first: wins over allow. The AWS APIs stay reachable; the built-in entries refuse only resources anyone can own.">
+                  <ListEditor
+                    fixed={[...new Set([...(config?.defaults.egress_builtin?.denied || []), ...(config?.egress?.deny || [])])]}
+                    fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
+                    value={egressDeny}
+                    onChange={setEgressDeny}
+                    placeholder="marketplace.visualstudio.com"
+                    pattern={EGRESS_HOST}
+                    hint="a host name or *.domain"
+                  />
+                </Field>
+              </div>
             )}
-          </Field>
+          </Group>
 
-          <label style={{ ...s.row, gap: 8, marginBottom: 12, cursor: 'pointer' }}>
-            <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
-            <span>Do not open the editor (<code style={s.mono}>--no-ide</code>)</span>
-          </label>
+          <Group title="Git">
+            <div style={styles.grid2}>
+              <Field label="Identity (git.identity)" hint="host: user.name and user.email from your git config.">
+                <DefaultSelect value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
+                  configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
+                  options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
+                {gitIdentity === 'set' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                    <input style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
+                    <input style={{ ...s.input, ...s.mono }} placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
+                  </div>
+                )}
+              </Field>
+              <Field label="Config carried over (git.host_config)" hint="Added to the config's. Keys that run a command or hand out credentials are refused.">
+                <ListEditor
+                  fixed={config?.git?.host_config || []}
+                  fixedTitle="From the config"
+                  value={gitHostConfig}
+                  onChange={setGitHostConfig}
+                  placeholder="pull.rebase"
+                  pattern={GIT_CONFIG_KEY}
+                  hint="a git config key, section.name"
+                />
+              </Field>
+            </div>
+            <Field label="Access (git.credentials, git.ssh_key)" hint="Set in Settings; here you choose which this session gets.">
+              {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
+              {tokenHosts.map((host) => (
+                <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
+                  <span>HTTPS token for <code style={s.mono}>{host}</code></span>
+                </label>
+              ))}
+              {config?.git?.ssh_key && (
+                <label style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
+                  <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code> (whatever runs in the container can read it)</span>
+                </label>
+              )}
+            </Field>
+          </Group>
 
-          <Field label="Inline policy file for every profile (--policy-file PATH)">
-            <InlinePolicyInput value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />
-          </Field>
-          <Field label="Config file (--config)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
-            <PathInput value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />
-          </Field>
+          <Group title="Reports and monitoring">
+            <div style={styles.grid2}>
+              <Field label="Report after the session, minutes (--report-after)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
+                <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
+              </Field>
+              <Field label="Live monitoring every, minutes (--monitor-every)" hint="0: off, or 5-240. Alerts only on anomalies.">
+                <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />
+              </Field>
+            </div>
+            <div style={{ ...styles.note, marginBottom: 12 }}>
+              {analysisOn ? 'They send' : 'When on, they send'} the session's chat and AWS activity to{' '}
+              {analysisEngine === 'bedrock' ? 'Amazon Nova on Bedrock' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
+              {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>
+              {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && ', since the session has no agent of its own'}).
+              {chosenAgents.length === 0 && analysisEngine === 'claude' && <> That needs a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>}
+              {chosenAgents.length === 0 && analysisEngine === 'codex' && <> That needs a Codex login from an earlier session.</>}
+            </div>
+          </Group>
 
-          <Field label="Equivalent command">
-            <pre style={s.pre}>{cliPreview}</pre>
-            {noFlagSettings.length > 0 && (
-              <>
-                <div style={{ ...s.muted, marginTop: 6 }}>Also set for this session, with no flag of cactus start:</div>
-                <pre style={s.pre}>{noFlagSettings.join('\n')}</pre>
-              </>
-            )}
-          </Field>
+          <Group title="Command">
+            <Field label="Config file (--config)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
+              <PathInput value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />
+            </Field>
+            <Field label="Equivalent command">
+              <pre style={s.pre}>{cliPreview}</pre>
+              {noFlagSettings.length > 0 && (
+                <>
+                  <div style={{ ...s.muted, marginTop: 6 }}>Also set for this session, with no flag of cactus start:</div>
+                  <pre style={s.pre}>{noFlagSettings.join('\n')}</pre>
+                </>
+              )}
+            </Field>
+          </Group>
         </div>
       )}
 
@@ -616,7 +629,19 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   );
 }
 
+/** A group of the advanced options, under a small heading. */
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div style={{ marginBottom: 4 }}>
+      <div style={{ fontSize: 13, fontWeight: 600, margin: '4px 0 8px', paddingBottom: 4, borderBottom: `1px solid ${colors.border}` }}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
 const styles: Record<string, CSSProperties> = {
+  grid2: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 },
+  grid3: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 },
   guardWarning: {
     display: 'flex',
     gap: 8,
