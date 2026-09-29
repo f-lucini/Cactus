@@ -200,6 +200,42 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   );
 }
 
+/**
+ * A select whose empty value means "what the config says": the choice the
+ * config makes is listed once, as "<label> (config default)", never as a
+ * "From config" entry next to the same choice. A config value that is none
+ * of the options (a custom policy) gets an entry of its own. Options with a
+ * `group` are shown under it, in the order given.
+ */
+export function DefaultSelect({ value, onChange, options, configValue, configLabel, defaultTag = 'config default', style, title, disabled }: {
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string; group?: string }[];
+  configValue?: string | null;
+  configLabel?: string;
+  /** What the empty value is called: the config's default, or (in Settings) the tool's. */
+  defaultTag?: string;
+  style?: React.CSSProperties;
+  title?: string;
+  disabled?: boolean;
+}) {
+  const known = options.some((o) => o.value === configValue);
+  const shown = options.map((o) => (o.value === configValue ? { ...o, value: '', label: `${o.label} (${defaultTag})` } : o));
+  const runs: { group?: string; items: typeof shown }[] = [];
+  for (const o of shown) {
+    const last = runs[runs.length - 1];
+    if (last && last.group === o.group) last.items.push(o);
+    else runs.push({ group: o.group, items: [o] });
+  }
+  const render = (o: { value: string; label: string }) => <option key={o.value || '(config)'} value={o.value}>{o.label}</option>;
+  return (
+    <select style={style ?? s.input} value={value} onChange={(e) => onChange(e.target.value)} title={title} disabled={disabled}>
+      {!known && <option value="">{configLabel ?? configValue ?? 'default'} ({defaultTag})</option>}
+      {runs.map((r, i) => (r.group ? <optgroup key={`${r.group}-${i}`} label={r.group}>{r.items.map(render)}</optgroup> : r.items.map(render)))}
+    </select>
+  );
+}
+
 export function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
   return (
     <div style={s.modalOverlay} onClick={onClose}>

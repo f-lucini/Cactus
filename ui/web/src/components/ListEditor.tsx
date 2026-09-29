@@ -1,7 +1,14 @@
 /**
  * A list of ids as chips: the `fixed` ones (what every container has, or the
  * config's own entries) are shown but cannot be removed; `value` holds the
- * ones the user adds here. Used for VS Code extensions and image tools.
+ * ones the user adds here. Used for VS Code extensions, image tools and the
+ * allowlist's hosts.
+ *
+ * With `onTakeBack`, the fixed entries it names (`takeBack`: the built-in
+ * allowlist hosts) show an ✕ on hover, at the top left of their icon:
+ * clicking it hands the entry to the caller, which adds it to the deny list.
+ * Entries the deny list already covers (`struck`) are shown struck through;
+ * removing them from the deny list brings them back. Deny wins over allow.
  */
 
 import { useState, type CSSProperties } from 'react';
@@ -16,9 +23,17 @@ export function ListEditor({
   pattern,
   hint,
   emptyLabel = 'none',
+  takeBack,
+  onTakeBack,
+  struck,
 }: {
   fixed: string[];
   fixedTitle?: string;
+  /** The fixed entries that can be taken back through the deny list (the built-in ones, not the config's own). */
+  takeBack?: string[];
+  onTakeBack?: (item: string) => void;
+  /** The fixed entries the deny list takes back: struck through. */
+  struck?: (item: string) => boolean;
   /** Shown when there is nothing in the list. */
   emptyLabel?: string;
   value: string[];
@@ -28,6 +43,7 @@ export function ListEditor({
   hint?: string;
 }) {
   const [draft, setDraft] = useState('');
+  const [hovered, setHovered] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const add = () => {
@@ -48,11 +64,25 @@ export function ListEditor({
   return (
     <div>
       <div style={styles.chips}>
-        {fixed.map((x) => (
-          <span key={x} style={{ ...styles.chip, ...styles.chipFixed }} title={fixedTitle || 'Always included'}>
-            <LockIcon /> {x}
-          </span>
-        ))}
+        {fixed.map((x) => {
+          const denied = !!struck?.(x);
+          const canTakeBack = !!onTakeBack && !!takeBack?.includes(x) && !denied;
+          return (
+            <span key={x} style={{ ...styles.chip, ...styles.chipFixed, ...(denied ? styles.chipStruck : {}) }}
+              title={denied ? 'Taken back by the deny list, which wins over allow: remove it there to allow it again'
+                : canTakeBack ? `${fixedTitle || 'Always included'}. ✕ adds it to the deny list, which wins over allow.`
+                : fixedTitle || 'Always included'}
+              onMouseEnter={() => setHovered(x)} onMouseLeave={() => setHovered((h) => (h === x ? null : h))}>
+              <span style={styles.icon}>
+                <LockIcon />
+                {canTakeBack && hovered === x && (
+                  <button type="button" aria-label={`Deny ${x}`} onClick={() => onTakeBack?.(x)} style={styles.takeBack}>✕</button>
+                )}
+              </span>
+              {x}
+            </span>
+          );
+        })}
         {value.map((x) => (
           <span key={x} style={styles.chip}>
             {x}
@@ -107,5 +137,12 @@ const styles: Record<string, CSSProperties> = {
     border: `1px solid ${colors.border}`,
   },
   chipFixed: { backgroundColor: colors.bg, color: colors.muted },
+  chipStruck: { textDecoration: 'line-through', opacity: 0.6 },
+  icon: { position: 'relative', display: 'inline-flex' },
+  takeBack: {
+    position: 'absolute', top: -7, left: -7, width: 14, height: 14, borderRadius: 7, padding: 0,
+    border: `1px solid ${colors.border}`, background: colors.surface, color: colors.danger,
+    fontSize: 9, lineHeight: '12px', cursor: 'pointer',
+  },
   remove: { background: 'none', border: 'none', color: colors.muted, cursor: 'pointer', padding: 0, fontSize: 11, lineHeight: 1 },
 };

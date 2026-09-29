@@ -39,3 +39,4 @@ Read this first; it saves reading the whole repository. The details are in the c
 - **The tool warns, the user decides**: checks and reviews are advice, never an automatic approval or denial.
 - **Platform-neutral**: WSL, native Linux (Ubuntu), native Windows (Podman on WSL 2) and macOS (colima) are tested, each with the unit and e2e suites; any Docker-compatible engine reached with the `docker` CLI must keep working. Platform specifics go in `host.py`, the agent in `agents.py`, the editor in `launcher.py` (and `sshremote.py` for SSH editors).
 - Style: comments and docstrings explain *why*; user-facing text is plain English; match the surrounding code.
+- **UI choices** (Web UI, VS Code extension): an option the config (or the tool) already picks is listed once, as `<label> (config default)`, never as a "From config" entry next to the same choice; choosing it keeps the config's value. In the Web UI use `DefaultSelect` (`ui/web/src/ui.tsx`).

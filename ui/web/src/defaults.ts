@@ -58,3 +58,13 @@ export function analysisEngineFor(config: ConfigResponse | null | undefined, age
   if (preferred && present[preferred]) return preferred;
   return present.claude ? 'claude' : present.codex ? 'codex' : 'claude';
 }
+
+/**
+ * Whether the deny list takes `host` back (an entry, or a pattern of the
+ * allowlist's own form): the proxy checks the deny list first, so a denied
+ * host stays unreachable whatever allows it. `*` matches any characters, dots
+ * included, as the proxy's matching does.
+ */
+export function deniedBy(host: string, deny: string[]): boolean {
+  return deny.some((d) => d === host || new RegExp(`^${d.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i').test(host));
+}

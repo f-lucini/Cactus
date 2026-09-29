@@ -276,11 +276,11 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
 
   // Permission requests
   const askPick = await vscode.window.showQuickPick(
+    // The config's choice once, as "(config default)": picking it keeps the config's (null).
     [
-      { label: `From config (${config ? String(config.ask_access) : 'true'})`, value: null },
       { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true },
       { label: 'Off', description: 'neither is mounted', value: false },
-    ],
+    ].map((o) => (o.value === (config?.ask_access ?? true) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
     { title: 'Customize (4/7): permission requests (--ask-access)' }
   );
   if (!askPick) {
@@ -386,13 +386,13 @@ async function pickAgentAndEditor(
     : names.length === 1 ? names[0] : names;
   const name = (value?: string | null) => editors.find((e) => e.value === value)?.label || value;
   const ide = await vscode.window.showQuickPick(
-    [{ label: `From config (${name(config?.ide) || 'VS Code'})`, value: null as string | null },
-     ...editors.map((e) => ({
-       label: e.label,
-       description: [e.attach === 'ssh' ? 'over SSH: needs Open Remote - SSH, and the Dev Containers CLI' : 'Dev Containers',
-                     e.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
-       value: e.value as string | null,
-     }))],
+    editors.map((e) => ({
+      label: e.value === (config?.ide || 'vscode') ? `${e.label} (config default)` : e.label,
+      description: [e.attach === 'ssh' ? 'over SSH: needs Open Remote - SSH, and the Dev Containers CLI' : 'Dev Containers',
+                    e.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
+      // The config's editor keeps the config's (null), as the Web UI's form does.
+      value: e.value === (config?.ide || 'vscode') ? null : e.value as string | null,
+    })),
     { title: `${editorStep}: editor (--ide)`, placeHolder: current?.ide ? `Currently: ${name(current.ide)}` : undefined }
   );
   if (!ide) {

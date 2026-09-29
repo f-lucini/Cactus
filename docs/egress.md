@@ -58,7 +58,9 @@ egress:
 
 An entry is a host name, or `*.domain` for every name below it. Your own `allow` entries, and only those, may resolve to private addresses, for a registry on your company network.
 
-`deny` is checked before everything else, so it takes back any host, built-in ones included: `packages: false` drops that whole group, and `deny` removes single names from the AWS, model, editor or package groups. In the Web UI: **Settings → Network**.
+`deny` is checked before everything else, so **deny wins over allow**: it takes back any host, built-in ones and your own `allow` entries included. `packages: false` drops that whole group, and `deny` removes single names from the AWS, model, editor or package groups. In the Web UI (**Settings → Network**, and the start form for one session), hover a built-in host and click the ✕ on its icon: the host goes to `deny` and stays in the list struck through; remove it from `deny` to allow it again. Your own `allow` entries are removed with their ✕ as usual.
+
+**Why some AWS names are always refused.** `*.amazonaws.com` is allowed so that the AWS CLI and SDKs reach every service, but some names under it belong to whoever creates the resource, not to AWS: an EC2 instance's public name (`*.compute.amazonaws.com`, `*.compute-1.amazonaws.com`, and `*.compute.internal` inside a VPC), a load balancer (`*.elb.amazonaws.com`), an API Gateway (`*.execute-api.*.amazonaws.com`) or AppSync endpoint (`*.appsync-api.*.amazonaws.com`). Anyone can create one in their own account in minutes, so allowed they would be an easy way to send session data anywhere while looking like AWS traffic. The price: with the allowlist the agent cannot call such endpoints, yours included (deny wins, and `allow` does not reopen them); test them from an open session, or through their custom domain names, which you can add to `allow`.
 
 The built-in groups are the hosts Cactus itself needs, owned by AWS, Anthropic, Microsoft and the registries above. A session that installs no extensions and downloads no packages can do without those two groups.
 

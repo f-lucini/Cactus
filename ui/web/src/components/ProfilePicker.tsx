@@ -11,7 +11,7 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { AwsProfile, ConfigResponse, PolicyOption, PolicySpec } from '../types';
-import { Button, colors, s } from '../ui';
+import { Button, DefaultSelect, colors, s } from '../ui';
 import { InlinePolicyInput } from './PolicyJsonModal';
 
 export interface ProfileEntry {
@@ -197,17 +197,11 @@ export function ProfilePicker({
                   <span style={{ ...s.muted, marginLeft: 8 }}>{hostProfiles.find((p) => p.name === e.name)?.region || ''}</span>
                 </div>
                 <div style={{ flex: '2 1 260px', minWidth: 0 }}>
-                  <select style={s.input} value={e.policy} onChange={(ev) => update(e.name, { policy: ev.target.value })} title="Session policy (-p PROFILE=POLICY)">
-                    <option value="">From config: {configPolicyFor(e.name, config)}</option>
-                    {groups.map((g) => (
-                      <optgroup key={g} label={g}>
-                        {policyOptions.filter((p: PolicyOption) => p.group === g).map((p) => (
-                          <option key={p.value} value={p.value}>{p.label}</option>
-                        ))}
-                      </optgroup>
-                    ))}
-                    <option value={CUSTOM}>Custom: names or ARNs…</option>
-                  </select>
+                  <DefaultSelect value={e.policy} onChange={(v) => update(e.name, { policy: v })} title="Session policy (-p PROFILE=POLICY)"
+                    configValue={configPolicyFor(e.name, config)}
+                    options={[...groups.flatMap((g) => policyOptions.filter((p: PolicyOption) => p.group === g)
+                      .map((p) => ({ value: p.value, label: p.label, group: g }))),
+                      { value: CUSTOM, label: 'Custom: names or ARNs…' }]} />
                   {e.policy === CUSTOM && (
                     <input
                       style={{ ...s.input, ...s.mono, marginTop: 6 }}

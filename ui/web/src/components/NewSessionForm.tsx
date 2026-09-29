@@ -19,14 +19,14 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import * as api from '../api';
 import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, OrgList, StartSessionOptions } from '../types';
-import { Button, Field, Modal, colors, s } from '../ui';
+import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { agentList, cliCommand, sessionSettings } from '../cli';
-import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, editorHasOwnAi } from '../defaults';
+import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -320,6 +320,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
   const bedrock = config?.auth.mode === 'bedrock';
   const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
+  const egressBuiltin = builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn);
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -384,12 +385,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} and the ${chosenIde.command || chosenIde.value} command on this machine, and the Dev Containers CLI.`
             : `${chosenIde?.label || 'The editor'} attaches with its Dev Containers extension; the ${chosenIde?.command || 'code'} command must be on this machine's PATH.`}
         >
-          <select style={s.input} value={ide} onChange={(e) => setIde(e.target.value)}>
-            <option value="">From config ({ideLabel(config?.ide)})</option>
-            {(config?.defaults.ides || []).map((i) => (
-              <option key={i.value} value={i.value}>{i.label}{i.experimental ? ' (experimental)' : ''}</option>
-            ))}
-          </select>
+          <DefaultSelect value={ide} onChange={setIde} configValue={config?.ide || 'vscode'}
+            options={(config?.defaults.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
         </Field>
       </div>
 
@@ -433,11 +430,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               </select>
             </Field>
             <Field label="Network (--egress)">
-              <select style={s.input} value={egress} onChange={(e) => setEgress(e.target.value as EgressMode | '')}>
-                <option value="">From config ({config?.egress?.mode || 'open'})</option>
-                <option value="open">Open</option>
-                <option value="allowlist">Allowlist: AWS, model, editor, registries</option>
-              </select>
+              <DefaultSelect value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
+                options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist: AWS, model, editor, registries' }]} />
             </Field>
           </div>
 
@@ -498,10 +492,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           {(egress || config?.egress?.mode) === 'allowlist' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. Fixed: what this session reaches anyway, for the agents and the editor chosen, and the config's.">
+              <Field label="Extra allowed hosts (egress.allow)" hint="No flag: added to the config's for this session. Fixed: what this session reaches anyway, for the agents and the editor chosen, and the config's. Deny wins over allow: hover a built-in host and click ✕ to deny it for this session.">
                 <ListEditor
-                  fixed={[...new Set([...builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn),
-                    ...(config?.egress?.allow || [])])]}
+                  fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
+                  takeBack={egressBuiltin}
+                  struck={(h) => deniedBy(h, [...(config?.egress?.deny || []), ...egressDeny])}
+                  onTakeBack={(h) => setEgressDeny((d) => (d.includes(h) ? d : [...d, h]))}
                   fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
                   value={egressAllow}
                   onChange={setEgressAllow}
@@ -510,7 +506,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   hint="a host name or *.domain"
                 />
               </Field>
-              <Field label="Extra denied hosts (egress.deny)" hint="No flag: never reachable in this session, built-in hosts included.">
+              <Field label="Extra denied hosts (egress.deny)" hint="No flag: never reachable in this session, built-in and allowed hosts included (deny is checked first). Remove an entry to allow the host again.">
                 <ListEditor
                   fixed={config?.egress?.deny || []}
                   fixedTitle="From the config"
@@ -522,23 +518,18 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                 />
               </Field>
               <Field label="Package registries (egress.packages)" hint="PyPI, npm and the Terraform registry.">
-                <select style={s.input} value={egressPackages} onChange={(e) => setEgressPackages(e.target.value as '' | 'true' | 'false')}>
-                  <option value="">From config ({config?.egress?.packages === false ? 'off' : 'on'})</option>
-                  <option value="true">On</option>
-                  <option value="false">Off</option>
-                </select>
+                <DefaultSelect value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
+                  configValue={config?.egress?.packages === false ? 'false' : 'true'}
+                  options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
               </Field>
             </div>
           )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Field label="Git identity (git.identity)" hint="No flag: for this session only. host copies user.name and user.email from your git config.">
-              <select style={s.input} value={gitIdentity} onChange={(e) => setGitIdentity(e.target.value as '' | 'host' | 'none' | 'set')}>
-                <option value="">From config ({configIdentity})</option>
-                <option value="host">host</option>
-                <option value="none">none</option>
-                <option value="set">set: name and email</option>
-              </select>
+              <DefaultSelect value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
+                configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
+                options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
               {gitIdentity === 'set' && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
                   <input style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />

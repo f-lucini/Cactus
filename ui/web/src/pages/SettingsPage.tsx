@@ -15,11 +15,11 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
 import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
-import { Button, Field, colors, s } from '../ui';
+import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
-import { builtinEgressHosts, builtinExtensions, editorHasOwnAi } from '../defaults';
+import { builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi } from '../defaults';
 
 type Data = Record<string, unknown>;
 
@@ -335,6 +335,9 @@ function ConfigForm({ config, data, org, set }: {
     set(['agent'], next.join(',') === defaultAgentList.join(',') ? undefined
       : next.length === 0 ? 'none' : next.length === 1 ? next[0] : next);
   };
+  const egressBuiltin = builtinEgressHosts(d, agents, ide, bedrockMode,
+    (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false);
+  const egressDeny = asList(getPath(data, ['egress', 'deny']));
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
@@ -475,10 +478,8 @@ function ConfigForm({ config, data, org, set }: {
             </div>
           </Field>
           <Field label="ide" hint="The editor that opens on the container; its command (code, cursor, kiro) must be on the PATH. Cursor attaches with its own Dev Containers extension, Kiro over SSH (Open Remote - SSH and the Dev Containers CLI). Cursor and Kiro are experimental.">
-            <select style={s.input} value={String(data.ide ?? '')} onChange={(e) => set(['ide'], e.target.value || undefined)}>
-              <option value="">default ({d.ides?.find((i) => i.value === config.ide)?.label || config.ide})</option>
-              {(d.ides || []).map((i) => <option key={i.value} value={i.value}>{i.label}{i.experimental ? ' (experimental)' : ''}</option>)}
-            </select>
+            <DefaultSelect value={String(data.ide ?? '')} onChange={(v) => set(['ide'], v || undefined)} configValue={d.ide} defaultTag="default"
+              options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
           </Field>
           <Field label="auth.mode" hint="login: the agent's own sign-in (claude.ai or Console; ChatGPT or an API key). bedrock: Amazon Bedrock through a profile you prepared.">
             <select style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
@@ -560,14 +561,15 @@ function ConfigForm({ config, data, org, set }: {
               {bool(['egress', 'analysis'], config.egress.analysis)}
             </Field>
           </div>
-          <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com. Only these may resolve to private addresses (a company registry).">
-            <ListEditor fixed={builtinEgressHosts(d, agents, ide, bedrockMode,
-              (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false)} fixedTitle="Always reachable in allowlist mode, for the agents and the editor above"
+          <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com. Only these may resolve to private addresses (a company registry). egress.deny wins over allow, the built-in hosts included: hover a built-in host and click ✕ to take it back.">
+            <ListEditor fixed={egressBuiltin} fixedTitle="Always reachable in allowlist mode, for the agents and the editor above"
+              takeBack={egressBuiltin} struck={(h) => deniedBy(h, egressDeny)}
+              onTakeBack={(h) => set(['egress'], { ...asRecord(data.egress), deny: [...egressDeny, h] })}
               value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
               placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
           </Field>
-          <Field label="egress.deny" hint="Never reachable, checked first: this is how a built-in host or one of your own is taken back.">
-            <ListEditor fixed={d.egress_builtin.denied} fixedTitle="Never reachable in allowlist mode" value={asList(getPath(data, ['egress', 'deny']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), deny: v })}
+          <Field label="egress.deny" hint="Never reachable, checked first: deny wins over allow, so this is how a built-in host or one of your own is taken back. Remove an entry to allow the host again.">
+            <ListEditor fixed={d.egress_builtin.denied} fixedTitle="Never reachable in allowlist mode: names anyone can own under amazonaws.com (instances, load balancers, API Gateway, AppSync)" value={egressDeny} onChange={(v) => set(['egress'], { ...asRecord(data.egress), deny: v })}
               placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
           </Field>
         </More>
