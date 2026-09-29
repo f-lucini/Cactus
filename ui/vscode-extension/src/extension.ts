@@ -394,7 +394,7 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     const analysis = await vscode.window.showQuickPick(
       [
-        { label: 'Evidence + AI analysis', description: 'Claude in the sandbox, or Amazon Nova (analysis.engine)', value: false },
+        { label: 'Evidence + AI analysis', description: 'Claude or Codex in the sandbox, or Amazon Nova (analysis.engine)', value: false },
         { label: 'Evidence only (--no-analysis)', value: true },
       ],
       { title: 'Analysis' }

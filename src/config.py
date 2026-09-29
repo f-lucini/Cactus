@@ -5,7 +5,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Sequence, Union
 
 import yaml
 
@@ -27,6 +27,7 @@ DEFAULT_SOURCE_PROFILE = "default"
 # slim Node base with only the pinned Claude CLI), never pulled by name, so it
 # is not a setting.
 ANALYZER_IMAGE = "cactus-analyzer"
+ANALYZER_CODEX_IMAGE = "cactus-analyzer-codex"
 # Stored as a full ARN so the default needs no iam:GetPolicy lookup.
 DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 # Optional token for the analysis sandbox; without it the shared Claude login is used.
@@ -102,13 +103,16 @@ ORG_ID_PATTERN = re.compile(r"^o-[a-z0-9]{10,32}$")
 DEFAULT_ATHENA_TIMEOUT_SECONDS = 300
 
 # Where the analyses (report, review of permission requests, live monitoring)
-# run: `claude` in the analysis sandbox, on the Claude login or token, or
+# run: `claude` in the analysis sandbox, on the Claude login or token; `codex`
+# in a sandbox of the same kind with the Codex CLI, on the Codex login; or
 # `bedrock`: Amazon Nova from the host, on `analysis.profile`, so the analyses
-# cost no Claude tokens. `bedrock` is the default with `auth: bedrock`, where
-# there is no Claude login to run on.
+# cost no Claude or OpenAI tokens. Unless the file sets one, `bedrock` with
+# `auth: bedrock`, `codex` when Codex is the only agent, else `claude`: the
+# engine the sessions already have a login for.
 ANALYSIS_ENGINE_CLAUDE = "claude"
+ANALYSIS_ENGINE_CODEX = "codex"
 ANALYSIS_ENGINE_BEDROCK = "bedrock"
-ANALYSIS_ENGINES = (ANALYSIS_ENGINE_CLAUDE, ANALYSIS_ENGINE_BEDROCK)
+ANALYSIS_ENGINES = (ANALYSIS_ENGINE_CLAUDE, ANALYSIS_ENGINE_CODEX, ANALYSIS_ENGINE_BEDROCK)
 
 # The profile name becomes a filename and an AWS config section; the role name
 # becomes part of an ARN. Both are rejected unless they are plain identifiers, so
@@ -235,16 +239,23 @@ class AnalysisConfig:
     notify: bool = DEFAULT_ANALYSIS_NOTIFY
     # L6: review the new activity every N minutes while the session runs; 0 = off.
     monitor_minutes: int = DEFAULT_MONITOR_MINUTES
-    # `claude` | `bedrock` (see ANALYSIS_ENGINES; `bedrock` when the file sets
-    # none and `auth` is bedrock). `profile` and `region`: where Nova runs, the
-    # host's own profile, never copied into a container.
+    # `claude` | `codex` | `bedrock` (see ANALYSIS_ENGINES for the default).
+    # `profile` and `region`: where Nova runs, the host's own profile, never
+    # copied into a container.
     engine: str = ANALYSIS_ENGINE_CLAUDE
+    # Whether the file named the engine; if not, a session started with other
+    # agents gets the default for those (the Web UI's form says which).
+    engine_set: bool = False
     profile: Optional[str] = None
     region: Optional[str] = None
 
     @property
     def bedrock(self) -> bool:
         return self.engine == ANALYSIS_ENGINE_BEDROCK
+
+    @property
+    def codex(self) -> bool:
+        return self.engine == ANALYSIS_ENGINE_CODEX
 
     @property
     def auto(self) -> bool:
@@ -1050,17 +1061,27 @@ def _parse_auth(value: Any) -> AuthConfig:
     return auth
 
 
+def sandbox_engine_for(agents: Sequence[Agent]) -> str:
+    """`claude` when Claude Code is among the agents, else `codex`: the CLI whose login the sessions share."""
+    return ANALYSIS_ENGINE_CLAUDE if CLAUDE_CODE in agents else ANALYSIS_ENGINE_CODEX
+
+
 def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     """
-    `analysis.engine` once `auth` is known: unless the file sets one,
-    `bedrock` with `auth: bedrock` (no Claude login to run on), else `claude`.
+    `analysis.engine` once `auth` and the agents are known: unless the file
+    sets one, `bedrock` with `auth: bedrock` (no login of the agent's to run
+    on), `codex` when Codex is the only agent (the sessions share its login,
+    and none of Claude's), else `claude`.
 
     Raises:
         ValueError: Nova without a profile to run on, or on the Claude profile.
     """
     analysis = config.analysis
+    analysis.engine_set = explicit
     if not explicit and config.auth.bedrock:
         analysis.engine = ANALYSIS_ENGINE_BEDROCK
+    elif not explicit:
+        analysis.engine = sandbox_engine_for(config.agent_records)
     if not analysis.bedrock:
         if analysis.profile or analysis.region:
             raise ValueError("analysis.profile and analysis.region apply to analysis.engine bedrock only")
@@ -1521,7 +1542,7 @@ class Layout:
 
     @property
     def claude_auth(self) -> Path:
-        """Claude's shared login: the one the analysis sandbox runs on, whatever the agent."""
+        """Claude's shared login: the one the analysis sandbox runs on with `analysis.engine: claude`."""
         return self.agent_auth(CLAUDE_CODE)
 
     def agent_auth(self, agent: Agent) -> Path:

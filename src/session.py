@@ -20,7 +20,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, builtin_extensions, restrict
+from .config import Config, Layout, builtin_extensions, restrict
 from .context import render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -1839,7 +1839,7 @@ class Session:
         Reads the user's own messages from the workspace's transcript, so the
         review can compare the request with the task the user actually gave.
         """
-        from .analyzer import AnalysisError
+        from .analyzer import AnalysisError, analysis_sandbox
         from .bedrock import BedrockError, analysis_client
         from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
 
@@ -1852,9 +1852,10 @@ class Session:
             print(f"AI review of request {request.id} running (up to a few minutes)...")
             if self.config.analysis.bedrock:
                 return run_review_on_bedrock(evidence, *analysis_client(self.config)), None
-            return run_review(evidence, self.session_dir / f"review-{request.id}", ANALYZER_IMAGE,
-                              ANALYZER_TOKEN_FILE, self.layout.claude_auth / CREDENTIALS_FILE,
-                              egress=analysis_policy(self.config)), None
+            sandbox = analysis_sandbox(self.config, self.layout)
+            return run_review(evidence, self.session_dir / f"review-{request.id}", sandbox.image,
+                              sandbox.token_file, sandbox.login_file, egress=analysis_policy(self.config),
+                              agent=sandbox.agent), None
         except (AnalysisError, BedrockError) as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer
@@ -1862,10 +1863,11 @@ class Session:
 
     def _prepare_review_sandbox(self) -> None:
         """Build the analysis sandbox image now, not while the user waits on a request (first time only)."""
-        from .analyzer import AnalysisError, ensure_image
+        from .analyzer import AnalysisError, analysis_sandbox, ensure_image
 
+        sandbox = analysis_sandbox(self.config, self.layout)
         try:
-            ensure_image(ANALYZER_IMAGE)
+            ensure_image(sandbox.image, context=sandbox.context)
         except AnalysisError as e:
             print(f"Warning: the AI review of permission requests will not run: {e}")
 

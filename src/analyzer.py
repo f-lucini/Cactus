@@ -1,9 +1,18 @@
 """
 The analysis sandbox (Improve I2, design section 4.7).
 
-Claude CLI runs once, tool-less, in a disposable locked-down container. The
-evidence goes in through a read-only mounted prompt file; a JSON object comes
-back and is validated here before anything is rendered.
+A coding agent's CLI runs once, tool-less, in a disposable locked-down
+container: Claude Code's (`analysis.engine: claude`, image cactus-analyzer) or
+Codex's (`codex`, image cactus-analyzer-codex). The evidence goes in through a
+read-only mounted prompt file; a JSON object comes back and is validated here
+before anything is rendered.
+
+Claude's CLI is made tool-less with `--tools ""`. Codex's has no such switch:
+its shell and every other tool are turned off one feature at a time
+(CODEX_DISABLED_FEATURES), its own instructions are replaced by the system
+prompt, and the container's read-only root and missing capabilities stay the
+boundary if a later Codex adds a tool the list does not name (the image pins
+the version it was checked with).
 """
 
 import contextlib
@@ -19,19 +28,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .config import restrict
+from .agents import CLAUDE_CODE, CODEX, Agent
+from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
 from .credentials import atomic_write
 from .devcontainer import bind_mount
 from .login import CREDENTIALS_FILE, has_login, sync_login
 
 
 ANALYZER_DIR = Path(__file__).resolve().parent / "sandbox"
+# The Codex image's build context: its own directory, so each image's
+# Dockerfile is the only one in its context.
+CODEX_ANALYZER_DIR = ANALYZER_DIR / "codex"
 SYSTEM_PROMPT_FILE = ANALYZER_DIR / "system-prompt.md"
 SCHEMA_FILE = ANALYZER_DIR / "report-schema.json"
 
 PROMPT_MOUNT = "/evidence/prompt.txt"
+# Codex reads its instructions and the answer's schema from files.
+SYSTEM_MOUNT = "/evidence/system-prompt.md"
+SCHEMA_MOUNT = "/evidence/schema.json"
 # CLAUDE_CONFIG_DIR of the sandbox image: where a copy of the shared login is mounted.
 LOGIN_MOUNT = "/home/analyzer/.claude"
+# CODEX_HOME of the Codex image: the same, for the shared Codex login.
+CODEX_LOGIN_MOUNT = "/home/analyzer/.codex"
 # Where the CLI writes its `--debug` logs (under CLAUDE_CONFIG_DIR); a host directory is mounted there.
 DEBUG_MOUNT = f"{LOGIN_MOUNT}/debug"
 BUILD_TIMEOUT = 15 * 60
@@ -50,7 +68,45 @@ ANALYSIS_KEYS = (
     "prompt_injection",
 )
 
+# Every Codex feature that gives the model a tool (0.158.0, `codex features
+# list`): with them off it can only answer. The shell ones matter most; the
+# rest keep the prompt small and nothing reachable.
+CODEX_DISABLED_FEATURES = (
+    "shell_tool", "unified_exec", "code_mode_host", "view_image", "multi_agent", "multi_agent_v2", "apps",
+    "plugins", "browser_use", "computer_use", "image_generation", "memories", "hooks", "tool_suggest",
+    "skill_search", "goals", "sleep_tool",
+)
+
 Runner = Callable[[list[str], Optional[dict[str, str]], int], subprocess.CompletedProcess]
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    """Which CLI the analysis sandbox runs, from which image, on which login."""
+
+    agent: Agent
+    image: str
+    context: Path  # the image's build directory
+    login_file: Path  # the sessions' shared login of that agent
+    token_file: Optional[Path] = None  # Claude only: `claude setup-token` output or an API key
+
+    @property
+    def codex(self) -> bool:
+        return self.agent is CODEX
+
+    @property
+    def description(self) -> str:
+        if self.token_file is not None and (self.token_file.exists() or self.token_file.is_symlink()):
+            return "token file"
+        return f"shared {self.agent.title} login"
+
+
+def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
+    """The sandbox for `analysis.engine` claude or codex (bedrock needs none)."""
+    if config.analysis.engine == ANALYSIS_ENGINE_CODEX:
+        return Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR, layout.agent_auth(CODEX) / CODEX.login_file)
+    return Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
+                   ANALYZER_TOKEN_FILE)
 
 
 class AnalysisError(Exception):
@@ -121,28 +177,36 @@ class Auth:
         return f"token file ({self.env_var})" if self.env_var else "shared Claude login"
 
 
-def resolve_auth(token_file: Path, login_file: Optional[Path], work_dir: Path) -> Auth:
+def resolve_auth(token_file: Optional[Path], login_file: Optional[Path], work_dir: Path,
+                 agent: Agent = CLAUDE_CODE) -> Auth:
     """
-    The token file wins when it exists. Without it, the login of the sessions
-    (`claude-auth/.credentials.json`) is copied into `work_dir/analysis-login/`
-    for the sandbox; the caller syncs it back and deletes it with `finish_auth`.
+    The token file wins when it exists (Claude only). Without it, the login of
+    the sessions (`claude-auth/.credentials.json`, `codex-auth/auth.json`) is
+    copied into `work_dir/analysis-login/` for the sandbox; the caller syncs
+    it back and deletes it with `finish_auth`.
 
     Raises:
         AnalysisError: neither is usable.
     """
-    if token_file.exists() or token_file.is_symlink():
+    if token_file is not None and (token_file.exists() or token_file.is_symlink()):
         env_var, token = read_token(token_file)
         return Auth(env_var=env_var, token=token)
-    if login_file is not None and has_login(login_file):
+    if login_file is not None and has_login(login_file, agent):
         login_dir = work_dir / "analysis-login"
         shutil.rmtree(login_dir, ignore_errors=True)
         login_dir.mkdir(parents=True)
         restrict(login_dir)
-        sync_login(login_file, login_dir / CREDENTIALS_FILE)
+        sync_login(login_file, login_dir / agent.login_file, agent)
         return Auth(login_dir=login_dir)
     # Checked here on purpose: given no usable login, the CLI keeps retrying the
     # API (structured output) until RUN_TIMEOUT instead of failing.
     state = "was logged out" if login_file is not None and login_file.exists() else "is missing"
+    if agent is CODEX:
+        raise AnalysisError(
+            f"no Codex login to run the analysis with (the shared login {login_file} {state}): sign in to Codex "
+            f"in a session (its login is reused here), or run the analyses on Claude or Amazon Nova instead "
+            f"(analysis.engine: claude or bedrock)."
+        )
     raise AnalysisError(
         f"no Claude login to run the analysis with (the shared login {login_file} {state}): sign in to "
         f"Claude Code in a session (its login is reused here, also with Codex: `agent: [claude-code, codex]`), "
@@ -151,13 +215,17 @@ def resolve_auth(token_file: Path, login_file: Optional[Path], work_dir: Path) -
     )
 
 
-def finish_auth(auth: Auth, login_file: Optional[Path]) -> None:
-    """A token refreshed by the sandbox goes back to the shared login; the copy is deleted."""
+def finish_auth(auth: Auth, login_file: Optional[Path], agent: Agent = CLAUDE_CODE) -> None:
+    """
+    A token refreshed by the sandbox goes back to the shared login; the copy is
+    deleted, with whatever else the CLI wrote next to it (Codex keeps its logs
+    there, the prompt included).
+    """
     if auth.login_dir is None:
         return
     try:
         if login_file is not None:
-            sync_login(login_file, auth.login_dir / CREDENTIALS_FILE)
+            sync_login(login_file, auth.login_dir / agent.login_file, agent)
     finally:
         shutil.rmtree(auth.login_dir, ignore_errors=True)
 
@@ -189,11 +257,11 @@ def read_token(token_file: Path) -> tuple[str, str]:
 # --- image ------------------------------------------------------------------
 
 
-def ensure_image(image: str, rebuild: bool = False, runner: Runner = _run) -> None:
+def ensure_image(image: str, rebuild: bool = False, runner: Runner = _run, context: Path = ANALYZER_DIR) -> None:
     if not rebuild and runner(["docker", "image", "inspect", image], None, 60).returncode == 0:
         return
-    print(f"Building analyzer image {image} from {ANALYZER_DIR} (first time only)...")
-    result = runner(["docker", "build", "--pull", "-t", image, str(ANALYZER_DIR)], None, BUILD_TIMEOUT)
+    print(f"Building analyzer image {image} from {context} (first time only)...")
+    result = runner(["docker", "build", "--pull", "-t", image, str(context)], None, BUILD_TIMEOUT)
     if result.returncode != 0:
         raise AnalysisError(f"docker build failed:\n{result.stderr[-2000:]}")
 
@@ -244,25 +312,7 @@ def docker_run_command(
     behind an egress proxy (egress.analysis); `model` picks a cheaper model
     than the CLI's default (the monitor's quick checks).
     """
-    command = [
-        "docker", "run", "--rm",
-        "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-        "--mount", "type=tmpfs,destination=/home/analyzer,tmpfs-size=134217728,tmpfs-mode=1777",
-        "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges:true",
-        "--pids-limit", "128",
-        "--memory", "1g",
-        "--cpus", "2",
-    ]
-    if name:
-        command += ["--name", name]
-    if network:
-        command += ["--network", network]
-    for key, value in (env or {}).items():  # proxy settings: not secrets
-        command += ["-e", f"{key}={value}"]
-    if hasattr(os, "getuid"):
-        command += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    command = _locked_down_run(name, network, env)
     if auth.env_var:
         command += ["-e", auth.env_var]
     else:
@@ -285,6 +335,66 @@ def docker_run_command(
         *(["--model", model] if model else []),
         *(["--debug"] if debug_dir is not None else []),
     ]
+
+
+def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[dict[str, str]]) -> list[str]:
+    """`docker run` with the sandbox's limits, the same for both CLIs."""
+    command = [
+        "docker", "run", "--rm",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        "--mount", "type=tmpfs,destination=/home/analyzer,tmpfs-size=134217728,tmpfs-mode=1777",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges:true",
+        "--pids-limit", "128",
+        "--memory", "1g",
+        "--cpus", "2",
+    ]
+    if name:
+        command += ["--name", name]
+    if network:
+        command += ["--network", network]
+    for key, value in (env or {}).items():  # proxy settings: not secrets
+        command += ["-e", f"{key}={value}"]
+    if hasattr(os, "getuid"):
+        command += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    return command
+
+
+def codex_run_command(
+    image: str, prompt_file: Path, login_dir: Path, system_prompt_file: Path, schema_file: Path,
+    name: Optional[str] = None, network: Optional[str] = None, env: Optional[dict[str, str]] = None,
+    effort: Optional[str] = None,
+) -> list[str]:
+    """
+    The `docker run` invocation for Codex: `codex exec`, reading the prompt on
+    stdin, with the system prompt as its only instructions, no tool
+    (CODEX_DISABLED_FEATURES, web search off), nothing from a config file,
+    no session kept, and the answer held to the schema. Its events come back
+    as JSON lines (parse_codex_output). The login copy is mounted read-write
+    as CODEX_HOME: a refreshed token must be written back. `effort` lowers
+    the reasoning effort for the quick checks (the review, the monitor):
+    Codex's model is the account's default, whose name varies by plan.
+    """
+    command = _locked_down_run(name, network, env)
+    command += bind_mount(login_dir, CODEX_LOGIN_MOUNT)
+    command += [
+        *bind_mount(prompt_file, PROMPT_MOUNT, readonly=True),
+        *bind_mount(system_prompt_file, SYSTEM_MOUNT, readonly=True),
+        *bind_mount(schema_file, SCHEMA_MOUNT, readonly=True),
+        "--entrypoint", "sh",
+        image,
+        "-c", f'exec codex "$@" < {PROMPT_MOUNT}', "sh",
+        "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+        "--sandbox", "read-only",
+        "-c", 'approval_policy="never"',
+        "-c", 'web_search="disabled"',
+        "-c", f'model_instructions_file="{SYSTEM_MOUNT}"',
+        *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
+    ]
+    for feature in CODEX_DISABLED_FEATURES:
+        command += ["--disable", feature]
+    return command + ["--output-schema", SCHEMA_MOUNT, "-"]
 
 
 def last_cli_error(debug_dir: Path) -> Optional[str]:
@@ -310,8 +420,10 @@ def is_auth_error(error: Optional[str]) -> bool:
     return "401" in text or "revoked" in text or "authentication" in text or "not logged in" in text
 
 
-def failure_hint(error: Optional[str]) -> str:
+def failure_hint(error: Optional[str], agent: Agent = CLAUDE_CODE) -> str:
     """What to do about the analyzer's last API error, when it is recognisable."""
+    if is_auth_error(error) and agent is CODEX:
+        return " The Codex login the analysis uses was revoked or has expired: sign in to Codex again inside a session."
     if is_auth_error(error):
         return (" The Claude login the analysis uses was revoked or has expired: sign in again inside a session "
                 "(/login in the container; the login is shared), or put a token from `claude setup-token` in the token file.")
@@ -336,7 +448,7 @@ def run_analysis(
     prompt_text: str,
     prompt_file: Path,
     image: str,
-    token_file: Path,
+    token_file: Optional[Path],
     login_file: Optional[Path] = None,
     runner: Runner = _run,
     system_prompt_file: Path = SYSTEM_PROMPT_FILE,
@@ -345,24 +457,32 @@ def run_analysis(
     timeout: int = RUN_TIMEOUT,
     egress: Optional[dict[str, Any]] = None,
     model: Optional[str] = None,
+    agent: Agent = CLAUDE_CODE,
+    effort: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
 
     Args:
+        image: the sandbox image of `agent` (Sandbox.image).
         token_file: `claude setup-token` output or an API key; used when it exists.
-        login_file: the shared Claude login of the sessions, the fallback.
+        login_file: the shared login of the sessions (of `agent`), the fallback.
         system_prompt_file, schema_file, validate: what is asked and how the
             answer is checked; the session report by default, the permission
             review (review.py) passes its own.
         egress: an allowlist for the sandbox (egress.analysis_policy): the run
             then goes through a proxy of its own that lets through only the
             model's API.
-        model: the CLI's --model (default: the CLI's own).
+        model: Claude's --model (default: the CLI's own).
+        agent: CLAUDE_CODE, or CODEX for `analysis.engine: codex`.
+        effort: Codex's reasoning effort (default: the model's own).
 
     Raises:
         AnalysisError: authentication, docker or output problems.
     """
+    if agent is CODEX:
+        return _run_codex(prompt_text, prompt_file, image, login_file, runner, system_prompt_file, schema_file,
+                          validate, timeout, egress, effort)
     auth = resolve_auth(token_file, login_file, prompt_file.parent)
     debug_dir = prompt_file.parent / "analysis-debug"
     shutil.rmtree(debug_dir, ignore_errors=True)
@@ -391,6 +511,60 @@ def run_analysis(
             detail += f"\nLast error in the CLI log: {last_error}"
         raise AnalysisError(f"analyzer exited with {result.returncode}: {detail}{failure_hint(last_error)}")
     return parse_output(result.stdout, validate or validate_analysis)
+
+
+def _run_codex(
+    prompt_text: str, prompt_file: Path, image: str, login_file: Optional[Path], runner: Runner,
+    system_prompt_file: Path, schema_file: Path, validate: Optional[Callable[[Any], None]], timeout: int,
+    egress: Optional[dict[str, Any]], effort: Optional[str],
+) -> dict[str, Any]:
+    """run_analysis with Codex: the same steps, its own command and output."""
+    auth = resolve_auth(None, login_file, prompt_file.parent, CODEX)
+    container = f"cactus-analysis-{make_nonce()}"
+    if runner is _run:
+        runner = functools.partial(_run, container=container)
+    try:
+        atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
+        with _network(egress, container, prompt_file.parent) as (network, proxy_env):
+            assert auth.login_dir is not None  # no token file for Codex
+            command = codex_run_command(image, prompt_file, auth.login_dir, system_prompt_file, schema_file,
+                                        name=container, network=network, env=proxy_env, effort=effort)
+            result = runner(command, None, timeout)
+    finally:
+        finish_auth(auth, login_file, CODEX)
+    return parse_codex_output(result, validate or validate_analysis)
+
+
+def parse_codex_output(result: subprocess.CompletedProcess, validate: Optional[Callable[[Any], None]] = None) -> dict[str, Any]:
+    """
+    `codex exec --json` events -> validated analysis object. The answer is the
+    last agent message; a failed turn or run says why in its error.
+    """
+    answer, error = None, None
+    for line in (result.stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            answer = item.get("text")
+        elif event.get("type") == "turn.failed":
+            error = str((event.get("error") or {}).get("message") if isinstance(event.get("error"), dict)
+                        else event.get("error"))[:500]
+        elif event.get("type") == "error" and error is None:
+            error = str(event.get("message"))[:500]
+    if not isinstance(answer, str):
+        detail = error or (result.stderr or result.stdout or "").strip()[-2000:] or f"exit code {result.returncode}"
+        raise AnalysisError(f"analyzer (Codex) gave no answer: {detail}{failure_hint(detail, CODEX)}")
+    try:
+        analysis = json.loads(answer)
+    except ValueError as e:
+        raise AnalysisError(f"analyzer result is not the expected JSON: {e}") from e
+    (validate or validate_analysis)(analysis)
+    return analysis
 
 
 @contextlib.contextmanager

@@ -410,3 +410,91 @@ class TestOutput:
     def test_validate(self, patch, match):
         with pytest.raises(AnalysisError, match=match):
             validate_analysis({**GOOD, **patch})
+
+
+class TestCodexSandbox:
+    """analysis.engine codex: the Codex CLI in its own image, tool-less, on the sessions' Codex login."""
+
+    LOGIN = '{"OPENAI_API_KEY": null, "tokens": {"access_token": "a", "refresh_token": "old"}}'
+
+    @staticmethod
+    def events(*items):
+        return "\n".join(json.dumps(i) for i in items) + "\n"
+
+    def test_the_command_turns_every_tool_off_and_reads_no_config(self, tmp_path):
+        from cactus.analyzer import CODEX_DISABLED_FEATURES, CODEX_LOGIN_MOUNT, SCHEMA_MOUNT, SYSTEM_MOUNT, codex_run_command
+
+        cmd = codex_run_command("img", tmp_path / "p.txt", tmp_path / "login", SYSTEM_PROMPT_FILE, SCHEMA_FILE,
+                                effort="low")
+        disabled = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--disable"}
+        assert {"shell_tool", "unified_exec"} <= disabled == set(CODEX_DISABLED_FEATURES)
+        for flag in ("--ephemeral", "--ignore-user-config", "--ignore-rules", "--json", "--skip-git-repo-check"):
+            assert flag in cmd
+        assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+        assert 'web_search="disabled"' in cmd and f'model_instructions_file="{SYSTEM_MOUNT}"' in cmd
+        assert 'model_reasoning_effort="low"' in cmd
+        assert cmd[cmd.index("--output-schema") + 1] == SCHEMA_MOUNT and cmd[-1] == "-"
+        assert bind(tmp_path / "login", CODEX_LOGIN_MOUNT) in cmd
+        assert bind(SYSTEM_PROMPT_FILE, SYSTEM_MOUNT, ro=True) in cmd and bind(SCHEMA_FILE, SCHEMA_MOUNT, ro=True) in cmd
+        assert "--read-only" in cmd and cmd[cmd.index("--cap-drop") + 1] == "ALL"
+
+    def test_run_on_the_shared_codex_login(self, tmp_path):
+        from cactus.agents import CODEX
+        from cactus.analyzer import CODEX_LOGIN_MOUNT
+
+        login = tmp_path / "codex-auth" / "auth.json"
+        login.parent.mkdir()
+        login.write_text(self.LOGIN)
+        os.utime(login, ns=(1_000, 1_000))
+        work = tmp_path / "session"
+        work.mkdir()
+        seen = {}
+
+        def runner(command, env, timeout):
+            seen["command"], seen["env"] = command, env
+            copy = work / "analysis-login" / "auth.json"
+            assert copy.read_text() == self.LOGIN
+            copy.write_text(self.LOGIN.replace("old", "refreshed"))  # Codex refreshed its token
+            (work / "analysis-login" / "logs_2.sqlite").write_text("the prompt, logged")
+            return ok(self.events({"type": "thread.started"}, {"type": "error", "message": "Reconnecting... 1/5"},
+                                  {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(GOOD)}},
+                                  {"type": "turn.completed"}))
+
+        assert run_analysis("P", work / "prompt.txt", "img", None, login, runner=runner, agent=CODEX) == GOOD
+        assert bind(work / "analysis-login", CODEX_LOGIN_MOUNT) in seen["command"]
+        assert seen["env"] is None and "--tools" not in seen["command"]
+        assert "refreshed" in login.read_text()
+        assert not (work / "analysis-login").exists()  # the logs with it
+
+    def test_a_failed_turn_and_no_login_say_what_to_do(self, tmp_path):
+        from cactus.agents import CODEX
+
+        login = tmp_path / "auth.json"
+        work = tmp_path / "session"
+        work.mkdir()
+        with pytest.raises(AnalysisError, match="no Codex login"):
+            run_analysis("P", work / "p.txt", "img", None, login, runner=FakeRunner(), agent=CODEX)
+        login.write_text(self.LOGIN)
+        failed = ok(self.events({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}))
+        with pytest.raises(AnalysisError, match="401 Unauthorized.*sign in to Codex again"):
+            run_analysis("P", work / "p.txt", "img", None, login, runner=FakeRunner([failed]), agent=CODEX)
+        bad = ok(self.events({"type": "item.completed", "item": {"type": "agent_message", "text": "{\"verdict\": 1}"}}))
+        with pytest.raises(AnalysisError, match="keys must be exactly"):
+            run_analysis("P", work / "p.txt", "img", None, login, runner=FakeRunner([bad]), agent=CODEX)
+        assert not (work / "analysis-login").exists()
+
+    def test_the_sandbox_follows_the_engine(self, tmp_path):
+        from cactus.agents import CLAUDE_CODE, CODEX
+        from cactus.analyzer import CODEX_ANALYZER_DIR, analysis_sandbox
+        from cactus.config import AnalysisConfig, Config, EgressConfig, Layout
+        from cactus.egress import analysis_policy
+
+        layout = Layout(tmp_path)
+        codex = analysis_sandbox(Config(analysis=AnalysisConfig(engine="codex")), layout)
+        assert (codex.agent, codex.image, codex.context) == (CODEX, "cactus-analyzer-codex", CODEX_ANALYZER_DIR)
+        assert codex.login_file == tmp_path / "codex-auth" / "auth.json" and codex.token_file is None
+        assert (CODEX_ANALYZER_DIR / "Dockerfile").is_file()
+        claude = analysis_sandbox(Config(), layout)
+        assert (claude.agent, claude.image, claude.context) == (CLAUDE_CODE, "cactus-analyzer", ANALYZER_DIR)
+        policy = analysis_policy(Config(egress=EgressConfig(analysis=True), analysis=AnalysisConfig(engine="codex")))
+        assert "api.openai.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]

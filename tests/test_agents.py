@@ -69,6 +69,33 @@ class TestAnalysisEngine:
         config = Config._from_dict({"analysis": {"engine": "bedrock", "profile": "ai", "region": "eu-west-1"}})
         assert config.analysis.bedrock and config.analysis.profile == "ai" and config.analysis.region == "eu-west-1"
 
+    def test_codex_when_codex_is_the_only_agent(self):
+        """The sessions share a Codex login and none of Claude's: the analyses run on the one they have."""
+        assert Config._from_dict({"agent": "codex"}).analysis.codex
+        assert Config._from_dict({"agent": ["codex", "claude-code"]}).analysis.engine == "claude"
+        assert Config._from_dict({"agent": "codex", "analysis": {"engine": "claude"}}).analysis.engine == "claude"
+        assert Config._from_dict({"agent": "codex", "auth": BEDROCK, "analysis": NOVA}).analysis.bedrock
+        assert Config._from_dict({"analysis": {"engine": "codex"}}).analysis.codex
+
+    def test_monitor_on_codex_asks_for_little_reasoning(self, monkeypatch, tmp_path):
+        from cactus import monitor
+        from cactus.agents import CODEX
+        from cactus.config import Layout
+        seen = {}
+        monkeypatch.setattr(monitor, "ensure_image", lambda image, context=None: seen.update(image=image))
+        monkeypatch.setattr(monitor, "run_analysis", lambda *a, **k: seen.update(args=a, kwargs=k) or {"ok": True})
+
+        class Session:
+            pass
+        session = Session()
+        session.config = Config._from_dict({"agent": "codex"})
+        session.layout, session.session_dir = Layout(tmp_path), tmp_path
+        review = monitor.Monitor.__new__(monitor.Monitor)
+        review.session = session
+        assert review._review("P", 1) == ({"ok": True}, "codex (low effort)")
+        assert seen["image"] == "cactus-analyzer-codex" and seen["args"][2] == "cactus-analyzer-codex"
+        assert seen["kwargs"]["agent"] is CODEX and seen["kwargs"]["effort"] == "low" and "model" not in seen["kwargs"]
+
     def test_claude_in_the_sandbox_with_auth_bedrock_when_asked(self):
         config = Config._from_dict({"auth": BEDROCK, "analysis": {"engine": "claude"}})
         assert not config.analysis.bedrock

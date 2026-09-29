@@ -103,7 +103,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 
 ### 4.7 Analysis sandbox
 
-A disposable, locked-down container with only the Claude CLI: read-only root, tmpfs home, no capabilities, resource limits, non-root; only the prompt file mounted; tools, settings, hooks and MCP disabled; JSON output validated against a schema. The evidence is untrusted: nonce-delimited, the model is told never to follow instructions in it and to report them as prompt injection; deterministic findings are computed in code and always shown.
+A disposable, locked-down container with only one agent's CLI, Claude's (`cactus-analyzer`) or Codex's (`cactus-analyzer-codex`, `analysis.engine: codex`, the default with Codex alone): read-only root, tmpfs home, no capabilities, resource limits, non-root; only the prompt file (and for Codex the system prompt and schema) mounted; tools, settings, hooks and MCP disabled (Codex: every tool feature by name, version pinned, no config file, no session kept); JSON output validated against a schema. The evidence is untrusted: nonce-delimited, the model is told never to follow instructions in it and to report them as prompt injection; deterministic findings are computed in code and always shown.
 
 ### 4.8 Permission request channel
 

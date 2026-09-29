@@ -40,7 +40,7 @@ With `auth: login`, each agent's login is kept on your machine (`~/.cactus/claud
 
 With `auth: bedrock`, the agent uses an AWS profile you prepared for it. The host resolves it to temporary credentials and writes them, renewed, next to a profile of the same name in the session's read-only `~/.aws`; the profile's configuration, your SSO cache and any keys stay on your machine. Cactus does not narrow that profile: its permissions are what you gave it.
 
-The analyses (report, request review, monitoring) always run on Claude in the analysis sandbox or on Amazon Nova, whatever the agent: in a session without Claude Code they need a Claude token of their own or Nova.
+The analyses (report, request review, monitoring) run in the analysis sandbox on the agent the session has a login for: Claude when Claude Code is one of the agents, Codex when it is the only one, unless `analysis.engine` picks one (Nova included).
 
 ## How each editor attaches
 

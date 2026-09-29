@@ -284,8 +284,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report.add_argument(
         "--engine", choices=ANALYSIS_ENGINES, default=None,
-        help="where the analysis runs: claude (the sandbox) or bedrock (Amazon Nova on analysis.profile, "
-             "no Claude tokens); default from analysis.engine",
+        help="where the analysis runs: claude or codex (the sandbox, on that agent's login) or bedrock "
+             "(Amazon Nova on analysis.profile, no Claude or OpenAI tokens); default from analysis.engine, "
+             "else the session's agent",
     )
     report.add_argument("--no-notify", action="store_true", help="do not raise a UI notification for this run")
     # Used by the automatic analysis (analysis.auto_minutes): wait N seconds first, so CloudTrail can catch up.
@@ -451,7 +452,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     if args.athena is not None:
         config.logging_account.athena.enabled = args.athena
     if args.engine is not None:
-        config.analysis.engine = args.engine
+        config.analysis.engine, config.analysis.engine_set = args.engine, True
     if args.no_notify:
         config.analysis.notify = False
     if config.logging_account.athena.enabled and not config.logging_account.profile:

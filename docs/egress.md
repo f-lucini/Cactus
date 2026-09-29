@@ -75,7 +75,7 @@ egress:
   analysis: true
 ```
 
-puts the analysis sandbox (reports, request reviews, live monitoring) behind a proxy of its own that reaches only the model's API. With `analysis.engine: bedrock` there is no sandbox to confine: the analysis is one Bedrock API call from your machine to AWS, and the model runs there.
+puts the analysis sandbox (reports, request reviews, live monitoring) behind a proxy of its own that reaches only the model's API: Anthropic's for `analysis.engine: claude`, OpenAI's API and sign-in hosts for `codex`. With `analysis.engine: bedrock` there is no sandbox to confine: the analysis is one Bedrock API call from your machine to AWS, and the model runs there.
 
 ## Limits
 

@@ -25,8 +25,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agents_title, as_agents
 from .launcher import EDITORS
-from .analyzer import AnalysisError, ensure_image, make_nonce, run_analysis, wrap_evidence
-from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout
+from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
+from .config import Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
 from .devcontainer import workspace_hash
 from .egress import analysis_policy, read_log as read_egress_log, summarize
@@ -39,7 +39,6 @@ from .identity import (
     session_name_from_arn,
     source_identity_of,
 )
-from .login import CREDENTIALS_FILE
 from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
@@ -1171,6 +1170,11 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
              " in the agent's own transcript (no journal for this session: it could have been changed)"))
     journal = journal_evidence(layout, meta, sources, recorded)
 
+    if not config.analysis.engine_set and not config.analysis.bedrock:
+        # The session's agents, not the config's: a session started with Codex
+        # alone shares Codex's login, maybe with no Claude login anywhere.
+        config.analysis.engine = sandbox_engine_for(session_agents(meta))
+
     level = config.analysis.level
     include_read = level == "low"
     logging_account = config.logging_account
@@ -1250,7 +1254,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     print(f"Wrote {session_dir / 'evidence.json'} and observed-policy.json")
 
     analysis, error = None, None
-    engine = "Claude, sandboxed"
+    engine = "Codex, sandboxed" if config.analysis.codex else "Claude, sandboxed"
     if analyze:
         try:
             if config.analysis.bedrock:
@@ -1258,12 +1262,12 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
                 analysis, model = _analyse_on_bedrock(prompt_text, config)
                 engine = f"Amazon Bedrock, {model}"
             else:
-                ensure_image(ANALYZER_IMAGE, rebuild_image)
-                auth = "token file" if ANALYZER_TOKEN_FILE.exists() else "shared Claude login"
-                print(f"Running the sandboxed analysis ({ANALYZER_IMAGE}, {auth})...")
+                sandbox = analysis_sandbox(config, layout)
+                ensure_image(sandbox.image, rebuild_image, context=sandbox.context)
+                print(f"Running the sandboxed analysis ({sandbox.image}, {sandbox.description})...")
                 analysis = run_analysis(
-                    prompt_text, session_dir / "analysis-prompt.txt", ANALYZER_IMAGE,
-                    ANALYZER_TOKEN_FILE, layout.claude_auth / CREDENTIALS_FILE, egress=analysis_policy(config),
+                    prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,
+                    sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
                 )
         except AnalysisError as e:
             error = str(e)

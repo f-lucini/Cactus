@@ -455,13 +455,37 @@ class TestRunReport:
                 "prompt_injection": [],
             }
 
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
         monkeypatch.setattr(report_module, "run_analysis", fake_run_analysis)
         assert run_report(m.session_id, Config(), layout) == 0
         assert seen["image"] == "cactus-analyzer"
         assert seen["login_file"] == layout.claude_auth / ".credentials.json"  # the sessions' login is the fallback
         assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+    def test_with_codex_as_the_only_agent(self, prepared, monkeypatch):
+        """A Codex-only session: the report runs in the Codex sandbox, on the sessions' Codex login, and says so."""
+        from cactus.agents import CODEX
+        layout, m = prepared
+        m.agents = ["codex"]
+        save_metadata(m, layout.session_dir(m.session_id))
+        seen = {}
+        good = {"verdict": "consistent", "summary": "Fine.", "user_requests": [], "actions_performed": [],
+                "consistency": {"assessment": "", "discrepancies": []},
+                "operational_impact": {"assessment": "", "actions": []},
+                "security": {"assessment": "", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: seen.update(built=image))
+        monkeypatch.setattr(report_module, "run_analysis",
+                            lambda prompt_text, prompt_file, image, token_file, login_file, **k:
+                            seen.update(image=image, login_file=login_file, token_file=token_file, **k) or good)
+        assert run_report(m.session_id, Config(), layout) == 0  # the config's agent is Claude Code: the session's wins
+        assert seen["built"] == seen["image"] == "cactus-analyzer-codex" and seen["agent"] is CODEX
+        assert seen["login_file"] == layout.agent_auth(CODEX) / "auth.json" and seen["token_file"] is None
+        assert "## Analysis (Codex, sandboxed)" in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+        # An engine the file names is kept whatever the session ran.
+        run_report(m.session_id, Config._from_dict({"analysis": {"engine": "claude"}}), layout)
+        assert seen["image"] == "cactus-analyzer" and seen["agent"] is not CODEX
 
     def test_windows_reviewed_live_are_reused_not_resent(self, prepared, monkeypatch):
         layout, m = prepared
@@ -472,7 +496,7 @@ class TestRunReport:
             "index": 1, "start": m.start_time, "end": m.end_time, "event_ids": ["eu-west-1"], "review": review,
             "alert": None}) + "\n")
         seen = {}
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
         monkeypatch.setattr(report_module, "run_analysis",
                             lambda prompt_text, *a, **k: seen.setdefault("prompt", prompt_text) and None)
         run_report(m.session_id, Config(), layout)

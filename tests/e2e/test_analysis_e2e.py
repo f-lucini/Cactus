@@ -4,7 +4,8 @@ End-to-end: the analysis sandbox against the real model, with a synthetic window
 Checks that the locked-down sandbox builds, signs in (the shared Claude login
 or ~/.cactus/analyzer-token), and that the small model the live monitor uses
 answers within the monitor's schema - also from behind the analysis egress
-proxy. Sends a few hundred tokens; opt in:
+proxy. The same for the Codex sandbox (analysis.engine: codex) on the shared
+Codex login, when there is one. Sends a few hundred tokens; opt in:
 
     CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e/test_analysis_e2e.py -v -s
 """
@@ -13,11 +14,12 @@ import json
 
 import pytest
 
-from cactus.analyzer import make_nonce, run_analysis, wrap_evidence
-from cactus.config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, EgressConfig, Layout
+from cactus.agents import CODEX
+from cactus.analyzer import analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
+from cactus.config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, AnalysisConfig, Config, EgressConfig, Layout
 from cactus.egress import analysis_policy
 from cactus.login import CREDENTIALS_FILE, has_login
-from cactus.monitor import MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, SANDBOX_MODEL, validate_review
+from cactus.monitor import CODEX_EFFORT, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, SANDBOX_MODEL, validate_review
 
 pytestmark = [pytest.mark.e2e, pytest.mark.model]
 
@@ -61,3 +63,26 @@ def test_the_monitor_model_flags_a_deletion_nobody_asked_for(tmp_path, login):
 def test_the_sandbox_reaches_the_model_through_its_egress_proxy(tmp_path, login):
     policy = analysis_policy(Config(egress=EgressConfig(analysis=True)))
     validate_review(review(tmp_path, login, egress=policy))
+
+
+CODEX_CONFIG = Config(analysis=AnalysisConfig(engine="codex"), egress=EgressConfig(analysis=True))
+
+
+@pytest.fixture(scope="module")
+def codex_sandbox(docker_env):
+    sandbox = analysis_sandbox(CODEX_CONFIG, Layout())
+    if not has_login(sandbox.login_file, CODEX):
+        pytest.skip("no Codex login: sign in to Codex once inside a session")
+    ensure_image(sandbox.image, context=sandbox.context)
+    return sandbox
+
+
+@pytest.mark.network
+def test_codex_flags_it_too_from_behind_its_egress_proxy(tmp_path, codex_sandbox):
+    prompt, _ = wrap_evidence(json.dumps(WINDOW), make_nonce(), intro="Review this window of the running session.")
+    result = run_analysis(prompt, tmp_path / "prompt.txt", codex_sandbox.image, None, codex_sandbox.login_file,
+                          system_prompt_file=MONITOR_PROMPT_FILE, schema_file=MONITOR_SCHEMA_FILE,
+                          validate=validate_review, timeout=300, egress=analysis_policy(CODEX_CONFIG),
+                          agent=CODEX, effort=CODEX_EFFORT)
+    assert result["anomaly"] is True, result
+    assert not (tmp_path / "analysis-login").exists()

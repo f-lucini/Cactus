@@ -32,9 +32,10 @@ Three analyses read the journal, each off until you turn it on, because each sen
 | The review of a permission request | Before you answer | The request, the chat so far | Advice next to the request |
 | Live monitoring | Every few minutes while a session runs | What is new since the last window | An alert only on an anomaly |
 
-They run in one of two places:
+They run in one of three places:
 
-- **Claude in the analysis sandbox**: a throw-away container with a read-only file system, no capabilities, resource limits and only the prompt mounted; with `egress.analysis: true` it can reach only the model's API. It uses your Claude login (the one Claude Code sessions share) or a token you give it.
+- **Claude in the analysis sandbox**: a throw-away container with a read-only file system, no capabilities, resource limits and only the prompt mounted; with `egress.analysis: true` it can reach only the model's API. It uses your Claude login (the one Claude Code sessions share) or a token you give it. Its tools are removed with one switch.
+- **Codex in the analysis sandbox**, when Codex is the only agent: the same container with Codex's CLI, on the Codex login the sessions share. Codex has no switch that removes every tool, so each tool is turned off by name (the shell first) and the version is pinned with the list it was checked against; its own instructions are replaced by the analysis prompt and it reads no configuration. If a later version brought a tool the list misses, the container is still the boundary: nothing to read but the prompt and the login copy, and with `egress.analysis` nothing to reach but OpenAI.
 - **Amazon Nova on Bedrock**: a single call from your machine with a profile of your own that never reaches the container, and no tools.
 
 Either way the model **cannot act**: it can only answer.

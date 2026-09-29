@@ -41,11 +41,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .analyzer import ANALYZER_DIR, AnalysisError, _check_objects, ensure_image, make_nonce, run_analysis, wrap_evidence
-from .config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE
+from .analyzer import (ANALYZER_DIR, AnalysisError, _check_objects, analysis_sandbox, ensure_image, make_nonce,
+                       run_analysis, wrap_evidence)
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
-from .login import CREDENTIALS_FILE
 from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
 from .permissions import read_log
 
@@ -53,6 +52,9 @@ MONITOR_FILE = "monitor.jsonl"
 MONITOR_PROMPT_FILE = ANALYZER_DIR / "monitor-prompt.md"
 MONITOR_SCHEMA_FILE = ANALYZER_DIR / "monitor-schema.json"
 SANDBOX_MODEL = "haiku"
+# Codex's model is the account's default (its name varies by plan): the
+# quick check asks it for little reasoning instead.
+CODEX_EFFORT = "low"
 BEDROCK_MAX_TOKENS = 800
 MONITOR_TIMEOUT = 5 * 60
 
@@ -317,7 +319,7 @@ class Monitor:
         atomic_write(path, existing + json.dumps(record, ensure_ascii=False) + "\n", 0o600)
 
     def _review(self, prompt: str, index: int) -> tuple[dict[str, Any], str]:
-        """The model call: Nova Micro with analysis.engine bedrock, else Haiku in the analysis sandbox."""
+        """The model call: Nova Micro with analysis.engine bedrock, else Haiku (or Codex, low effort) in the analysis sandbox."""
         config = self.session.config
         if config.analysis.bedrock:
             from .bedrock import REVIEW_MODEL, analyse_with_schema, analysis_client, inference_profile
@@ -326,18 +328,19 @@ class Monitor:
             model = inference_profile(REVIEW_MODEL, region)
             return analyse_with_schema(client, model, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, prompt,
                                        validate_review, BEDROCK_MAX_TOKENS), model
-        ensure_image(ANALYZER_IMAGE)
+        sandbox = analysis_sandbox(config, self.session.layout)
+        ensure_image(sandbox.image, context=sandbox.context)
+        quick = {"effort": CODEX_EFFORT} if sandbox.codex else {"model": SANDBOX_MODEL}
         work = self.session.session_dir / f"monitor-{index}"
         work.mkdir(parents=True, exist_ok=True)
         try:
-            review = run_analysis(prompt, work / "prompt.txt", ANALYZER_IMAGE, ANALYZER_TOKEN_FILE,
-                                  self.session.layout.claude_auth / CREDENTIALS_FILE,
+            review = run_analysis(prompt, work / "prompt.txt", sandbox.image, sandbox.token_file, sandbox.login_file,
                                   system_prompt_file=MONITOR_PROMPT_FILE, schema_file=MONITOR_SCHEMA_FILE,
                                   validate=validate_review, timeout=MONITOR_TIMEOUT,
-                                  egress=analysis_policy(config), model=SANDBOX_MODEL)
+                                  egress=analysis_policy(config), agent=sandbox.agent, **quick)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        return review, SANDBOX_MODEL
+        return review, f"codex ({CODEX_EFFORT} effort)" if sandbox.codex else SANDBOX_MODEL
 
 
 def _notify_severity(severity: str) -> str:

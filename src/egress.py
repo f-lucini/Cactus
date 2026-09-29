@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import devcontainer
-from .agents import CLAUDE_CODE
+from .agents import CLAUDE_CODE, CODEX
 from .config import Config, restrict
 from .launcher import VSCODE
 from .credentials import atomic_write
@@ -71,7 +71,7 @@ AWS_DENY = (
 # The agent with its own sign-in (auth: login): each agent's record names its
 # hosts (agents.py). On Bedrock the model is an AWS endpoint (Claude on
 # bedrock-runtime, Codex on bedrock-mantle under *.api.aws) and none is needed.
-# The analysis sandbox always runs Claude.
+# The analysis sandbox runs Claude, or Codex with `analysis.engine: codex`.
 CLAUDE_HOSTS = CLAUDE_CODE.login_hosts
 # The editor's server and extensions, which it downloads inside the container
 # (launcher.py): VS Code's here, for the Settings page.
@@ -153,7 +153,8 @@ def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
     """The analysis sandbox's allowlist (the model's API only), or None when `egress.analysis` is off."""
     if not config.egress.analysis:
         return None
-    return {"allow": list(CLAUDE_HOSTS), "deny": [], "allow_private": [], "ports": [443]}
+    hosts = CODEX.login_hosts if config.analysis.codex else CLAUDE_HOSTS
+    return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443]}
 
 
 def proxy_name(key: str) -> str:

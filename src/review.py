@@ -98,14 +98,14 @@ def run_review_on_bedrock(evidence: dict[str, Any], client: Any, region: str) ->
                                REVIEW_SCHEMA_FILE, review_prompt(evidence), validate_review, REVIEW_MAX_TOKENS)
 
 
-def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file: Path,
+def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file: Optional[Path],
                login_file: Optional[Path] = None, **kwargs: Any) -> dict[str, Any]:
     """
     Run the sandboxed review and return the validated answer.
 
     `work_dir` is private to this request (the prompt, the login copy and the
     CLI debug log go there) and is deleted afterwards, so reviews of two
-    requests can run side by side. `kwargs` go to `run_analysis` (the tests' runner).
+    requests can run side by side. `kwargs` go to `run_analysis` (the agent, the tests' runner).
 
     Raises:
         AnalysisError: the sandbox could not run, timed out or answered badly.

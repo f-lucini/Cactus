@@ -160,7 +160,7 @@ class TestOrgs:
         assert body["policy_validation"]["validate"] is True
         assert body["policy_validation"]["check_access_not_granted"] is False
         assert body["logging_account"]["profile"] is None
-        assert body["analysis"]["engine"] == "claude" and body["defaults"]["analysis_engines"] == ["claude", "bedrock"]
+        assert body["analysis"]["engine"] == "claude" and body["defaults"]["analysis_engines"] == ["claude", "codex", "bedrock"]
 
 
 class TestNotifications:

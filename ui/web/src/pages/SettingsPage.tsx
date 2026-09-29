@@ -316,12 +316,13 @@ function ConfigForm({ config, data, org, set }: {
   });
   const auth = asRecord(data.auth);
   const bedrockMode = (typeof data.auth === 'string' ? data.auth : auth.mode ?? config.auth.mode) === 'bedrock';
-  // With auth bedrock the analyses run on Nova unless the file says otherwise.
-  const analysisEngine = String(getPath(data, ['analysis', 'engine']) ?? (bedrockMode ? 'bedrock' : config.analysis.engine));
   // The agents and the editor the form's values give (the file's, else what applies), for the lists that follow them.
   const fileAgents = Array.isArray(data.agent) ? asList(data.agent) : typeof data.agent === 'string' && data.agent
     ? data.agent.split(',').map((a) => a.trim()).filter(Boolean) : [];
   const agents = fileAgents.length ? fileAgents : (config.agents?.length ? config.agents : [config.agent]);
+  // Unless the file names one, the analyses run on Nova with auth bedrock, on Codex when it is the only agent.
+  const analysisEngine = String(getPath(data, ['analysis', 'engine'])
+    ?? (bedrockMode ? 'bedrock' : agents.includes('claude-code') ? 'claude' : 'codex'));
   const ide = typeof data.ide === 'string' && data.ide ? data.ide : config.ide;
   const toggleAgent = (value: string, on: boolean) => {
     const next = on ? [...agents.filter((a) => a !== value), value] : agents.filter((a) => a !== value);
@@ -457,7 +458,7 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={4}>
         <div style={GRID}>
-          <Field label="agent" hint={`The coding agents in the container: one, or both side by side (the first ticked is the primary one). ${fileAgents.length ? '' : 'Not set here: the default applies. '}Codex is experimental; without Claude Code, reports and monitoring need an analyzer token or analysis.engine bedrock.`}>
+          <Field label="agent" hint={`The coding agents in the container: one, or both side by side (the first ticked is the primary one). ${fileAgents.length ? '' : 'Not set here: the default applies. '}Codex is experimental; with Codex alone, reports and monitoring run on Codex unless analysis.engine says otherwise.`}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, paddingTop: 6 }}>
               {(d.agents || []).map((a) => (
                 <label key={a.value} style={{ ...s.checkbox, fontSize: 13 }}>
@@ -568,11 +569,11 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={6}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          The report and the live monitor send the session's chat and AWS activity to a model: Claude in a locked-down sandbox,
-          or Amazon Nova on Bedrock, which spends no Claude tokens. Both are off by default.
+          The report and the live monitor send the session's chat and AWS activity to a model: Claude or Codex in a locked-down
+          sandbox, or Amazon Nova on Bedrock, which spends no Claude or OpenAI tokens. Both are off by default.
         </div>
         <div style={GRID}>
-          <Field label="analysis.engine" hint="claude: the sandbox, on your Claude login. bedrock: Amazon Nova, cheaper and no Claude tokens (default with auth bedrock).">
+          <Field label="analysis.engine" hint="claude: the sandbox, on your Claude login. codex: the sandbox, on your Codex login (default when Codex is the only agent). bedrock: Amazon Nova, cheaper, no Claude or OpenAI tokens (default with auth bedrock).">
             <select style={s.input} value={analysisEngine} onChange={(e) => set(['analysis', 'engine'], e.target.value)}>
               {d.analysis_engines.map((m: AnalysisEngine) => <option key={m} value={m}>{m}</option>)}
             </select>

@@ -307,9 +307,15 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       // Back to "from config" when the choice is the config's again.
       return next.length === 0 || next.join(',') === configAgents.join(',') ? [] : next;
     });
-  // The analyses run on Claude (or Nova): a session without Claude Code needs a Claude login of its own for them.
-  const analysisNeedsClaude = !chosenAgents.includes('claude-code') && config?.analysis.engine !== 'bedrock'
-    && ((minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0 || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0);
+  // Where this session's analyses run: the file's engine, else the default for the agents ticked
+  // (Nova with auth bedrock, Codex when it is the only agent, else Claude), as the server resolves it.
+  const analysisEngine = config?.analysis.engine_set || config?.auth.mode === 'bedrock' ? config?.analysis.engine
+    : chosenAgents.includes('claude-code') ? 'claude' : 'codex';
+  const analysisOn = (minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0
+    || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
+  // An engine set to one agent's CLI needs that agent's login: without the agent in the session there may be none.
+  const analysisNeedsLogin = analysisOn && ((analysisEngine === 'claude' && !chosenAgents.includes('claude-code'))
+    || (analysisEngine === 'codex' && !chosenAgents.includes('codex')));
 
   return (
     <form onSubmit={submit} style={s.card}>
@@ -356,10 +362,13 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               </label>
             ))}
           </div>
-          {analysisNeedsClaude && (
+          {analysisOn && (
             <div style={{ ...styles.note, marginTop: 6 }}>
-              Reports and monitoring run on Claude: without Claude Code in the session they need{' '}
-              <code style={s.mono}>~/.cactus/analyzer-token</code>, or <code style={s.mono}>analysis.engine: bedrock</code>.
+              Reports and monitoring run on {analysisEngine === 'bedrock' ? 'Amazon Nova' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
+              {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>).
+              {analysisNeedsLogin && (analysisEngine === 'claude'
+                ? <> Without Claude Code in the session they need a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>
+                : <> Without Codex in the session they need a Codex login from an earlier session.</>)}
             </div>
           )}
         </Field>

@@ -88,8 +88,8 @@ policy_validation:
 
 # The coding agent in the container: claude-code (Claude Code) or codex
 # (OpenAI Codex, experimental), or both side by side: [claude-code, codex]
-# (the first is the primary one). Without Claude Code, the analyses need
-# ~/.cactus/analyzer-token or analysis.engine: bedrock. CLI: --agent
+# (the first is the primary one). With Codex alone, the analyses run on
+# Codex (see analysis.engine). CLI: --agent
 agent: claude-code
 
 # The editor that opens on the container: vscode, cursor, or kiro (both
@@ -165,16 +165,17 @@ git:
 # ============================================================================
 
 # The activity report and the live monitor send the session's chat and AWS
-# activity to a model: both are off by default. The model is Claude in a
-# locked-down sandbox, or with engine: bedrock Amazon Nova instead (no Claude
-# tokens; the default with auth: bedrock).
+# activity to a model: both are off by default. The model is Claude or Codex
+# in a locked-down sandbox (the agent's, on its shared login), or with
+# engine: bedrock Amazon Nova instead (no Claude or OpenAI tokens; the default
+# with auth: bedrock).
 # Both are minutes, and 0 is off. CLI: --report-after N, --monitor-every N
 analysis:
   auto_minutes: 0       # a report N min after a session ends (and the checks on requests)
   monitor_minutes: 0    # live review every N minutes (5-240)
   level: critical       # critical, medium, or low (also analyses read events)
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
-  # engine: bedrock     # claude (default) or bedrock
+  # engine: bedrock     # claude, codex or bedrock; default: codex with Codex alone, else claude
   # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
   # region: eu-west-1      # bedrock: default region, then the profile's
 

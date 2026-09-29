@@ -12,6 +12,7 @@ Both send session data to a model, so both are **off until you turn them on**.
 - [Live monitoring](#live-monitoring)
 - [Notifications](#notifications)
 - [Events from Athena](#events-from-athena)
+- [Which model runs the analyses](#which-model-runs-the-analyses)
 - [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude)
 - [Who ran a session](#who-ran-a-session)
 - [How it works](#how-it-works)
@@ -37,7 +38,7 @@ In the Web UI, use the **Reports** page.
 | `medium` | Also medium and high security findings, and discrepancies with real but limited impact |
 | `low` | Also read events: over-broad reads, reads unrelated to the task |
 
-**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis uses the Claude login your Claude Code sessions share (a Codex-only session has none of its own), or `~/.cactus/analyzer-token` (the output of `claude setup-token`, or an Anthropic API key, mode `0600`); the first report builds the `cactus-analyzer` image. Or it runs on Amazon Nova and spends no Claude tokens: see [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude).
+**What you need.** The CloudTrail part uses your own host profiles (`cloudtrail:LookupEvents`). The analysis runs on the login your sessions already share: Claude's for sessions with Claude Code (or `~/.cactus/analyzer-token`), Codex's for sessions with Codex alone. The first report builds the sandbox image. Or it runs on Amazon Nova and spends no Claude or OpenAI tokens. See [Which model runs the analyses](#which-model-runs-the-analyses).
 
 ## What a report contains
 
@@ -90,7 +91,7 @@ Every N minutes while a session runs, Cactus collects what is new: CloudTrail ev
 
 - a window with no AWS activity, no permission request and no refused connection is not sent to the model at all;
 - only the window's own chat and events are sent, with your requests and one line per earlier window;
-- the review uses a small model: Claude Haiku in the analysis sandbox, or Amazon Nova Micro with `analysis.engine: bedrock`;
+- the review uses a small model: Claude Haiku in the analysis sandbox, Codex with low reasoning effort with `analysis.engine: codex`, or Amazon Nova Micro with `analysis.engine: bedrock`;
 - the final report **reuses** the reviews: the windows already reviewed reach it as their verdicts instead of their chat and events again. The report says how many were reused.
 
 CloudTrail delivers events with a delay, so an event usually lands in the window after the chat that caused it; each review sees the earlier verdicts for that reason. Monitoring uses CloudTrail LookupEvents, never Athena.
@@ -118,20 +119,40 @@ logging_account:
 
 `cactus setup` deploys the table and writes these settings ([The Athena table](aws-setup.md#the-athena-table)). Per report: `--athena true|false`. If the query fails, the report falls back to LookupEvents.
 
+## Which model runs the analyses
+
+Reports, [reviews of permission requests](permission-requests.md#checks-before-you-answer) and live monitoring run on one engine, set by `analysis.engine`:
+
+| Engine | Where it runs | On which login | Default when |
+|---|---|---|---|
+| `claude` | Claude Code's CLI in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` | Claude Code is one of the agents |
+| `codex` | Codex's CLI in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) | Codex is the only agent |
+| `bedrock` | One call to Amazon Nova from your machine | `analysis.profile`, a host profile | `auth: bedrock` |
+
+```yaml
+agent: codex
+analysis:
+  engine: codex          # the default here anyway; set it to keep it whatever the agent
+```
+
+Without `analysis.engine` in the file, the engine follows the agents: those of the session for its own request reviews and monitoring, and for its report, even when you start the report later from a configuration whose default agent is another one. With `analysis.engine` set, that engine runs for every session. Per report: `cactus report <id> --engine claude|codex|bedrock`. The report's analysis section says which engine wrote it.
+
+**Codex in the sandbox.** Codex has no switch that removes all its tools, so Cactus turns each one off (the shell first), gives it the analysis prompt as its only instructions, reads no configuration file and keeps no session. The container is the same locked-down one as Claude's. The report and the request review use the account's default model with its default reasoning effort; live monitoring asks for low reasoning effort. With `egress.analysis: true` the sandbox reaches only OpenAI's API and sign-in hosts. The Codex login must come from a session: sign in to Codex once inside the container.
+
 ## Analyses on Bedrock instead of Claude
 
 Reports, [reviews of permission requests](permission-requests.md#checks-before-you-answer) and live monitoring can run on Amazon Nova instead of Claude, so they cost no Claude tokens (your plan's limits stay for the agent) and far less per token:
 
 ```yaml
 analysis:
-  engine: bedrock        # claude (default with auth: login) or bedrock (default with auth: bedrock)
+  engine: bedrock        # claude, codex or bedrock (see the table above)
   profile: ai-platform   # the host profile Nova runs on; it stays on your machine
   region: eu-west-1      # optional: default `region`, then the profile's
 ```
 
-This replaces the Claude analysis; it does not run next to it. Each job gets the cheapest Nova model that does it: **Nova Lite** for the report (a whole session's evidence), **Nova Micro** for the review of a request and each monitoring window. Each is one call from your machine, without tools and without the `cactus-analyzer` container: the same prompts, the same delimiters around the evidence, and the same checks of the answer as in the sandbox. The report's analysis section names the model that wrote it.
+This replaces the Claude or Codex analysis; it does not run next to it. Each job gets the cheapest Nova model that does it: **Nova Lite** for the report (a whole session's evidence), **Nova Micro** for the review of a request and each monitoring window. Each is one call from your machine, without tools and without the `cactus-analyzer` container: the same prompts, the same delimiters around the evidence, and the same checks of the answer as in the sandbox. The report's analysis section names the model that wrote it.
 
-The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (chosen from the region). Nova is available by default: there is no Marketplace subscription or model access to request. Per report: `cactus report <id> --engine bedrock` or `--engine claude`.
+The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (chosen from the region). Nova is available by default: there is no Marketplace subscription or model access to request. Per report: `cactus report <id> --engine bedrock`, `--engine claude` or `--engine codex`.
 
 Nova is a smaller model than Claude: the analysis stays advisory, and the deterministic findings do not depend on it.
 

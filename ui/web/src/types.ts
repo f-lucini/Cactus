@@ -291,7 +291,7 @@ export interface NotificationList {
 }
 
 export type AuthMode = 'login' | 'bedrock';
-export type AnalysisEngine = 'claude' | 'bedrock';
+export type AnalysisEngine = 'claude' | 'codex' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
@@ -360,8 +360,10 @@ export interface ConfigResponse {
     notify: boolean;
     /** Live monitoring: review the new activity every N minutes while a session runs; 0 is off. */
     monitor_minutes: number;
-    /** Where the analyses run: Claude in the sandbox, or Amazon Nova on Bedrock (no Claude tokens). */
+    /** Where the analyses run: Claude or Codex in the sandbox, or Amazon Nova on Bedrock (no Claude or OpenAI tokens). */
     engine: AnalysisEngine;
+    /** Whether the file names the engine; if not, a session with other agents gets their default (Codex alone: codex). */
+    engine_set: boolean;
     /** bedrock: host profile Nova runs on; never copied into the container. */
     profile: string | null;
     region: string | null;

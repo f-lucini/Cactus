@@ -123,7 +123,7 @@ agent: claude-code           # or codex, or [claude-code, codex]
 ide: vscode                  # or cursor, kiro
 auth: login                  # or {mode: bedrock, agent_profile: <profile for the agent>}
 analysis:
-  engine: claude             # or bedrock, with profile: <profile for Nova>: no Claude tokens for the analyses
+  engine: claude             # or codex, or bedrock with profile: <profile for Nova>; default: follows the agent
 ```
 
 Unknown keys produce a warning; invalid values stop the command before any AWS call. The Web UI's **Settings** page edits the same file. Every key is described in the [Configuration reference](configuration.md), and [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example.
