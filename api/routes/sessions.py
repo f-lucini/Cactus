@@ -24,7 +24,7 @@ from cactus.config import (
     parse_role_args,
     read_active_org,
 )
-from cactus.session import SessionError, SessionMetadata, load_metadata, start_options
+from cactus.session import SessionError, SessionMetadata, start_options
 
 from ..models import (
     ErrorResponse,
@@ -245,7 +245,7 @@ def restart_options(meta: SessionMetadata) -> tuple[dict[str, Any], bool]:
 )
 def restart_session(session_id: str, request: Optional[RestartSessionRequest] = None) -> dict:
     session_id = _validate_session_id(session_id)
-    meta = load_metadata(get_session_manager().layout.session_dir(session_id))
+    meta = get_session_manager().get_metadata(session_id)
     if meta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
     options, reconstructed = restart_options(meta)

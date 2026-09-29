@@ -417,6 +417,19 @@ class SessionManager:
 
         return None
 
+    def get_metadata(self, session_id: str) -> Optional[SessionMetadata]:
+        """
+        A session's record: the live one while this server holds the session,
+        else meta.json. A start that failed before any credential (an expired
+        SSO login, a policy that does not resolve) leaves no meta.json, but
+        its record stays here, so the session can still be started again.
+        """
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if managed and managed.session:
+                return managed.session.metadata
+        return load_metadata(self._layout.session_dir(session_id))
+
     def _build_session_detail(self, managed: ManagedSession) -> SessionDetail:
         """Build SessionDetail from a managed session."""
         profiles: list[ProfileInfo] = []

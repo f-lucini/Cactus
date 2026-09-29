@@ -14,7 +14,7 @@ from api import auth, launcher, session_manager as sm_module
 from api.launcher import _is_our_server, get_running_pid, start_server_background
 from api.models import SessionStatus, WSEventType
 from api.security import is_allowed_origin
-from api.session_manager import SessionManager
+from api.session_manager import ManagedSession, SessionManager
 from cactus.session import SessionError, load_metadata
 
 from cactus.host import detached
@@ -831,6 +831,31 @@ class TestOriginAndHost:
         r = client.post("/api/sessions/cactus-0000000000000003/restart", json={"create_workspace": True})
         assert r.status_code == 202 and (tmp_path / "gone").is_dir()
         assert client.post("/api/sessions/cactus-0000000000000009/restart").status_code == 404
+
+    def test_restart_after_a_start_that_left_no_record(self, client, monkeypatch, tmp_path, layout):
+        """An expired SSO login fails the start before meta.json: Start again uses the record the server holds."""
+        from cactus.session import SessionMetadata
+
+        seen = []
+        monkeypatch.setattr(sm_module._manager, "start_session",
+                            lambda workspace, config, launch_ide, config_path=None, options=None: seen.append(options) or "cactus-new")
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        ws = tmp_path / "proj"
+        ws.mkdir()
+        recorded = {"workspace": str(ws), "launch_ide": False, "permissions": ["dev"]}
+        session = type("FailedStart", (), {"metadata": SessionMetadata(
+            session_id="cactus-000000000000000a", start_time="2026-01-01T00:00:00+00:00",
+            workspace_path=str(ws), start_options=recorded)})()
+        sm_module._manager._sessions["cactus-000000000000000a"] = ManagedSession(
+            session_id="cactus-000000000000000a", workspace=str(ws), status=SessionStatus.ERROR, session=session,
+            error="your AWS SSO session for profile 'dev' has expired. Run: aws sso login")
+        try:
+            assert not layout.session_dir("cactus-000000000000000a").exists()
+            r = client.post("/api/sessions/cactus-000000000000000a/restart")
+            assert r.status_code == 202, r.text
+            assert seen[-1] == recorded
+        finally:
+            sm_module._manager._sessions.pop("cactus-000000000000000a")
 
     def test_path_stat_and_pasted_policy_file(self, client, monkeypatch, tmp_path):
         r = client.get("/api/fs/stat", params={"path": str(tmp_path)})
