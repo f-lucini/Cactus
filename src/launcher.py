@@ -23,7 +23,9 @@ default), Cursor or Kiro. They attach in one of two ways:
 
 import base64
 import json
+import os
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -172,21 +174,62 @@ def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, ws_hash: Opti
     return f"{editor.remote_scheme}://dev-container+{encoded}{folder}"
 
 
+# Set in a VS Code (or Cursor, Kiro) remote terminal: the socket the remote
+# `code` command talks to, which opens windows in that editor.
+IPC_HOOK_ENV = "VSCODE_IPC_HOOK_CLI"
+
+
+def editor_cli_env(environ: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """
+    The environment the editor's command runs in. A shell in an editor's
+    remote window (WSL, SSH, a container) puts that editor's remote `code`
+    first on the PATH, and it opens windows through the window's socket. A
+    process started there outlives the window (the Web UI's server does), and
+    once the window is gone the socket refuses every connection: then the
+    socket and the remote commands are dropped, so the host's own command
+    (on WSL, the Windows one) is found instead.
+    """
+    env = dict(os.environ if environ is None else environ)
+    hook = env.get(IPC_HOOK_ENV)
+    if not hook or _socket_answers(hook):
+        return env
+    del env[IPC_HOOK_ENV]
+    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
+                                  if "/remote-cli" not in p.replace("\\", "/"))
+    return env
+
+
+def _socket_answers(path: str) -> bool:
+    if not hasattr(socket, "AF_UNIX"):
+        return True  # nothing to check there: leave it to the command
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(2)
+            probe.connect(path)
+        return True
+    except OSError:
+        return False
+
+
+def editor_command(editor: Editor, env: dict[str, str]) -> Optional[str]:
+    """The editor's command on the PATH of `env`, in full: on Windows it is code.cmd, which CreateProcess finds only by its name."""
+    return shutil.which(editor.command, path=env.get("PATH"))
+
+
 def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: Optional[str] = None) -> tuple[bool, str]:
     """Open the editor on the container. Returns (ok, message); the message on failure is the manual recipe."""
     context = docker_context() if editor.attach != ATTACH_SSH else None
     uri = devcontainer_uri(workspace_path, editor, ws_hash, context)
 
-    # The full path: on Windows the command is code.cmd, which CreateProcess
-    # finds only when named with its extension.
-    command = shutil.which(editor.command)
+    env = editor_cli_env()
+    command = editor_command(editor, env)
     if command is None:
         return False, _manual_instructions(uri, editor, reason=f"'{editor.command}' command not found")
 
     for attempt in range(2):
         try:
             result = subprocess.run([command, "--folder-uri", uri], capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=30)
+                                    encoding="utf-8", errors="replace", timeout=30, env=env)
         except (subprocess.TimeoutExpired, OSError) as e:
             return False, _manual_instructions(uri, editor, reason=str(e))
         # WSL could not start the Windows program in time (a busy machine):
@@ -203,12 +246,13 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: 
 
 def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     """(version, commit) of the editor on the host, from `<command> --version`; (None, None) if it cannot run."""
-    command = shutil.which(editor.command)
+    env = editor_cli_env()
+    command = editor_command(editor, env)
     if command is None:
         return None, None
     try:
         result = subprocess.run([command, "--version"], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=60)
+                                errors="replace", timeout=60, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None, None
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]

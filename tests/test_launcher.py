@@ -85,7 +85,7 @@ class TestUri:
     @requires_posix
     def test_open_passes_the_current_context(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/opt/homebrew/bin/code")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/opt/homebrew/bin/code")
         monkeypatch.setattr(launcher, "docker_context", lambda: "colima")
         calls = []
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
@@ -102,7 +102,7 @@ class TestUri:
 class TestOpen:
     def test_no_code_command_gives_manual_instructions(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: None)
         ok, message = open_in_devcontainer("/home/u/p")
         assert not ok
         assert "code --folder-uri" in message
@@ -111,7 +111,7 @@ class TestOpen:
     @requires_posix
     def test_runs_code_with_folder_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(launcher, "docker_context", lambda: None)
         calls = []
 
@@ -127,7 +127,7 @@ class TestOpen:
 
     def test_code_failure_reports_stderr(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/code")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no display"))
         ok, message = open_in_devcontainer("/home/u/p")
         assert not ok
@@ -214,14 +214,14 @@ class TestEditors:
             launcher.devcontainer_uri("/home/me/proj", launcher.KIRO)
 
     def test_the_manual_recipe_names_the_editor(self, monkeypatch):
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: None)
         ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc123")
         assert not ok and "kiro --folder-uri" in message and "jeanp413.open-remote-ssh" in message
         ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.CURSOR)
         assert "cursor --folder-uri" in message and "anysphere.remote-containers" in message
 
     def test_editor_version_reads_the_commit(self, monkeypatch):
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/kiro")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/kiro")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
             a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
         assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")
@@ -241,7 +241,7 @@ class TestEditors:
         assert "$marker = 'SSH:'" in script and "Get-Process -Name 'Kiro'" in script
 
     def test_a_wsl_interop_timeout_is_retried_once(self, monkeypatch):
-        monkeypatch.setattr(launcher.shutil, "which", lambda _: "/usr/bin/kiro")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/kiro")
         monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
         answers = [subprocess.CompletedProcess([], 1, stdout="", stderr="<3>WSL (1 - ) ERROR: UtilAcceptVsock:273: accept4 failed 110"),
                    subprocess.CompletedProcess([], 0, stdout="", stderr="")]
@@ -260,3 +260,25 @@ class TestEditors:
         assert json.loads(bytes.fromhex(encoded))["dockerContext"] == "colima"
         # Kiro needs none: cactus runs docker itself, with the CLI's own context.
         assert "colima" not in launcher.devcontainer_uri("/Users/me/proj", launcher.KIRO, "abc", context="colima")
+
+
+class TestEditorEnvironment:
+    """A shell in an editor's remote window hands its `code` and socket to what it starts, the Web UI's server too."""
+
+    @requires_posix
+    def test_a_dead_window_socket_and_its_remote_commands_are_dropped(self, tmp_path):
+        import socket
+        remote_cli = "/home/me/.vscode-server/bin/abc/bin/remote-cli"
+        env = {"PATH": f"{remote_cli}:/usr/bin:/mnt/c/Program Files/Microsoft VS Code/bin",
+               launcher.IPC_HOOK_ENV: str(tmp_path / "vscode-ipc-gone.sock")}
+        cleaned = launcher.editor_cli_env(env)
+        assert launcher.IPC_HOOK_ENV not in cleaned
+        assert cleaned["PATH"] == "/usr/bin:/mnt/c/Program Files/Microsoft VS Code/bin"
+
+        live = tmp_path / "vscode-ipc-live.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(live))
+            server.listen(1)
+            env[launcher.IPC_HOOK_ENV] = str(live)
+            assert launcher.editor_cli_env(env) == env  # the window is there: its `code` opens the session in it
+        assert launcher.editor_cli_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}

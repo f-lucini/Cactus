@@ -771,6 +771,13 @@ class Session:
         if self.launch_ide:
             opened, message = open_in_devcontainer(self.workspace_path, self.editor, self.ws_hash)
             print(message)
+            if not opened:
+                # Said where the user looks, not only on a terminal nobody may be watching (the Web UI's server).
+                lines = [line.strip() for line in message.splitlines() if line.strip()]
+                publish(Notification(session_id=self.session_id, severity="medium", kind="editor",
+                                     title=f"{self.editor.name} did not open on the session",
+                                     reasons=lines[:6], workspace=self.workspace_path),
+                        self.layout.notifications)
 
     def _start_ssh_container(self) -> None:
         editor = self.editor

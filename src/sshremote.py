@@ -42,7 +42,7 @@ from typing import Optional
 
 from .credentials import atomic_write
 from .host import WINDOWS, WSL, detect_platform, windows_home, wsl_distro
-from .launcher import Editor, editor_version
+from .launcher import Editor, editor_cli_env, editor_command, editor_version
 
 KEY_NAME = "id_ed25519"
 SSH_CONFIG_NAME = "cactus.conf"
@@ -282,12 +282,13 @@ if [ ${#args[@]} -gt 0 ]; then "$dir/bin/$server" "${args[@]}"; fi
 
 def editor_has_extension(editor: Editor) -> Optional[bool]:
     """Whether the editor on the host has its SSH extension (None when that cannot be told)."""
-    command = shutil.which(editor.command)
+    env = editor_cli_env()
+    command = editor_command(editor, env)
     if command is None:
         return None
     try:
         result = subprocess.run([command, "--list-extensions"], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=60)
+                                encoding="utf-8", errors="replace", timeout=60, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if result.returncode != 0:

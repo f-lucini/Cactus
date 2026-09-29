@@ -483,3 +483,20 @@ class TestEditorOwnAi:
             assert not (layout.workspace_dir(session.ws_hash) / "claude-data").exists()
         finally:
             session.stop()
+
+
+def test_an_editor_that_did_not_open_is_said_where_the_user_looks(monkeypatch, quiet_host, layout, workspace):
+    """The Web UI's server has no terminal anyone watches: the failure and the manual command become a notification."""
+    from cactus import session as session_module
+    from cactus.notify import read_notifications
+    use_aws(monkeypatch, lambda profile: pytest.fail("no AWS in this session"))
+    monkeypatch.setattr(session_module, "open_in_devcontainer",
+                        lambda *a: (False, "Could not open VS Code automatically (ECONNREFUSED).\n\nOpen it yourself with:\n  code --folder-uri x"))
+    session = make_session(Config._from_dict({"profiles": "none"}), workspace, layout, launch_ide=True)
+    session.start()
+    try:
+        [note] = [n for n in read_notifications(layout.notifications) if n.get("kind") == "editor"]
+        assert note["title"] == "VS Code did not open on the session"
+        assert "code --folder-uri x" in note["reasons"]
+    finally:
+        session.stop()

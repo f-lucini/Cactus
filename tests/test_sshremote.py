@@ -88,7 +88,7 @@ class TestKey:
 class TestContainer:
     def run_returning(self, monkeypatch, stdout, returncode=0, stderr=""):
         calls = []
-        monkeypatch.setattr(sshremote.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(sshremote.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
         monkeypatch.setattr(sshremote.subprocess, "run", lambda cmd, **k: calls.append(cmd) or
                             subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr))
         return calls
@@ -105,9 +105,9 @@ class TestContainer:
             sshremote.start_container(tmp_path)
 
     def test_npx_when_the_cli_is_missing(self, monkeypatch):
-        monkeypatch.setattr(sshremote.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+        monkeypatch.setattr(sshremote.shutil, "which", lambda name, path=None: "/usr/bin/npx" if name == "npx" else None)
         assert sshremote.devcontainer_cli() == ["/usr/bin/npx", "-y", sshremote.DEVCONTAINER_CLI]
-        monkeypatch.setattr(sshremote.shutil, "which", lambda name: None)
+        monkeypatch.setattr(sshremote.shutil, "which", lambda name, path=None: None)
         with pytest.raises(sshremote.SSHRemoteError, match="Node.js"):
             sshremote.devcontainer_cli()
 
