@@ -237,6 +237,13 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         ssh = ["ssh", "-F", str(config), name]
         out = run([*ssh, f"id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
         assert out.splitlines()[0] == "vscode" and commit in out and "anthropic.claude-code" in out
+        # The session gets the container's environment, as the Dev Containers extension's would.
+        env = run([*ssh, "echo $CLAUDE_CONFIG_DIR $GIT_CONFIG_GLOBAL $GIT_TERMINAL_PROMPT"], timeout=60).stdout.split()
+        assert env == ["/home/vscode/.claude", "/run/cactus/git/gitconfig", "0"], env
+        # Kiro's own AI keeps its login in ~/.aws/sso/cache: the workspace's kiro-data, and only that is writable.
+        run([*ssh, "echo t > ~/.aws/sso/cache/kiro-auth-token.json"], timeout=60)
+        kiro_data = state["layout"].workspace_dir(state["ws_hash"]) / "kiro-data"
+        assert (kiro_data / "kiro-auth-token.json").read_text() == "t\n"
         # Nothing listens in the container (but Docker's own DNS resolver on
         # 127.0.0.11, on every user-defined network), and nothing forwards back to the host.
         listening = [line for line in run([*ssh, "ss -ltn | tail -n +2 || true"], timeout=60).stdout.splitlines()

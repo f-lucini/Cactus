@@ -91,7 +91,11 @@ KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
     server_dir=".kiro-server", windows_processes=("Kiro",), window_marker="SSH:",
     remote_extension="jeanp413.open-remote-ssh",
-    hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
+    # Its server and extensions; and Kiro's own AI, which runs in the container:
+    # its service (runtime.<region>.kiro.dev) and the social sign-in's token
+    # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).
+    hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net",
+           "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev"),
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
     server_command="kiro-server",
     experimental=True,

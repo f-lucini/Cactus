@@ -23,7 +23,8 @@ def layout(tmp_path) -> Layout:
 def no_host_login(monkeypatch, tmp_path):
     """
     The host's own agent login (`~/.claude/.credentials.json`,
-    `~/.codex/auth.json`) is a candidate for the shared login: point the
+    `~/.codex/auth.json`, Kiro's `~/.aws/sso/cache/kiro-auth-token.json`) is
+    a candidate for the shared login: point the
     lookup at an empty directory under tmp so the developer's real login never
     reaches a test layout.
     """

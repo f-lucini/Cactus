@@ -11,6 +11,7 @@ The agent in the container, Claude Code or Codex (see [Agents and editors](agent
 
 - [Signing in with claude.ai](#signing-in-with-claudeai)
 - [Signing in to Codex](#signing-in-to-codex)
+- [Kiro's own AI](#kiros-own-ai)
 - [Using Amazon Bedrock](#using-amazon-bedrock)
 - [The analysis login](#the-analysis-login)
 - [How it works](#how-it-works)
@@ -32,11 +33,23 @@ agent: codex
 auth: login
 ```
 
-In the first Codex session, open the Codex panel and choose **Sign in with ChatGPT** (the editor forwards the sign-in page's local callback into the container), or, with `agent_cli: true`, run `codex login --device-auth` in the container's terminal; `codex login --with-api-key` stores an OpenAI API key instead. Cactus keeps the login in `~/.cactus/codex-auth/auth.json` and shares it between workspaces the same way as Claude's. A login already made on your machine is picked up too: `~/.codex/auth.json` (or `$CODEX_HOME`) and, on WSL, the Windows one (`%USERPROFILE%\.codex\auth.json`), so a Codex extension signed in with ChatGPT in VS Code, Cursor or Kiro on Windows signs in your WSL sessions. The start says where it found it (`Codex login: using the newer one found at …`). The account you use to sign in to Cursor or Kiro themselves is the editor's, and is not needed in the container.
+In the first Codex session, open the Codex panel and choose **Sign in with ChatGPT** (the editor forwards the sign-in page's local callback into the container), or, with `agent_cli: true`, run `codex login --device-auth` in the container's terminal; `codex login --with-api-key` stores an OpenAI API key instead. Cactus keeps the login in `~/.cactus/codex-auth/auth.json` and shares it between workspaces the same way as Claude's. A login already made on your machine is picked up too: `~/.codex/auth.json` (or `$CODEX_HOME`) and, on WSL, the Windows one (`%USERPROFILE%\.codex\auth.json`), so a Codex extension signed in with ChatGPT in VS Code, Cursor or Kiro on Windows signs in your WSL sessions. The start says where it found it (`Codex login: using the newer one found at …`). Cursor's own account is the editor's and is not needed in the container; Kiro's is: see [Kiro's own AI](#kiros-own-ai).
 
 With `egress: allowlist`, Codex reaches `chatgpt.com`, `auth.openai.com` and `api.openai.com`.
 
 **Both agents.** With `agent: [claude-code, codex]` each agent keeps its own login, found and shared as above; a session starts signed in to both when both logins exist, and says which one is missing otherwise.
+
+## Kiro's own AI
+
+With `ide: kiro`, Kiro's AI (its agent, specs and chat) runs in the container, with the rest of the session's extensions, once you answer **Trust and Connect** to Kiro's prompt about the remote host. It signs in there with a login shared like Claude's:
+
+- A Kiro login already made on your machine is picked up at the next start: `~/.aws/sso/cache/kiro-auth-token.json` and, on WSL, the Windows one (`%USERPROFILE%\.aws\sso\cache`). With an IAM Identity Center (Kiro Enterprise) sign-in, the client registration the token names (`<hash>.json` next to it) comes along, since Kiro refreshes the token with it. Nothing else of that directory is read: not your AWS CLI's SSO tokens, not another profile's.
+- Cactus keeps the login in `~/.cactus/kiro-auth/` and puts it in the container at `~/.aws/sso/cache`, the only writable place under the session's read-only `~/.aws`. A token Kiro refreshes in a container goes back to the shared copy, never to your machine's own file.
+- Without a login on your machine, sign in to Kiro once in a session window; it is kept for every workspace.
+
+> **Note** The login is readable in the container, like the agents' logins: the agent could use your Kiro account. An Identity Center token is scoped to Kiro (Amazon Q / CodeWhisperer); it gives no access to your AWS accounts. Kiro's AI is not recorded in the journal ([Agents and editors](agents-and-editors.md#kiro)).
+
+With `egress: allowlist`, Kiro's AI reaches `runtime.<region>.kiro.dev` and its sign-in service; an Identity Center token refreshes on AWS's own `oidc.<region>.amazonaws.com`.
 
 ## Using Amazon Bedrock
 

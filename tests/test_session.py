@@ -1980,8 +1980,16 @@ class TestAgentEditorAndJournal:
             assert (session.session_dir / "ssh" / "authorized_keys").read_text() == "ssh-ed25519 AAAA cactus\n"
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
             assert f"--name=cactus-{session.ws_hash}" in devcontainer["runArgs"]
+            # Kiro's login, shared like an agent's: the mount point inside the read-only ~/.aws is there.
+            assert (session.aws_dir / "sso" / "cache").is_dir()
+            assert "Kiro login: none yet" in capsys.readouterr().out
+            kiro = layout.workspace_dir(session.ws_hash) / "kiro-data" / "kiro-auth-token.json"
+            kiro.write_text('{"accessToken": "a", "refreshToken": "r", "expiresAt": "2099-01-01T00:00:00Z"}')
+            session._sync_login()
+            assert (layout.base / "kiro-auth" / "kiro-auth-token.json").read_text() == kiro.read_text()
         finally:
             session.stop()
+        assert not (session.aws_dir / "sso").exists()
 
     def test_kiro_container_failure_stops_the_start(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
         from cactus import sshremote

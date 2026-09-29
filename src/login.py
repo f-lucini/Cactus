@@ -35,17 +35,28 @@ or `~/.claude`; `$CODEX_HOME` or `~/.codex`). The best token is copied over the 
 session or an analysis starts, so a login made on the host (or in a workspace
 whose session crashed before its copy was synced) is picked up. The host's
 file is only ever read: nothing the tool does writes into `~/.claude`.
+
+Kiro's own AI is shared the same way (KIRO_LOGIN). Its extension runs in the
+container when Kiro attaches over SSH, and reads its token from
+`~/.aws/sso/cache/kiro-auth-token.json` there; with an IAM Identity Center
+sign-in the token names the client registration it refreshes with
+(`<clientIdHash>.json` next to it). Those two files, and nothing else from the
+host's `~/.aws/sso/cache`, go to `kiro-auth/` and to the workspace's
+`kiro-data/`, which is mounted at that path in the container: the host's SSO
+cache is only ever read, and only for those two files.
 """
 
 import base64
 import json
 import os
+import re
 import stat
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Union
 
 from .agents import CLAUDE_CODE, CODEX, Agent
 from .credentials import replace, same_file
@@ -54,14 +65,44 @@ from .host import windows_home
 CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
 HOST_CLAUDE_DIR = CLAUDE_CODE.host_home
 
+
+@dataclass(frozen=True)
+class EditorLogin:
+    """
+    The login of an editor's own AI, shared like an agent's: the fields
+    login.py and Layout read from an Agent, for an editor (launcher.py).
+    """
+
+    name: str
+    title: str
+    login_file: str
+    host_home: str  # under the user's home, on the host (and on WSL, the Windows one)
+    host_home_env: str  # an environment variable that moves it, "" for none
+    data_dir: str  # workspaces/<hash>/<data_dir>, mounted at `home`
+    auth_dir: str  # the shared copy, never mounted
+    home: str  # in the container
+
+
+KIRO_LOGIN = EditorLogin(
+    name="kiro", title="Kiro", login_file="kiro-auth-token.json", host_home=".aws/sso/cache", host_home_env="",
+    data_dir="kiro-data", auth_dir="kiro-auth", home="/home/vscode/.aws/sso/cache",
+)
+# Keyed by the editor's `key` (launcher.py).
+EDITOR_LOGINS = {KIRO_LOGIN.name: KIRO_LOGIN}
+LoginOwner = Union[Agent, EditorLogin]
+
 # A login file is a few KB (Codex's carries three JWTs); anything much larger is not one.
 MAX_LOGIN_BYTES = 64 * 1024
 # How far ahead a real expiry can lie: Claude Code's access tokens last hours
-# (8 today), Codex's days. An expiry further ahead was not written by the agent.
-MAX_EXPIRY_AHEAD_MS = {CLAUDE_CODE.name: 48 * 3600 * 1000, CODEX.name: 31 * 24 * 3600 * 1000}
+# (8 today), Codex's days, Kiro's an hour. An expiry further ahead was not
+# written by the agent.
+MAX_EXPIRY_AHEAD_MS = {CLAUDE_CODE.name: 48 * 3600 * 1000, CODEX.name: 31 * 24 * 3600 * 1000,
+                       KIRO_LOGIN.name: 24 * 3600 * 1000}
+# Kiro's IAM Identity Center client registration: `<sha1 hex>.json`.
+KIRO_CLIENT_HASH = re.compile(r"^[0-9a-f]{40}$")
 
 
-def host_login_paths(agent: Agent = CLAUDE_CODE) -> list[Path]:
+def host_login_paths(agent: LoginOwner = CLAUDE_CODE) -> list[Path]:
     """
     The host's own login file(s) of the agent.
 
@@ -106,7 +147,7 @@ class _Login:
         return (1, 0, self.stat.st_mtime_ns)
 
 
-def newest_login(candidates: Iterable[Path], agent: Agent = CLAUDE_CODE) -> Optional[Path]:
+def newest_login(candidates: Iterable[Path], agent: LoginOwner = CLAUDE_CODE) -> Optional[Path]:
     """
     The candidate that is a regular file with tokens and is the "best" login.
 
@@ -124,7 +165,7 @@ def _best(logins: list[Optional["_Login"]]) -> Optional[_Login]:
     return max(with_tokens, key=lambda login: login.score(now_ms), default=None)
 
 
-def adopt_newest_login(shared: Path, candidates: Iterable[Path], agent: Agent = CLAUDE_CODE) -> Optional[Path]:
+def adopt_newest_login(shared: Path, candidates: Iterable[Path], agent: LoginOwner = CLAUDE_CODE) -> Optional[Path]:
     """
     Copy the best login among `candidates` over `shared` when it is better than
     the shared one (or the shared one is missing or logged out).
@@ -145,7 +186,7 @@ def adopt_newest_login(shared: Path, candidates: Iterable[Path], agent: Agent = 
     return source.path if _copy(source, shared, agent) else None
 
 
-def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: Agent = CLAUDE_CODE) -> Optional[Path]:
+def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[Path]:
     """
     Bring the shared login up to date from every place a login may be: the
     workspaces' copies (`<workspaces_dir>/*/claude-data/.credentials.json`,
@@ -166,7 +207,7 @@ def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: Agent = CLAU
     return adopt_newest_login(shared, candidates, agent)
 
 
-def sync_login(shared: Path, local: Path, agent: Agent = CLAUDE_CODE) -> Optional[str]:
+def sync_login(shared: Path, local: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[str]:
     """
     Copy the better of the two files over the other.
 
@@ -196,13 +237,13 @@ def sync_login(shared: Path, local: Path, agent: Agent = CLAUDE_CODE) -> Optiona
     return "to-shared" if _copy(local_login, shared, agent) else None
 
 
-def has_login(path: Path, agent: Agent = CLAUDE_CODE) -> bool:
+def has_login(path: Path, agent: LoginOwner = CLAUDE_CODE) -> bool:
     """True if `path` is a regular (non-symlink) login file that holds tokens (or, for Codex, an API key)."""
     login = _read(path, agent)
     return login is not None and login.has_tokens
 
 
-def _expires_at(content: bytes, agent: Agent = CLAUDE_CODE) -> Optional[int]:
+def _expires_at(content: bytes, agent: LoginOwner = CLAUDE_CODE) -> Optional[int]:
     """
     The expiry (ms) of a file with tokens, or None if logged out / not a
     login. A missing, non-numeric or implausibly distant expiry is 0: the
@@ -214,6 +255,8 @@ def _expires_at(content: bytes, agent: Agent = CLAUDE_CODE) -> Optional[int]:
         return None
     if agent is CODEX:
         return _codex_expires_at(data)
+    if agent is KIRO_LOGIN:
+        return _kiro_expires_at(data)
     oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
     if not isinstance(oauth, dict):
         return None
@@ -255,7 +298,51 @@ def _codex_expires_at(data: object) -> Optional[int]:
     return 0 if value > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS[CODEX.name] else value
 
 
-def _read(path: Path, agent: Agent = CLAUDE_CODE) -> Optional[_Login]:
+def _kiro_expires_at(data: object) -> Optional[int]:
+    """
+    Kiro's kiro-auth-token.json: {"accessToken", "refreshToken", "expiresAt"
+    (ISO 8601), "authMethod", "provider", "clientIdHash" (IdC), "region"}.
+    """
+    if not isinstance(data, dict):
+        return None
+    if not any(isinstance(data.get(key), str) and data.get(key) for key in ("accessToken", "refreshToken")):
+        return None  # logged out
+    value = data.get("expiresAt")
+    try:
+        expires = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+        ms = int(expires.timestamp() * 1000) if expires and expires.tzinfo else None
+    except (ValueError, OverflowError):
+        ms = None
+    if ms is None or ms > time.time() * 1000 + MAX_EXPIRY_AHEAD_MS[KIRO_LOGIN.name]:
+        return 0
+    return ms
+
+
+def _companions(login: _Login, agent: LoginOwner) -> list[str]:
+    """
+    The files that travel with a login: for Kiro signed in with IAM Identity
+    Center, the client registration its token names (`<clientIdHash>.json`),
+    which it refreshes with. Nothing else of the SSO cache is ever copied.
+    """
+    if agent is not KIRO_LOGIN:
+        return []
+    try:
+        data = json.loads(login.content)
+    except (ValueError, RecursionError):
+        return []
+    client = data.get("clientIdHash") if isinstance(data, dict) else None
+    return [f"{client}.json"] if isinstance(client, str) and KIRO_CLIENT_HASH.match(client) else []
+
+
+def _is_registration(content: bytes) -> bool:
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("clientId", "clientSecret"))
+
+
+def _read(path: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[_Login]:
     """
     `path` read once, if it is a regular file (a symlink is not followed, a
     FIFO does not block) of a sensible size; None otherwise.
@@ -288,10 +375,23 @@ def _read(path: Path, agent: Agent = CLAUDE_CODE) -> Optional[_Login]:
     return _Login(path=path, stat=st, content=content, expires_at=_expires_at(content, agent))
 
 
-def _copy(source: _Login, dest: Path, agent: Agent = CLAUDE_CODE) -> bool:
-    """Atomic copy of the bytes read, keeping the source timestamp; False if the content was already the same."""
+def _copy(source: _Login, dest: Path, agent: LoginOwner = CLAUDE_CODE) -> bool:
+    """
+    Atomic copy of the bytes read, keeping the source timestamp, with the
+    files that travel with the login (_companions); False if the login's
+    content was already the same.
+    """
+    for name in _companions(source, agent):
+        companion = _read(source.path.parent / name, agent)
+        if companion is not None and _is_registration(companion.content):
+            _write(companion, dest.parent / name)
+    return _write(source, dest)
+
+
+def _write(source: _Login, dest: Path) -> bool:
+    """_copy's one file: False, and only the timestamp brought over, when the content was already the same."""
     times = (source.stat.st_atime_ns, source.stat.st_mtime_ns)
-    current = _read(dest, agent)
+    current = _read(dest)
     if current is not None and current.content == source.content:
         # `dest` is in a directory the container writes. Where utime cannot
         # refuse a symlink (Windows), the timestamp is left alone rather than

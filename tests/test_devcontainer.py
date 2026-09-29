@@ -425,9 +425,13 @@ class TestAgentsAndEditors:
         config = generate_devcontainer_json(tmp_path, editor=KIRO)
         assert "--name=cactus-hash123" in config["runArgs"]
         assert mount_for(config, devcontainer.SSH_MOUNT).endswith("/ssh,target=/run/cactus/ssh,type=bind,readonly")
+        # Kiro's own AI signs in in the container: its login, inside the read-only ~/.aws, after it.
+        login = mount_for(config, "/home/vscode/.aws/sso/cache")
+        assert login.endswith("/workspaces/hash123/kiro-data,target=/home/vscode/.aws/sso/cache,type=bind")
+        assert config["mounts"].index(mount_for(config, "/home/vscode/.aws")) < config["mounts"].index(login)
         plain = generate_devcontainer_json(tmp_path)
         assert not any(a.startswith("--name=") for a in plain["runArgs"])
-        assert not any(devcontainer.SSH_MOUNT in m for m in plain["mounts"])
+        assert not any(devcontainer.SSH_MOUNT in m or "kiro-data" in m for m in plain["mounts"])
 
     def test_image_names_per_agent(self):
         from cactus.agents import CODEX

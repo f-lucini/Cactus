@@ -1522,8 +1522,10 @@ class Layout:
         claude-auth/.credentials.json          Claude login, shared: copied to and from every workspace's
                                                claude-data by the host, never mounted (see login.py)
         codex-auth/auth.json                   Codex login, shared the same way with codex-data
+        kiro-auth/                             Kiro's login (ide: kiro), shared the same way with kiro-data
         workspaces/<hash>/claude-data/         the container's ~/.claude, kept between sessions
         workspaces/<hash>/codex-data/          the container's ~/.codex (agent: codex)
+        workspaces/<hash>/kiro-data/           the container's ~/.aws/sso/cache (ide: kiro): Kiro's login only
         workspaces/<hash>/active.json          pid of the running session, if any
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600

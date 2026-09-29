@@ -71,7 +71,7 @@ from .monitor import Monitor
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import ATTACH_SSH, close_editor_window, open_in_devcontainer
-from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
+from .login import CREDENTIALS_FILE, EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import sshremote
 from .permissions import (
     STATUS_APPROVED,
@@ -465,6 +465,8 @@ class Session:
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
         self.agents = config.agent_records
         self.editor = config.editor_record
+        # The editor's own AI, when it runs in the container and signs in there (Kiro's): shared like an agent's login.
+        self._editor_login = EDITOR_LOGINS.get(self.editor.key)
         self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id, self.agents)
         self.session_dir = self.layout.session_dir(self.session_id)
         self.aws_dir = self.layout.aws_dir(self.session_id)
@@ -569,11 +571,16 @@ class Session:
         else:
             for agent in self.agents:
                 self._adopt_login(agent)
-            self._sync_login()
-            for agent in self.agents:
-                if not has_login(self._shared_login(agent), agent):
-                    print(f"{agent.title} login: none yet. Sign in once inside the container; it is kept for "
-                          f"every workspace.")
+        if self._editor_login:
+            # 0700 before anything is copied in; the workspace's copy is a mount source too.
+            self.layout.ensure_dirs(self.layout.agent_auth(self._editor_login),
+                                    self.layout.agent_data_dir(self.ws_hash, self._editor_login))
+            self._adopt_login(self._editor_login)
+        self._sync_login()
+        for owner in self._logins():
+            if not has_login(self._shared_login(owner), owner):
+                print(f"{owner.title} login: none yet. Sign in once inside the container; it is kept for "
+                      f"every workspace.")
 
         if self.config.no_aws:
             self._start_without_aws()
@@ -709,6 +716,9 @@ class Session:
         them.
         """
         ensure_mount_sources(self.session_dir)
+        if self._editor_login:
+            # Its mount point inside the read-only ~/.aws: Docker cannot make it there.
+            self.layout.ensure_dirs(self.aws_dir / "sso" / "cache")
         self._open_record_channel()
         self._write_managed()
         if self.editor.attach == ATTACH_SSH:
@@ -1188,11 +1198,19 @@ class Session:
             self._write_credentials()
             return min(self._expirations())
 
-    def _shared_login(self, agent: Agent) -> Path:
-        """An agent's login shared between workspaces (claude-auth/.credentials.json, codex-auth/auth.json)."""
+    def _logins(self) -> list[LoginOwner]:
+        """The logins this session shares: each agent's with `auth: login`, and the editor's own AI's (Kiro)."""
+        owners: list[LoginOwner] = [] if self.config.auth.bedrock else list(self.agents)
+        return owners + ([self._editor_login] if self._editor_login else [])
+
+    def _shared_login(self, agent: LoginOwner) -> Path:
+        """
+        A login shared between workspaces (claude-auth/.credentials.json,
+        codex-auth/auth.json, kiro-auth/kiro-auth-token.json).
+        """
         return self.layout.agent_auth(agent) / agent.login_file
 
-    def _adopt_login(self, agent: Agent) -> None:  # auth `login` only
+    def _adopt_login(self, agent: LoginOwner) -> None:  # an agent's with auth `login`, or the editor's
         """The newest login among the workspaces' copies and the host's own becomes the shared one; see login.py."""
         try:
             adopted = refresh_shared_login(self._shared_login(agent), self.layout.workspaces, agent)
@@ -1203,10 +1221,12 @@ class Session:
             print(f"{agent.title} login: using the newer one found at {adopted}")
 
     def _sync_login(self) -> None:
-        """Keep each agent's shared login and this workspace's copy equal (newest wins); see login.py."""
-        if self.config.auth.bedrock:
-            return  # the agents have no sign-in of their own, so none is copied into the workspace
-        for agent in self.agents:
+        """
+        Keep each shared login and this workspace's copy equal (newest wins);
+        see login.py. With `auth: bedrock` the agents have no sign-in of
+        their own, so none of theirs is copied into the workspace.
+        """
+        for agent in self._logins():
             try:
                 sync_login(self._shared_login(agent),
                            self.layout.agent_data_dir(self.ws_hash, agent) / agent.login_file, agent)

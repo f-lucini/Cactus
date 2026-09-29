@@ -66,6 +66,8 @@ Start with `docker version` in the shell you run Cactus in: it must show a clien
 
 **Kiro attached, but the agent's panel is missing and the window stays open at stop**: Answer Kiro's prompt to trust the remote host. Until then Kiro starts no extension in the container: neither the agent's nor the one that closes the window at stop.
 
+**Kiro's sign-in stays on "We will take you to your default web browser to sign in…" and no browser opens**: Kiro's AI runs in the container, and Kiro did not start it: the prompt about the remote host was answered **Don't Connect** or closed (Kiro's log says `User declined to trust remote authority`). Stop the session, start it again and answer **Trust and Connect**. A Kiro login on your machine is then picked up on its own ([Kiro's own AI](sign-in.md#kiros-own-ai)).
+
 **Kiro: "Kiro sessions need the Dev Containers CLI"**: Install Node.js and `npm install -g @devcontainers/cli`.
 
 **At start, VS Code, Cursor or Kiro reopens a session that has stopped, and fails with `network cactus-… not found`** (Kiro: *Could not establish connection to cactus-…*): The editor restores the windows open when it last quit, and that session's container and network are gone. Set `"window.restoreWindows": "none"` in the editor's user settings; where the file is on each platform, and how to remove the container the editor tried to create: [Keep the editor from reopening a finished session](platforms.md#keep-the-editor-from-reopening-a-finished-session). Start the session again with Cactus, not from the editor's recent list.

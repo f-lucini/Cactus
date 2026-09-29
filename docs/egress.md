@@ -33,7 +33,7 @@ HTTPS only (port 443), to:
 |---|---|
 | AWS | `*.amazonaws.com`, `*.api.aws`, minus the host names anyone can own under them: EC2 instances, load balancers, API Gateway and AppSync endpoints |
 | The model | With `auth: login`, the agent's sign-in and API: `api.anthropic.com` and the Claude sign-in hosts for Claude Code; `api.openai.com`, `auth.openai.com` and `chatgpt.com` for Codex; both sets with both agents. On Bedrock the AWS group covers it (Codex's Mantle endpoint is under `*.api.aws`) |
-| The editor | What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX |
+| The editor | What its server downloads in the container: for VS Code its server and Microsoft's marketplace; for Cursor its server and its marketplace; for Kiro its remote server and Open VSX, and for Kiro's own AI, which runs in the container, its service (`runtime.*.kiro.dev`) and sign-in (`prod.us-east-1.auth.desktop.kiro.dev`; AWS covers an IAM Identity Center one) |
 | Packages (`egress.packages`, on by default) | PyPI, npm, Yarn, the Terraform registry and HashiCorp releases |
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
 | Yours | `egress.allow` |

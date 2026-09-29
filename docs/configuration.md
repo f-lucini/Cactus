@@ -114,8 +114,9 @@ Everything lives under `~/.cactus/` (mode `0700`) and stays on your machine unle
 | `sessions/<id>/context/` | The agents' managed instructions and settings | Read-only, as `/etc/claude-code` and/or `/etc/codex` |
 | `sessions/<id>/report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl` | Reports and monitoring | Never |
 | `workspaces/<hash>/claude-data/`, `codex-data/` | The workspace's agent state (history, settings) | Read-write, as `~/.claude` or `~/.codex` |
+| `workspaces/<hash>/kiro-data/` | Kiro's login for its own AI (`ide: kiro`) | Read-write, as `~/.aws/sso/cache` |
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
-| `claude-auth/`, `codex-auth/` | The shared logins | Copied into each workspace |
+| `claude-auth/`, `codex-auth/`, `kiro-auth/` | The shared logins | Copied into each workspace |
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `analyzer-token` | Optional token for the analysis | Never |
 | `notifications.jsonl` | Notifications for the Web UI and VS Code | Never |

@@ -19,6 +19,7 @@ from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
 from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
 from .launcher import ATTACH_SSH, VSCODE, Editor, ssh_host
+from .login import EDITOR_LOGINS
 
 
 # The agent in the container is an argument (agents.py): its state directory,
@@ -229,6 +230,13 @@ def generate_devcontainer_json(
         # This session's credentials at the AWS default location, read-only: the
         # container can neither rewrite them nor add a credentials file.
         mounts.append(f"source={session}/aws,target={AWS_MOUNT},type=bind,readonly")
+    editor_login = EDITOR_LOGINS.get(editor.key)
+    if editor_login:
+        # The editor's own AI signs in with the files in there (Kiro's, under
+        # ~/.aws/sso/cache: inside the read-only ~/.aws, where the session
+        # creates the mount point), kept in step with the shared copy by the
+        # host (login.py). Only the login's own files are ever copied in.
+        mounts.append(f"source={base}/workspaces/{ws_hash}/{editor_login.data_dir},target={editor_login.home},type=bind")
     for agent in agents:
         # The whole agent home is per workspace: history, IDE lock files (which
         # carry the IDE websocket auth token), MCP config, agents and hooks. The

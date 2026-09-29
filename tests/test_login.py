@@ -1,5 +1,6 @@
 """The shared Claude login: two copies, newest wins; the newest of every copy (host included) is adopted."""
 
+import json
 import os
 
 from cactus import login as login_module
@@ -352,3 +353,64 @@ class TestCodexLogin:
         workspace = tmp_path / "workspaces" / "h1" / "codex-data" / "auth.json"
         write(workspace, self.auth(exp=int(time.time()) + 3600), 1_000)
         assert refresh_shared_login(shared, tmp_path / "workspaces", CODEX) == workspace
+
+
+class TestKiroLogin:
+    """Kiro's own AI in the container: its token, and the client registration an IdC token names, nothing else."""
+
+    CLIENT = "f45221bd0b4cd23cee26f03b6cb7072a020aed0f"
+
+    @staticmethod
+    def token(minutes=60, client=CLIENT, refresh="r"):
+        from datetime import datetime, timedelta, timezone
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+        return json.dumps({"accessToken": "a", "refreshToken": refresh, "expiresAt": expires, "authMethod": "IdC",
+                           "provider": "Enterprise", "clientIdHash": client, "region": "eu-west-1"})
+
+    def test_the_token_and_its_registration_are_copied_and_nothing_else(self, tmp_path, monkeypatch):
+        from cactus.login import KIRO_LOGIN
+        home = tmp_path / "home"
+        monkeypatch.setattr(login_module.Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setattr(login_module, "windows_home", lambda: None)
+        monkeypatch.setattr(login_module, "host_login_paths", host_login_paths)  # the real lookup, in a fake home
+        cache = home / ".aws" / "sso" / "cache"
+        write(cache / "kiro-auth-token.json", self.token(), 1_000)
+        write(cache / f"{self.CLIENT}.json", '{"clientId": "c", "clientSecret": "s", "expiresAt": "x"}', 1_000)
+        write(cache / "0123456789abcdef0123456789abcdef01234567.json", '{"accessToken": "an SSO profile"}', 1_000)
+        assert host_login_paths(KIRO_LOGIN) == [cache / "kiro-auth-token.json"]
+
+        shared = tmp_path / "kiro-auth" / "kiro-auth-token.json"
+        assert refresh_shared_login(shared, tmp_path / "workspaces", KIRO_LOGIN) == cache / "kiro-auth-token.json"
+        assert sorted(p.name for p in shared.parent.iterdir()) == [f"{self.CLIENT}.json", "kiro-auth-token.json"]
+
+        local = tmp_path / "workspaces" / "h1" / "kiro-data" / "kiro-auth-token.json"
+        assert sync_login(shared, local, KIRO_LOGIN) == "to-local"
+        assert (local.parent / f"{self.CLIENT}.json").read_text() == (cache / f"{self.CLIENT}.json").read_text()
+
+        # Kiro refreshed in the container: the new token goes to the shared copy, never to the host.
+        write(local, self.token(minutes=55, refresh="new"), 5_000)
+        host_before = (cache / "kiro-auth-token.json").read_text()
+        write(local, self.token(minutes=90, refresh="new"), 5_000)
+        assert sync_login(shared, local, KIRO_LOGIN) == "to-shared"
+        assert '"new"' in shared.read_text() and (cache / "kiro-auth-token.json").read_text() == host_before
+
+    def test_a_bad_client_hash_or_registration_is_not_followed(self, tmp_path):
+        from cactus.login import KIRO_LOGIN
+        local = tmp_path / "kiro-data" / "kiro-auth-token.json"
+        write(local, self.token(client="../../.ssh/id_rsa"), 1_000)
+        shared = tmp_path / "kiro-auth" / "kiro-auth-token.json"
+        assert sync_login(shared, local, KIRO_LOGIN) == "to-shared"
+        assert [p.name for p in shared.parent.iterdir()] == ["kiro-auth-token.json"]
+        write(local, self.token(minutes=120), 2_000)
+        write(local.parent / f"{self.CLIENT}.json", '{"not": "a registration"}', 2_000)
+        assert sync_login(shared, local, KIRO_LOGIN) == "to-shared"
+        assert [p.name for p in shared.parent.iterdir()] == ["kiro-auth-token.json"]
+
+    def test_expiry(self, tmp_path):
+        from cactus.login import KIRO_LOGIN
+        valid, far, out = tmp_path / "v.json", tmp_path / "f.json", tmp_path / "o.json"
+        write(valid, self.token(minutes=30), 1_000)
+        write(far, self.token(minutes=60 * 24 * 30), 2_000)  # further ahead than Kiro issues: ranks as expired
+        write(out, json.dumps({"accessToken": "", "refreshToken": ""}), 3_000)
+        assert login_module.newest_login([far, valid, out], KIRO_LOGIN) == valid
+        assert not login_module.has_login(out, KIRO_LOGIN)

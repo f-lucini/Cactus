@@ -236,10 +236,12 @@ def delete_credential_files(aws_dir: Path) -> None:
                 entry.unlink()
             except OSError:
                 pass
-    try:
-        aws_dir.rmdir()
-    except OSError:
-        pass
+    # The mount point of an editor's login (Kiro's ~/.aws/sso/cache), empty on this side.
+    for directory in (aws_dir / "sso" / "cache", aws_dir / "sso", aws_dir):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 class CredentialRotator:
