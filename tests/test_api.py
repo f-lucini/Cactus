@@ -883,11 +883,11 @@ class TestOriginAndHost:
         assert [p["name"] for p in pages][:2] == ["readme", "getting-started"] and all(p["available"] for p in pages)
         assert [p["section"] for p in pages][-1] == "Architecture and design"
         # A design page's links resolve against docs/design: to its section, and back to the guide.
-        design = client.get("/api/documentation/design-agents").json()
+        design = client.get("/api/documentation/design-container").json()
         assert design["base"] == "docs/design"
-        assert "](#/docs/agents-and-editors)" in design["markdown"] and "](#/docs/design-journal)" in design["markdown"]
+        assert "](#/docs/agents-and-editors)" in design["markdown"] and "](#/docs/design-overview)" in design["markdown"]
         assert "](#/docs/design-platforms#an-editor-reopening-a-finished-session)" in design["markdown"]
-        assert "](#/docs/design-agents)" in client.get("/api/documentation/agents-and-editors").json()["markdown"]
+        assert "](#/docs/design-container#agents)" in client.get("/api/documentation/agents-and-editors").json()["markdown"]
         page = client.get("/api/documentation/readme").json()
         assert page["section"] == "Overview" and page["markdown"].startswith("# Cactus")
         assert "](#/docs/getting-started)" in page["markdown"]  # docs/*.md links are rewritten to the UI's routes

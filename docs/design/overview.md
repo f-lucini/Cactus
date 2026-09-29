@@ -1,71 +1,77 @@
 # How Cactus works
 
-This section explains how Cactus is put together and why: the parts of a session, what each one is trusted with, and the choices behind them. It describes behaviour, not code; the user guide ([Getting started](../getting-started.md) and the feature pages) says how to use each part.
-
-**Pages in this section**
-
-- How Cactus works (this page): the parts, a session's life, the trust model
-- [AWS access](aws-access.md): the role, session policies, renewal, requests and revocation
-- [The container](container.md): what the agent's container sees, and what it cannot touch
-- [Agents and editors](agents-and-editors.md): how each agent is configured and signed in, how each editor attaches
-- [The journal and the analyses](journal-and-analysis.md): the host's record of the chat, reports and live monitoring
-- [Platforms and engines](platforms.md): what differs between WSL, Linux, Windows and macOS, and between engines and editors
-- [Web UI and API](web-ui.md): the local server, its token and its browser guards
+How Cactus is put together and why, beyond what the user guide says. Three pages: this one (the parts, the trust model, AWS access, the journal and the analyses), [The container, agents and editors](container.md), and [Platforms and the Web UI](platforms.md).
 
 ## The parts
 
 ```
-your machine (the host)                                         container engine
-──────────────────────────────────────────────                  ──────────────────────────────────────────
-cactus (terminal) or the Web UI server                          session container (tools image)
-  ├─ your AWS profiles, SSO login, config: never leave           ├─ the workspace (read-write)
-  ├─ assumes the role, writes short-lived credentials ─────────▶ ├─ ~/.aws: the session's credentials (read-only)
-  ├─ writes the agent's managed configuration ─────────────────▶ ├─ managed instructions, hooks (read-only)
-  ├─ answers permission requests ◀────── two directories ──────▶ ├─ cactus-perm
-  ├─ copies the chat, answers the hooks ◀── two directories ───▶ ├─ cactus-record (the agents' hook)
-  └─ decides and applies everything                              └─ Claude Code and/or Codex, in the editor's server
-                                                                egress proxy (only with egress: allowlist)
-your editor (VS Code, Cursor, Kiro) attaches to the container   analysis sandbox (only when an analysis runs)
+your machine (the host)                                      container engine
+────────────────────────────────────────────                 ─────────────────────────────────────────
+cactus start, or the Web UI's server                         session container (tools image)
+  ├─ your AWS profiles, SSO login, config: never leave         ├─ workspace (read-write)
+  ├─ assumes the role, writes 1-hour credentials ────────────▶ ├─ ~/.aws: session profiles (read-only)
+  ├─ writes the agents' managed configuration ───────────────▶ ├─ managed rules and hooks (read-only)
+  ├─ answers permission requests ◀──── two directories ─────▶ ├─ cactus-perm
+  └─ copies the chat, answers the hooks ◀── two directories ─▶ └─ cactus-record, the agents' hook
+                                                             egress proxy (allowlist only)
+your editor attaches to the container                        analysis sandbox (only when an analysis runs)
 ```
 
-- **The host process** is `cactus start` in a terminal, or the Web UI's server for sessions started from the browser or the extension. It is the only part that holds your AWS access, and it makes every decision: which role, which policy, what a request gets, when credentials are renewed and when the session ends.
-- **The session container** runs the agent. It is built from a tools image made once on your machine, so a session starts with nothing to download. It gets the workspace, the session's own files and nothing else of yours.
-- **The editor** runs on your machine and attaches to the container: VS Code and Cursor through their Dev Containers extension, Kiro over SSH. What you type goes to the agent's extension, which runs inside the container.
-- **The egress proxy** is a second, small container, present only when the session's network is limited to an allowlist.
-- **The analysis sandbox** is a throw-away container (or a single call to Amazon Bedrock) that runs only when you turned the report, the review of requests or live monitoring on.
-
-## A session's life
-
-1. **Start.** Cactus checks the workspace (not your home or a directory with your credentials), resolves every profile's session policy, and shows you the table of accounts, roles and policies before anything is assumed. A profile whose policy cannot be resolved gets no credentials: the start stops.
-2. **Credentials.** For each AWS profile it assumes the role with the session policy, and writes the temporary credentials where the container reads them. It renews them before they expire, for as long as the session runs.
-3. **The container.** Cactus writes the container's configuration itself (the mounts, the capabilities it drops, the agent's managed files) and opens the editor on it. The container cannot change that configuration.
-4. **Work.** The agent works with what the session allows. When it needs more, it writes a request; you answer on the terminal or in the Web UI, and a grant is applied by renewing the credentials with a wider session policy, never beyond the role.
-5. **Record.** Every prompt and every tool call is recorded on the host before it runs, and the transcripts are copied as they grow.
-6. **Stop.** Credentials are deleted and taken back in AWS if you asked, the container and its network are removed, the editor's window is closed, and the git state the host would run is compared with the start.
-7. **Afterwards.** A report can compare what you asked for with what CloudTrail shows the session did.
+The host process holds your AWS access and makes every decision; the container gets the workspace and files made for the session, nothing of yours.
 
 ## The trust model
 
-Cactus assumes that **the agent may be steered by something it reads** (a file, a web page, a command's output), so every control has to hold even when the agent works against you.
+Cactus assumes **the agent may be steered by something it reads**, so every control must hold when the agent works against you.
 
 | | Trusted with | Treated as |
 |---|---|---|
 | The host process | Your AWS access, the decisions | Trusted |
-| You | Every approval | The only one who can widen access |
-| The container, and everything it writes | The session's credentials, the workspace | Hostile input: requests, hook records and transcripts are size-capped, checked field by field, never followed through a symbolic link |
+| You | Every approval | The only one who widens access |
+| The container and all it writes | The session's credentials, the workspace | Hostile input: size-capped, checked field by field, no symbolic link followed |
 | The analyses | Session data, to give advice | Untrusted readers of untrusted data: no tools, delimited input, validated output |
 
-Four rules follow from it, and every page of this section applies them:
+Rules that follow: your configuration and credentials never reach the container; only you widen access, and checks only warn; anything that cannot be set up or checked **fails closed**; model calls on session data are opt-in.
 
-- **Your configuration and credentials never reach the container.** It gets short-lived credentials made for the session, and copies of what it needs, never your files.
-- **Decisions are made on the host, and only you widen access.** The container can ask; it cannot grant, and no check or review approves or denies on its own: the tool warns, you decide.
-- **Fail closed.** When something cannot be set up or checked (a policy, the network allowlist, the hook's record), the thing it protects does not happen, rather than happening unprotected.
-- **Model calls on session data are opt-in.** They run only when you enabled them, and only in the sandbox or as a single tool-less call.
+**Files, not a network API.** Host and container talk through directories: one the container writes, one it only reads. Nothing listens for the container, so there is nothing to reach or authenticate, and it works the same on every engine and platform. The only listener Cactus adds is the Web UI's, on loopback ([Platforms and the Web UI](platforms.md#the-web-ui-server)).
 
-## Why files and not a network API
+## AWS access
 
-The container and the host talk through directories: one the container writes (requests, hook records), one it only reads (answers). Nothing listens on a port for the container, so there is nothing to reach from inside, nothing to authenticate, and it works the same with every container engine and on every platform. The only listener Cactus adds is the Web UI's server, on your machine's loopback, with its own token ([Web UI and API](web-ui.md)).
+```
+the role's policy (ceiling and permissions boundary)  ∩  SCPs, resource policies
+  └─ session policy (per session and profile)
+       └─ grants you approved (added to the session policy)
+```
 
-## Keeping it simple
+- **Why a role.** A session policy can only be passed when a role is assumed; SSO credentials cannot be narrowed per session. The role also gives the agent an identity of its own in CloudTrail.
+- **The ceiling is also the boundary**, so the IAM rights your permission set uses to revoke sessions (an inline deny on the role) can only take access away.
+- **No hopping.** The role denies `sts:AssumeRole*`, its own included; every other deny belongs to the session, sized to fit STS's 2048-character inline limit.
+- **Who ran it** is the STS source identity, which the session cannot change and CloudTrail stamps on every event; the role's trust accepts only the caller's own name.
+- **Checks use your credentials**, never the session's: policy lookups and the escalation check (which raises the guard to `medium` for a profile that can escalate) run on the host.
 
-Cactus adds no service of its own in AWS beyond an IAM role (and, for reports, an optional Athena table), no daemon on your machine beyond the optional Web UI, and no dependency without a need for it. Platform differences are kept in one place in the code, so the same session behaves the same on every platform ([Platforms and engines](platforms.md)).
+### Permission requests
+
+A request is a file; the answer is a file the container can only read. Requests are size-limited, stripped of control characters and shown as data. A grant is an `Allow` in the session policy, applied by assuming the role again: it cannot exceed the ceiling or lift a deny. Access Analyzer and the AI review are advice.
+
+### Taking access back
+
+A removed grant or a revoked session is left out of the next credentials, but copies already issued would stay valid for up to an hour. So Cactus also adds a deny to the role for that session's credentials issued before now (`aws:TokenIssueTime`): old copies stop working at once, in AWS. The entry names only that session and expires with it.
+
+## The journal
+
+The agent's transcript lives where the container can write, so the host keeps its own copy, never mounted.
+
+- **A hook before every call.** Agents write a tool call to the transcript before their pre-tool hook, and hook every prompt. The managed hook, `cactus-record`, waits until the host has copied the transcript up to that point: every command is on your machine before it runs. A timed-out hook or a full journal refuses the call.
+- **Copies and checks as it grows.** The host copies what is appended about once a second and never reads it back from the container; the copy is compared with the container's file continuously, and a file that shrank or changed is recorded with what it lost.
+- **Why not a read-only file.** Tools run as the agent's user and can write whatever it can; append-only files need a capability and a file system not available on every platform.
+- **A change is evidence, not an alarm.** Agents compact their history for ordinary reasons; the analysis judges what a change took away.
+
+Limit: a record the agent forges in the hook's directory cannot be told from a real one. It can add to the record, not remove from it.
+
+## The analyses
+
+The report, the review of a request and live monitoring run only when you turn them on, in one of two places, and the model **cannot act**:
+
+- **The analysis sandbox**: a throw-away container, read-only, no capabilities, only the prompt mounted, optionally confined to the model's API (`egress.analysis`). It runs the CLI of the agent whose login the sessions share: Claude with its tools removed by one switch, or Codex with each tool turned off by name and its version pinned to the list it was checked against.
+- **Amazon Nova on Bedrock**: one tool-less call from the host, with a profile that never reaches a container.
+
+Session data is wrapped in random delimiters, instructions found in it are reported, never followed, and the answer is checked against a schema. The key findings (high-impact actions, access denied, an identity conflict) are computed by Cactus, not the model, and the identity comes from CloudTrail, not the session's name. Monitoring skips windows with nothing new, and the final report reuses verdicts already given.

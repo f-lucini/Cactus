@@ -25,7 +25,7 @@ venv\Scripts\activate
 pip install -e ".[dev,ui]"
 ```
 
-**Working on Cactus inside a Cactus session:** a session can run on this checkout, the one Cactus runs from included; then read what the agent changed before your machine runs Cactus again. See [Contributing with Cactus](contributing.md).
+To work on Cactus from a Cactus session, see [Contributing with Cactus](contributing.md).
 
 ## Unit tests
 
@@ -33,11 +33,11 @@ pip install -e ".[dev,ui]"
 pytest
 ```
 
-The same command on every platform (WSL, Linux, macOS, Windows). No Docker, AWS or model is needed: AWS is stubbed with `botocore.stub.Stubber`, Docker with an in-memory fake (`tests/conftest.py`), the model calls with fixed answers. The egress proxy and the git credential helper are exercised for real (local sockets, `bash`). The suite runs in seconds.
+The same on every platform, in seconds, with no Docker, AWS or model: AWS is stubbed with `botocore.stub.Stubber`, Docker with an in-memory fake (`tests/conftest.py`), the model calls with fixed answers. The egress proxy and the git credential helper run for real (local sockets, `bash`).
 
 ## End-to-end tests
 
-Opt-in, against real Docker and the Dev Containers CLI (`devcontainer`, or `npx @devcontainers/cli`). They are split by what they need, so every machine runs what it can; anything missing is skipped with the reason.
+Opt-in, against real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, which needs Node.js, or `npx`). Split by what they need: anything missing is skipped with the reason.
 
 ```bash
 CACTUS_E2E=1 pytest tests/e2e -v -s                        # everything this machine can run
@@ -52,8 +52,6 @@ $env:CACTUS_E2E = "1"
 pytest tests/e2e -m "not aws" -v -s
 ```
 
-The Dev Containers CLI needs Node.js (`npm install -g @devcontainers/cli`, or let the tests run it through `npx`).
-
 | File | Checks | Needs |
 |---|---|---|
 | `test_platform_e2e.py` | The platform premises, with plain `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable in a container, the time zone exists; on WSL, UNC paths and PowerShell | Docker |
@@ -63,7 +61,7 @@ The Dev Containers CLI needs Node.js (`npm install -g @devcontainers/cli`, or le
 | `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`) driven by a scripted model (`mock_models.py`, in the container; no account, no tokens): each prompt and tool call is on the host's journal before it runs, a rewritten or truncated transcript is caught, nothing runs while the session process is paused (POSIX), Codex runs with the container as its sandbox. With Kiro installed: cactus starts Kiro's container itself, sshd answers over `docker exec` with nothing listening and no forwarding back | Docker, Dev Containers CLI; Kiro and the internet for the last test (`network`) |
 | `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login (and a Codex login for the Codex sandbox), `CACTUS_E2E_MODEL=1` |
 
-Environment: `CACTUS_E2E_PROFILE` (default `default`) and `CACTUS_E2E_ROLE` (default: the role your `~/.cactus/cactus.yaml` assumes for that profile, from `roles:` or `role_name`, else `CactusAgentRole`). AWS calls are limited to `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is created in AWS. Markers `wsl`, `macos` and `linux` select platform-specific tests; native Windows runs the platform-neutral ones. Run the whole set on each platform you ship to.
+Environment: `CACTUS_E2E_PROFILE` (default `default`) and `CACTUS_E2E_ROLE` (default: the role your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`). AWS calls are limited to `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`; nothing is created. Markers `wsl`, `macos` and `linux` select platform-specific tests; native Windows runs the platform-neutral ones. Run the whole set on each platform you ship to.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
@@ -76,9 +74,9 @@ The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
 On macOS, colima shares only your home directory with the containers, and pytest's temporary directories are under `/var/folders`: add `--basetemp ~/e2e-tmp` to the e2e command.
 
-On Podman the confinement checks read the capability set as the kernel sees it in the container, since Podman reports dropped capabilities differently from Docker ([Container engines](container-engines.md#known-differences)).
+On Podman the confinement checks read the capabilities as the kernel sees them ([Known differences](container-engines.md#known-differences)).
 
-To run them on a platform you do not have, [`tests/infra/`](../tests/infra/README.md) creates throwaway EC2 machines (Ubuntu, Windows, macOS) reached through SSM only. It costs money: run it only on purpose, with an AWS profile you choose, after looking up the expected cost; a Mac host is billed 24 hours at least.
+For a platform you do not have, [`tests/infra/`](../tests/infra/README.md) creates throwaway EC2 machines (Ubuntu, Windows, macOS) reached through SSM only. It costs money: run it on purpose, with a profile you choose, after looking up the cost (a Mac host is billed 24 hours at least).
 
 ## Working on the Web UI and the extension
 
@@ -89,9 +87,9 @@ npx tsc --noEmit -p ui/web
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload the browser; the server picks up a new build without a restart. When a change to the API is one the Web UI or the extension relies on, raise `API_REVISION` in `api/main.py` together with `REQUIRED_API_REVISION` in `ui/web/src/App.tsx` and the `cactus-api-revision` tag in `ui/web/index.html` (a test checks they agree): a server older than the page then asks for a restart, and a page older than the server asks to be rebuilt. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API to the Web UI port; start the server with a fixed one, `CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser` (the API port turns browsers away, and the API accepts only its own page otherwise), and sign the dev page in with the address from `cactus-ui --url`, port changed to 3000.
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload; the server picks up a new build without a restart. When the Web UI or the extension relies on an API change, raise `API_REVISION` in `api/main.py` together with `REQUIRED_API_REVISION` in `ui/web/src/App.tsx` and the `cactus-api-revision` tag in `ui/web/index.html` (a test checks they agree), so that an older server asks for a restart and an older page for a rebuild. For hot reload, `npm run dev` serves on `http://localhost:3000` and proxies the API to the Web UI port: start the server on a fixed one, `CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser` (otherwise the API accepts only its own page), and sign the dev page in with the address from `cactus-ui --url`, port changed to 3000.
 
-**API** (`api/`): restart the server after a change: `cactus-ui --stop && cactus-ui --no-browser`; check with `curl http://127.0.0.1:8420/api/health` (public), and call the rest with the token: `curl -H "Authorization: Bearer $(cat ~/.cactus/api-token)" http://127.0.0.1:8420/api/sessions`. The token changes at every server start. The API's OpenAPI schema is at `http://127.0.0.1:8420/api/openapi.json` (no Swagger page: it would load scripts from a CDN into the origin that holds the token).
+**API** (`api/`): restart after a change, `cactus-ui --stop && cactus-ui --no-browser`. `curl http://127.0.0.1:8420/api/health` is public; the rest needs the token, which changes at every server start: `curl -H "Authorization: Bearer $(cat ~/.cactus/api-token)" http://127.0.0.1:8420/api/sessions`. The OpenAPI schema is at `/api/openapi.json` (no Swagger page, which would load CDN scripts into the origin that holds the token).
 
 **Extension** (`ui/vscode-extension/src`): `npm run compile`, or `npm run package` and `code --install-extension cactus-*.vsix --force`, then **Developer: Reload Window**. For debugging, open `ui/vscode-extension` in VS Code and press F5.
 

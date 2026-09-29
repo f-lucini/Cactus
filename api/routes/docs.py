@@ -47,12 +47,8 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "container-engines": ("Reference", "Container engines", DOCS_DIR / "container-engines.md"),
     "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
-    "design-aws": ("Architecture and design", "AWS access", DESIGN_DIR / "aws-access.md"),
-    "design-container": ("Architecture and design", "The container", DESIGN_DIR / "container.md"),
-    "design-agents": ("Architecture and design", "Agents and editors", DESIGN_DIR / "agents-and-editors.md"),
-    "design-journal": ("Architecture and design", "The journal and the analyses", DESIGN_DIR / "journal-and-analysis.md"),
-    "design-platforms": ("Architecture and design", "Platforms and engines", DESIGN_DIR / "platforms.md"),
-    "design-ui": ("Architecture and design", "Web UI and API", DESIGN_DIR / "web-ui.md"),
+    "design-container": ("Architecture and design", "The container, agents and editors", DESIGN_DIR / "container.md"),
+    "design-platforms": ("Architecture and design", "Platforms and the Web UI", DESIGN_DIR / "platforms.md"),
 }
 
 # `[text](docs/cli.md#anchor)` in the files -> `#/docs/cli#anchor` in the page,

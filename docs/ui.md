@@ -13,25 +13,14 @@ The Web UI and the VS Code extension are graphical front ends to the same code a
 
 ## Installing
 
-Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), and Node.js with npm to build the Web UI (Node 20 or later for the extension package).
+Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), and Node.js with npm (Node 20 or later for the extension package). From the repository root:
 
-1. Install the package with the UI extra, from the repository root:
+```bash
+pip install -e '.[ui]'                    # even if Cactus is installed: it registers `cactus-ui`
+(cd ui/web && npm install && npm run build)
+```
 
-   ```bash
-   pip install -e '.[ui]'
-   ```
-
-   Run this even if Cactus is already installed: it registers the `cactus-ui` command.
-
-2. Build the Web UI:
-
-   ```bash
-   cd ui/web
-   npm install
-   npm run build
-   ```
-
-   Without a build, the Web UI's address shows only a JSON page with the API links.
+Without the build, the Web UI's address shows only a JSON page with the API links.
 
 ## Starting the Web UI
 
@@ -39,7 +28,7 @@ Prerequisites: Cactus's own [prerequisites](getting-started.md#prerequisites), a
 cactus-ui
 ```
 
-The first start also creates a desktop shortcut with the Cactus icon: on WSL a Windows shortcut, on Windows a `.lnk` on the Desktop (wherever that folder is, OneDrive included), on Linux an application entry (also on the desktop, when it has a folder), on macOS a `Cactus UI` app in `~/Applications` with an alias on the Desktop. It starts the server in the background if needed and opens the browser on the Web UI, signed in. The server's API is on `127.0.0.1:8420`; the Web UI is on a port of its own that changes at every start, so always open it from the shortcut, `cactus-ui` or VS Code (a bookmark to 8420 shows how).
+It starts the server in the background if needed and opens the browser, signed in. The first start also creates a desktop shortcut that does the same (a Windows shortcut on WSL and Windows, an application entry on Linux, a `Cactus UI` app in `~/Applications` on macOS). The API is on `127.0.0.1:8420`, but the Web UI's port changes at every start: open it from the shortcut, `cactus-ui` or VS Code.
 
 | Command | What it does |
 |---|---|
@@ -47,46 +36,38 @@ The first start also creates a desktop shortcut with the Cactus icon: on WSL a W
 | `cactus-ui --no-browser` | Start the API only |
 | `cactus-ui --port 9000` | Use another port |
 | `cactus-ui --status` | Is the server running? |
-| `cactus-ui --stop` | Stop the server; every session it started is stopped too |
-| `cactus-ui --url` | Print an address that opens the Web UI signed in, for a browser the launcher cannot open (valid once, for five minutes) |
+| `cactus-ui --stop` | Stop the server and every session it started |
+| `cactus-ui --url` | Print a signed-in address for a browser the launcher cannot open (valid once, for five minutes) |
 | `cactus-ui --create-shortcut` | Create the desktop shortcut again |
 | `cactus-ui --foreground` | Run in the foreground, for troubleshooting |
 
 ## Using the Web UI
 
-The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**.
+The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**. When a report or the live monitor finds something, a banner appears on every page; an alert about a running session offers **Revoke AWS session**.
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the organization settings to use, the **coding agents** (Claude Code, Codex, or both ticked; none ticked keeps the configuration's) and the **editor** (VS Code, Cursor or Kiro; `--agent`, `--ide`), and the AWS profiles with a session policy for each. Codex, Cursor and Kiro are marked *experimental*; the defaults follow the editor chosen: with Cursor or Kiro no agent is ticked (their own AI), and the extensions and, with the allowlist, the reachable hosts shown as fixed are those of the agents and the editor chosen; when reports or monitoring are on, the form says which engine runs them for those agents. The policy list proposes common AWS managed policies by group; the only one in *Admin* is `AdministratorAccess`, which raises the escalation guard to medium. Any other name or ARN can still be typed under *Custom*. *Advanced* holds the other options: role, region, permission requests, network access, the escalation guard slider, extra extensions and tools, the automatic report and live monitoring (`--report-after`, `--monitor-every`), `--no-ide`, inline policy files, and it shows the equivalent command.
+**Start a session** is `cactus start` as a form: the workspace (a missing directory is created after a confirmation), the organization, the **coding agents** (Claude Code, Codex or both; none ticked keeps the configuration's), the **editor** (VS Code, Cursor or Kiro; Codex, Cursor and Kiro are *experimental*), and the AWS profiles with a session policy each. With Cursor or Kiro no agent is ticked by default (their own AI); the extensions and allowlist hosts shown follow the agents and editor chosen, and so does the analysis engine the form names when reports or monitoring are on. The policy list proposes common AWS managed policies (*Admin* holds only `AdministratorAccess`, which raises the escalation guard to medium); any other name or ARN goes under *Custom*.
 
-*Advanced* also takes a few settings that have no `cactus start` flag. They apply to this session only and are added to the configuration's:
+*Advanced* holds the other `cactus start` options (role, region, permission requests, network access, escalation guard, extensions and tools, `--report-after`, `--monitor-every`, `--no-ide`, inline policy files) and shows the equivalent command. It also takes a few settings with no flag, for this session only, added to the configuration's and checked like it:
 
-- with the allowlist: extra allowed and denied hosts, and whether package registries are reachable (`egress.allow`, `egress.deny`, `egress.packages`);
-- the git identity, and extra git config keys to carry over (`git.identity`, `git.host_config`);
-- which of the configured git tokens and SSH key the session gets. The tokens and the key themselves are set in *Settings* only; the form never sends one. With the allowlist, a git host stays reachable when the session does not get its token.
+- with the allowlist: extra allowed and denied hosts, and package registries (`egress.allow`, `egress.deny`, `egress.packages`);
+- the git identity and extra git config keys (`git.identity`, `git.host_config`);
+- which configured git tokens and SSH key the session gets (the secrets are set in *Settings* only; with the allowlist, a git host stays reachable without its token).
 
-They are checked like the same keys in the configuration file, listed under the equivalent command, and kept for *Start again*.
-
-Below the form: the running sessions, then the recent ones (the latest run of each workspace and permission combination). Each card names the agents and the editor the session ran (*Claude Code + Codex in VS Code*). A session's details show them too, with its profiles, the credential expiry, the git review, *Stop* and *Start again*. *Start again* uses the options the session was started with; an option left to the configuration then (the agents, say) takes the configuration's current value. A yellow triangle marks a session whose escalation guard was raised automatically.
+Below the form: the running sessions, then the latest run of each workspace and permission combination, each naming its agents and editor (*Claude Code + Codex in VS Code*). A session's details add its profiles, credential expiry, git review, *Stop* and *Start again* (the same options; those left to the configuration take its current value). A yellow triangle marks an escalation guard raised automatically.
 
 ### Permissions
 
-A request from the agent raises a desktop notification and a badge. Each request shows the reason, the expected calls, the statements and the warnings, then the review and IAM Access Analyzer findings as soon as they are ready. Answer with **Approve**, **Always** (save it for the workspace), **Edit** (change the statements, then approve) or **Deny**.
-
-Below the requests, **Granted to running sessions** lists what each session received beyond its policies. Take back one grant, remove them all, or **Revoke AWS session**. See [Permission requests](permission-requests.md#taking-permissions-back).
+A request raises a desktop notification and a badge, and shows the reason, expected calls, statements and warnings, then the review and IAM Access Analyzer findings. Answer **Approve**, **Always** (save it for the workspace), **Edit** (change the statements, then approve) or **Deny**. **Granted to running sessions** lists what each session received beyond its policies: take back one grant or all, or **Revoke AWS session** ([Permission requests](permission-requests.md#taking-permissions-back)).
 
 ### Reports
 
-Generate the report of a session at a level (`critical`, `medium`, `low`, or `off` for the evidence only) and read it. See [Reports and monitoring](reports.md).
-
-### Notifications
-
-When a report or the live monitor finds something that needs a look, a banner appears on every page. A live-monitor alert about a running session comes with **Revoke AWS session**. A clean session never raises a notification.
+Generate a session's report at a level (`critical`, `medium`, `low`, or `off` for the evidence only) and read it ([Reports and monitoring](reports.md)).
 
 ### Settings
 
-The selector at the top picks the file to edit: the main configuration or an organization's file (laid over it), creates a new organization, and marks the one sessions use when none is named. Under *Agent, editor and the container*, tick one agent or both (`agent`), and pick the editor (`ide`); the extensions and the allowlist's hosts listed as always there follow what you pick. The form covers every key, in the same seven sections as the [Configuration reference](configuration.md): AWS access, session policies, permission requests, agent, editor and the container, network and git, reports and monitoring, advanced, with the less used keys of each section folded under *More*. *Raw YAML* edits the text. A field left empty shows the value that applies. The file is validated before it is written.
+The selector at the top picks the file (the main configuration or an organization's, laid over it), creates an organization, and marks the default one. The form covers every key, in the sections of the [Configuration reference](configuration.md), less used ones under *More*; an empty field shows the value that applies. *Raw YAML* edits the text. The file is validated before it is written.
 
 ## The VS Code extension
 
@@ -99,35 +80,31 @@ npm run package                                 # writes cactus-<version>.vsix
 code --install-extension cactus-*.vsix
 ```
 
-`npm run package` needs Node 20 or later. With an older Node (Ubuntu 24.04 ships 18), run it through a newer one without installing it: `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`.
+With a Node older than 20 (Ubuntu 24.04 ships 18), run the packaging through a newer one without installing it: `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`.
 
-The extension talks to the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`, a user setting on this machine's loopback only: a workspace cannot change it), with the token from `~/.cactus/api-token` (with VS Code on Windows and the server in WSL, from the distro through `\\wsl.localhost`); **Cactus: Start API Server** starts it when it is not running. With VS Code on Windows and the server in WSL, paths chosen in dialogs are translated for the server.
+The extension uses the same API (`cactus.apiUrl`, default `http://127.0.0.1:8420`, a loopback-only user setting a workspace cannot change) with the token in `~/.cactus/api-token`; **Cactus: Start API Server** starts the server. With VS Code on Windows and the server in WSL, it reads the token through `\\wsl.localhost` and translates dialog paths.
 
 | View | What it does |
 |---|---|
-| Sessions | Start a session (profiles and policy, then *Start* in the open folder, or *Customize…*), stop it, show its details |
+| Sessions | Start a session (profiles and policy, then *Start* in the open folder, or *Customize…*), stop it, show its details and the agents and editor it ran |
 | Permission Requests | Approve, always, edit or deny, from the list or from the notification |
 | Reports | Generate and open reports |
 
-Notifications from reports and from live monitoring appear as VS Code messages; a monitor alert offers **Revoke AWS session**. The full settings page is the Web UI's; **Cactus: Edit Config File** opens the file in the editor.
-
-*Customize…* asks, in seven steps, for the workspace, the role, the region, permission requests, the **coding agents** (a multi-select: tick one or both; none keeps the configuration's), the **editor**, and the editor window. *Edit & Start again* on a finished session has the same agent and editor step. The session tree's tooltip and the session's details name the agents and the editor it ran.
-
-The extension is a VS Code extension; installing it in Cursor or Kiro has not been checked. It manages sessions whatever editor they open.
+*Customize…* (and *Edit & Start again*) asks for the workspace, role, region, permission requests, **coding agents** (one or both; none keeps the configuration's), **editor** and editor window. Notifications appear as VS Code messages, a monitor alert with **Revoke AWS session**. Settings are edited in the Web UI, or as a file with **Cactus: Edit Config File**. The extension is untested in Cursor and Kiro, but manages sessions whatever editor they open.
 
 ## Updating
 
-After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources, or it keeps showing the options of the version it was built from:
+After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources, or it keeps showing the options of its old version:
 
 ```bash
-pip install -e '.[ui]'                                  # the Python package, as in Installing
-(cd ui/web && npm install && npm run build)             # the Web UI: reload the page, no restart needed
+pip install -e '.[ui]'
+(cd ui/web && npm install && npm run build)             # then reload the page
 (cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
-cactus-ui --stop && cactus-ui                           # restart the server if the page asks for it
+cactus-ui --stop && cactus-ui                           # if the page asks for a server restart
 ```
 
-The Web UI says when its build is older than the server (*This Web UI build is older than the Cactus server*), and when the server is older than the page (*The Cactus API server is older than this Web UI*). The extension has no such check: reinstall it after every update, then run **Developer: Reload Window**.
+The Web UI says when its build is older than the server, or the server older than the page. The extension has no such check: reinstall it after every update, then run **Developer: Reload Window**.
 
 ## How it works
 
-Why it is built this way: [Web UI and API](design/web-ui.md), in [Architecture and design](design/overview.md).
+Design: [The Web UI server](design/platforms.md#the-web-ui-server), in [Architecture and design](design/overview.md).

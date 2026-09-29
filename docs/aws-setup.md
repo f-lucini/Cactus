@@ -1,6 +1,6 @@
 # Setting up AWS
 
-Cactus needs one IAM role in every account the agent works in, and, optionally, an Athena table over your organization's CloudTrail for the activity reports. `cactus setup` deploys both, from flags for the common cases or from a YAML **setup file** for everything else, and writes the matching client settings.
+Cactus needs one IAM role in every account the agent works in and, optionally, an Athena table over your organization's CloudTrail for the activity reports. `cactus setup` deploys both, from flags or from a YAML **setup file**, and writes the matching client settings. You can also deploy the same templates [from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand).
 
 **Topics**
 
@@ -31,50 +31,39 @@ cactus setup -m org-management -o r-abcd=readonly \
 | Flag | Meaning |
 |---|---|
 | `-p PROFILE=POLICY` | Deploy one stack in the profile's own account, with that policy on the role |
-| `-m PROFILE` | Deploy StackSets from this profile: the management account, or an account registered as a delegated CloudFormation administrator |
-| `-o OU=POLICY` | An organizational unit to deploy to (`ou-…`, or `r-…` for the whole organization), with the policy the role gets there; repeatable |
+| `-m PROFILE` | Deploy StackSets from this profile: the management account, or a delegated CloudFormation administrator |
+| `-o OU=POLICY` | An organizational unit (`ou-…`, or `r-…` for the whole organization) and the policy the role gets there; repeatable |
 | `-a [PROFILE=]BUCKET` | Also deploy the Athena table in the log archive account, over the bucket the organization trail delivers to |
 | `--permission-set NAME` | The permission set allowed to assume the role (default: the one the deploying profile is signed in with) |
 | `-r NAME` | The role's name (default `CactusAgentRole`; with several policies each role is named after its own) |
-| `--region REGION` | Where the stacks, or the StackSet instances, live (default: the deploying profile's own region; without one, setup asks) |
+| `--region REGION` | Where the stacks, or the StackSet instances, live (default: the deploying profile's region; without one, setup asks) |
 | `--org NAME` | Write the matching client settings to `~/.cactus/orgs/NAME.yaml` |
 | `--dry-run`, `--yes` | Show the plan and deploy nothing; deploy without the confirmation |
 
-**The policy is never guessed.** Every `-p` and every `-o` says one, after `=`. It is a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`) or a policy ARN.
+**The policy is never guessed**: every `-p` and `-o` names one, as a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`) or an ARN. It is the **role's** policy and permissions boundary: the ceiling of every session in that account, until you deploy again. In `cactus start -p prod=readonly` the same form sets the **session's** policy, inside that ceiling ([Session policies](session-policies.md)).
 
-The same word means two different things in the two commands, and it is worth being clear about which:
+The rest is read from the deploying profile and printed above the plan: the IAM Identity Center **permission set** it is signed in with (the only one the role will trust), its **region**, and with `-m` the **organization** (management account or delegated administrator). Nothing is deployed until you answer `y`.
 
-| Where | What `=POLICY` sets |
-|---|---|
-| `cactus setup -p prod=readonly` | The **role's** policy, attached and set as its permissions boundary. It is the ceiling: the most any session in that account will ever be able to do, and it changes only when you deploy again |
-| `cactus start -p prod=readonly` | The **session's** policy, for that one session, inside the ceiling above. It can be narrower, never wider, and each session chooses its own |
+**Role names.** With one policy everywhere the role keeps the default name `CactusAgentRole`, and the client needs no setting. With several, each role is named after its policy (`CactusPowerUserAccess`, `CactusReadOnlyAccess`); OUs sharing a policy share one role and one StackSet.
 
-What is *read* rather than asked for comes from the deploying profile: the IAM Identity Center **permission set** it is signed in with (the only one the role will trust), its **region**, and, with `-m`, the **organization** it belongs to. The organization also says whether the profile is the management account or a delegated administrator, which is the one difference StackSets have to be told about. All of it is printed above the plan, and nothing is deployed until you answer `y`. A profile with no region configured is asked about, not given one.
-
-**How the roles are named.** One policy for everything keeps the default name `CactusAgentRole`, and the client then needs no setting at all. With several, each role is named after its own (`CactusPowerUserAccess`, `CactusReadOnlyAccess`), and OUs sharing a policy share one role and one StackSet.
-
-What the flags cannot say, a file can: a role per team, single accounts of an OU, `require_source_identity`, chosen role or stack names, other Athena names, and which of your host profiles reaches which role (`profiles:`).
+Only a setup file can say: a role per team, single accounts of an OU, `require_source_identity`, chosen role or stack names, other Athena names, and which host profiles reach which role (`profiles:`).
 
 ## Deploying from a setup file
 
 ```bash
-cactus setup examples/setup/environments.yaml --dry-run           # the plan and the client settings; deploys nothing
-cactus setup examples/setup/environments.yaml                     # asks before deploying (--yes skips the question)
-cactus setup my-setup.yaml --profile org-management               # --profile overrides the file's `profile`
+cactus setup examples/setup/environments.yaml --dry-run    # the plan and the client settings; deploys nothing
+cactus setup examples/setup/environments.yaml              # asks before deploying (--yes skips the question)
+cactus setup my-setup.yaml --profile org-management        # --profile overrides the file's `profile`
 ```
-
-A setup file has one of two targets:
 
 | `target` | Run with | Deploys |
 |---|---|---|
-| `organization` | The management account's profile, or a delegated CloudFormation administrator (`call_as: DELEGATED_ADMIN`) | One service-managed StackSet per role, with instances in the OUs listed for it. Accounts that join those OUs later get the role automatically |
+| `organization` | The management account's profile, or a delegated CloudFormation administrator (`call_as: DELEGATED_ADMIN`) | One service-managed StackSet per role, with instances in its OUs. Accounts that join those OUs later get the role automatically |
 | `account` | The profile of the account itself | One CloudFormation stack per role in that account |
 
-Setup is idempotent: edit the file and run it again to change a role's policy or permission set, or to add an OU. OUs you remove from the file are reported and left alone. StackSets never deploy to the management account itself; if an agent must work there, deploy that role with `target: account`.
+Setup is idempotent: edit the file and run it again to change a role's policy or permission set, or to add an OU. OUs removed from the file are reported and left alone. StackSets never deploy to the management account itself; for an agent there, deploy that role with `target: account`.
 
-With `--org <name>` (or `client.org` in the file), the matching client settings are written to `~/.cactus/orgs/<name>.yaml`. The name is only the file's: it is what you then select in the Web UI's **Settings**, or pass as `--org <name>` to `cactus start` and `cactus report`. It is no AWS identifier, so `acme`, `work` or `prod-org` all do.
-
-What goes in it is what the deployment establishes: the role to assume, and the Athena table. With one role everywhere that is `role_name`; with several, it is the `roles:` mapping built from each role's `profiles:`, the host profiles (names or globs, `dev-*`) that reach those accounts and the one client-side key a setup file may carry. Without them the file lists the deployed roles in a comment instead, for you to map yourself. The policy a session starts with is never written there: sessions start with the client config's (read-only) and ask for more.
+**Client settings.** With `--org <name>` (or `client.org`), setup writes `~/.cactus/orgs/<name>.yaml`: the Athena table and the role to assume, `role_name`, or with several roles the `roles:` mapping built from their `profiles:` (without them, a comment listing the roles for you to map). The name is yours (`acme`, `work`), not an AWS identifier; use it with `--org` or in the Web UI's **Settings** ([Settings per organization](cli.md#settings-per-organization)). Session policies are never written there.
 
 ## Examples
 
@@ -109,13 +98,7 @@ client:
   org: acme
 ```
 
-The same deployment in one command, giving up what only the file can say (the chosen role names, the source identity on prod, the profile globs; the org file then lists the three roles in a comment for you to map):
-
-```bash
-cactus setup -m org-management --permission-set Developers \
-  -o ou-abcd-dev00000=poweruser -o ou-abcd-preprod0=readonly -o ou-abcd-prod0000=viewonly \
-  -a org-logging=my-org-cloudtrail-logs --org acme
-```
+With flags (`-m org-management --permission-set Developers -o <ou>=poweruser …`) you get the same roles, but not the chosen names, the source identity on prod or the profile globs.
 
 **By team**: [examples/setup/teams.yaml](../examples/setup/teams.yaml): one role per team, only in the accounts where the team works (`accounts` narrows an OU to some of its accounts), and only for that team's permission set.
 
@@ -131,32 +114,26 @@ cactus setup -m org-management --permission-set Developers \
 
 ## Permissions
 
-Four identities are involved; none needs more than listed here.
+**Who deploys with `target: organization`** (management account or delegated administrator):
 
-**Who runs `cactus setup` with `target: organization`** (management account or delegated administrator):
+- Trusted access for StackSets, once per organization: `aws cloudformation activate-organizations-access --profile <management>` (setup tells you if it is off). A delegated administrator is also registered once: `aws organizations register-delegated-administrator --service-principal member.org.stacksets.cloudformation.amazonaws.com --account-id <id>`.
+- The policy [examples/identity-center/cactus-stacksets-deployer-policy.json](../examples/identity-center/cactus-stacksets-deployer-policy.json): StackSet actions on `stackset/cactus-*` and a few Organizations reads (`organizations:DescribeOrganization` for `-a` and the delegated-administrator check). No IAM permission: the StackSets service creates the roles.
 
-- Trusted access for StackSets, once per organization: `aws cloudformation activate-organizations-access --profile <management>`. Setup checks it and tells you if it is off. With a delegated administrator, also register it once: `aws organizations register-delegated-administrator --service-principal member.org.stacksets.cloudformation.amazonaws.com --account-id <id>`.
-- The policy in [examples/identity-center/cactus-stacksets-deployer-policy.json](../examples/identity-center/cactus-stacksets-deployer-policy.json): StackSet actions on `stackset/cactus-*` and a few Organizations reads, `organizations:DescribeOrganization` among them, which is where `-a` and the delegated-administrator check read it. No IAM permission is needed: the StackSets service creates the roles in the member accounts.
+**Who deploys with `target: account`, or the Athena stack**: what the templates create, an IAM role and managed policies (in practice an administrator of that account), plus S3, Glue and Athena in the log archive account for Athena.
 
-**Who runs `cactus setup` with `target: account`, or deploys the Athena stack**: what the templates create: an IAM role and managed policies (in practice an administrator of that account), and for Athena also S3, Glue and Athena in the log archive account.
+**The people who run sessions**: the IAM Identity Center permission set named in each role's `permission_set`, assigned to them (or their group) in every target account, since the role trusts only that permission set from the same account. Add to it the inline policy [examples/identity-center/cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json):
 
-**The people who run sessions**: the IAM Identity Center permission set named in each role's `permission_set`:
+| Actions | Used for |
+|---|---|
+| `sts:AssumeRole`, `sts:SetSourceIdentity` on `role/Cactus*` | Starting a session, stamped with your user name |
+| `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on `role/Cactus*` | [Revoking credentials](permission-requests.md#taking-permissions-back) already issued; without them they stay valid until they expire |
+| `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | Detecting sessions that could escalate their privileges, to raise their [escalation guard](session-policies.md#escalation-guard) |
+| `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolving policy names and short forms; checking permission requests |
+| `cloudtrail:LookupEvents` | Activity reports and live monitoring without Athena |
 
-- It must be assigned to those users (or their group) in every target account: the role trusts only that permission set, from the same account.
-- Add the inline policy [examples/identity-center/cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) to it:
+It matches roles named `Cactus*`: keep that prefix, or edit the resources. In `~/.aws/config`, have one SSO profile per account, named so one glob covers each role's accounts (`dev-shop`, `dev-crm` for `dev-*`), and map the globs in the configuration's `roles:`.
 
-  | Actions | Used for |
-  |---|---|
-  | `sts:AssumeRole`, `sts:SetSourceIdentity` on `role/Cactus*` | Starting a session, stamped with your user name |
-  | `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on `role/Cactus*` | Revoking credentials already issued, when you take a permission back or revoke a session. Without them, revocation still applies to new credentials but the old ones stay valid until they expire |
-  | `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | Detecting sessions that could escalate their own privileges, to raise their escalation guard |
-  | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolving policy names and short forms (`readonly`); checking permission requests |
-  | `cloudtrail:LookupEvents` | Activity reports and live monitoring without Athena |
-
-  The policy matches roles named `Cactus*`: keep that prefix, or edit the resources.
-- In `~/.aws/config`, one SSO profile per account. With more than one role, name them so one glob covers each group (`dev-shop`, `dev-crm` for `dev-*`) and map the globs to the roles in the configuration's `roles:`.
-
-**Reports on the log archive account** (only with `athena:`): the permission set of `logging_account.profile` needs the customer managed policy the Athena stack creates, `<stack name>-reader` (default `cactus-athena-audit-reader`), referenced in a permission set assigned only on that account.
+**Reports from the log archive account** (only with `athena:`): the permission set of `logging_account.profile` needs the customer managed policy the Athena stack creates, `<stack name>-reader` (default `cactus-athena-audit-reader`), in a permission set assigned only on that account.
 
 ## Setup file reference
 
@@ -168,26 +145,24 @@ Four identities are involved; none needs more than listed here.
 | `call_as` | no | `SELF` (default) or `DELEGATED_ADMIN` |
 | `stack_prefix` | no | Stack and StackSet names are `<prefix>-<role name>` (default `cactus`) |
 | `roles[].name` | yes | The IAM role name; start it with `Cactus` |
-| `roles[].policy` | yes | The role's policy, and so the ceiling of its sessions: an AWS managed policy name (`PowerUserAccess`, `job-function/ViewOnlyAccess`) or a policy ARN |
+| `roles[].policy` | yes | The role's policy, the ceiling of its sessions: an AWS managed policy name (`PowerUserAccess`, `job-function/ViewOnlyAccess`) or a policy ARN |
 | `roles[].permission_set` | yes | The IAM Identity Center permission set allowed to assume the role |
 | `roles[].ous` | organization | OU ids (`ou-…`) or the root (`r-…`) |
 | `roles[].accounts` | no | Only these accounts of the OUs (12-digit ids, quoted) |
 | `roles[].require_source_identity` | no | `true` refuses sessions that do not record who started them (default `false`) |
 | `roles[].bind_source_identity` | no | `false` only if the callers are not IAM Identity Center sessions (default `true`) |
-| `roles[].profiles` | no | Client side: the host profiles that reach these accounts, names or globs (`["dev-*"]`), written to the organization file as the `roles:` mapping |
+| `roles[].profiles` | no | Client side: the host profiles that reach these accounts, names or globs (`["dev-*"]`), written to the organization file as `roles:` |
 | `roles[].stack_name` | no | Needed only when the same role name appears twice |
 | `athena` | no | `profile` (log archive account), `cloudtrail_bucket`, `organization_id`; optional `region`, `cloudtrail_prefix`, `kms_key_arn`, `database`, `table`, `workgroup`, `stack_name` |
 | `client.org` | no | Write the client settings to `~/.cactus/orgs/<org>.yaml` (never overwritten once it exists), as `--org` does |
 
-A setup file says what to deploy, and at most which profiles reach it. What a session may do on a given day is never in it: that is the client configuration's `policies:`, and the requests the agent makes while it runs.
-
 ## The Athena table
 
-With an `athena:` section, setup also deploys [iam/cactus-athena-audit.yaml](../iam/cactus-athena-audit.yaml) in the log archive account: a Glue database, a CloudTrail table with partition projection over the organization trail, an Athena workgroup, a results bucket whose objects expire after a week, and the `-reader` managed policy. The trail and its bucket must already exist. The same names are written to the client settings. See [Reports and monitoring](reports.md#events-from-athena) for what the report does with it.
+With an `athena:` section (or `-a`), setup also deploys [iam/cactus-athena-audit.yaml](../iam/cactus-athena-audit.yaml) in the log archive account: a Glue database, a CloudTrail table with partition projection over the organization trail, an Athena workgroup, a results bucket whose objects expire after a week, and the `-reader` managed policy. The trail and its bucket must already exist. The same names are written to the client settings; see [Reports and monitoring](reports.md#events-from-athena) for how the report uses them.
 
 ## The role template
 
-Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml); setup fills its parameters from the file.
+Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml); setup fills its parameters.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -199,17 +174,17 @@ Every role is [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml); setup
 
 ## Deploying from the AWS console, or by hand
 
-`cactus setup` deploys two plain CloudFormation templates and nothing else, so the same deployment can be done without it, when the people allowed to deploy are not the people who run sessions, or when StackSets go through your own pipeline.
+`cactus setup` only deploys two plain CloudFormation templates, so you can deploy them yourself, for instance when other people deploy or StackSets go through your own pipeline.
 
 **The StackSet, from the console** (CloudFormation > StackSets > Create StackSet, signed in to the management account):
 
-1. **Prerequisite**: the template, uploaded from [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml).
+1. **Prerequisite**: upload the template [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml).
 2. **Permissions**: service-managed. Acknowledge `CAPABILITY_NAMED_IAM` (the template names the role).
-3. **Parameters**: `RoleName`, `PermissionSetName`, `RolePolicyArn` (the ceiling), `RequireSourceIdentity`, `BindSourceIdentityToCaller`, described in [The role template](#the-role-template) below.
+3. **Parameters**: see [The role template](#the-role-template).
 4. **Deployment targets**: the organizational units, with automatic deployment enabled so accounts that join them later get the role.
-5. **Regions**: one, and one only. IAM is global, and a second region would collide on the role name.
+5. **Regions**: exactly one. IAM is global, and a second region would collide on the role name.
 
-One StackSet per policy, exactly as `-o OU=POLICY` does; the same screen updates an existing one. Trusted access has to be enabled once either way ([Permissions](#permissions)).
+Create one StackSet per policy, as `-o OU=POLICY` does; the same screen updates an existing one. Trusted access must be enabled once either way ([Permissions](#permissions)).
 
 **A single account, from the CLI**:
 
@@ -221,10 +196,10 @@ aws cloudformation deploy \
   --parameter-overrides PermissionSetName=<PermissionSet>
 ```
 
-Deployed by hand, the client settings are yours to write too: `role_name` (or `roles`) and, with Athena, `logging_account` in `~/.cactus/cactus.yaml` or an organization file ([Configuration](configuration.md)).
+Then write the client settings yourself: `role_name` (or `roles`) and, with Athena, `logging_account`, in `~/.cactus/cactus.yaml` or an organization file ([Configuration](configuration.md)).
 
-**Removing.** To delete a role stack or StackSet, first delete the role's `CactusRevokedSessions` inline policy if it has one: it appears after a revocation, and CloudFormation cannot delete a role that has a policy it does not manage. Cactus removes it on its own at the first session start after its entries have expired.
+**Removing.** Before deleting a role stack or StackSet, delete the role's `CactusRevokedSessions` inline policy if it has one: a revocation adds it, and CloudFormation cannot delete a role with a policy it does not manage. Cactus removes it on its own at the first session start after its entries have expired.
 
 ## How it works
 
-Why it is built this way: [AWS access](design/aws-access.md), in [Architecture and design](design/overview.md).
+Why it is built this way: [AWS access](design/overview.md#aws-access), in [Architecture and design](design/overview.md).

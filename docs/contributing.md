@@ -1,18 +1,18 @@
 # Contributing with Cactus
 
-How to work on Cactus with a coding agent that runs in a Cactus session. For the development setup, tests and conventions, see [Development](development.md).
+Working on Cactus with an agent in a Cactus session. Setup, tests and conventions: [Development](development.md).
 
 ## Starting the session
 
-Start it on the checkout you work in, the one Cactus runs from included: `cactus ~/cactus`, or **Start a session** in the Web UI. The agent edits, tests and commits there like in any other project.
+Start it on your checkout (even the one Cactus runs from): `cactus ~/cactus`, or **Start a session** in the Web UI. The agent edits, tests and commits there as in any project.
 
 ## The risk
 
-The workspace is writable from the container. When it is the checkout your machine runs Cactus from (an editable install, `pip install -e`), or it contains the Python environment Cactus runs in, the agent can change the code your machine runs next: the session policies, the checks on permission requests, the analyses, or the Web UI page that holds the API token. Nothing of that runs while the session is up, but the next `cactus` command, or the next start of the Web UI server, runs whatever the agent left.
+The workspace is writable from the container. When it is the checkout your machine runs Cactus from (`pip install -e`), or holds the Python environment Cactus runs in, the agent can change the code your machine runs next: session policies, request checks, analyses, the Web UI page that holds the API token. None of it runs during the session, but the next `cactus` command or Web UI server start runs whatever the agent left.
 
 What limits it:
 
-- **Read before you run.** Before the next `cactus` command, review what changed: `git -C ~/cactus status` and `git -C ~/cactus diff`, the commits the agent made included (`git log -p`), and anything outside git (the virtual environment, ignored files).
+- **Read before you run.** Before the next `cactus` command, review `git -C ~/cactus status`, `git -C ~/cactus diff`, the agent's commits (`git log -p`), and anything outside git (the virtual environment, ignored files).
 - **Restart the server after the review**, not before: `cactus-ui --stop && cactus-ui`. A running server keeps the code it started with.
 - **Or keep them apart.** A second working tree for the session (`git worktree add ../cactus-dev test`, or a second clone) leaves the code your machine runs out of the agent's reach; merge its commits after reading them.
 
@@ -20,8 +20,7 @@ The git review at stop reports changes to git hooks and config in the workspace 
 
 ## Inside the session
 
-- **Unit tests:** create a virtual environment in the workspace, install with `pip install -e '.[dev,ui]'`, then run `pytest`. They need no Docker and no AWS. With the network allowlist, keep `egress.packages` on so that PyPI is reachable. A virtual environment made in the container is not the one your machine runs Cactus from: give it another name than your own (`venv-container`), or keep your own outside the checkout.
-- **Docker-based tests:** there is no Docker in the container, so the end-to-end tests (`tests/e2e`) and the platform tests run on the host.
-- **TypeScript checks:** they need Node. If the container has none, run them on the host.
+- **Unit tests:** a virtual environment in the workspace, `pip install -e '.[dev,ui]'`, `pytest` (no Docker, no AWS). With the allowlist, keep `egress.packages` on for PyPI. Name it differently from your machine's own (`venv-container`), or keep yours outside the checkout.
+- **On the host:** the end-to-end and platform tests (no Docker in the container), and the TypeScript checks if the container has no Node.
 - **Committing and pushing:** the agent commits in the session with the identity you set for it ([Git security](git.md)). The container has no git credentials of yours: push from the host, or give the session a token scoped to the repository.
-- **The API port:** VS Code does not forward port 8420 from the container on its own, so a server started there is not seen by the Web UI's clients on the host. Do not forward it by hand.
+- **The API port:** VS Code does not forward port 8420 from the container, so a server started there stays unseen by the host's clients. Do not forward it by hand.

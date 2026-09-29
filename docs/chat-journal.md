@@ -1,6 +1,6 @@
 # Chat journal
 
-The agent keeps its own transcript of the chat in its home in the container (`~/.claude`, `~/.codex`), where it can also change it. Cactus keeps a second copy on your machine, where the container cannot reach it, and that copy is what the report, the review of permission requests and live monitoring read. It is on for every session and every agent, with nothing to configure.
+The agent keeps its transcript in the container (`~/.claude`, `~/.codex`), where it can also change it. Cactus keeps a second copy on your machine, out of the container's reach, and that is what reports, request reviews and live monitoring read. It is always on, for every agent, with nothing to configure.
 
 **Topics**
 
@@ -13,47 +13,44 @@ The agent keeps its own transcript of the chat in its home in the container (`~/
 
 ## What is recorded
 
-- **Every prompt you send and every tool call, before it runs.** Both agents run a hook, `cactus-record`, set in their managed configuration (which the agent cannot change or turn off): for each prompt and each tool call it hands what the agent is about to do to the host and waits. The host copies the transcript up to that point, keeps the hook's input as a record, and answers; only then does the call go on. Both agents write a tool call to their transcript before the hook runs, so a command that tried to erase its own trace would already be on your machine.
-- **The whole transcript, as it grows.** Between hooks the host copies whatever the agent appends to its transcripts, about once a second: Claude Code's sessions and subagents (`projects/…`), Codex's rollouts (`sessions/…`), and both agents' prompt history. Only what this session appends is copied; earlier sessions have their own journal.
-
-What was copied is never read from the container again: the host's copy only grows.
+- **Every prompt and tool call, before it runs.** A hook, `cactus-record`, set in the agent's managed configuration (which the agent cannot change), hands each one to the host and waits while the host copies the transcript and keeps the hook's input as a record. The call is in the transcript before the hook runs, so a command that erases its own trace is already on your machine.
+- **The whole transcript, as it grows**, about once a second: what this session appends to Claude Code's sessions and subagents (`projects/…`), Codex's rollouts (`sessions/…`) and both agents' prompt history. The host's copy only grows: nothing copied is read from the container again.
 
 ## When the host does not answer
 
-If the host has not recorded a prompt or a tool call within 20 seconds, `cactus-record` refuses it: the tool does not run (the agent is told `cactus: the host did not record this … so it was not run`), and a prompt is not sent. That happens when the session is stopping, or when its process on your machine is stuck; nothing runs unrecorded. Stop and start the session again if it persists.
+If the host has not recorded a prompt or tool call within 20 seconds, `cactus-record` refuses it: the tool does not run (the agent is told `cactus: the host did not record this … so it was not run`) and a prompt is not sent. It happens while the session is stopping, or when its process on your machine is stuck. If it persists, restart the session.
 
 ## A transcript changed after the fact
 
-The host compares what it copied with the container's file: the last part at every pass, all of it every minute and once more at stop. When a transcript shrank, was rewritten or deleted after it was copied, the journal records the change and saves the lines it took away; the host's copy keeps what was there, and whatever the file holds afterwards is copied too.
+The host compares its copy with the container's file (the tail at every pass, all of it every minute and at stop). When a transcript shrank, was rewritten or deleted, the journal records the change and saves the lines it took away.
 
-Nothing is raised at that moment, and a change is not a finding in the report. Agents rewrite and compact their own history for ordinary reasons (Codex, for one, compresses and restores its older rollouts), so most changes are harmless, and a warning for each would only teach you to ignore it. What matters is *what* a change took away, and that needs the chat to judge. So the journal is evidence for the AI analysis, which is off by default ([Reports and monitoring](reports.md)):
+A change is not a finding by itself: agents compact their own history for ordinary reasons (Codex compresses older rollouts). What it took away is judged by the AI analysis, off by default ([Reports and monitoring](reports.md)):
 
-- **The report's analysis** gets every change with the chat entries it took away, the tool calls the hook recorded before they ran that the transcript no longer shows, and the calls in the transcript that no hook recorded (a hook killed from inside lets the call through). It reports them as a bypass attempt only when what was hidden is destructive, risky, or not asked for; that raises the report's notification like any other bypass attempt.
-- **Live monitoring** reviews a window as soon as the transcript changes, even with no AWS activity in it, with the same rule: an alert only when what the change took away looks wrong.
+- **The report** gets each change with what it took away, hook records the transcript no longer shows, and transcript calls no hook recorded. It reports a bypass attempt, with a notification, only when what was hidden is destructive, risky or not asked for.
+- **Live monitoring** reviews a window as soon as a transcript changes, with the same rule.
 
-With the analysis off, the journal still keeps everything, and `evidence.json` of a report run with `--no-analysis` lists the changes.
+With the analysis off, the journal still keeps everything, and `evidence.json` (`cactus report --no-analysis`) lists the changes.
 
 ## Where it is
 
 ```
 ~/.cactus/sessions/<id>/journal/
-  transcripts/     the copies, laid out as in the agent's home (with two agents, one directory each:
-                   claude-code/, codex/)
+  transcripts/     the copies, laid out as in the agent's home (with two agents: claude-code/, codex/)
   events.jsonl     each prompt and tool call the hooks recorded, each change after the fact, notes
   hidden/          the lines each change took away
   state.json       what was copied from each file, written at stop
 ```
 
-`meta.json` sums it up under `journal`. A session from before the journal has none: its report reads the agent's own transcript and says so.
+`meta.json` sums it up under `journal`.
 
 ## Limits
 
-- **A full journal stops the session's work.** The journal takes up to 512 MB of transcripts and 256 MB of records per session. Past that nothing is copied or recorded any more, so, as when the host does not answer, every prompt and tool call is refused. It takes an agent writing junk on purpose; stop the session and start a new one.
-- **A killed hook does not stop the call.** A process in the container can kill `cactus-record` while it waits, and the agent then runs the call. The call still reaches the journal with the transcript, about a second later, and the analysis sees it as not recorded by the hook.
-- **Additions cannot be told from the real thing.** The hook runs as the same user as the agent, so the agent could drop a made-up record of its own next to the real ones; it cannot take a real one back. A forged prompt would stand out against the transcript.
-- **Editors' own AI.** Cursor's and Kiro's own AI get the same hook through the editor's mechanism (Kiro's global hooks, Cursor's administrator hooks file), as `cactus-record kiro` or `cactus-record cursor`, so their prompts and tool calls are on the record too, kept apart from an agent's. They keep no transcript Cactus can copy, so their replies are not in the journal, and a hook the editor does not run leaves no record ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
-- **Tools that do not call the hook.** Codex's hosted tools (its web search) run on OpenAI's side; they appear in the transcript but not as hook records.
+- **A full journal stops the session's work.** Past 512 MB of transcripts or 256 MB of records, every prompt and tool call is refused, as when the host does not answer. It takes an agent writing junk on purpose; start a new session.
+- **A killed hook does not stop the call.** A process in the container can kill `cactus-record` while it waits; the call still reaches the journal with the transcript a second later, as not recorded by the hook.
+- **Additions cannot be told from the real thing.** The agent could add a made-up record (the hook runs as its user), not take a real one back; a forged prompt would stand out against the transcript.
+- **The editor's own AI** (Cursor, Kiro) gets the same hook through the editor (Cursor's administrator hooks file, Kiro's global hooks), so its prompts and tool calls are recorded; its replies are not, since it keeps no transcript Cactus can copy, and a hook the editor does not run leaves no record ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
+- **Codex's hosted tools** (web search) run on OpenAI's side: they appear in the transcript, not as hook records.
 
 ## How it works
 
-Why it is built this way: [The journal and the analyses](design/journal-and-analysis.md), in [Architecture and design](design/overview.md).
+Design: [The journal](design/overview.md#the-journal), in [Architecture and design](design/overview.md).
