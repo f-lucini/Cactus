@@ -243,6 +243,27 @@ class TestSession:
             session.stop()
         assert not auth_file.exists()
 
+    def test_no_aws_access_keeps_the_agent_profile(self, monkeypatch, quiet_host, layout, workspace):
+        """`-p none` (the UI's "No AWS access"): no session profile, but the agent still reaches its model on Bedrock."""
+        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
+                else pytest.fail(f"profile {profile} was used"))
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": "none"}), workspace, layout)
+        session.start()
+        try:
+            assert session.config.no_aws and session._states == []
+            aws_config = (session.aws_dir / "config").read_text()
+            assert "[profile claude]" in aws_config and "[profile default]" not in aws_config
+            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert any(m.endswith(f"target={AWS_MOUNT},type=bind,readonly") for m in devcontainer["mounts"])
+            assert not any("/run/cactus/requests" in m for m in devcontainer["mounts"])  # nothing to ask for
+            assert session._rotator is not None  # the agent's credentials are renewed
+        finally:
+            session.stop()
+        assert not (session.aws_dir / "claude.json").exists()
+        assert load_metadata(session.session_dir).agent_auth["access_keys"] == ["ASIACLAUDE0000001"]
+
     def test_renewal_follows_botocore_refresh(self, monkeypatch, quiet_host, layout, workspace):
         aws, _ = stubbed_sts()
         claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)

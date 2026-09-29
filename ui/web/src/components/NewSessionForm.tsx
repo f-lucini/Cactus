@@ -391,7 +391,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
         label="AWS profiles and session policies (-p)"
         hint={
           noAws
-            ? 'No AWS credentials in this session: no role is assumed and ~/.aws is not mounted. The sandbox, the git review and the workspace still work.'
+            ? config?.auth.mode === 'bedrock'
+              ? `No AWS credentials for the session: no role is assumed. ~/.aws holds only the agent's own profile (auth.agent_profile${config.auth.agent_profile ? `, ${config.auth.agent_profile}` : ''}), so it keeps reaching its model on Bedrock.`
+              : 'No AWS credentials in this session: no role is assumed and ~/.aws is not mounted. The sandbox, the git review and the workspace still work.'
             : entries.length === 0
             ? `Nothing selected: the profiles from the config apply (${configProfiles}), each with its configured policy.`
             : 'Each selected profile becomes a container profile with the policy chosen here; the role stays the ceiling.'

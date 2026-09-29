@@ -33,7 +33,7 @@ interface ProfileItem extends vscode.QuickPickItem {
 /** `--no-aws`: the sandbox without any credentials, offered first in the profile list. */
 const NO_AWS_ITEM: ProfileItem = {
   label: '$(circle-slash) No AWS access',
-  description: '--no-aws: no role assumed, ~/.aws not mounted; just the sandbox',
+  description: '--no-aws: no role assumed; ~/.aws holds at most the agent\'s own Bedrock profile',
   noAws: true,
   alwaysShow: true,
 };
