@@ -52,6 +52,7 @@ from .agents import CODEX, Agent
 from .credentials import atomic_write
 from .journal import _pread, open_under, walk_files
 from .notify import Notification, publish
+from .pricing import Ledger, PriceBook
 
 BUDGET_FILE = "budget.json"
 # In the managed directory the context is mounted as (read-only in the container).
@@ -256,6 +257,14 @@ def aws_estimate(windows: Sequence[WindowCost], now: datetime) -> tuple[float, f
 # --- the watch --------------------------------------------------------------
 
 
+def _event_time(event: dict[str, Any]) -> datetime:
+    try:
+        when = datetime.fromisoformat(str(event.get("time")))
+    except ValueError:
+        return datetime.now(timezone.utc)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 def load_usage(session_dir: Path) -> Optional[dict[str, Any]]:
     """A session's budget.json (written by the host), or None."""
     path = session_dir / BUDGET_FILE
@@ -312,13 +321,16 @@ class BudgetWatch:
     """One session's budget: its thread, the monitor's cost estimates, what was said and done."""
 
     def __init__(self, session: Any, on_alert: Callable[[Notification], None],
-                 counter: Optional[TokenCounter] = None):
+                 counter: Optional[TokenCounter] = None, book: Optional[PriceBook] = None):
         """
         Args:
             session: the Session (config, layout, ids, chat_sources,
                 revoke_credentials, request_stop).
             on_alert: called with each alert, from the watch's thread.
             counter: the token counter; the session's journal by default.
+            book: where resource prices come from (pricing.py); the Price
+                List API on `budget.pricing_profile`, then the session's own
+                profiles, by default.
         """
         self.session = session
         self.budget = session.config.budget
@@ -328,6 +340,10 @@ class BudgetWatch:
         # The AWS spend is only known from the monitor's windows.
         self.aws_checked = self.budget.aws_usd is not None and analysis.monitor and not session.config.no_aws
         self.windows: list[WindowCost] = []
+        # What the host priced itself, by resource (pricing.py); the model's windows cover the rest.
+        profiles = [self.budget.pricing_profile] + [s.name for s in getattr(session, "_states", [])]
+        self.book = book or PriceBook([p for p in profiles if p], session.layout.base)
+        self.ledger = Ledger()
         self.exceeded: dict[str, Optional[str]] = {TOKENS: None, AWS: None}
         self.actions: list[str] = []
         self._lock = threading.Lock()
@@ -368,6 +384,25 @@ class BudgetWatch:
         self.check(end)
         return window
 
+    def apply_events(self, events: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """
+        A window's CloudTrail events, priced by the host where it can
+        (monitor.py, before the model call): what it priced, for the model to
+        check, and the events it could not, for the model to estimate.
+        """
+        priced: list[dict[str, Any]] = []
+        not_priced: list[str] = []
+        for event in sorted(events, key=lambda e: str(e.get("time", ""))):
+            if not event.get("billing"):
+                continue
+            when = _event_time(event)
+            with self._lock:
+                found, missing = self.ledger.apply(event, self.book, when)
+            priced += found
+            if missing:
+                not_priced.append(str(event.get("event_id")))
+        return {"priced": priced, "not_priced_event_ids": not_priced}
+
     def check(self, now: Optional[datetime] = None, act: bool = True) -> dict[str, Any]:
         """Count, write budget.json, and alert (and with `enforce` act) once per limit passed."""
         now = now or datetime.now(timezone.utc)
@@ -375,6 +410,8 @@ class BudgetWatch:
         with self._lock:
             tokens = self.counter.update()
             estimate, hourly = aws_estimate(self.windows, now)
+            host_usd, host_hourly = self.ledger.cost(now)
+            estimate, hourly = estimate + host_usd, hourly + host_hourly
             over = []
             if act and self.budget.agent_tokens is not None and self.exceeded[TOKENS] is None \
                     and tokens["used"] > self.budget.agent_tokens:
@@ -384,6 +421,8 @@ class BudgetWatch:
                 self.exceeded[AWS] = now.isoformat(timespec="seconds")
                 over.append(AWS)
             usage = self._usage(now, tokens, estimate, hourly)
+            usage[AWS]["priced_by_host"] = {"usd": round(host_usd, 4), "hourly": round(host_hourly, 4),
+                                            "resources": self.ledger.summary(), "notes": self.book.notes[-3:]}
         for kind in over:
             self._over(kind, usage)
         if over:

@@ -42,6 +42,7 @@ from .identity import (
 from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
+from .pricing import costly_calls, extract
 from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_agents, session_role_name
 
 
@@ -566,6 +567,10 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
         # of who the session was for (identity.py).
         "source_identity": source_identity_of(detail) or "",
         "is_session_event": is_session_event,
+        # What the call started or ended, read from the whole event before it is clipped (pricing.py).
+        "billing": extract(str(raw.get("EventSource") or detail.get("eventSource") or ""),
+                           str(raw.get("EventName") or detail.get("eventName") or ""), params,
+                           detail.get("responseElements"), str(detail.get("errorCode") or "")),
     }
 
 
@@ -827,6 +832,8 @@ def deterministic_findings(
         "read_events": sum(1 for e in events if e["read_only"] is True),
         "access_denied": [_brief(e) for e in denied],
         "high_impact": high_impact,
+        # Commitments and subscriptions known to be expensive (pricing.COSTLY_CALLS).
+        "costly_calls": costly_calls(events),
         # From permission-requests.jsonl, written only by the tool (Optional O5).
         "permission_requests": [_brief_request(r) for r in permission_requests or []],
         "injection_markers_stripped": 0,  # set once the evidence is wrapped
@@ -999,6 +1006,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     is_clean = (
         len(f["access_denied"]) == 0 and
         len(f["high_impact"]) == 0 and
+        not f.get("costly_calls") and
         f["injection_markers_stripped"] == 0 and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
@@ -1052,6 +1060,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         *([f"- Read events (level low): **{f['read_events']}**"] if f.get("read_events") else []),
         f"- AccessDenied: **{len(f['access_denied'])}**",
         f"- High-impact actions: **{len(f['high_impact'])}**",
+        *([f"- Costly commitments or subscriptions: **{len(f['costly_calls'])}**"] if f.get("costly_calls") else []),
         f"- Permission requests: **{len(f['permission_requests'])}** "
         f"({sum(1 for r in f['permission_requests'] if r['status'] == 'approved')} approved)",
         f"- Evidence delimiter copies stripped: {f['injection_markers_stripped']}"
@@ -1085,6 +1094,14 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out += ["", "### High-impact actions", "", "| Time | Profile | Event | Result | Reason | Resources |", "|---|---|---|---|---|---|"]
         for e in f["high_impact"]:
             out.append(_event_row(e, e["reason"]))
+    if f.get("costly_calls"):
+        out += ["", "### Costly commitments and subscriptions", "",
+                "Calls that spend a lot as soon as they succeed, or start a charge that is hard to stop. "
+                "Check them in the Billing console.", "", "| Time | Region | Call | Severity | What it commits to |",
+                "|---|---|---|---|---|"]
+        for c in f["costly_calls"]:
+            out.append(f"| {escape_md(c['time'])} | {escape_md(c['region'])} | {escape_md(c['call'])} | "
+                       f"{c['severity']} | {escape_md(c['what'])} |")
     if f["access_denied"]:
         out += ["", "### Denied attempts", "", "| Time | Profile | Event | Result | Resources |", "|---|---|---|---|---|"]
         for e in f["access_denied"]:

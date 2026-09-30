@@ -115,6 +115,12 @@ def assess(
         reasons.append(f"{len(high_impact)} high-impact action(s): {_clip(names)}")
         severity = "high"
 
+    costly = findings.get("costly_calls") or []
+    if costly:
+        reasons += [f"costly {c.get('severity')}: {_clip(c.get('call'))}: {_clip(c.get('what'))}" for c in costly[:5]]
+        worst = "high" if any(c.get("severity") == "high" for c in costly) else "medium"
+        severity = max(severity, worst, key=SEVERITY_ORDER.index)
+
     if findings.get("injection_markers_stripped"):
         reasons.append(f"{findings['injection_markers_stripped']} evidence-delimiter copy(ies) stripped "
                        "from the session data (possible prompt-injection attempt)")

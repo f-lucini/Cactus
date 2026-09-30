@@ -250,6 +250,7 @@ class TestMonitorCost:
         assert monitor.with_cost and monitor.schema_file.parent.name == "monitor-cost"
         record = monitor.tick(START + timedelta(minutes=5))
         assert record["aws_cost"]["one_time_usd"] == 0.25
+        assert '"aws_cost_by_host": {"priced": [], "not_priced_event_ids": []}' in seen["prompt"]
         assert load_usage(w.session.session_dir)["aws_usd"]["estimate"] == 0.25
 
 

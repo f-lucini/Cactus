@@ -643,6 +643,9 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="budget.aws_usd" hint="Approximate AWS spend per session, in US dollars, estimated by live monitoring (needs analysis.monitor_minutes). Empty = none.">
               {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
             </Field>
+            <Field label="budget.pricing_profile" hint="Host profile allowed pricing:GetProducts, for exact resource prices. Empty = the session's own profiles; without the permission, EC2 comes from the public pricing data and the model estimates the rest.">
+              {text(['budget', 'pricing_profile'], config.budget.pricing_profile || "the session's profiles", { mono: true })}
+            </Field>
             <Field label="budget.enforce" hint="Over the budget: stop the session (tokens), revoke its AWS credentials (AWS). Off: you are alerted and decide.">
               {bool(['budget', 'enforce'], config.budget.enforce)}
             </Field>

@@ -109,7 +109,11 @@ export interface BudgetUsage {
   enforce: boolean;
   agent_tokens: { budget: number | null; used: number; cache_read: number; by_agent: Record<string, number> };
   /** checked: the live monitor estimates the AWS spend in this session. */
-  aws_usd: { budget: number | null; checked: boolean; estimate: number; hourly: number; windows: number; basis: string[] };
+  aws_usd: {
+    budget: number | null; checked: boolean; estimate: number; hourly: number; windows: number; basis: string[];
+    /** The part the host priced from the AWS Price List, by resource (src/pricing.py). */
+    priced_by_host?: { usd: number; hourly: number; resources: { resource: string; what: string; usd_per_hour: number; source: string; since: string; until: string | null }[]; notes: string[] };
+  };
   exceeded: { agent_tokens: string | null; aws_usd: string | null };
   actions: string[];
 }
@@ -119,6 +123,8 @@ export interface BudgetConfig {
   agent_tokens: number | null;
   aws_usd: number | null;
   enforce: boolean;
+  /** A host profile that may call pricing:GetProducts (null: the session's own profiles). */
+  pricing_profile?: string | null;
 }
 
 /** The deny set a session policy carries; each level is a compact set with a fixed character budget. */

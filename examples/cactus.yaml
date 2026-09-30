@@ -194,6 +194,7 @@ budget:
   agent_tokens: null    # e.g. 2000000
   aws_usd: null         # e.g. 20 (US dollars)
   enforce: false
+  # pricing_profile: billing   # a host profile allowed pricing:GetProducts; default: the session's own profiles
 
 # The organization's log archive account: with Athena the report runs one query
 # on the organizational trail instead of LookupEvents in every account. The

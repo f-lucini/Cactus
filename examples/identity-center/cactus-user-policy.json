@@ -37,6 +37,12 @@
       "Effect": "Allow",
       "Action": "cloudtrail:LookupEvents",
       "Resource": "*"
+    },
+    {
+      "Sid": "AwsBudgetPrices",
+      "Effect": "Allow",
+      "Action": "pricing:GetProducts",
+      "Resource": "*"
     }
   ]
 }

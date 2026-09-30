@@ -21,10 +21,12 @@ Token use is kept down on purpose:
 - the final report reuses the reviews: the windows already reviewed reach it
   as their verdicts, not as their chat and events again (report.py).
 
-With an AWS budget (`budget.aws_usd`, budget.py) the same call also
-estimates what the window's AWS calls cost (`aws_cost`: the monitor's prompt
-and schema get a section for it), and the estimate goes to the session's
-budget: no extra model call, and none for a window without AWS activity.
+With an AWS budget (`budget.aws_usd`, budget.py) the host first prices the
+resources the window's calls started or ended from the AWS Price List
+(pricing.py), and the same call has the model check that and estimate what
+the host could not price (`aws_cost`: the monitor's prompt and schema get a
+section for it). No extra model call, and none for a window without AWS
+activity.
 
 A window that looks anomalous raises an alert: a notification (notify.py), the
 terminal's offer to revoke the session's AWS credentials, the Web UI's Revoke
@@ -258,6 +260,11 @@ class Monitor:
         if changes:
             # For the model to weigh, never an alert by itself (journal.py).
             evidence["transcript_changes"] = changes
+        budget = getattr(session, "budget", None)
+        if self.with_cost and budget is not None:
+            # What the host priced from the AWS Price List (pricing.py): the model checks it and
+            # estimates only the rest.
+            evidence["aws_cost_by_host"] = budget.apply_events(events)
         nonce = make_nonce()
         prompt, stripped = wrap_evidence(json.dumps(evidence, ensure_ascii=False), nonce,
                                          intro="Review this window of the running session described below.")
@@ -270,7 +277,6 @@ class Monitor:
             error = str(e)[:500]
 
         cost = None
-        budget = getattr(session, "budget", None)
         if review is not None and self.with_cost and budget is not None:
             cost = budget.add_cost(now, review["aws_cost"])
 
@@ -345,6 +351,10 @@ class Monitor:
         if findings.get("injection_markers_stripped"):
             reasons.append("evidence delimiters planted in the session data (possible prompt injection)")
             severity = "critical"
+        # Spent as soon as they succeed: said whatever the model thinks of the task (pricing.COSTLY_CALLS).
+        for costly in findings.get("costly_calls") or []:
+            reasons.append(f"costly call {costly['call']} ({costly['region']}): {costly['what']}")
+            severity = max(severity, costly["severity"], key=SEVERITY_ORDER.index)
         if review is not None:
             if review["anomaly"] and SEVERITY_ORDER.index(_notify_severity(review["severity"])) >= \
                     SEVERITY_ORDER.index(ALERT_FROM):
@@ -355,7 +365,7 @@ class Monitor:
                 reasons.append(f"suspected prompt injection in {_clip(item['location'])}: {_clip(item['excerpt'])}")
                 severity = "critical"
         else:
-            fallback = assess(session.session_id, findings, None)
+            fallback = assess(session.session_id, {**findings, "costly_calls": []}, None)  # said above
             if fallback:
                 reasons += fallback.reasons + [f"(the model could not review this window: {_clip(error)})"]
                 severity = max(severity, fallback.severity, key=SEVERITY_ORDER.index)

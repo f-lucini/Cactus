@@ -447,7 +447,12 @@ function BudgetRows({ budget }: { budget: BudgetUsage }) {
           {aws.checked
             ? <>~${aws.estimate.toFixed(2)} of ${aws.budget.toFixed(2)}
                 <span style={s.muted}> (approximate, from CloudTrail; running now ~${aws.hourly.toFixed(2)}/h, {aws.windows} window(s) reviewed)</span>
-                {over(budget.exceeded.aws_usd)}</>
+                {over(budget.exceeded.aws_usd)}
+                {aws.priced_by_host && aws.priced_by_host.resources.length > 0 && (
+                  <div style={s.muted}>
+                    Priced from the AWS Price List: ~${aws.priced_by_host.usd.toFixed(2)} ({aws.priced_by_host.resources.map((r) => `${r.what}${r.until ? ', ended' : ''}`).join('; ')})
+                  </div>
+                )}</>
             : <span style={s.muted}>${aws.budget.toFixed(2)} budget, not checked (live monitoring is off)</span>}
         </Row>
       )}

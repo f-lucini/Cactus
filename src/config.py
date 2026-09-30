@@ -316,6 +316,9 @@ class BudgetConfig:
     agent_tokens: Optional[int] = None
     aws_usd: Optional[float] = None
     enforce: bool = DEFAULT_BUDGET_ENFORCE
+    # A host profile that may call pricing:GetProducts, for the resource
+    # prices (pricing.py); without it the session's own profiles are tried.
+    pricing_profile: Optional[str] = None
 
     @property
     def enabled(self) -> bool:
@@ -1628,7 +1631,7 @@ def parse_budget(value: Any) -> BudgetConfig:
         return BudgetConfig()
     if not isinstance(value, dict):
         raise ValueError("budget must be a mapping with agent_tokens, aws_usd and/or enforce")
-    unknown = sorted(set(value) - {"agent_tokens", "aws_usd", "enforce"})
+    unknown = sorted(set(value) - {"agent_tokens", "aws_usd", "enforce", "pricing_profile"})
     if unknown:
         raise ValueError(f"budget: unknown keys {', '.join(unknown)}")
     budget = BudgetConfig()
@@ -1648,6 +1651,10 @@ def parse_budget(value: Any) -> BudgetConfig:
         if not isinstance(value["enforce"], bool):
             raise ValueError("budget.enforce must be true or false")
         budget.enforce = value["enforce"]
+    if value.get("pricing_profile") is not None:
+        if not isinstance(value["pricing_profile"], str) or not PROFILE_PATTERN.match(value["pricing_profile"]):
+            raise ValueError("budget.pricing_profile must be a host profile name")
+        budget.pricing_profile = value["pricing_profile"]
     return budget
 
 

@@ -122,6 +122,7 @@ client:
 | `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | The [escalation guard](session-policies.md#escalation-guard) |
 | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolving policy names; checking permission requests |
 | `cloudtrail:LookupEvents` | Reports and live monitoring without Athena |
+| `pricing:GetProducts` | Optional: resource prices from the AWS Price List for an [AWS budget](budget.md#how-the-aws-spend-is-estimated); without it, EC2 instances are priced from the public pricing data and the rest is estimated by the model |
 
 The policy matches roles named `Cactus*`: keep that prefix, or edit it. In `~/.aws/config`, have one SSO profile per account, named so one glob covers each role's accounts (`dev-shop`, `dev-crm` for `dev-*`), and map the globs in the configuration's `roles:`.
 

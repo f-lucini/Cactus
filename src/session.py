@@ -1371,8 +1371,9 @@ class Session:
             print(f"Budget: {' and '.join(parts)}; over it, {then}.")
         if self.budget.aws_checked:
             # Said when it is turned on, not only in the documentation: the figure is easy to over-trust.
-            print("Budget: the AWS spend is an approximate estimate from list prices, made from the session's own "
-                  "management events in CloudTrail (in its profiles' regions and us-east-1). It misses data events "
+            print("Budget: the AWS spend is an approximate estimate at on-demand list prices, from the session's own "
+                  "management events in CloudTrail (in its profiles' regions and us-east-1): the resources agents "
+                  "start most are priced from the AWS Price List, the rest by the monitor's model. It misses data events "
                   "(S3 objects, Lambda invocations, DynamoDB items...), usage billed without a call (data transfer, "
                   "storage over time, requests), resources other services start for you, discounts and the free "
                   "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "

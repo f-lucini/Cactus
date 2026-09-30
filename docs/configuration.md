@@ -87,6 +87,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `analysis.region` | `region`, then the profile's | `bedrock`: Nova's region |
 | `budget.agent_tokens` | none | The agents' [token budget](budget.md) per session. CLI: `--token-budget` |
 | `budget.aws_usd` | none | The estimated AWS spend per session, in US dollars; needs `analysis.monitor_minutes`. CLI: `--aws-budget` |
+| `budget.pricing_profile` | the session's profiles | A host profile that may call `pricing:GetProducts`, for the [resource prices](budget.md#how-the-aws-spend-is-estimated) |
 | `budget.enforce` | `false` | Over the budget, stop the session (tokens) or revoke its AWS credentials (AWS); `false`: notify and offer |
 | `logging_account.profile` | none | Host profile of the organization's log archive account |
 | `logging_account.region` | the profile's | Its region |
