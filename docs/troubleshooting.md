@@ -90,7 +90,7 @@ Kiro's log: *Output → Remote - SSH*.
 
 **The Claude Code or Codex extension does not start, or is missing**: Check the editor's attach extension (Dev Containers, or Open Remote - SSH for Kiro), then **Dev Containers: Rebuild Container**. Cursor's marketplace can lag behind. Kiro needs **Trust and Connect**.
 
-**"cactus: the host did not record this within 20 seconds, so it was not run"**: The session is stopping, or the terminal or Web UI running it is paused (`Ctrl+Z`, a laptop that slept). Resume it, or restart the session ([Chat journal](chat-journal.md#when-the-host-does-not-answer)).
+**"cactus: the host did not record this within 20 seconds, so it was not run"**: The process on your machine that runs the session is not answering: the session is stopping, its terminal or the Web UI server is paused (`Ctrl+Z`, a laptop that slept), or it is no longer running. Closing the browser does not end a session started from the Web UI: its server runs in the background, and the page opened again (shortcut, `cactus-ui`) finds the session. If `cactus-ui --status` finds no server, it was stopped from outside: its log, `~/.cactus/api.log`, may say why. On WSL, WSL can stop background processes once no WSL terminal or window is open ([microsoft/WSL#13291](https://github.com/microsoft/WSL/issues/13291)); keep a WSL terminal open while sessions run. `cactus-ui` ends such a session when it starts again (a notification says so), and so does `cactus stop <workspace>`; then start it again ([Chat journal](chat-journal.md#when-the-host-does-not-answer)).
 
 **Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: Choose *Agent (full access)*. *Agent* (workspace-write) falls back to read-only ([Codex](agents-and-editors.md#codex)).
 

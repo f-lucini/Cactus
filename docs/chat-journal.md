@@ -18,7 +18,7 @@ The agent keeps its chat transcript in the container (`~/.claude`, `~/.codex`), 
 
 ## When the host does not answer
 
-If your machine has not recorded a prompt or tool call within 20 seconds, `cactus-record` refuses it: the tool does not run (the agent is told `cactus: the host did not record this … so it was not run`), or the prompt is not sent. It happens while the session stops or when its process on your machine is stuck; if it persists, restart the session.
+If your machine has not recorded a prompt or tool call within 20 seconds, `cactus-record` refuses it: the tool does not run (the agent is told `cactus: the host did not record this … so it was not run`), or the prompt is not sent. It happens while the session stops, when its process on your machine is paused, or when that process is gone: then nothing ends the session, and the next start of the Web UI server (or `cactus stop <workspace>`) removes its container and deletes its credentials. Closing the browser is not a reason: the server runs in the background ([Troubleshooting](troubleshooting.md#inside-the-container)).
 
 ## A transcript changed after the fact
 

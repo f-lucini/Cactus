@@ -50,4 +50,4 @@ for ((i = 0; i < WAIT_TENTHS; i++)); do
   fi
   sleep 0.1
 done
-refuse "the host did not record this within 20 seconds, so it was not run. The cactus session on the host may be stopping or stuck; tell the user."
+refuse "the host did not record this within 20 seconds, so it was not run. The cactus process on the host that runs this session (its terminal, or the Web UI server) is not answering: it may be paused, stopping or no longer running. Tell the user."

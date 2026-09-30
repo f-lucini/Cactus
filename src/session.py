@@ -4,6 +4,7 @@ import functools
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -2176,6 +2177,49 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     print("No active session on this workspace.")
     return False
+
+
+def clean_up_orphans(layout: Optional[Layout] = None) -> list[Notification]:
+    """
+    End the sessions whose host process is gone without ending them: the
+    container still runs, but nothing answers its hooks (every prompt and
+    tool call is refused), renews its credentials or tears it down. A
+    process killed from outside does that: `kill -9`, a machine that shut
+    down, WSL stopping background processes. Run by the Web UI's server when
+    it starts; `cactus stop <workspace>` does the same for one workspace.
+
+    Returns:
+        One notification per session cleaned up, also published for the
+        Web UI and VS Code.
+    """
+    layout = layout or Layout()
+    done = []
+    for active_file in sorted(layout.workspaces.glob("*/active.json")):
+        active = read_active(active_file)
+        if not active or not isinstance(active.get("session_id"), str) \
+                or not re.fullmatch(r"cactus-[0-9a-f]{16}", active["session_id"]):
+            continue
+        try:
+            pid = int(active["pid"])
+        except (TypeError, ValueError):
+            continue
+        if pid == os.getpid() or process_alive(pid):
+            continue
+        meta = load_metadata(layout.session_dir(active["session_id"]))
+        if meta is None or not meta.workspace_path:
+            continue
+        print(f"Session {meta.session_id} lost its process (pid {pid}); ending it.")
+        stop_workspace(meta.workspace_path, layout)
+        owner = "the Web UI's server" if active.get("api") else "its terminal"
+        notice = Notification(
+            session_id=meta.session_id, severity="medium", kind="session", workspace=meta.workspace_path,
+            title="A cactus session ended without its host process",
+            reasons=[f"The process that ran it ({owner}, pid {pid}) stopped without ending it, so its container "
+                     f"refused every prompt and tool call. The container was removed and the credentials deleted: "
+                     f"start the session again from Sessions."])
+        publish(notice, layout.notifications)
+        done.append(notice)
+    return done
 
 
 def permission_summary(meta: SessionMetadata) -> list[str]:

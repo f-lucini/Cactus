@@ -20,6 +20,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from cactus.host import WSL, detect_platform
+from cactus.session import clean_up_orphans
 
 from . import auth
 from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse, UiAddress
@@ -64,6 +65,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # needs to know which loop owns the connections.
     get_ws_manager().bind_loop(asyncio.get_running_loop())
     setup_session_manager_events(session_manager)
+    # Sessions whose process was killed (this server's, before a restart, or
+    # a terminal's): their containers refuse everything and nothing ends them.
+    try:
+        await asyncio.to_thread(clean_up_orphans, session_manager.layout)
+    except Exception as e:  # a start must not fail on a cleanup
+        print(f"Could not clean up after sessions that lost their process: {e!r}")
     await session_manager.start_polling()
 
     yield

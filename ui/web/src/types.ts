@@ -307,7 +307,7 @@ export interface NotificationRecord {
   workspace: string | null;
   time: string;
   /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget. */
-  kind?: 'report' | 'monitor' | 'login' | 'budget';
+  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session';
   /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
   actions?: ('stop' | 'revoke')[];
   read: boolean;

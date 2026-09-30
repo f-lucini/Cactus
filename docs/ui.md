@@ -29,7 +29,7 @@ Without the build, the Web UI's address shows only a JSON page with the API link
 cactus-ui
 ```
 
-It starts the server if needed and opens the browser, signed in. The first start also creates a desktop shortcut for this (a Windows shortcut on Windows and WSL, an application entry on Linux, a `Cactus UI` app in `~/Applications` on macOS). The API is on `127.0.0.1:8420`; the Web UI's port changes at every start, so open it from the shortcut, `cactus-ui` or VS Code.
+It starts the server if needed and opens the browser, signed in. The first start also creates a desktop shortcut for this (a Windows shortcut on Windows and WSL, an application entry on Linux, a `Cactus UI` app in `~/Applications` on macOS). The API is on `127.0.0.1:8420`; the Web UI's port changes at every start, so open it from the shortcut, `cactus-ui` or VS Code. The server runs in the background: closing the browser does not stop it or its sessions, and the page opened again finds them. When it starts, it ends any session whose process was killed without ending it (its container would refuse every prompt), and says so with a notification.
 
 | Command | What it does |
 |---|---|

@@ -1813,6 +1813,35 @@ class TestStopWorkspace:
         assert quiet_host.networks == set()
         assert load_metadata(layout.session_dir("claude-dead")).end_time is not None
 
+    def test_a_session_that_lost_its_process_is_ended_and_said(self, quiet_host, layout, workspace):
+        from cactus.notify import read_notifications
+        from cactus.session import clean_up_orphans
+
+        sid = "cactus-00000000000000dd"
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, sid)
+        (layout.aws_dir(sid) / "default.json").write_text("{}")
+        layout.active_file(ws_hash).write_text(json.dumps({"session_id": sid, "pid": 999999999, "api": True}))
+        save_metadata(SessionMetadata(sid, "t", workspace_path=str(workspace)), layout.session_dir(sid))
+        quiet_host.container_for(str(workspace), "dead00000000")
+
+        [notice] = clean_up_orphans(layout)
+        assert notice.kind == "session" and "Web UI's server, pid 999999999" in notice.reasons[0]
+        assert quiet_host.containers == {} and not layout.aws_dir(sid).exists()
+        assert not layout.active_file(ws_hash).exists()
+        assert read_notifications(layout.notifications)[0]["kind"] == "session"
+        assert clean_up_orphans(layout) == []  # once
+
+    def test_a_live_or_malformed_session_is_left_alone(self, quiet_host, layout, workspace):
+        from cactus.session import clean_up_orphans
+
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash)
+        layout.active_file(ws_hash).write_text(json.dumps({"session_id": "cactus-00000000000000ee", "pid": os.getpid()}))
+        assert clean_up_orphans(layout) == [] and layout.active_file(ws_hash).exists()
+        layout.active_file(ws_hash).write_text(json.dumps({"session_id": "../../x", "pid": 999999999}))
+        assert clean_up_orphans(layout) == [] and layout.active_file(ws_hash).exists()
+
     def test_a_terminal_session_is_asked_to_stop_not_signalled(self, quiet_host, layout, workspace, monkeypatch):
         """No signal: on Windows it would be TerminateProcess, and the teardown would never run."""
         ws_hash = workspace_hash(str(workspace))

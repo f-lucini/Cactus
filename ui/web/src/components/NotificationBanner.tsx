@@ -136,7 +136,7 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
                           <Button kind="danger" onClick={() => void revoke(n.session_id)}>Revoke AWS session</Button>
                           <Button onClick={() => { window.location.hash = '#/permissions'; }}>Permissions</Button>
                         </>
-                  ) : onOpenReports && (
+                  ) : onOpenReports && (n.kind ?? 'report') === 'report' && (
                     <Button onClick={() => onOpenReports(n.session_id)}>Open report</Button>
                   )}
                   <Button onClick={() => void dismiss([n.id])}>Dismiss</Button>
