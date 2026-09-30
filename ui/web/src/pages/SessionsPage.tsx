@@ -446,7 +446,7 @@ function BudgetRows({ budget }: { budget: BudgetUsage }) {
         <Row label="AWS spend">
           {aws.checked
             ? <>~${aws.estimate.toFixed(2)} of ${aws.budget.toFixed(2)}
-                <span style={s.muted}> (estimated; running now ~${aws.hourly.toFixed(2)}/h, {aws.windows} window(s) reviewed)</span>
+                <span style={s.muted}> (approximate, from CloudTrail; running now ~${aws.hourly.toFixed(2)}/h, {aws.windows} window(s) reviewed)</span>
                 {over(budget.exceeded.aws_usd)}</>
             : <span style={s.muted}>${aws.budget.toFixed(2)} budget, not checked (live monitoring is off)</span>}
         </Row>

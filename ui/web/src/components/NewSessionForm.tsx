@@ -27,7 +27,7 @@ import { ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { agentList, cliCommand } from '../cli';
-import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
+import { analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -613,11 +613,14 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                 <input style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
               </Field>
               <Field label="AWS budget, USD (--aws-budget)" hint={monitorOn
-                ? `Estimated by live monitoring; 0: none. ${enforce ? 'Over it the AWS credentials are revoked (budget.enforce).' : 'Over it you are alerted.'}`
+                ? `An approximate estimate by live monitoring; 0: none. ${enforce ? 'Over it the AWS credentials are revoked (budget.enforce).' : 'Over it you are alerted.'}`
                 : 'Estimated by live monitoring, which is off for this session: not checked.'}>
                 <input style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />
               </Field>
             </div>
+            {monitorOn && (minutes(awsBudget) ?? config?.budget?.aws_usd ?? 0) > 0 && (
+              <div style={{ ...styles.note, marginBottom: 12 }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>
+            )}
           </Group>
 
           <Group title="Command">

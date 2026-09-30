@@ -20,7 +20,7 @@ import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
 import { GitCredentialsEditor } from '../components/GitCredentialsEditor';
-import { builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
+import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 type Data = Record<string, unknown>;
 
@@ -635,11 +635,12 @@ function ConfigForm({ config, data, org, set }: {
             chat; the AWS spend is estimated by live monitoring, in the same model call.
             {aws && !monitorOn && <strong> Live monitoring is off: the AWS budget would not be checked.</strong>}
           </div>
+          {aws && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>}
           <div style={GRID}>
             <Field label="budget.agent_tokens" hint="The agents' tokens per session (input, cache writes, output). Empty = none.">
               {text(['budget', 'agent_tokens'], config.budget.agent_tokens ?? 'none', { type: 'number' })}
             </Field>
-            <Field label="budget.aws_usd" hint="Estimated AWS spend per session, in US dollars; needs analysis.monitor_minutes. Empty = none.">
+            <Field label="budget.aws_usd" hint="Approximate AWS spend per session, in US dollars, estimated by live monitoring (needs analysis.monitor_minutes). Empty = none.">
               {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
             </Field>
             <Field label="budget.enforce" hint="Over the budget: stop the session (tokens), revoke its AWS credentials (AWS). Off: you are alerted and decide.">

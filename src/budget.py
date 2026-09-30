@@ -293,7 +293,9 @@ def context_lines(budget: Any, agents: Sequence[Agent], monitor_minutes: int, aw
                 else "the user is alerted and may revoke the session's AWS credentials")
         lines.append(f"- AWS spend: **${usd:,.2f}** for this session, estimated every {monitor_minutes} minutes "
                      f"from the AWS calls in CloudTrail (what they cost once, and what the resources they start "
-                     f"cost per hour while they run); over the budget, {what}.")
+                     f"cost per hour while they run); over the budget, {what}. The estimate is approximate and "
+                     f"misses costs CloudTrail does not show (data transfer, storage, per-request use): keep the "
+                     f"real spend well within it.")
     lines += [
         "- Stay within it: prefer small, cheap steps, avoid re-reading large files or outputs you already have, "
         "and do not start or leave running AWS resources the task does not need (stop or delete what you "

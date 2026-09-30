@@ -1368,6 +1368,14 @@ class Session:
             then = ("the session stops (tokens) or loses its AWS credentials (AWS)" if budget.enforce
                     else "you are alerted and decide")
             print(f"Budget: {' and '.join(parts)}; over it, {then}.")
+        if self.budget.aws_checked:
+            # Said when it is turned on, not only in the documentation: the figure is easy to over-trust.
+            print("Budget: the AWS spend is an approximate estimate from list prices, made from the session's own "
+                  "management events in CloudTrail (in its profiles' regions and us-east-1). It misses data events "
+                  "(S3 objects, Lambda invocations, DynamoDB items...), usage billed without a call (data transfer, "
+                  "storage over time, requests), resources other services start for you, discounts and the free "
+                  "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
+                  "(docs/budget.md#limits).")
 
     def request_stop(self) -> None:
         """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""

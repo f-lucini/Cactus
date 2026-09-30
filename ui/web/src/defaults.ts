@@ -74,3 +74,9 @@ export function deniedBy(host: string, deny: string[]): boolean {
 // What ✕ on a built-in deny entry does, and what a lifted one means (the session form and Settings).
 export const LIFT_TITLE = 'lifts it (egress.undeny): the session can then reach such endpoints, which anyone can own, so data can leave through them';
 export const LIFTED_TITLE = 'Lifted by egress.undeny: reachable, although anyone can own such an endpoint';
+
+/** Shown wherever an AWS budget is set: the figure is easy to over-trust (docs/budget.md#limits). */
+export const AWS_ESTIMATE_WARNING = 'Approximate: estimated from list prices, from the session\'s own management events '
+  + 'in CloudTrail (its profiles\' regions and us-east-1). It misses data events (S3 objects, Lambda invocations, '
+  + 'DynamoDB items…), usage billed without a call (data transfer, storage over time, requests), resources other '
+  + 'services start for you, discounts and the free tier. Check the Billing console; use AWS Budgets for limits that must hold.';

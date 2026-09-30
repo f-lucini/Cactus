@@ -1087,6 +1087,19 @@ class TestMonitorWiring:
         session.stop()
         assert session.budget._stop.is_set() and (session.session_dir / BUDGET_FILE).exists()
 
+    def test_an_aws_budget_is_said_to_be_approximate(self, workspace, tmp_path, monkeypatch, capsys):
+        from cactus.budget import BudgetWatch
+        from cactus.config import AnalysisConfig, BudgetConfig
+
+        monkeypatch.setattr(BudgetWatch, "start", lambda self: None)
+        session = make_session(Config(profiles=["default"], budget=BudgetConfig(aws_usd=5),
+                                      analysis=AnalysisConfig(monitor_minutes=10)), workspace,
+                               Layout(tmp_path / ".cactus"))
+        session._start_budget()
+        out = capsys.readouterr().out
+        assert session.budget.aws_checked and "$5.00 of AWS spend" in out
+        assert "approximate estimate" in out and "data events" in out and "AWS Budgets" in out
+
     def test_no_budget_no_thread(self, quiet_host, workspace, tmp_path, monkeypatch):
         monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
         session = make_session(Config(profiles=[]), workspace, Layout(tmp_path / ".cactus"))
