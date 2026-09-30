@@ -1,6 +1,6 @@
 # Using the terminal
 
-Everything Cactus does is available from the `cactus` command; the [Web UI](ui.md) drives the same code.
+Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the same code.
 
 **Topics**
 
@@ -14,49 +14,53 @@ Everything Cactus does is available from the `cactus` command; the [Web UI](ui.m
 
 | Command | What it does |
 |---|---|
-| `cactus start <workspace>`, or `cactus <workspace>` | Starts a session: resolves profiles, roles and policies, asks you to confirm them, assumes the roles, opens the editor on the container, then renews the credentials and answers permission requests until you stop it |
-| `cactus stop <workspace>` | Stops the session on that workspace, from any terminal; also cleans up after a session whose process died |
-| `cactus report [<session id>]` | The activity report of a session; without an id, lists the recent sessions. See [Reports and monitoring](reports.md) |
-| `cactus setup …` | Deploys the Cactus roles, and optionally the Athena table: see [Setting up AWS](aws-setup.md) |
+| `cactus start <workspace>`, or `cactus <workspace>` | Starts a session: you confirm its roles and policies, the editor opens, and Cactus renews credentials and answers requests until you stop it |
+| `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died |
+| `cactus report [<session id>]` | A session's [activity report](reports.md); without an id, the recent sessions |
+| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table |
 
-One session per workspace runs at a time. Stop it with `Ctrl+C` in its terminal, with `cactus stop`, or from the Web UI.
+One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI.
 
 ## Starting a session
 
 ```bash
-cactus ~/proj                                   # the configuration's profiles and policies (default: `default`, read-only)
+cactus ~/proj                                   # profiles and policies from the configuration (default: `default`, read-only)
 cactus ~/proj -p default=poweruser              # PowerUserAccess for this session
-cactus ~/proj -p dev=poweruser -p prod          # dev power user, prod as configured
+cactus ~/proj -p dev=poweruser -p prod          # dev as power user, prod as configured
 cactus ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --policy-file 'dev-*=~/extra.json'
 cactus ~/proj -p none                           # no AWS credentials at all
 cactus ~/proj --egress allowlist                # the container reaches only allowed hosts
-cactus ~/proj --report-after 5 --monitor-every 15   # an automatic report, and a review every 15 min
+cactus ~/proj --egress allowlist --set egress.deny+=marketplace.visualstudio.com   # one more denied host, this session only
+cactus ~/proj --git-token github.com            # only the github.com token from git.credentials
+cactus ~/proj --report-after 5 --monitor-every 15   # a report after the session, a review every 15 min
 ```
 
 ### Options
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[=POLICY]` | A host profile (name or glob from `~/.aws/config`), and optionally the managed policy **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`), a name or an ARN, always inside the role's own policy. Repeatable, also for several policies on one profile. Without `=POLICY`, the configuration's policy for that profile. See [Session policies](session-policies.md) |
-| `--no-aws`, or `-p none` | No AWS credentials: no role is assumed and nothing is mounted at `~/.aws` (with `auth: bedrock`, only the agent's own profile). The container, git and the editor work as usual |
-| `--policy-file [PROFILE=]PATH` | The inline JSON policy of the matching profiles (all without `PROFILE=`), in place of the configuration's |
+| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: `readonly`, `poweruser`, `viewonly`, a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable |
+| `--no-aws`, or `-p none` | No AWS credentials; with `auth: bedrock`, only the agent's profile. Git and the editor still work |
+| `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `-r`, `--role [PROFILE=]ROLE` | The IAM role to assume (default `CactusAgentRole`): *which* role, not a permission level |
-| `--region REGION` | Region for the STS calls (default: each profile's) |
-| `-a`, `--ask-access true\|false` | Let the agent ask for more permissions (default `true`). See [Permission requests](permission-requests.md) |
-| `-g`, `--escalation-guard off\|low\|medium\|high` | Privilege-escalation denies. See [Escalation guard](session-policies.md#escalation-guard) |
-| `--egress open\|allowlist` | The container's network access. See [Network access](egress.md) |
-| `--agent claude-code\|codex\|none` | The coding agent (default from `agent`: Claude Code, none with Cursor and Kiro). Both: `--agent claude-code,codex`, or the option twice; `none` for the editor's own AI only. See [Agents and editors](agents-and-editors.md) |
-| `--ide vscode\|cursor\|kiro` | The editor that opens on the container (default from `ide`: VS Code). Kiro attaches over SSH: see [Kiro](agents-and-editors.md#kiro) |
-| `--report-after MINUTES` | Run the activity report that many minutes after the session ends; `0` is off (default `analysis.auto_minutes`) |
-| `--monitor-every MINUTES` | Review new activity every that many minutes (5 to 240) while the session runs; `0` is off (default `analysis.monitor_minutes`) |
-| `-e`, `--extension ID` | An extra editor extension (`publisher.name`); repeatable |
-| `-t`, `--tool PACKAGE` | An extra Ubuntu package in the tools image; repeatable. See [Container tools](container.md) |
+| `--region REGION` | STS region (default: each profile's) |
+| `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
+| `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
+| `--egress open\|allowlist` | [Network access](egress.md) |
+| `--agent claude-code\|codex\|none` | The [coding agent](agents-and-editors.md) (default from `agent`: Claude Code, none with Cursor and Kiro). Both: `claude-code,codex`. `none`: the editor's own AI |
+| `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
+| `--report-after MINUTES` | A report that long after the session; `0`: off (default `analysis.auto_minutes`) |
+| `--monitor-every MINUTES` | Review activity every 5 to 240 minutes; `0`: off (default `analysis.monitor_minutes`) |
+| `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable |
+| `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable |
+| `-s`, `--set KEY=VALUE` | Any configuration key, for this session, repeatable. See [below](#changing-a-setting-for-one-session) |
+| `--git-token HOST` | Only these hosts' `git.credentials` tokens (repeatable, or comma-separated); `none`: no token. With the allowlist, a host without its token stays reachable |
 | `--org NAME` | The organization settings (default: the one selected in the Web UI) |
 | `-c`, `--config PATH` | Configuration file (default `~/.cactus/cactus.yaml`) |
-| `-y`, `--yes` | Do not ask to confirm the policies, or to create a missing workspace directory |
-| `--no-ide` | Do not open the editor (open the folder yourself, or use the `devcontainer` CLI; with Kiro the container is started anyway) |
+| `-y`, `--yes` | Do not ask to confirm the policies or to create a missing workspace |
+| `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
 
-Before anything is assumed, Cactus prints what it resolved and waits for `y`:
+Before assuming any role, Cactus prints this and waits for `y`:
 
 ```
 Profile       Account       Role               Session policies (managed)            Inline
@@ -65,21 +69,32 @@ dev-payments  111111111111  CactusAgentRole    ReadOnlyAccess, AWSLambda_FullAcc
 prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess           (deny sts:AssumeRole* only)
 ```
 
+### Changing a setting for one session
+
+`--set KEY=VALUE` sets a [configuration](configuration.md) key for this session, dotted into its section (`egress.packages`). `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada, email: ada@example.com}`). Text YAML cannot read, such as `*.example.com`, is kept as it is. An empty VALUE means the default. It is checked as in the file, where an unknown top-level key is an error. The dedicated flags (`--egress`, `-p`, `--tool`, …) win over it.
+
+```bash
+cactus ~/proj --set 'git.identity={name: Ada, email: ada@example.com}' --set git.ssh_key=   # no SSH key
+cactus ~/proj --set 'egress.undeny+=*.execute-api.*.amazonaws.com'   # your API Gateway endpoint
+```
+
+Before lifting a built-in deny entry, read [AWS names refused by default](egress.md#aws-names-refused-by-default).
+
 ### Report options
 
 | Option | Meaning |
 |---|---|
-| `--no-analysis` | Evidence and deterministic findings only; no model |
-| `--level critical\|medium\|low` | How much to report; `low` also analyses read events |
-| `--athena true\|false` | Query the organization trail in the log archive account instead of CloudTrail LookupEvents |
-| `--engine claude\|codex\|bedrock` | Where the analysis runs: that agent's CLI in the sandbox, or Amazon Nova on `analysis.profile`. See [Which model runs the analyses](reports.md#which-model-runs-the-analyses) |
+| `--no-analysis` | Evidence and rule-based findings only, no model |
+| `--level critical\|medium\|low` | How much to report; `low` adds read events |
+| `--athena true\|false` | Query the organization trail in the log archive account, not CloudTrail LookupEvents |
+| `--engine claude\|codex\|bedrock` | [Where the analysis runs](reports.md#which-model-runs-the-analyses): that agent's CLI in the sandbox, or Amazon Nova on `analysis.profile` |
 | `--no-notify` | Do not raise a notification |
 | `--build` | Rebuild the analysis image |
 | `--org NAME`, `-c PATH` | As for `start` |
 
 ## Working with several accounts
 
-List the host profiles, and map a role and a policy to each; the first match wins:
+Map a role and a policy to each host profile (first match wins):
 
 ```yaml
 profiles: [dev-payments, dev-orders, "prod-*"]
@@ -98,19 +113,19 @@ policies:
       managed: [ReadOnlyAccess, AWSLambda_FullAccess]
 ```
 
-Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`), all renewed by one loop. Commands in the container name their profile, unless `default_profile` makes one of them the container's `[default]`. For one session, `-p PROFILE=POLICY` and `-r PROFILE=ROLE` are checked before the file's rules.
+Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`). `default_profile` makes one of them the container's `[default]`. `-p PROFILE=POLICY` and `-r PROFILE=ROLE` come before the file's rules.
 
 ## The configuration file
 
-`~/.cactus/cactus.yaml`, or the file given with `--config`, stays on your machine and is never mounted into the container. Every key is optional; command-line options win over the file, and the file over the defaults. The Web UI's **Settings** page edits the same file. Every key is in the [Configuration reference](configuration.md); [examples/cactus.yaml](../examples/cactus.yaml) is an annotated example.
+`~/.cactus/cactus.yaml` (or `--config`) stays on your machine, never in the container. Every key is optional; command-line options win. The Web UI's **Settings** page edits it. See the [Configuration reference](configuration.md) and the annotated [examples/cactus.yaml](../examples/cactus.yaml).
 
 ## Settings per organization
 
-An organization file, under `~/.cactus/orgs/`, has the same keys and is laid over the main configuration: it says only what differs, typically profiles, roles and the log archive account. `cactus setup --org <name>` writes one with the roles it deployed.
+An organization file in `~/.cactus/orgs/` is laid over the main configuration. It holds only what differs, usually profiles, roles and the log archive account. `cactus setup --org <name>` writes one.
 
 ```bash
 cactus start --org acme ~/project
 cactus report <id> --org acme
 ```
 
-Without `--org`, the organization selected in the Web UI's **Settings** applies to the terminal too. To share organization files with a team, point `orgs_dir` at a synced folder.
+Without `--org`, the one selected in the Web UI's **Settings** applies. To share these files with a team, point `orgs_dir` at a synced folder.

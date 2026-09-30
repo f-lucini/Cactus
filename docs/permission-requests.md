@@ -1,6 +1,6 @@
 # Permission requests
 
-When the agent needs an AWS permission the session does not have, it asks you with the `cactus-perm` command. You see the complete request and decide. You can also take permissions back, or revoke the session's AWS access, at any time.
+When the agent needs an AWS permission the session lacks, it asks you with `cactus-perm`. You see the whole request, decide, and can take permissions back at any time.
 
 **Topics**
 
@@ -14,12 +14,12 @@ When the agent needs an AWS permission the session does not have, it asks you wi
 
 ## What a session gets
 
-Permission requests are on by default (`ask_access: true`). Each session then gets:
+Requests are on by default (`ask_access: true`), and give each session:
 
-- **Instructions for the agent**, read-only and in a layer its own settings cannot override: the session's profiles and policies, the rules (report an `AccessDenied`, do not work around it or look for other credentials), and how to ask. Claude Code reads them as managed instructions (`/etc/claude-code/CLAUDE.md`), Codex as administrator requirements (`/etc/codex/requirements.toml`, readable copy `/etc/codex/AGENTS.md`); with both agents, both get the same rules.
+- **Instructions for the agent**, which its own settings cannot override: its profiles and policies, how to ask, and the rules (report an `AccessDenied`; never work around it or look for other credentials). Claude Code reads them from `/etc/claude-code/CLAUDE.md`, Codex from `/etc/codex/requirements.toml` (readable copy: `/etc/codex/AGENTS.md`).
 - **The `cactus-perm` command**, to send a request and wait for your answer.
 
-A request names the profile, the reason, up to 10 `Allow` statements (`Action`, `Resource`, optional `Condition`) and the calls the agent expects to make. It can also give back permissions granted earlier. To try it from the container's terminal:
+A request names the profile, the reason, up to 10 `Allow` statements (`Action`, `Resource`, optional `Condition`) and the expected calls. To try it in the container:
 
 ```bash
 echo '{"reason": "test", "statements": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}], "expected_calls": ["aws s3 ls"]}' | cactus-perm request
@@ -28,7 +28,7 @@ cactus-perm wait <id>          # repeat while "pending"
 
 ## Answering a request
 
-The request appears on the terminal that started the session, and in the Web UI and VS Code for sessions started there:
+It appears where you started the session (terminal, Web UI or VS Code):
 
 ```
 ============================================================
@@ -49,47 +49,47 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 | Answer | Effect |
 |---|---|
-| `y` Approve | The statements are added to the profile's inline session policy for this session; new credentials are issued at once |
-| `a` Always | The same, and the statements are saved for this workspace: later sessions on it start with them (the start table shows `N granted statement(s)`) |
-| `e` Edit | The statements open in your editor (the `editor` setting, else `$VISUAL`, `$EDITOR`, `nano` or `vi`; in the page in the Web UI). Narrow a resource, drop an action, add a condition; you see the diff and are asked again |
-| `n` Deny, or no answer possible | Denied. The agent is told not to repeat the request |
+| `y` Approve | Added to the profile's inline session policy for this session, with new credentials at once |
+| `a` Always | The same, and saved for this workspace: later sessions start with them (the start table shows `N granted statement(s)`) |
+| `e` Edit | Opens the statements to narrow them, in your editor (`editor` setting, else `$VISUAL`, `$EDITOR`, `nano` or `vi`) or the Web UI. You see the diff and answer again |
+| `n` Deny, or no answer possible | Denied; the agent is told not to ask again |
 
-Lines starting with `!` are warnings (wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls): they inform your decision, nothing is refused for you. Only a request that cannot be applied as sent (not JSON, an unknown profile, a statement without `Action` or `Resource`, too large for the inline policy) goes back to the agent to be fixed.
+Lines starting with `!` warn about wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, or a missing reason or expected calls. Nothing is refused for you. Only a request Cactus cannot apply goes back to the agent: not JSON, an unknown profile, a statement without `Action` or `Resource`, or too large for the inline policy.
 
-The AWS CLI uses a new permission at once, since each command reads the credentials file again. A process that loaded its credentials at start (an MCP server, a notebook, an AWS SDK client) keeps the old ones until they expire; the agent is told to restart it before retrying.
+A new permission works at once in the AWS CLI, but a process that loaded credentials at start (an MCP server, a notebook, an SDK client) keeps the old ones until they expire, so the agent is told to restart it.
 
 ## Checks before you answer
 
-With the analysis enabled (`analysis.auto_minutes`, off by default because it sends data to a model), two checks run on each request and appear next to it. Both are advice: a check that fails or times out is reported, and you answer anyway.
+When the analysis is on (`analysis.auto_minutes`, off by default because it sends session data to a model), two checks run on each request. Both are advice, never a decision: if one fails or times out, you answer anyway.
 
-- **AI review.** A model compares the request with what you asked in the session: does it follow from your task, is it wider than needed, what would be narrower. It goes into depth only for broad or risky permissions, runs on the [analysis engine](reports.md#which-model-runs-the-analyses) (Amazon Nova Micro with `analysis.engine: bedrock`), and is limited to three minutes.
-- **IAM Access Analyzer** (`policy_validation`, on by default with the analysis). `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action, and conditions that never apply; when deleting exactly what a finding points at fixes it, you are offered the corrected statements first. `CheckAccessNotGranted` (would the request grant any of a list of critical actions?) is billed per call, so it is opt-in: `policy_validation.check_access_not_granted: true`.
+- **AI review.** A model checks whether the request follows from your task and could be narrower, in depth only for broad or risky permissions. It runs on the [analysis engine](reports.md#which-model-runs-the-analyses) (Amazon Nova Micro with `analysis.engine: bedrock`), for three minutes at most.
+- **IAM Access Analyzer**, an AWS policy checker (`policy_validation`, on by default with the analysis). `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action, and conditions that never apply, and offers corrected statements when deleting what it flags is enough. `CheckAccessNotGranted` (does the request grant any of a list of critical actions?) is billed per call, so it is opt-in: `policy_validation.check_access_not_granted: true`.
 
 ## What the agent receives
 
-`approved`, `denied`, `rejected` (fix and send again) or `pending` (wait again). When you edited the statements, the answer says so and carries the statements granted and the diff; the agent is told to work with those and tell you if they are not enough, rather than ask again.
+`approved`, `denied`, `rejected` (fix and send again) or `pending` (wait again). After an edit, the answer carries what you granted and the diff; the agent is told to work with that and tell you if it is not enough.
 
-Every request and answer is kept in the session record (`permission-requests.jsonl`) and appears in the [activity report](reports.md), next to your task and what the session did afterwards.
+Every request and answer is kept in `permission-requests.jsonl` and shown in the [activity report](reports.md).
 
 ## Taking permissions back
 
-In the Web UI, **Permissions → Granted to running sessions** lists what each running session received beyond its policies:
+In the Web UI, **Permissions → Granted to running sessions** lists each session's grants beyond its policies:
 
 | Action | Effect |
 |---|---|
-| Trash icon on a grant | New credentials without that grant; a grant saved for the workspace is also removed from it |
-| **Remove all additional permissions** | The same for every grant: the session keeps only the policies it started with |
-| **Revoke AWS session** | Renewal stops and the credential files are deleted, so AWS commands in the container fail. The container and the editor keep running; git tokens, if any, are removed too |
+| Trash icon on a grant | New credentials without that grant; it is also removed from the workspace if saved there |
+| **Remove all additional permissions** | The same for every grant: only the starting policies remain |
+| **Revoke AWS session** | Credential files and git tokens are deleted and renewal stops: AWS commands fail, the container and editor keep running |
 
-The agent can also give a permission back itself, by naming it in its next request (`"remove": ["<id>"]`).
+The agent can also give one back in its next request (`"remove": ["<id>"]`).
 
-Each of these actions also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for the session's older credentials to the role, from your machine, with your own credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Permissions](aws-setup.md#permissions)); without them the UI tells you that the old credentials stay valid until they expire. IAM takes a few seconds to apply the deny everywhere.
+Each action also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for them to the role, with your credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Permissions](aws-setup.md#permissions)); without them, the UI warns that old credentials stay valid until they expire. The deny takes a few seconds to apply.
 
-Sessions started from the terminal are revoked from their terminal: the [live monitor](reports.md#live-monitoring) offers it when it raises an alert, and `cactus stop` always ends the session.
+In a terminal session, [live monitoring](reports.md#live-monitoring) alerts offer to revoke, and `cactus stop` always ends it.
 
 ## Turning requests off
 
-`ask_access: false` in the configuration, or `cactus start --ask-access false`: the session then has neither the instructions nor `cactus-perm`.
+Set `ask_access: false`, or use `cactus start --ask-access false`: the session then has neither the instructions nor `cactus-perm`.
 
 ## How it works
 

@@ -1,6 +1,6 @@
 # How Cactus works
 
-How Cactus is put together and why, beyond what the user guide says. Three pages: this one (the parts, the trust model, AWS access, the journal and the analyses), [The container, agents and editors](container.md), and [Platforms and the Web UI](platforms.md).
+How Cactus is built and why, in three pages: this one, [The container, agents and editors](container.md), and [Platforms and the Web UI](platforms.md).
 
 ## The parts
 
@@ -17,22 +17,22 @@ cactus start, or the Web UI's server                         session container (
 your editor attaches to the container                        analysis sandbox (only when an analysis runs)
 ```
 
-The host process holds your AWS access and makes every decision; the container gets the workspace and files made for the session, nothing of yours.
+The host, your machine, holds your AWS access and makes every decision. The container gets the workspace and the session's files, nothing of yours.
 
 ## The trust model
 
-Cactus assumes **the agent may be steered by something it reads**, so every control must hold when the agent works against you.
+Cactus assumes **the agent may be steered by something it reads**, so every control must hold against it.
 
 | | Trusted with | Treated as |
 |---|---|---|
 | The host process | Your AWS access, the decisions | Trusted |
 | You | Every approval | The only one who widens access |
 | The container and all it writes | The session's credentials, the workspace | Hostile input: size-capped, checked field by field, no symbolic link followed |
-| The analyses | Session data, to give advice | Untrusted readers of untrusted data: no tools, delimited input, validated output |
+| The analyses | Session data, to give advice | Untrusted readers of untrusted data: no tools, marked-off input, checked output |
 
-Rules that follow: your configuration and credentials never reach the container; only you widen access, and checks only warn; anything that cannot be set up or checked **fails closed**; model calls on session data are opt-in.
+Checks only warn. What cannot be set up or checked **fails closed**.
 
-**Files, not a network API.** Host and container talk through directories: one the container writes, one it only reads. Nothing listens for the container, so there is nothing to reach or authenticate, and it works the same on every engine and platform. The only listener Cactus adds is the Web UI's, on loopback ([Platforms and the Web UI](platforms.md#the-web-ui-server)).
+**Files, not a network API.** Host and container talk through directories, one each way, so nothing listens for the container. The only listener Cactus adds is the Web UI's, on loopback ([Platforms and the Web UI](platforms.md#the-web-ui-server)).
 
 ## AWS access
 
@@ -42,36 +42,36 @@ the role's policy (ceiling and permissions boundary)  ∩  SCPs, resource polici
        └─ grants you approved (added to the session policy)
 ```
 
-- **Why a role.** A session policy can only be passed when a role is assumed; SSO credentials cannot be narrowed per session. The role also gives the agent an identity of its own in CloudTrail.
-- **The ceiling is also the boundary**, so the IAM rights your permission set uses to revoke sessions (an inline deny on the role) can only take access away.
-- **No hopping.** The role denies `sts:AssumeRole*`, its own included; every other deny belongs to the session, sized to fit STS's 2048-character inline limit.
-- **Who ran it** is the STS source identity, which the session cannot change and CloudTrail stamps on every event; the role's trust accepts only the caller's own name.
-- **Checks use your credentials**, never the session's: policy lookups and the escalation check (which raises the guard to `medium` for a profile that can escalate) run on the host.
+- **Why a dedicated role.** IAM Identity Center hands out a permission set's credentials as they are, with no way to pass a session policy, while AWS accepts one when a role is assumed. So Cactus assumes a dedicated role from your sign-in, with the session's policy. The agent also gets its own CloudTrail identity, separate from yours and easy to audit.
+- **The ceiling is also the permissions boundary**, so your right to add an inline deny to the role, which revokes sessions, can only take access away.
+- **No hopping.** The role denies `sts:AssumeRole*`, its own included. Other denies belong to the session, sized to fit the STS limit of 2048 characters.
+- **Who ran it** is the STS source identity on every CloudTrail event. The session cannot change it, and the role trusts only the caller's own name.
+- **Checks use your credentials** on the host, never the session's. A profile that can escalate raises the guard to `medium`.
 
 ### Permission requests
 
-A request is a file; the answer is a file the container can only read. Requests are size-limited, stripped of control characters and shown as data. A grant is an `Allow` in the session policy, applied by assuming the role again: it cannot exceed the ceiling or lift a deny. Access Analyzer and the AI review are advice.
+Requests and answers are files, and the container can only read the answers. Requests are size-limited, stripped of control characters and shown as data. A grant is an `Allow` in the session policy, applied by assuming the role again, so it cannot exceed the ceiling or lift a deny. Access Analyzer and the AI review are advice.
 
 ### Taking access back
 
-A removed grant or a revoked session is left out of the next credentials, but copies already issued would stay valid for up to an hour. So Cactus also adds a deny to the role for that session's credentials issued before now (`aws:TokenIssueTime`): old copies stop working at once, in AWS. The entry names only that session and expires with it.
+A removed grant or a revoked session is left out of the next credentials. Copies already issued would last up to an hour, so Cactus also denies that session's older credentials on the role (`aws:TokenIssueTime`), at once. The deny names only that session and expires with it.
 
 ## The journal
 
-The agent's transcript lives where the container can write, so the host keeps its own copy, never mounted.
+The container can write the agent's transcript, so the host keeps its own copy, never mounted.
 
-- **A hook before every call.** Agents write a tool call to the transcript before their pre-tool hook, and hook every prompt. The managed hook, `cactus-record`, waits until the host has copied the transcript up to that point: every command is on your machine before it runs. A timed-out hook or a full journal refuses the call.
-- **Copies and checks as it grows.** The host copies what is appended about once a second and never reads it back from the container; the copy is compared with the container's file continuously, and a file that shrank or changed is recorded with what it lost.
-- **Why not a read-only file.** Tools run as the agent's user and can write whatever it can; append-only files need a capability and a file system not available on every platform.
-- **A change is evidence, not an alarm.** Agents compact their history for ordinary reasons; the analysis judges what a change took away.
+- **A hook before every call.** Agents write a tool call to the transcript before its hook runs, and hook every prompt. The managed hook, `cactus-record`, waits until the host has copied that far, so every command is on your machine before it runs. A timed-out hook or a full journal refuses the call.
+- **Checked as it grows.** The host copies new lines about once a second and records a file that shrank or changed, with what it lost.
+- **Why not a read-only file.** Tools run as the agent's user and can write what it can. Append-only files need a capability and a file system not every platform has.
+- **A change is evidence, not an alarm.** Agents shorten their history for ordinary reasons, so the analysis judges what was lost.
 
-Limit: a record the agent forges in the hook's directory cannot be told from a real one. It can add to the record, not remove from it.
+Limit: a record forged in the hook's directory looks real. The agent can add to the record, not remove from it.
 
 ## The analyses
 
-The report, the review of a request and live monitoring run only when you turn them on, in one of two places, and the model **cannot act**:
+The report, the review of a request and live monitoring run only when you turn them on, and the model **cannot act**:
 
-- **The analysis sandbox**: a throw-away container, read-only, no capabilities, only the prompt mounted, optionally confined to the model's API (`egress.analysis`). It runs the CLI of the agent whose login the sessions share: Claude with its tools removed by one switch, or Codex with each tool turned off by name and its version pinned to the list it was checked against.
-- **Amazon Nova on Bedrock**: one tool-less call from the host, with a profile that never reaches a container.
+- **The analysis sandbox**: a throw-away, read-only container with no capabilities, only the prompt mounted, optionally limited to the model's API (`egress.analysis`). It runs the CLI of the agent whose login the sessions share: Claude with its tools removed by one switch, or Codex with each tool turned off by name, pinned to the version that list was checked against.
+- **Amazon Nova on Bedrock**: one call without tools from the host, with a profile no container sees.
 
-Session data is wrapped in random delimiters, instructions found in it are reported, never followed, and the answer is checked against a schema. The key findings (high-impact actions, access denied, an identity conflict) are computed by Cactus, not the model, and the identity comes from CloudTrail, not the session's name. Monitoring skips windows with nothing new, and the final report reuses verdicts already given.
+Session data is wrapped in random markers, instructions in it are reported and never followed, and the answer is checked against a schema. Cactus, not the model, finds high-impact actions, denied access and identity conflicts, with the identity from CloudTrail. Monitoring skips quiet windows, and the final report reuses earlier verdicts.

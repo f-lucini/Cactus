@@ -1,6 +1,6 @@
 # Git security
 
-Git works in the container for everyday use (commits, branches, diffs) and, with a token you give it, for pushes and private clones. Your own git configuration and credentials stay on your machine, and git in the container cannot change what your machine's git will run later.
+Git works in the container for everyday use and, with a token you give it, for pushes and private clones. Your git configuration and credentials stay on your machine, and the container cannot change what your machine's git runs later.
 
 **Topics**
 
@@ -16,7 +16,7 @@ Git works in the container for everyday use (commits, branches, diffs) and, with
 
 ## What git uses in the container
 
-Only a read-only file Cactus writes for the session, plus the repository's own `.git/config`. So `git config --global` fails, as does `git config` in the workspace's repository ([below](#protecting-your-machines-git)), and neither your `~/.gitconfig` nor your credentials are used: no credential helper, no SSH agent, and a password prompt fails instead of reaching your machine.
+A read-only file Cactus writes for the session, plus the repository's own `.git/config`. So `git config --global` fails, as does `git config` in the workspace's repository ([below](#protecting-your-machines-git)). Your `~/.gitconfig`, credentials and SSH agent are not used, and a password prompt fails instead of reaching your machine.
 
 ## Identity
 
@@ -42,7 +42,7 @@ git:
       # username: x-access-token             # default; GitLab: oauth2
 ```
 
-1. Create a token for the agent, not your own: on GitHub a fine-grained token limited to the repositories and permissions the task needs (*Contents: read and write*), with a short expiry; on GitLab a project or group access token.
+1. Create a token for the agent, not your own. GitHub: a fine-grained token for only the repositories and permissions the task needs (*Contents: read and write*), with a short expiry. GitLab: a project or group access token.
 2. Save it in a file only you can read:
 
    ```bash
@@ -50,57 +50,54 @@ git:
    (umask 077; printf '%s\n' '<token>' > ~/.cactus/git/github.token)
    ```
 
-3. Add the `credentials` entry (or use **Settings → Git in the container** in the Web UI) and start a session. The start line shows `Git: <identity>; HTTPS tokens for github.com (acme/*, acme-tools/cli)`.
+3. Add the `credentials` entry (or use *Git* in the Web UI's **Settings → Network and git**) and start a session. The start line shows `Git: <identity>; HTTPS tokens for github.com (acme/*, acme-tools/cli)`.
 
-Git uses the token over HTTPS for the listed repositories (SSH remotes on that host are rewritten to HTTPS); any other repository gets none, and git says why. The agent is told where it can push. The token is read at start (a missing file stops the start), delivered read-only, and deleted when the session stops or you revoke it. With the [network allowlist](egress.md), these hosts are reachable automatically.
+Git uses the token over HTTPS, for the listed repositories only (SSH remotes on that host become HTTPS); the agent is told where it can push. The token is read at start (a missing file stops the start), delivered read-only, and deleted when the session stops or you revoke it. With the [network allowlist](egress.md), these hosts are reachable.
+
+### Tokens for one session
+
+- Web UI start form, **Advanced → Git**: tick the config's tokens this session gets. **Tokens for this session** adds more (host, token file, owner/repo globs); the form sends the file's path, never the token.
+- `--git-token HOST` (repeatable) keeps only those of the config's tokens; `--git-token none`, none.
+- `--set 'git.credentials+={host: gitlab.example.com, token_file: ~/.cactus/git/gitlab.token}'` adds one; `--set git.ssh_key=` leaves the SSH key out ([Command line](cli.md#options)).
 
 ## SSH keys
 
-A token is the better choice: it can be scoped to single repositories and expires. When the remote only takes SSH, one private key can be copied into the session instead (off by default):
+A token is better: it can be limited to single repositories and expires. When the remote only takes SSH, one private key can be copied into the session (off by default):
 
 ```yaml
 git:
   ssh_key: ~/.cactus/git/deploy_key      # the private key, not the .pub
 ```
 
-It is delivered read-only, used as git's only identity (`IdentitiesOnly=yes`), and deleted with the tokens. **Anything in the container can read it** and use it on any host that accepts it: use a deploy key for the one repository that needs it, never your personal key. On native Windows, mounted files have mode `0777` and SSH refuses the key: use `credentials` there.
+It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it on any host that accepts it: use a deploy key for the one repository that needs it, never your personal key. On native Windows, mounted files have mode `0777` and SSH refuses the key: use `credentials` there.
 
 ## What VS Code would otherwise bring in
 
-The Dev Containers extension (VS Code's and Cursor's) does a few things a session does not want, and Cactus switches each off; Kiro, over SSH, gets the same settings and forwards no port on its own.
+The Dev Containers extension (VS Code's and Cursor's) would bring your git access into the container. Cactus turns off, for Kiro over SSH too:
 
-| What the editor does | In a Cactus session |
-|---|---|
-| Copies your `~/.gitconfig` into the container | Not read: git reads the session's file (`GIT_CONFIG_GLOBAL`), and the system file is off |
-| Installs a credential helper that forwards your git credentials | Not read, and no helper is inherited from anywhere else |
-| Answers credential prompts in container terminals from your signed-in account (`GIT_ASKPASS`) | Off: `git.terminalAuthentication` and `github.gitAuthentication` are false, and `GIT_TERMINAL_PROMPT=0`, so a push uses the session's token or fails |
-| Forwards the gpg-agent and X11 sockets | Blocked with an empty file over each socket |
+- your `~/.gitconfig` and the editor's credential helper (git reads only the session's file, `GIT_CONFIG_GLOBAL`);
+- answers to git prompts from your signed-in account (`GIT_ASKPASS`), so a push uses the session's token or fails;
+- gpg-agent and X11 forwarding.
 
-One path stays open by design: an **extension you add** (`--extension`, `extensions`) can ask the editor on your machine for an account you are signed in to. The editor asks you once and remembers (**Accounts → Manage Trusted Extensions** takes it back). Cactus names these extensions at start:
-
-```
-Extensions added to this session: github.vscode-pull-request-github. One can ask your VS Code
-for the GitHub account you are signed in with (it asks you to allow it once); add only extensions you
-would trust with it.
-```
+One path stays open by design: an **extension you add** (`--extension`, `extensions`) can ask your editor for an account you are signed in to. The editor asks you once (**Accounts → Manage Trusted Extensions** takes it back). Cactus names these extensions at start: add only ones you would trust with that account.
 
 ## Settings from your own git config
 
-Only `user.name` and `user.email` are copied by default (with `identity: host`). Name any others you want:
+Only `user.name` and `user.email` are copied (with `identity: host`). Name others to carry over:
 
 ```yaml
 git:
   host_config: [pull.rebase, core.autocrlf, fetch.prune, rebase.autostash]
 ```
 
-Each key is read from your global git config at start (unset ones are left out), and the session's own settings are applied after them. Keys that run a command or redirect credentials are refused, with the reason: `credential.*`, `core.sshCommand`, `core.pager`, `alias.*`, `include.path`, `url.*.insteadOf`, `filter.*`, `diff.*`, `merge.*`, `gpg.*` and the rest the [git review](#protecting-your-machines-git) flags. For access, use `credentials` or `ssh_key`.
+Each is read from your global git config at start (unset ones are skipped); the session's own settings come after. Keys that run a command or redirect credentials are refused: `credential.*`, `core.sshCommand`, `core.pager`, `alias.*`, `include.path`, `url.*.insteadOf`, `filter.*`, `diff.*`, `merge.*`, `gpg.*` and the rest the [git review](#protecting-your-machines-git) flags. For access, use `credentials` or `ssh_key`.
 
 ## Protecting your machine's git
 
-Git on your machine runs the hooks and some settings of the repositories it works in. So that the container cannot plant them:
+Git on your machine runs the hooks and some settings of its repositories. So that the container cannot plant them:
 
 - the workspace repository's `.git/hooks` and `.git/config` are read-only in the container;
-- at the end of each session, Cactus lists every hook, risky configuration setting (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, …) and new repository the session added anywhere in the workspace, nested repositories included:
+- at the end of each session, Cactus lists every hook, risky setting (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, …) and new repository the session added anywhere in the workspace, nested ones included:
 
   ```
   ============================================================
@@ -111,7 +108,7 @@ Git on your machine runs the hooks and some settings of the repositories it work
     config    /home/me/project/tool/.git/config -> core.sshcommand
   ```
 
-Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git in that workspace. It is also in the session record and the activity report.
+Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. It is also in the session record and the activity report.
 
 ## Limits
 

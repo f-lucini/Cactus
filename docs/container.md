@@ -1,6 +1,6 @@
 # Container tools and extensions
 
-Every session runs in a container from a **tools image** that Cactus builds once and reuses, so a session starts without downloading anything. You can add editor extensions, Ubuntu packages or your own tools.
+Every session runs in a container made from a **tools image**, built once and reused. You can add editor extensions, Ubuntu packages or your own tools.
 
 **Topics**
 
@@ -16,15 +16,15 @@ Every session runs in a container from a **tools image** that Cactus builds once
 | Tool | Source |
 |---|---|
 | Base image | Microsoft's devcontainers image |
-| AWS CLI v2 | The official installer, checked against the AWS CLI team's GPG key |
+| AWS CLI v2 | The official installer, GPG-checked |
 | Terraform | HashiCorp's signed APT repository |
-| git, curl, Python 3 with pip, `sshd` | Ubuntu's repositories. `sshd` never runs as a service: an editor that attaches over SSH (Kiro) starts it through `docker exec` ([Kiro](agents-and-editors.md#kiro)) |
+| git, curl, Python 3 with pip, `sshd` | Ubuntu. `sshd` runs only for [Kiro](agents-and-editors.md#kiro), never as a service |
 | IAM Policy Autopilot | A pinned release ([below](#generating-iam-policies)) |
-| The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true`; the extensions do not need it |
-| Extensions | The agent's (Claude Code or Codex), Live Preview and *Cactus session window* (closes the window when the session stops), plus yours |
-| `cactus-record` | Mounted read-only: the hook that records each prompt and tool call ([Chat journal](chat-journal.md)) |
+| The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
+| Extensions | The agent's, Live Preview, *Cactus session window* (closes the window at stop), and yours |
+| `cactus-record` | Mounted read-only: the [journal](chat-journal.md)'s hook |
 
-The container runs as the non-root user `vscode`, without `sudo`: what every session needs goes in the image. `pip install <package>` still works, under `~/.local` (on `PATH`), until the container is recreated.
+The container runs as the user `vscode`, without `sudo`. `pip install <package>` still works, under `~/.local`, until the container is recreated. Anything every session needs goes in the image.
 
 ## Extensions
 
@@ -34,7 +34,7 @@ extensions:
   - ms-python.python
 ```
 
-For one session: `cactus ~/proj -e ms-python.python`. The id is the Marketplace page's *Unique Identifier*, or from `code --list-extensions`; Cursor installs from its own marketplace, Kiro from Open VSX.
+For one session: `cactus ~/proj -e ms-python.python`. The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
 
 ## Ubuntu packages
 
@@ -42,11 +42,11 @@ For one session: `cactus ~/proj -e ms-python.python`. The id is the Marketplace 
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-For one session: `cactus ~/proj -t jq -t ripgrep`. Each set of packages gets its own image, built once (a few minutes). Both lists are in the Web UI (**Settings → Container**, and *Advanced* for one session). For a project with its own set, start with `--config ~/work/infra/cactus.yaml`.
+For one session: `cactus ~/proj -t jq -t ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Container**, or *Advanced* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
 
 ## Other tools
 
-For a tool that is not an Ubuntu package, add it to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile) and start a session: Cactus notices the change and rebuilds the image.
+Other tools go in [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile). The next session rebuilds the image.
 
 ```dockerfile
 RUN set -eux; \
@@ -55,11 +55,11 @@ RUN set -eux; \
     tflint --version
 ```
 
-Install as root into `/usr/local/bin`, from a source you can verify (a signed repository, a published checksum), with pinned versions.
+Install as root into `/usr/local/bin`, with pinned versions, from a source you can verify (a signed repository, a published checksum).
 
 ## Generating IAM policies
 
-`iam-policy-autopilot` (AWS open source) derives a baseline policy from code for the agent to trim into a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing in your account, but downloads AWS service reference data over HTTPS.
+`iam-policy-autopilot` (AWS open source) builds a first policy from code, for the agent to trim into a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing, but downloads AWS service data over HTTPS.
 
 ```bash
 # Python source using boto3 (files, not a directory)
@@ -71,11 +71,11 @@ terraform show -json plan.tfplan > plan.json
 iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
 ```
 
-Its output is generous: drop what the task does not need and replace the placeholder ARNs. `--upload-policies` and `fix-access-denied` call AWS and can create IAM policies: not for use in a session.
+Trim its output to what the task needs, and replace the placeholder ARNs. Do not use `--upload-policies` or `fix-access-denied` in a session: they call AWS and can create IAM policies.
 
 ## Rebuilding the image
 
-The image is rebuilt when its Dockerfile changes; with the agent's CLI there are images of their own (`cactus-devcontainer-cli`, `cactus-devcontainer-cli-codex`). To rebuild anyway (to update a tool or the CLI):
+The image is rebuilt when its Dockerfile changes. To update a tool or the agent's CLI anyway:
 
 ```bash
 docker images 'cactus-devcontainer*'
@@ -83,4 +83,4 @@ docker rmi cactus-devcontainer cactus-devcontainer-cli cactus-devcontainer-cli-c
 cactus ~/my-project                  # builds the image again
 ```
 
-Then run **Dev Containers: Rebuild Container** in the editor if one is open.
+Then run **Dev Containers: Rebuild Container** in an open editor.
