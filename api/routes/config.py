@@ -26,6 +26,7 @@ from cactus.config import (
     DEFAULT_ANALYSIS_AUTO_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
     DEFAULT_ANALYSIS_NOTIFY,
+    DEFAULT_ASSISTANT,
     DEFAULT_BUDGET_ENFORCE,
     DEFAULT_CHECK_ACCESS_NOT_GRANTED,
     DEFAULT_CONFIG_PATH,
@@ -163,6 +164,7 @@ DEFAULTS: dict[str, Any] = {
     "egress": {"mode": EGRESS_OPEN, "allow": [], "deny": [], "undeny": [], "packages": True, "analysis": False},
     "egress_modes": list(EGRESS_MODES),
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE},
+    "assistant": DEFAULT_ASSISTANT,
     # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
     "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
                        # By agent (its sign-in, auth: login) and by editor (its server and extensions).
@@ -333,6 +335,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "undeny": config.egress.undeny, "packages": config.egress.packages, "analysis": config.egress.analysis},
         budget={"agent_tokens": config.budget.agent_tokens, "aws_usd": config.budget.aws_usd,
                 "enforce": config.budget.enforce},
+        assistant=config.assistant,
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),

@@ -65,6 +65,11 @@ MAX_BUDGET_TOKENS = 10_000_000_000
 MAX_BUDGET_USD = 1_000_000
 DEFAULT_BUDGET_ENFORCE = False
 
+# `assistant:`: the Web UI's help assistant, which answers questions about
+# Cactus from its documentation (assistant.py). On by default: it sends a
+# model the question and the documentation, never session data.
+DEFAULT_ASSISTANT = True
+
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py:
@@ -202,6 +207,7 @@ KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
+    "assistant",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -540,6 +546,8 @@ class Config:
     git: GitConfig = field(default_factory=GitConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
+    # The Web UI's help assistant (assistant.py).
+    assistant: bool = DEFAULT_ASSISTANT
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -829,6 +837,11 @@ class Config:
 
         if "budget" in data:
             config.budget = parse_budget(data["budget"])
+
+        if "assistant" in data:
+            if not isinstance(data["assistant"], bool):
+                raise ValueError("assistant must be true or false")
+            config.assistant = data["assistant"]
 
         analysis = data.get("analysis")
         _resolve_analysis_engine(config, explicit=isinstance(analysis, dict) and analysis.get("engine") is not None)

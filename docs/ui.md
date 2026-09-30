@@ -7,6 +7,7 @@ The Web UI and the VS Code extension run the same code as the `cactus` command: 
 - [Installing](#installing)
 - [Starting the Web UI](#starting-the-web-ui)
 - [Using the Web UI](#using-the-web-ui)
+- [The help assistant](#the-help-assistant)
 - [The VS Code extension](#the-vs-code-extension)
 - [Updating](#updating)
 - [How it works](#how-it-works)
@@ -43,7 +44,7 @@ It starts the server if needed and opens the browser, signed in. The first start
 
 ## Using the Web UI
 
-The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**. Findings of a report or the live monitor show as a banner on every page, with **Revoke AWS session** for a running session; a session over its [budget](budget.md) shows there with **Stop session** or **Revoke AWS session**.
+The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**, and at its bottom right the [help assistant](#the-help-assistant). Findings of a report or the live monitor show as a banner on every page, with **Revoke AWS session** for a running session; a session over its [budget](budget.md) shows there with **Stop session** or **Revoke AWS session**.
 
 ### Sessions
 
@@ -75,6 +76,16 @@ Generate a session's report at a level (`critical`, `medium`, `low`, or `off` fo
 ### Settings
 
 The selector at the top picks the file (the main configuration, or an organization's laid over it), creates an organization and marks the default. The form covers every key, as in the [Configuration reference](configuration.md), less used ones under *More*. An empty field shows the value that applies. *Raw YAML* edits the text. The file is checked before it is saved.
+
+## The help assistant
+
+The chat button at the bottom right of the sidebar opens the Cactus assistant: ask how to do something with Cactus, in any language, and it answers from this documentation, with links to the sections it used. It is a bot with guardrails: it answers only about Cactus, only from the documentation, and never explains how to get around Cactus's own controls.
+
+- **Where it runs**: where the analyses do, on their cheapest model: Claude Haiku (or Codex at low effort) in the [analysis sandbox](reports.md#which-model-runs-the-analyses) on your shared login, or Amazon Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
+- **What it is sent**: your question, the last turns of the conversation, and the documentation sections that match the question. No session data, configuration or credentials. Do not paste secrets into it.
+- **Turning it off**: `assistant: false` (**Settings → Advanced**) hides the button. It is on by default.
+
+The conversation is kept by the page only, until you reload it or click *Clear*.
 
 ## The VS Code extension
 

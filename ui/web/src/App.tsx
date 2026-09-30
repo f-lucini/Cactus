@@ -3,8 +3,8 @@
  *
  * Four pages behind a hash (#/sessions, #/reports, #/settings, #/docs): no
  * router dependency, and any path the API serves the SPA on lands here.
- * Layout is a fixed sidebar (logo, nav, connection status, theme switch)
- * plus the page.
+ * Layout is a fixed sidebar (logo, nav, connection status, theme switch, and
+ * at its bottom right the help assistant) plus the page.
  */
 
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -14,6 +14,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
 import { NotificationBanner } from './components/NotificationBanner';
+import { AssistantButton } from './components/AssistantPanel';
 import { useNotifications, useWebSocket } from './hooks';
 import { getPreferences, getSession, getSessions, savePreferences } from './api';
 import { authHeaders } from './auth';
@@ -26,7 +27,7 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send. The same number is
 // in index.html, for the other way round: a server newer than this build.
-const REQUIRED_API_REVISION = 7;
+const REQUIRED_API_REVISION = 8;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
@@ -196,7 +197,10 @@ export function App() {
             {isConnected ? 'Connected' : 'Disconnected'}
           </div>
           <ThemeSwitch current={theme} onChange={chooseTheme} />
-          <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
+          <div style={styles.footerRow}>
+            <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
+            <AssistantButton refreshKey={page === 'settings' ? 0 : 1} />
+          </div>
         </div>
       </aside>
 
@@ -462,6 +466,8 @@ const styles: Record<string, CSSProperties> = {
 
   sidebarFooter: { marginTop: 'auto', padding: '10px 8px 0', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' },
   link: { color: colors.muted, textDecoration: 'none' },
+  // The last row: the API schema link, and the assistant's button in the corner.
+  footerRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', alignSelf: 'stretch' },
 
   statusPill: { display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 500, padding: '5px 10px', borderRadius: 20 },
   statusPillOk: { color: colors.success, backgroundColor: colors.primaryBg },

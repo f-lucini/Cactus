@@ -458,8 +458,9 @@ class ConfigResponse(BaseModel):
     git: dict[str, Any] = {}
     # Outbound network access: {mode: open|allowlist, allow, packages, analysis}.
     egress: dict[str, Any] = {}
-    # budget: {agent_tokens, aws_usd, enforce}.
+    # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
+    assistant: bool = True
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

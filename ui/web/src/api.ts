@@ -3,6 +3,9 @@
  */
 
 import type {
+  AssistantAnswer,
+  AssistantStatus,
+  AssistantTurn,
   AwsProfile,
   ConfigFile,
   ConfigResponse,
@@ -247,4 +250,14 @@ export async function getDocs(): Promise<DocSummary[]> {
 
 export async function getDoc(name: string): Promise<DocPage> {
   return apiFetch(`/documentation/${encodeURIComponent(name)}`);
+}
+
+// --- help assistant ---------------------------------------------------------
+
+export async function getAssistant(): Promise<AssistantStatus> {
+  return apiFetch<AssistantStatus>('/assistant');
+}
+
+export async function askAssistant(question: string, history: AssistantTurn[]): Promise<AssistantAnswer> {
+  return apiFetch<AssistantAnswer>('/assistant/ask', { method: 'POST', body: JSON.stringify({ question, history }) });
 }

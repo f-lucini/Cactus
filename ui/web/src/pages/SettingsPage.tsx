@@ -702,6 +702,9 @@ function ConfigForm({ config, data, org, set }: {
               {text(['orgs_dir'], config.orgs_dir || d.orgs_dir, { mono: true })}
             </Field>
           )}
+          <Field label="assistant" hint="The help assistant at the bottom of the sidebar: questions about Cactus, answered from the documentation on the analyses' cheapest model. It sends no session data.">
+            {bool(['assistant'], config.assistant)}
+          </Field>
           <Field label="debug_renewal_seconds" hint="Testing only: renew when fewer seconds than this remain.">
             {text(['debug_renewal_seconds'], config.debug_renewal_seconds ?? 'default (1200)', { type: 'number' })}
           </Field>

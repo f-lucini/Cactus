@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["answer", "on_topic", "sources"],
+  "properties": {
+    "answer": {"type": "string"},
+    "on_topic": {"type": "boolean"},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page", "anchor"],
+        "properties": {
+          "page": {"type": "string"},
+          "anchor": {"type": "string"}
+        }
+      }
+    }
+  }
+}

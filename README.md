@@ -32,7 +32,7 @@ The code is implemented by coding agents, but architectural choices and design r
 5. [Reports and monitoring](docs/reports.md): what a session did; [Session budget](docs/budget.md): a limit on its tokens and AWS spend.
 6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Troubleshooting](docs/troubleshooting.md).
 
-How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
+In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 
 ## What is the license?
 

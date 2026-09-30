@@ -307,3 +307,9 @@ class TestConfig:
     def test_set_works_too(self):
         config = Config.load(settings=["budget.aws_usd=3"])
         assert config.budget.aws_usd == 3.0
+
+    def test_assistant_on_by_default(self):
+        assert Config().assistant is True
+        assert Config._from_dict({"assistant": False}).assistant is False
+        with pytest.raises(ValueError, match="assistant must be"):
+            Config._from_dict({"assistant": "no"})

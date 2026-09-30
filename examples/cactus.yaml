@@ -215,5 +215,10 @@ budget:
 # says only what differs; pick one in Settings or with --org NAME.
 # orgs_dir: ~/.cactus/orgs
 
+# The Web UI's help assistant (docs/ui.md): questions about Cactus, answered
+# from the documentation on the analyses' engine and cheapest model. It sends
+# no session data.
+assistant: true
+
 # Testing only: renew credentials when fewer than N seconds remain (default 1200).
 # debug_renewal_seconds: 3590

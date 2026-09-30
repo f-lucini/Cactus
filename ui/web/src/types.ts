@@ -419,6 +419,8 @@ export interface ConfigResponse {
   egress: EgressConfig;
   /** A session's token and AWS budgets (none by default). */
   budget: BudgetConfig;
+  /** The Web UI's help assistant. */
+  assistant: boolean;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
@@ -496,4 +498,30 @@ export interface WSEvent {
   session_id: string;
   data: Record<string, unknown>;
   timestamp: string;
+}
+
+/** The help assistant (api/routes/assistant.py). */
+export interface AssistantStatus {
+  enabled: boolean;
+  model: string;
+  error: string;
+}
+
+export interface AssistantTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AssistantSource {
+  page: string;
+  anchor: string;
+  title: string;
+  heading: string;
+}
+
+export interface AssistantAnswer {
+  answer: string;
+  on_topic: boolean;
+  sources: AssistantSource[];
+  model: string;
 }

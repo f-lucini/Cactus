@@ -637,10 +637,10 @@ class TestOriginAndHost:
         detail = client.get(f"/api/sessions/{sid}").json()
         assert detail["budget"]["agent_tokens"]["used"] == 3
 
-    def test_config_has_the_budget(self, client, monkeypatch, tmp_path):
+    def test_config_has_the_budget_and_the_assistant(self, client, monkeypatch, tmp_path):
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         body = client.get("/api/config").json()
-        assert body["budget"] == {"agent_tokens": None, "aws_usd": None, "enforce": False}
+        assert body["budget"] == {"agent_tokens": None, "aws_usd": None, "enforce": False} and body["assistant"] is True
         assert body["defaults"]["budget"]["enforce"] is False and "budget" in body["defaults"]["known_keys"]
 
     def test_start_session_takes_the_agent_and_the_editor(self, client, monkeypatch, tmp_path):
