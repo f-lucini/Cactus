@@ -326,6 +326,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
   const egressBuiltin = builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn);
   const builtinDenied = config?.defaults.egress_builtin?.denied || [];
+  // A built-in allowed host taken back is still an egress.deny entry, but it is
+  // shown once: struck in the allowed list, where ↺ gives it back.
+  const shownInDeny = (h: string) => !egressBuiltin.includes(h);
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
 
   return (
@@ -518,7 +521,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                 </Field>
                 <Field label="Denied hosts (egress.deny)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (egress.undeny).">
                   <ListEditor
-                    fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || [])])]}
+                    fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || []).filter(shownInDeny)])]}
                     fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
                     takeBack={builtinDenied}
                     takeBackTitle={LIFT_TITLE}
@@ -527,8 +530,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     onTakeBack={(d) => setEgressUndeny((u) => (u.includes(d) ? u : [...u, d]))}
                     restorable={(d) => !(config?.egress?.undeny || []).includes(d)}
                     onRestore={(d) => setEgressUndeny((u) => u.filter((x) => x !== d))}
-                    value={egressDeny}
-                    onChange={setEgressDeny}
+                    value={egressDeny.filter(shownInDeny)}
+                    onChange={(v) => setEgressDeny([...new Set([...egressDeny.filter((h) => !shownInDeny(h)), ...v])])}
                     placeholder="marketplace.visualstudio.com"
                     pattern={EGRESS_HOST}
                     hint="a host name or *.domain"

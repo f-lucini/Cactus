@@ -4,17 +4,17 @@
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
-## Why you need it
+## Why do you need it?
 
 A coding agent works through a shell, where the AWS CLI can use every credential your machine holds: all your profiles and, after an SSO sign-in, every account and role assigned to you. What the agent does is steered by what it reads, and any text can carry a prompt injection that acts with your full access, before you see it when commands run without confirmation. Asking the agent to stay within limits is not enough, since another instruction can override that. Following least privilege, the agent must be technically unable to authenticate to AWS with permissions the task does not need.
 
-## How it works
+## How does it work?
 
 - **Isolated.** The agent works in a container that sees only the project and the session's AWS credentials, not your AWS configuration or your SSO login.
 - **Restricted.** A session policy you choose, read-only by default, narrows each session. Its credentials last at most an hour and are rotated automatically.
-- **Dedicated role.** In each account the agent uses a role of its own, because the credentials IAM Identity Center hands out cannot be narrowed with a session policy. The role also gives the agent its own identity for audit.
+- **Dedicated role.** In each account the agent uses a role of its own, because IAM Identity Center does not support session policies. The role also gives the agent its own identity for audit.
 - **Asked, not assumed.** When the agent needs more, it asks for the exact permissions and says why. You approve, change or deny, and can take them back at any time.
-- **Accountable.** CloudTrail shows the agent's AWS actions under its role, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened.
+- **Accountable.** CloudTrail shows the agent's AWS actions under its role, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened, at the end of the session or continuously while it runs.
 
 Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
 
@@ -22,7 +22,7 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 
 The code is implemented by coding agents, but architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation then make the result reviewable by its behaviour and design, without reading every line of code, so what is wrong or missing is found and improved. In addition, every change gets a security review, with standard static analysis and with agents that check both the implementation and the threat model of this use case: a container that must keep the agent isolated from your machine.
 
-## Read the docs
+## Where are the docs?
 
 1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
 2. [Setting up AWS](docs/aws-setup.md): one account or a whole organization, from the command line or the AWS console.
@@ -33,6 +33,6 @@ The code is implemented by coding agents, but architectural choices and design r
 
 How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 
-## Open-source license
+## What is the license?
 
 MIT

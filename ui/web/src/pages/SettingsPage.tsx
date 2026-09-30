@@ -338,6 +338,8 @@ function ConfigForm({ config, data, org, set }: {
   };
   const egressBuiltin = builtinEgressHosts(d, agents, ide, bedrockMode,
     (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false);
+  // A built-in host taken back is still a `deny` entry, shown once: struck in egress.allow, where ↺ gives it back.
+  const shownInDeny = (h: string) => !egressBuiltin.includes(h);
   const egressDeny = asList(getPath(data, ['egress', 'deny']));
   const egressUndeny = asList(getPath(data, ['egress', 'undeny']));
   // `egress: allowlist` is short for {mode: allowlist}: a key set here keeps the mode.
@@ -560,7 +562,8 @@ function ConfigForm({ config, data, org, set }: {
                 placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
             </Field>
             <Field label="egress.deny" hint="Checked first, so it wins over allow. Built in: endpoints anyone can own under amazonaws.com (the AWS APIs stay reachable); ✕ lifts one (egress.undeny).">
-              <ListEditor fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny} onChange={(v) => setEgress('deny', v)}
+              <ListEditor fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny.filter(shownInDeny)}
+                onChange={(v) => setEgress('deny', [...new Set([...egressDeny.filter((h) => !shownInDeny(h)), ...v])])}
                 takeBack={d.egress_builtin.denied} takeBackTitle={LIFT_TITLE} struckTitle={LIFTED_TITLE}
                 struck={(e) => egressUndeny.includes(e)} onTakeBack={(e) => setEgress('undeny', [...egressUndeny, e])}
                 restorable={() => true} onRestore={(e) => setEgress('undeny', egressUndeny.filter((x) => x !== e))}
