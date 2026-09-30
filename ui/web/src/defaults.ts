@@ -70,3 +70,7 @@ export function analysisEngineFor(config: ConfigResponse | null | undefined, age
 export function deniedBy(host: string, deny: string[]): boolean {
   return deny.some((d) => d === host || new RegExp(`^${d.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i').test(host));
 }
+
+// What ✕ on a built-in deny entry does, and what a lifted one means (the session form and Settings).
+export const LIFT_TITLE = 'lifts it (egress.undeny): the session can then reach such endpoints, which anyone can own, so data can leave through them';
+export const LIFTED_TITLE = 'Lifted by egress.undeny: reachable, although anyone can own such an endpoint';

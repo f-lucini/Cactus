@@ -29,6 +29,9 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
   if (options.report_after != null) parts.push('--report-after', String(options.report_after));
   if (options.monitor_every != null) parts.push('--monitor-every', String(options.monitor_every));
+  for (const item of settingItems(options)) parts.push('--set', shellQuote(item));
+  const tokens = gitTokenHosts(options);
+  if (tokens) parts.push(...(tokens.length ? tokens.flatMap((h) => ['--git-token', h]) : ['--git-token', 'none']));
   if (options.launch_ide === false) parts.push('--no-ide');
   if (createWorkspace) parts.push('--yes');
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
@@ -54,19 +57,26 @@ export function agentList(agent: string | string[] | null | undefined): string[]
 }
 
 /**
- * The settings of a start that `cactus start` has no flag for (extra egress
- * hosts, the git identity and tokens), spelled as the config keys they are
- * laid over: shown next to the command, which cannot carry them.
+ * The `--set` items of a start: its own, then the ones the form's settings
+ * stand for, as the backend applies them (api/routes/sessions.py).
  */
-export function sessionSettings(options: Partial<StartSessionOptions>): string[] {
-  const lines: string[] = [];
-  if (options.egress_allow?.length) lines.push(`egress.allow: + ${options.egress_allow.join(', ')}`);
-  if (options.egress_deny?.length) lines.push(`egress.deny: + ${options.egress_deny.join(', ')}`);
-  if (options.egress_packages != null) lines.push(`egress.packages: ${options.egress_packages}`);
+function settingItems(options: Partial<StartSessionOptions>): string[] {
+  const items = [...(options.settings || [])];
+  const lists: [string, string[] | undefined][] = [
+    ['egress.allow', options.egress_allow], ['egress.deny', options.egress_deny],
+    ['egress.undeny', options.egress_undeny], ['git.host_config', options.git_host_config],
+  ];
+  for (const [key, values] of lists) for (const v of values || []) items.push(`${key}+=${v}`);
+  if (options.egress_packages != null) items.push(`egress.packages=${options.egress_packages}`);
   const identity = options.git_identity;
-  if (identity) lines.push(`git.identity: ${typeof identity === 'string' ? identity : `${identity.name} <${identity.email}>`}`);
-  if (options.git_host_config?.length) lines.push(`git.host_config: + ${options.git_host_config.join(', ')}`);
-  if (options.git_credentials) lines.push(`git.credentials: ${options.git_credentials.join(', ') || 'none'} only`);
-  if (options.git_ssh_key === false) lines.push('git.ssh_key: not copied');
-  return lines;
+  if (identity) items.push(`git.identity=${typeof identity === 'string' ? identity : JSON.stringify(identity)}`);
+  for (const token of options.git_tokens || []) items.push(`git.credentials+=${JSON.stringify(token)}`);
+  if (options.git_ssh_key === false) items.push('git.ssh_key=');
+  return items;
+}
+
+/** The --git-token hosts: the config's tokens chosen, and the session's own, which the backend always keeps. */
+function gitTokenHosts(options: Partial<StartSessionOptions>): string[] | null {
+  if (!options.git_credentials) return null;
+  return [...new Set([...options.git_credentials, ...(options.git_tokens || []).map((t) => t.host)])];
 }

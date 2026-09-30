@@ -16,6 +16,7 @@ from cactus.config import (
     PolicyRule,
     PolicySpec,
     apply_cli_policies,
+    apply_settings,
     parse_permission_args,
     parse_policy_spec,
     parse_role_args,
@@ -490,6 +491,47 @@ class TestPrecedence:
         f.write_text("")
         with pytest.raises(ValueError):
             Config.load(config_path=f, cli_overrides={"profiles": ["../x"]})
+
+
+class TestSettings:
+    """`cactus start --set KEY=VALUE`: a key of the file for one session, checked as in the file."""
+
+    def test_set_replaces_and_plus_adds_to_a_list(self, tmp_path):
+        f = tmp_path / "c.yaml"
+        f.write_text("egress: {mode: allowlist, deny: [bad.example.com]}\ntools: jq\n")
+        config = Config.load(config_path=f, settings=[
+            "egress.deny+=*.Example.org", "egress.allow=[a.example.com, b.example.com]", "egress.packages=false",
+            "tools+=ripgrep", "git.identity={name: Ada, email: ada@example.com}", "region=eu-west-1",
+        ])
+        assert config.egress.deny == ["bad.example.com", "*.example.org"]  # YAML reads * as an alias: taken as text
+        assert config.egress.allow == ["a.example.com", "b.example.com"] and config.egress.packages is False
+        assert config.tools == ["jq", "ripgrep"] and config.region == "eu-west-1"
+        assert (config.git.name, config.git.email) == ("Ada", "ada@example.com")
+
+    def test_a_mode_written_alone_becomes_a_section(self):
+        data = {"egress": "allowlist"}
+        apply_settings(data, ["egress.deny+=x.example.com", "git.ssh_key="])
+        assert data == {"egress": {"mode": "allowlist", "deny": ["x.example.com"]}, "git": {"ssh_key": None}}
+
+    def test_flags_still_win_over_a_setting(self, tmp_path):
+        f = tmp_path / "c.yaml"
+        f.write_text("")
+        config = Config.load(config_path=f, settings=["egress.mode=open", "egress.allow+=a.example.com"],
+                             cli_overrides={"egress": "allowlist"})
+        assert config.egress.mode == "allowlist" and config.egress.allow == ["a.example.com"]
+
+    @pytest.mark.parametrize("item, message", [
+        ("egress.deny", "expected KEY=VALUE"),
+        ("nope=1", "'nope' is not a config key"),
+        ("git.identity.name=Ada", "git.identity is not a section"),
+        ("egress.deny+=https://x.example.com/", "is not a host name"),
+        ("egress.colour=red", "egress: unknown keys colour"),
+    ])
+    def test_a_bad_setting_is_refused_with_the_files_message(self, tmp_path, item, message):
+        f = tmp_path / "c.yaml"
+        f.write_text("git: {identity: host}\n")
+        with pytest.raises(ValueError, match=message):
+            Config.load(config_path=f, settings=[item])
 
 
 class TestLayout:

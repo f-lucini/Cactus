@@ -6,6 +6,7 @@ STS calls, Docker teardown and thread joins behind them never block the
 event loop that serves the WebSocket and every other request.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -15,10 +16,7 @@ from typing import Any, Optional
 
 from cactus.cli import resolve_workspace, wants_no_aws
 from cactus.config import (
-    GIT_IDENTITY_SET,
     Config,
-    parse_egress,
-    parse_git,
     apply_cli_policies,
     parse_permission_args,
     parse_role_args,
@@ -93,6 +91,7 @@ def _start(request: StartSessionRequest) -> dict:
         config = Config.load(
             config_path=config_path,
             org=org,
+            settings=session_settings(request),
             cli_overrides={
                 # [] is a real override ("no AWS"); None means "leave the config alone".
                 "profiles": [] if no_aws else (profiles or None),
@@ -105,7 +104,7 @@ def _start(request: StartSessionRequest) -> dict:
         )
         if permissions or request.policy_files:
             config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
-        settings = apply_session_settings(config, request)
+        keep_git_tokens(config, request)
 
         options = start_options(
             str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
@@ -113,12 +112,12 @@ def _start(request: StartSessionRequest) -> dict:
             roles=request.roles, region=request.region, ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
             egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
-            agent=request.agent, ide=request.ide,
+            agent=request.agent, ide=request.ide, settings=request.settings,
             launch_ide=request.launch_ide, config_path=request.config_path,
             # "" is recorded as such, so Start again keeps "no organization".
             org=org if org or request.org is None else "",
         )
-        options.update(settings)  # recorded too, so Start again keeps them
+        options.update(recorded_settings(request))  # recorded too, so Start again keeps them
         session_id = manager.start_session(
             workspace=str(workspace),
             config=config,
@@ -148,62 +147,49 @@ def _analysis_overrides(request: StartSessionRequest) -> Optional[dict[str, int]
     return given or None
 
 
-def apply_session_settings(config: Config, request: StartSessionRequest) -> dict[str, Any]:
+def session_settings(request: StartSessionRequest) -> list[str]:
     """
-    Lay the settings `cactus start` has no flag for (extra egress hosts, the
-    git identity, which git tokens) over the loaded config.
-
-    What the client typed goes through the config file's own parsers, so a
-    value refused in the file is refused here with the same message. The
-    host-side secrets are never taken from the request: `git_credentials`
-    only picks among the config's tokens and `git_ssh_key` only drops the
-    configured key.
-
-    Returns:
-        The settings given, as the record for Start again.
+    The start's `--set` items: its own, then the ones the form's fields stand
+    for (extra egress hosts, the git identity, tokens for this session), so
+    the config file's parsers check them and a refused value gets the file's
+    message. The values are JSON, which is YAML.
     """
+    items = list(request.settings)
+    for key, values in (("egress.allow", request.egress_allow), ("egress.deny", request.egress_deny),
+                        ("egress.undeny", request.egress_undeny), ("git.host_config", request.git_host_config)):
+        if values:
+            items.append(f"{key}+={json.dumps(values)}")
+    if request.egress_packages is not None:
+        items.append(f"egress.packages={json.dumps(request.egress_packages)}")
+    if request.git_identity is not None:
+        items.append(f"git.identity={json.dumps(request.git_identity)}")
+    if request.git_tokens:
+        items.append(f"git.credentials+={json.dumps([t.model_dump(exclude_none=True) for t in request.git_tokens])}")
+    if request.git_ssh_key is False:
+        items.append("git.ssh_key=")
+    return items
+
+
+def recorded_settings(request: StartSessionRequest) -> dict[str, Any]:
+    """The form's fields that were given, as the record for Start again."""
     given: dict[str, Any] = {}
-    for key in ("egress_allow", "egress_deny", "git_host_config"):
+    for key in ("egress_allow", "egress_deny", "egress_undeny", "git_host_config"):
         if getattr(request, key):
             given[key] = list(getattr(request, key))
+    if request.git_tokens:
+        given["git_tokens"] = [t.model_dump(exclude_none=True) for t in request.git_tokens]
     for key in ("egress_packages", "git_identity", "git_credentials", "git_ssh_key"):
         if getattr(request, key) is not None:
             given[key] = getattr(request, key)
-
-    if request.egress_allow or request.egress_deny or request.egress_packages is not None:
-        egress = config.egress
-        config.egress = parse_egress({
-            "mode": egress.mode, "analysis": egress.analysis,
-            "allow": egress.allow + request.egress_allow, "deny": egress.deny + request.egress_deny,
-            "packages": egress.packages if request.egress_packages is None else request.egress_packages,
-        })
-
-    git = config.git
-    if request.git_ssh_key and git.ssh_key is None:
-        raise ValueError("git_ssh_key: the config sets no git.ssh_key (add it in Settings)")
-    chosen = None if request.git_credentials is None else {h.lower() for h in request.git_credentials}
-    if chosen is not None:
-        unknown = sorted(chosen - set(git.hosts))
-        if unknown:
-            raise ValueError(f"git_credentials: the config has no token for {', '.join(unknown)} "
-                             f"(git.credentials in Settings: {', '.join(git.hosts) or 'none'})")
-    if request.git_identity is not None or request.git_host_config:
-        identity = request.git_identity
-        if identity is None:
-            identity = {"name": git.name, "email": git.email} if git.identity == GIT_IDENTITY_SET else git.identity
-        parsed = parse_git({"identity": identity, "host_config": git.host_config + request.git_host_config})
-        parsed.credentials, parsed.ssh_key = git.credentials, git.ssh_key
-        config.git = git = parsed
-    if chosen is not None:
-        # Which tokens the session gets, not which hosts it reaches: with the
-        # allowlist a host left without its token stays reachable (public
-        # clones, a browser), as when every token is chosen.
-        kept = [h.split(":", 1)[0] for h in git.hosts if h not in chosen]
-        config.egress.allow = list(dict.fromkeys(config.egress.allow + kept))
-        git.credentials = [c for c in git.credentials if c.host in chosen]
-    if request.git_ssh_key is False:
-        git.ssh_key = None
     return given
+
+
+def keep_git_tokens(config: Config, request: StartSessionRequest) -> None:
+    """`git_credentials` (--git-token): which of the config's tokens the session gets, its own always included."""
+    if request.git_ssh_key and config.git.ssh_key is None:
+        raise ValueError("git_ssh_key: the config sets no git.ssh_key (add it in Settings)")
+    if request.git_credentials is not None:
+        config.keep_git_tokens([*request.git_credentials, *(t.host for t in request.git_tokens)])
 
 
 def restart_options(meta: SessionMetadata) -> tuple[dict[str, Any], bool]:

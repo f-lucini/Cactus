@@ -10,7 +10,7 @@ import type { PermissionAction, PermissionStatement, SessionDetail, SessionSumma
 import { Button, Modal, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
-import { agentsAndEditor, cliCommand, sessionSettings } from '../cli';
+import { agentsAndEditor, cliCommand } from '../cli';
 
 const STATUS_COLORS: Record<string, string> = {
   running: colors.success,
@@ -359,12 +359,6 @@ function SessionDetailView({
           <pre style={s.pre}>
             {cliCommand(detail.start_options || { workspace: detail.workspace, permissions: detail.profiles.map((p) => p.name) })}
           </pre>
-          {detail.start_options && sessionSettings(detail.start_options).length > 0 && (
-            <>
-              <div style={s.label}>Also set for this session, with no flag of cactus start</div>
-              <pre style={s.pre}>{sessionSettings(detail.start_options).join('\n')}</pre>
-            </>
-          )}
         </div>
       )}
 

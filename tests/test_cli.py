@@ -26,6 +26,10 @@ class TestArgv:
             "start", "ws", False, ["x=poweruser"], True, True,
         )
 
+    def test_a_value_named_like_a_command_is_not_the_command(self):
+        assert normalize_argv(["--set", "report", "~/proj"]) == ["start", "--set", "report", "~/proj"]
+        assert normalize_argv(["--git-token", "stop", "~/proj"]) == ["start", "--git-token", "stop", "~/proj"]
+
     def test_value_options_do_not_hide_an_explicit_command(self):
         assert normalize_argv(["-p", "dev", "stop", "~/p"]) == ["-p", "dev", "stop", "~/p"]
         assert normalize_argv(["-c", "cfg", "report"]) == ["-c", "cfg", "report"]
@@ -344,6 +348,38 @@ class TestCommands:
             build_parser().parse_args(["start", "ws", "-g", "extreme"])
         assert main(["start", str(tmp_path), "-t", "Not a package"]) == 1
         assert "not a valid package name" in capsys.readouterr().err
+
+    def test_set_and_git_token_reach_the_config_and_the_record(self, monkeypatch, tmp_path, capsys):
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, **kwargs):
+                seen.append((config, kwargs["options"]))
+
+            def start(self):
+                raise SessionError("stop here")
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("egress: allowlist\ngit:\n  credentials:\n"
+                       f"    - {{host: github.com, token_file: {tmp_path / 'gh.token'}}}\n"
+                       f"    - {{host: gitlab.example.com, token_file: {tmp_path / 'gl.token'}}}\n")
+        main(["start", str(tmp_path), "-c", str(cfg), "--set", "egress.deny+=pypi.org", "-s", "egress.packages=false",
+              "--git-token", "GitHub.com"])
+        config, options = seen[-1]
+        assert config.egress.deny == ["pypi.org"] and config.egress.packages is False
+        assert config.git.hosts == ["github.com"] and "gitlab.example.com" in config.egress.allow
+        assert options["settings"] == ["egress.deny+=pypi.org", "egress.packages=false"]
+        assert options["git_credentials"] == ["github.com"]
+        main(["start", str(tmp_path), "-c", str(cfg), "--git-token", "none"])
+        assert seen[-1][0].git.credentials == [] and seen[-1][1]["git_credentials"] == []
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--git-token", "bitbucket.org"]) == 1
+        assert "no token for bitbucket.org" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--set", "egress.deny+=https://x/"]) == 1
+        assert "is not a host name" in capsys.readouterr().err
 
     def test_ask_access_needs_true_or_false(self):
         for argv in (["start", "ws", "--ask-access"], ["start", "ws", "--ask-access", "maybe"]):

@@ -154,6 +154,18 @@ class TestKnownBypasses:
         assert policy.check("sts.amazonaws.com", 443) is None
 
 
+    def test_undeny_lifts_a_built_in_deny_entry_only(self):
+        config = Config._from_dict({"egress": {"mode": "allowlist", "undeny": ["*.execute-api.*.amazonaws.com"],
+                                               "deny": ["bad.example.com"]}})
+        policy = egress.session_policy(config)
+        assert "*.execute-api.*.amazonaws.com" not in policy["deny"]
+        assert "*.elb.amazonaws.com" in policy["deny"] and "bad.example.com" in policy["deny"]
+        checked = proxy.Policy(**{k: tuple(v) for k, v in policy.items() if k != "ports"})
+        assert checked.check("abc123.execute-api.eu-west-1.amazonaws.com", 443) is None
+        with pytest.raises(ValueError, match="entries of the built-in deny list"):
+            Config._from_dict({"egress": {"mode": "allowlist", "undeny": ["bad.example.com"]}})
+
+
 class TestProxy:
     """The proxy on 127.0.0.1 in front of a local echo server."""
 

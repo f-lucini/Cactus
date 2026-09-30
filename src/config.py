@@ -158,6 +158,16 @@ EGRESS_MODES = (EGRESS_OPEN, EGRESS_ALLOWLIST)
 # An allowlist entry: a host name, or *.domain for every name below it.
 EGRESS_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$")
 MAX_EGRESS_HOSTS = 100
+# Names under amazonaws.com that resolve to whoever owns the resource: EC2
+# instances, load balancers, API Gateway and AppSync endpoints. Refused even
+# though *.amazonaws.com is allowed, unless `egress.undeny` lifts one (a way
+# out to anyone's endpoint, so only when the user says so). S3 buckets cannot
+# be told apart from S3 itself by name, hence the note on data perimeters in
+# the docs.
+AWS_DENY = (
+    "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
+    "*.elb.amazonaws.com", "*.execute-api.*.amazonaws.com", "*.appsync-api.*.amazonaws.com",
+)
 
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
 MAX_EXTENSIONS = 30
@@ -422,8 +432,9 @@ class EgressConfig:
     through the session's proxy, to the built-in groups (AWS, the model's API,
     VS Code, and with `packages` PyPI, npm and the Terraform registry), the
     hosts of `git.credentials`, and `allow`. `deny` takes any of those back, a
-    built-in one included; `packages: false` drops that whole group. `analysis`
-    confines the analysis sandbox to the model's API the same way.
+    built-in one included; `packages: false` drops that whole group. `undeny`
+    lifts entries of the built-in deny list (AWS_DENY). `analysis` confines
+    the analysis sandbox to the model's API the same way.
     """
 
     mode: str = EGRESS_OPEN
@@ -431,6 +442,8 @@ class EgressConfig:
     # Host names or patterns never reachable, even when a built-in group or
     # `allow` covers them: how a built-in entry is taken back.
     deny: list[str] = field(default_factory=list)
+    # Entries of AWS_DENY this config lifts, exactly as listed there.
+    undeny: list[str] = field(default_factory=list)
     packages: bool = True
     analysis: bool = False
 
@@ -561,6 +574,27 @@ class Config:
                 return role
         return self.role_name
 
+    def keep_git_tokens(self, hosts: Iterable[str]) -> None:
+        """
+        Give this session only the tokens of `git.credentials` for `hosts`
+        (`--git-token`; none for an empty list).
+
+        Which tokens the session gets, not which hosts it reaches: with the
+        allowlist a host left without its token stays reachable (public
+        clones, a browser), as when every token is kept.
+
+        Raises:
+            ValueError: a host the config has no token for.
+        """
+        chosen = {h.lower() for h in hosts}
+        unknown = sorted(chosen - set(self.git.hosts))
+        if unknown:
+            raise ValueError(f"--git-token: the config has no token for {', '.join(unknown)} "
+                             f"(git.credentials: {', '.join(self.git.hosts) or 'none'})")
+        kept = [h.split(":", 1)[0] for h in self.git.hosts if h not in chosen]
+        self.egress.allow = list(dict.fromkeys(self.egress.allow + kept))
+        self.git.credentials = [c for c in self.git.credentials if c.host in chosen]
+
     @classmethod
     def load(
         cls,
@@ -568,10 +602,11 @@ class Config:
         cli_overrides: Optional[dict[str, Any]] = None,
         org: Optional[str] = None,
         orgs_dir: Optional[Path] = None,
+        settings: Sequence[str] = (),
     ) -> "Config":
         """
-        Load the config file, lay the organization's file over it, then apply
-        non-None CLI overrides on top.
+        Load the config file, lay the organization's file over it and the
+        `--set` settings over both, then apply non-None CLI overrides on top.
 
         A missing default file is fine; a missing file given explicitly - or a
         named org with no file - is an error. Three keys merge rather than
@@ -584,6 +619,8 @@ class Config:
                 with `overlay`, so the shared settings can stay in one file.
             orgs_dir: where those files live; DEFAULT_ORGS_DIR unless the base
                 config's `orgs_dir` or this argument says otherwise.
+            settings: `KEY=VALUE` / `KEY+=VALUE` items (apply_settings), as
+                if written in the file, so the file's own checks apply.
 
         Raises:
             ValueError: invalid values, unreadable file, or unknown org.
@@ -599,6 +636,7 @@ class Config:
         if org is not None:
             data = overlay(data, cls._read_file(org_config_path(org, base_dir)))
         data["orgs_dir"] = str(base_dir)
+        apply_settings(data, settings)
         file_agent = data.get("agent")  # before the flags: the analyses' fallback (config_agents)
 
         for key, value in (cli_overrides or {}).items():
@@ -1246,15 +1284,61 @@ def parse_git(value: Any) -> GitConfig:
     return git
 
 
+# `--set KEY=VALUE`: a key of the config file for one session, dotted into its
+# section (egress.deny); `KEY+=VALUE` adds to a list instead of replacing it.
+SETTING_PATTERN = re.compile(r"^\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(\+?=)(.*)$", re.S)
+
+
+def apply_settings(data: dict[str, Any], settings: Sequence[str]) -> None:
+    """
+    Write `KEY=VALUE` / `KEY+=VALUE` items into the config's data, before it
+    is parsed: a setting is checked exactly as the same value in the file.
+
+    VALUE is YAML (true, 30, [a, b], {host: x, token_file: y}); text YAML
+    cannot read, such as *.example.com, is taken as it is. An empty VALUE is
+    null, the key's default.
+
+    Raises:
+        ValueError: not KEY=VALUE, an unknown top-level key, or a path
+            through a value that is not a section.
+    """
+    for item in settings:
+        match = SETTING_PATTERN.match(item)
+        if not match:
+            raise ValueError(f"--set {item!r}: expected KEY=VALUE or KEY+=VALUE, such as egress.deny+=example.com")
+        path, op, raw = match.group(1).split("."), match.group(2), match.group(3).strip()
+        if path[0] not in KNOWN_KEYS:
+            raise ValueError(f"--set {item!r}: {path[0]!r} is not a config key (docs/configuration.md lists them)")
+        try:
+            value = yaml.safe_load(raw) if raw else None
+        except yaml.YAMLError:
+            value = raw
+        node = data
+        for depth, key in enumerate(path[:-1]):
+            child = node.get(key)
+            if child is None:
+                child = node[key] = {}
+            elif depth == 0 and key == "egress" and isinstance(child, str):
+                child = node[key] = {"mode": child}  # `egress: allowlist` is short for {mode: allowlist}
+            elif not isinstance(child, dict):
+                raise ValueError(f"--set {item!r}: {'.'.join(path[:depth + 1])} is not a section")
+            node = child
+        if op == "+=":
+            current = node.get(path[-1])
+            current = [] if current is None else current if isinstance(current, list) else [current]
+            value = current + (value if isinstance(value, list) else [value])
+        node[path[-1]] = value
+
+
 def parse_egress(value: Any) -> EgressConfig:
-    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, packages, analysis}."""
+    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny, packages, analysis}."""
     if value is None:
         return EgressConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "allow", "deny", "packages", "analysis"})
+    unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis"})
     if unknown:
         raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
     egress = EgressConfig()
@@ -1274,6 +1358,12 @@ def parse_egress(value: Any) -> EgressConfig:
         if len(hosts) > MAX_EGRESS_HOSTS:
             raise ValueError(f"egress.{key}: at most {MAX_EGRESS_HOSTS} hosts")
         setattr(egress, key, list(dict.fromkeys(h.lower() for h in hosts)))
+    undeny = value.get("undeny") or []
+    if isinstance(undeny, str):
+        undeny = [undeny]
+    if not isinstance(undeny, list) or not all(isinstance(h, str) and h.lower() in AWS_DENY for h in undeny):
+        raise ValueError(f"egress.undeny must list entries of the built-in deny list: {', '.join(AWS_DENY)}")
+    egress.undeny = list(dict.fromkeys(h.lower() for h in undeny))
     for key in ("packages", "analysis"):
         if key in value:
             if not isinstance(value[key], bool):

@@ -751,7 +751,7 @@ class TestOriginAndHost:
         ):
             r = client.post("/api/sessions", json={**base, **body})
             assert r.status_code == 400 and message in r.json()["detail"], (body, r.text)
-        # A token file or a key path is never taken from the request.
+        # git_credentials only names hosts; a key path is never taken from the request.
         r = client.post("/api/sessions", json={**base, "git_credentials": [{"host": "x.com", "token_file": "/t"}]})
         assert r.status_code == 422
         assert client.post("/api/sessions", json={**base, "git_ssh_key": "/home/me/.ssh/id_rsa"}).status_code == 422
@@ -759,6 +759,41 @@ class TestOriginAndHost:
         cfg.write_text("git: {identity: host}\n")
         r = client.post("/api/sessions", json={**base, "git_ssh_key": True})
         assert r.status_code == 400 and "sets no git.ssh_key" in r.json()["detail"]
+
+    def test_start_session_takes_settings_undeny_and_tokens_of_its_own(self, client, monkeypatch, tmp_path):
+        """--set items, egress_undeny and git_tokens: laid over the file and checked by its parsers."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"egress: allowlist\ngit:\n  credentials:\n    - {{host: github.com, token_file: {tmp_path / 'gh'}}}\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+        token = {"host": "gitlab.example.com", "token_file": str(tmp_path / "gl"), "remotes": ["acme/*"]}
+
+        r = client.post("/api/sessions", json={**base, "settings": ["egress.allow+=a.example.com"],
+                                               "egress_undeny": ["*.elb.amazonaws.com"], "git_tokens": [token],
+                                               "git_credentials": []})
+        assert r.status_code == 202, r.text
+        config, options = seen["config"], seen["options"]
+        assert config.egress.allow[0] == "a.example.com" and config.egress.undeny == ["*.elb.amazonaws.com"]
+        # The session's own token is kept when none of the config's is chosen.
+        assert config.git.hosts == ["gitlab.example.com"] and config.git.credentials[0].remotes == ["acme/*"]
+        assert options["settings"] == ["egress.allow+=a.example.com"]
+        assert options["egress_undeny"] == ["*.elb.amazonaws.com"] and options["git_tokens"] == [token]
+
+        for body, message in (
+            ({"egress_undeny": ["pypi.org"]}, "entries of the built-in deny list"),
+            ({"git_tokens": [{"host": "https://x", "token_file": "/t"}]}, "must be a host name"),
+            ({"settings": ["unknown=1"]}, "is not a config key"),
+        ):
+            r = client.post("/api/sessions", json={**base, **body})
+            assert r.status_code == 400 and message in r.json()["detail"], (body, r.text)
 
     def test_start_session_uses_the_selected_org(self, client, monkeypatch, tmp_path):
         """The organization chosen in Settings applies to sessions started from the UI, as it does on the CLI."""

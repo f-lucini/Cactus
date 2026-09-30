@@ -4,29 +4,30 @@
  *   workspace, -p PROFILE[=POLICY] (repeatable), --policy-file [PROFILE=]PATH,
  *   --role [PROFILE=]ROLE, --region, --ask-access, --escalation-guard,
  *   --egress, --agent, --ide, --extension, --tool, --report-after, --monitor-every,
- *   --no-ide, --yes (create the directory), --config.
+ *   --set KEY=VALUE, --git-token, --no-ide, --yes (create the directory), --config.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
  * CLI's own parsing and the "equivalent command" under Advanced is exact. A
  * workspace that does not exist is created only after a confirmation dialog.
  *
- * A few settings have no flag (extra egress hosts, the git identity, which
- * git tokens): the backend lays them over the config's with the config's own
- * checks, and the form lists them under the command. Tokens and keys stay in
- * the config: here one only chooses among them.
+ * The network and git settings are keys of the config file: they are sent
+ * as fields, which the backend turns into the `--set KEY=VALUE` items they
+ * stand for (so the file's own checks apply), and the command shows them so.
+ * A token is a file on this machine: the form sends its path, never the token.
  */
 
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, OrgList, StartSessionOptions } from '../types';
+import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, GitCredential, OrgList, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { ListEditor } from './ListEditor';
+import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
-import { agentList, cliCommand, sessionSettings } from '../cli';
-import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi } from '../defaults';
+import { agentList, cliCommand } from '../cli';
+import { analysisEngineFor, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -79,6 +80,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [launchIde, setLaunchIde] = useState(initialOptions?.launch_ide !== false);
   const [egressAllow, setEgressAllow] = useState<string[]>(initialOptions?.egress_allow || []);
   const [egressDeny, setEgressDeny] = useState<string[]>(initialOptions?.egress_deny || []);
+  const [egressUndeny, setEgressUndeny] = useState<string[]>(initialOptions?.egress_undeny || []);
   const [egressPackages, setEgressPackages] = useState<'' | 'true' | 'false'>(
     initialOptions?.egress_packages == null ? '' : initialOptions.egress_packages ? 'true' : 'false'
   );
@@ -91,6 +93,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [gitHostConfig, setGitHostConfig] = useState<string[]>(initialOptions?.git_host_config || []);
   // null: every token the config has; a list: only these hosts.
   const [gitCredentials, setGitCredentials] = useState<string[] | null>(initialOptions?.git_credentials ?? null);
+  const [gitTokens, setGitTokens] = useState<GitCredential[]>(initialOptions?.git_tokens || []);
   const [gitSshKey, setGitSshKey] = useState(initialOptions?.git_ssh_key !== false);
   const [globalPolicyFile, setGlobalPolicyFile] = useState('');
   const [configPath, setConfigPath] = useState(initialOptions?.config_path || '');
@@ -210,6 +213,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       org: org ?? null,
       egress_allow: allowlist ? egressAllow : [],
       egress_deny: allowlist ? egressDeny : [],
+      egress_undeny: allowlist ? egressUndeny : [],
       egress_packages: allowlist && egressPackages ? egressPackages === 'true' : null,
       git_identity: gitIdentity === '' ? null : gitIdentity === 'set' ? { name: gitName.trim(), email: gitEmail.trim() } : gitIdentity,
       git_host_config: gitHostConfig,
@@ -217,14 +221,14 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       // previous org or a recorded session has no checkbox to untick it, and
       // the server would refuse the start.
       git_credentials: config && gitCredentials ? gitCredentials.filter((h) => tokenHosts.includes(h)) : gitCredentials,
+      git_tokens: gitTokens,
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
   }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
-      launchIde, egressAllow, egressDeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitSshKey,
+      launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
-  const noFlagSettings = useMemo(() => sessionSettings(options), [options]);
 
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
@@ -321,6 +325,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const bedrock = config?.auth.mode === 'bedrock';
   const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
   const egressBuiltin = builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn);
+  const builtinDenied = config?.defaults.egress_builtin?.denied || [];
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
 
   return (
@@ -501,6 +506,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     takeBack={egressBuiltin}
                     struck={(h) => deniedBy(h, [...(config?.egress?.deny || []), ...egressDeny])}
                     onTakeBack={(h) => setEgressDeny((d) => (d.includes(h) ? d : [...d, h]))}
+                    restorable={(h) => !deniedBy(h, config?.egress?.deny || [])}
+                    onRestore={(h) => setEgressDeny((d) => d.filter((x) => !deniedBy(h, [x])))}
                     fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
                     value={egressAllow}
                     onChange={setEgressAllow}
@@ -509,10 +516,17 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     hint="a host name or *.domain"
                   />
                 </Field>
-                <Field label="Denied hosts (egress.deny)" hint="Checked first: wins over allow. The AWS APIs stay reachable; the built-in entries refuse only resources anyone can own.">
+                <Field label="Denied hosts (egress.deny)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (egress.undeny).">
                   <ListEditor
-                    fixed={[...new Set([...(config?.defaults.egress_builtin?.denied || []), ...(config?.egress?.deny || [])])]}
+                    fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || [])])]}
                     fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
+                    takeBack={builtinDenied}
+                    takeBackTitle={LIFT_TITLE}
+                    struck={(d) => [...(config?.egress?.undeny || []), ...egressUndeny].includes(d)}
+                    struckTitle={LIFTED_TITLE}
+                    onTakeBack={(d) => setEgressUndeny((u) => (u.includes(d) ? u : [...u, d]))}
+                    restorable={(d) => !(config?.egress?.undeny || []).includes(d)}
+                    onRestore={(d) => setEgressUndeny((u) => u.filter((x) => x !== d))}
                     value={egressDeny}
                     onChange={setEgressDeny}
                     placeholder="marketplace.visualstudio.com"
@@ -549,8 +563,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                 />
               </Field>
             </div>
-            <Field label="Access (git.credentials, git.ssh_key)" hint="Set in Settings; here you choose which this session gets.">
-              {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (Settings, Network and git).</span>}
+            <Field label="Access (git.credentials, git.ssh_key)" hint="Tick which of the config's this session gets (Settings keeps them for every session).">
+              {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (below, or in Settings).</span>}
               {tokenHosts.map((host) => (
                 <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
                   <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
@@ -563,6 +577,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code> (whatever runs in the container can read it)</span>
                 </label>
               )}
+            </Field>
+            <Field label="Tokens for this session (git.credentials)" hint="Host, the file on this machine that holds the token (mode 0600), and the owner/repo globs it is for (empty: every repository). The container can read it: use a fine-grained token.">
+              <GitCredentialsEditor value={gitTokens} onChange={setGitTokens} />
             </Field>
           </Group>
 
@@ -591,12 +608,6 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
             <Field label="Equivalent command">
               <pre style={s.pre}>{cliPreview}</pre>
-              {noFlagSettings.length > 0 && (
-                <>
-                  <div style={{ ...s.muted, marginTop: 6 }}>Also set for this session, with no flag of cactus start:</div>
-                  <pre style={s.pre}>{noFlagSettings.join('\n')}</pre>
-                </>
-              )}
             </Field>
           </Group>
         </div>

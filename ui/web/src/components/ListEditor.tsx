@@ -5,10 +5,11 @@
  * allowlist's hosts.
  *
  * With `onTakeBack`, the fixed entries it names (`takeBack`: the built-in
- * allowlist hosts) show an ✕ on hover, at the top left of their icon:
- * clicking it hands the entry to the caller, which adds it to the deny list.
- * Entries the deny list already covers (`struck`) are shown struck through;
- * removing them from the deny list brings them back. Deny wins over allow.
+ * ones) show an ✕ on hover, at the top left of their icon: clicking it hands
+ * the entry to the caller, which takes it back (a built-in allowlist host
+ * goes on the deny list; a built-in deny entry on `egress.undeny`). Entries
+ * taken back (`struck`) are shown struck through; those the caller can give
+ * back (`onRestore`, when `restorable`) show ↺ on hover.
  */
 
 import { useState, type CSSProperties } from 'react';
@@ -25,15 +26,25 @@ export function ListEditor({
   emptyLabel = 'none',
   takeBack,
   onTakeBack,
+  takeBackTitle = 'adds it to the deny list, which wins over allow',
   struck,
+  struckTitle = 'Taken back by the deny list, which wins over allow',
+  restorable,
+  onRestore,
 }: {
   fixed: string[];
   fixedTitle?: string;
   /** The fixed entries that can be taken back through the deny list (the built-in ones, not the config's own). */
   takeBack?: string[];
   onTakeBack?: (item: string) => void;
-  /** The fixed entries the deny list takes back: struck through. */
+  /** What ✕ does, after "✕ ". */
+  takeBackTitle?: string;
+  /** The fixed entries taken back: struck through. */
   struck?: (item: string) => boolean;
+  struckTitle?: string;
+  /** The struck entries ↺ gives back (taken back here, not by the config), and what gives them back. */
+  restorable?: (item: string) => boolean;
+  onRestore?: (item: string) => void;
   /** Shown when there is nothing in the list. */
   emptyLabel?: string;
   value: string[];
@@ -67,19 +78,25 @@ export function ListEditor({
         {fixed.map((x) => {
           const denied = !!struck?.(x);
           const canTakeBack = !!onTakeBack && !!takeBack?.includes(x) && !denied;
+          const canRestore = denied && !!onRestore && !!restorable?.(x);
           return (
             <span key={x} style={{ ...styles.chip, ...styles.chipFixed, ...(denied ? styles.chipStruck : {}) }}
-              title={denied ? 'Taken back by the deny list, which wins over allow: remove it there to allow it again'
-                : canTakeBack ? `${fixedTitle || 'Always included'}. ✕ adds it to the deny list, which wins over allow.`
+              title={canRestore ? `${struckTitle}. ↺ gives it back.`
+                : denied ? `${struckTitle}.`
+                : canTakeBack ? `${fixedTitle || 'Always included'}. ✕ ${takeBackTitle}.`
                 : fixedTitle || 'Always included'}
               onMouseEnter={() => setHovered(x)} onMouseLeave={() => setHovered((h) => (h === x ? null : h))}>
               <span style={styles.icon}>
                 <LockIcon />
-                {canTakeBack && hovered === x && (
-                  <button type="button" aria-label={`Deny ${x}`} onClick={() => onTakeBack?.(x)} style={styles.takeBack}>✕</button>
+                {hovered === x && canTakeBack && (
+                  <button type="button" aria-label={`Take back ${x}`} onClick={() => onTakeBack?.(x)} style={styles.takeBack}>✕</button>
+                )}
+                {hovered === x && canRestore && (
+                  <button type="button" aria-label={`Give back ${x}`} onClick={() => onRestore?.(x)}
+                    style={{ ...styles.takeBack, color: colors.text }}>↺</button>
                 )}
               </span>
-              {x}
+              <span style={denied ? styles.struckText : undefined}>{x}</span>
             </span>
           );
         })}
@@ -137,7 +154,9 @@ const styles: Record<string, CSSProperties> = {
     border: `1px solid ${colors.border}`,
   },
   chipFixed: { backgroundColor: colors.bg, color: colors.muted },
-  chipStruck: { textDecoration: 'line-through', opacity: 0.6 },
+  // The chip dimmed and its text struck, not the ↺ over it.
+  chipStruck: { opacity: 0.75 },
+  struckText: { textDecoration: 'line-through', opacity: 0.8 },
   icon: { position: 'relative', display: 'inline-flex' },
   takeBack: {
     position: 'absolute', top: -7, left: -7, width: 14, height: 14, borderRadius: 7, padding: 0,

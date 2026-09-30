@@ -136,11 +136,13 @@ agent_cli: false
 #   open       anything is reachable (Docker's default)
 #   allowlist  HTTPS only, through the session's proxy, to AWS, the model, the
 #              Code, package registries (packages) and the hosts in `allow`
-# CLI: --egress MODE
+# CLI: --egress MODE; any key for one session: --set egress.deny+=HOST
 egress:
   mode: open
   allow: []                 # example.com, or *.example.com for every name below it
   deny: []                  # never reachable, built-in entries included
+  undeny: []                # built-in deny entries to lift, as listed in docs/egress.md
+  #   ["*.execute-api.*.amazonaws.com"]  (anyone can own such an endpoint: data can leave through it)
   packages: true            # allowlist: also PyPI, npm and the Terraform registry
   analysis: false           # confine the analysis sandbox to the model's API too
 

@@ -232,6 +232,8 @@ def start_options(
     monitor_every: Optional[int] = None,
     agent: Optional[Any] = None,
     ide: Optional[str] = None,
+    settings: Optional[list[str]] = None,
+    git_credentials: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     The options of `cactus start`, spelled as on the command line, as the
@@ -242,7 +244,7 @@ def start_options(
     record: dict[str, Any] = {"workspace": workspace, "launch_ide": launch_ide}
     for key, value in (
         ("permissions", permissions), ("policy_files", policy_files), ("roles", roles),
-        ("extensions", extensions), ("tools", tools),
+        ("extensions", extensions), ("tools", tools), ("settings", settings),
     ):
         if value:
             record[key] = list(value)
@@ -250,6 +252,7 @@ def start_options(
         ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
         ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide),
+        ("git_credentials", git_credentials),
     ):
         if value is not None:
             record[key] = value

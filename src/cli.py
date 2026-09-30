@@ -32,7 +32,8 @@ COMMANDS = ("start", "setup", "stop", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
-    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org", "--egress",
+    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org", "--egress", "--agent", "--ide",
+    "--report-after", "--monitor-every", "--set", "-s", "--git-token",
 )
 HELP_OPTIONS = ("--help", "-h")
 
@@ -199,6 +200,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="organization settings file to lay over the config "
              f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); default: the one selected in the UI's Settings",
     )
+    start.add_argument(
+        "--set", "-s", action="append", metavar="KEY=VALUE", dest="settings",
+        help="any key of the config file for this session, dotted into its section, the value in YAML: "
+             "--set egress.deny+=example.com (+= adds to a list), --set egress.packages=false, "
+             "--set 'git.identity={name: Ada, email: ada@example.com}'. Checked as in the file; repeatable",
+    )
+    start.add_argument(
+        "--git-token", action="append", metavar="HOST|none",
+        help="give this session only the git.credentials token of HOST (repeatable); none: no token",
+    )
     start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
     start.add_argument("--no-ide", action="store_true", help="do not open the editor")
     start.set_defaults(func=cmd_start)
@@ -307,9 +318,11 @@ def cmd_start(args: argparse.Namespace) -> int:
     role_name, roles = parse_role_args(args.role or [])
     if org:
         print(f"Organization settings: {org}")
+    git_tokens = git_token_args(args.git_token)
     config = Config.load(
         config_path=args.config,
         org=org,
+        settings=args.settings or (),
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
@@ -321,6 +334,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
+    if git_tokens is not None:
+        config.keep_git_tokens(git_tokens)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role,
@@ -329,6 +344,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         config_path=str(args.config) if args.config else None, org=org,
         report_after=args.report_after, monitor_every=args.monitor_every,
         agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
+        settings=args.settings, git_credentials=git_tokens,
     )
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
@@ -353,6 +369,14 @@ SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), 
 def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
     """--agent a --agent b, or --agent a,b: the names in order (checked by the config's own parser); None without."""
     return [name.strip() for value in values or [] for name in value.split(",") if name.strip()] or None
+
+
+def git_token_args(values: Optional[list[str]]) -> Optional[list[str]]:
+    """--git-token HOST (repeatable, or separated by commas): the hosts; [] for none; None without the flag."""
+    if not values:
+        return None
+    hosts = [h.strip().lower() for value in values for h in value.split(",") if h.strip()]
+    return [h for h in hosts if h != "none"]
 
 
 def _analysis_overrides(args: argparse.Namespace) -> Optional[dict[str, int]]:

@@ -19,7 +19,8 @@ import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { ListEditor } from '../components/ListEditor';
-import { builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi } from '../defaults';
+import { GitCredentialsEditor } from '../components/GitCredentialsEditor';
+import { builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 type Data = Record<string, unknown>;
 
@@ -338,6 +339,10 @@ function ConfigForm({ config, data, org, set }: {
   const egressBuiltin = builtinEgressHosts(d, agents, ide, bedrockMode,
     (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false);
   const egressDeny = asList(getPath(data, ['egress', 'deny']));
+  const egressUndeny = asList(getPath(data, ['egress', 'undeny']));
+  // `egress: allowlist` is short for {mode: allowlist}: a key set here keeps the mode.
+  const setEgress = (key: string, value: unknown) =>
+    set(['egress'], { ...(typeof data.egress === 'string' ? { mode: data.egress } : asRecord(data.egress)), [key]: value });
   const egressMode = String(getPath(data, ['egress', 'mode']) ?? (typeof data.egress === 'string' ? data.egress : config.egress.mode));
   const athenaOn = (getPath(data, ['logging_account', 'athena', 'enabled']) ?? la.athena.enabled) === true;
   // What an unset analysis.engine means here: the main config's choice for an
@@ -534,7 +539,7 @@ function ConfigForm({ config, data, org, set }: {
         <Sub title="Network">
           <div style={GRID}>
             <Field label="egress.mode" hint="open: anything is reachable. allowlist: HTTPS to the hosts below only, through the session's proxy.">
-              <select style={s.input} value={egressMode} onChange={(e) => set(['egress'], { ...asRecord(data.egress), mode: e.target.value })}>
+              <select style={s.input} value={egressMode} onChange={(e) => setEgress('mode', e.target.value)}>
                 {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
               </select>
             </Field>
@@ -549,12 +554,16 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com; only these may resolve to private addresses. Hover a built-in host and click ✕ to deny it.">
               <ListEditor fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor above"
                 takeBack={egressBuiltin} struck={(h) => deniedBy(h, egressDeny)}
-                onTakeBack={(h) => set(['egress'], { ...asRecord(data.egress), deny: [...egressDeny, h] })}
-                value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => set(['egress'], { ...asRecord(data.egress), allow: v })}
+                onTakeBack={(h) => setEgress('deny', [...egressDeny, h])}
+                restorable={() => true} onRestore={(h) => setEgress('deny', egressDeny.filter((x) => !deniedBy(h, [x])))}
+                value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => setEgress('allow', v)}
                 placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
             </Field>
-            <Field label="egress.deny" hint="Checked first, so it wins over allow. Built in: resources anyone can own under amazonaws.com; the AWS APIs (ec2.<region>.amazonaws.com…) stay reachable.">
-              <ListEditor fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny} onChange={(v) => set(['egress'], { ...asRecord(data.egress), deny: v })}
+            <Field label="egress.deny" hint="Checked first, so it wins over allow. Built in: endpoints anyone can own under amazonaws.com (the AWS APIs stay reachable); ✕ lifts one (egress.undeny).">
+              <ListEditor fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny} onChange={(v) => setEgress('deny', v)}
+                takeBack={d.egress_builtin.denied} takeBackTitle={LIFT_TITLE} struckTitle={LIFTED_TITLE}
+                struck={(e) => egressUndeny.includes(e)} onTakeBack={(e) => setEgress('undeny', [...egressUndeny, e])}
+                restorable={() => true} onRestore={(e) => setEgress('undeny', egressUndeny.filter((x) => x !== e))}
                 placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
             </Field>
           </More>
@@ -744,38 +753,6 @@ function gitIdentity(git: unknown, effective: string): string {
   if (identity === undefined) return effective;
   if (identity === null || identity === false) return 'none';
   return typeof identity === 'string' ? identity : 'set';
-}
-
-function GitCredentialsEditor({ value, onChange }: { value: GitCredential[]; onChange: (v: GitCredential[]) => void }) {
-  const [draft, setDraft] = useState<{ host: string; token_file: string; remotes: string }>({ host: '', token_file: '', remotes: '' });
-  const remotes = (text: string) => text.split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
-  const commit = () => {
-    if (!draft.host.trim() || !draft.token_file.trim()) return;
-    const entry: GitCredential = { host: draft.host.trim(), token_file: draft.token_file.trim() };
-    if (remotes(draft.remotes).length) entry.remotes = remotes(draft.remotes);
-    onChange([...value, entry]);
-    setDraft({ host: '', token_file: '', remotes: '' });
-  };
-  return (
-    <div>
-      {value.map((c, i) => (
-        <div key={`${c.host}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
-          <input style={{ ...s.input, ...s.mono }} value={c.host} readOnly />
-          <input style={{ ...s.input, ...s.mono }} value={c.token_file} readOnly />
-          <input style={{ ...s.input, ...s.mono }} value={(c.remotes || ['*']).join(', ')}
-            onChange={(e) => onChange(value.map((x, j) => j === i ? { ...x, remotes: remotes(e.target.value) } : x))} />
-          <Button small kind="danger" onClick={() => onChange(value.filter((_, j) => j !== i))}>✕</Button>
-        </div>
-      ))}
-      <div style={s.row}>
-        <input style={{ ...s.input, ...s.mono }} value={draft.host} placeholder="github.com" onChange={(e) => setDraft({ ...draft, host: e.target.value })} />
-        <input style={{ ...s.input, ...s.mono }} value={draft.token_file} placeholder="~/.cactus/git/github.token" onChange={(e) => setDraft({ ...draft, token_file: e.target.value })} />
-        <input style={{ ...s.input, ...s.mono }} value={draft.remotes} placeholder="acme/*, acme/tools" onChange={(e) => setDraft({ ...draft, remotes: e.target.value })}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-        <Button small onClick={commit} disabled={!draft.host.trim() || !draft.token_file.trim()}>Add</Button>
-      </div>
-    </div>
-  );
 }
 
 /**

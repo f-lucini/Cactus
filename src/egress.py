@@ -23,7 +23,8 @@ the sign-in mode (agents.py), the editor's server and extension hosts
 (launcher.py), optionally package registries,
 the hosts of `git.credentials`, and the user's `egress.allow`. `egress.deny`
 takes entries back, built-in ones included, and `egress.packages: false` drops
-that group. Only the user's own entries may resolve to private addresses (a
+that group; `egress.undeny` lifts a built-in deny entry the user needs (their
+own API Gateway). Only the user's own entries may resolve to private addresses (a
 registry on the company network); built-in names must resolve to public ones.
 
 What it does not do: inspect TLS. An allowed service is still a way out -
@@ -45,7 +46,7 @@ from typing import Any, Iterator, Optional
 
 from . import devcontainer
 from .agents import CLAUDE_CODE, CODEX
-from .config import Config, restrict
+from .config import AWS_DENY, Config, restrict
 from .launcher import VSCODE
 from .credentials import atomic_write
 
@@ -60,14 +61,6 @@ LOG_FILE = "egress.jsonl"
 
 # AWS service endpoints, including the dual-stack ones.
 AWS_HOSTS = ("*.amazonaws.com", "*.api.aws")
-# Names under amazonaws.com that resolve to whoever owns the resource: EC2
-# instances, load balancers, API Gateway and AppSync endpoints. Refused even
-# though *.amazonaws.com is allowed. (S3 buckets cannot be told apart from
-# S3 itself by name, hence the note on data perimeters in the docs.)
-AWS_DENY = (
-    "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
-    "*.elb.amazonaws.com", "*.execute-api.*.amazonaws.com", "*.appsync-api.*.amazonaws.com",
-)
 # The agent with its own sign-in (auth: login): each agent's record names its
 # hosts (agents.py). On Bedrock the model is an AWS endpoint (Claude on
 # bedrock-runtime, Codex on bedrock-mantle under *.api.aws) and none is needed.
@@ -141,8 +134,9 @@ def session_policy(config: Config) -> dict[str, Any]:
     return {
         "allow": list(dict.fromkeys(allow + user)),
         # The proxy checks the deny list first, so `egress.deny` takes back a
-        # built-in entry as well as one of the user's own.
-        "deny": list(dict.fromkeys(list(AWS_DENY) + config.egress.deny)),
+        # built-in entry as well as one of the user's own; `egress.undeny`
+        # lifts a built-in deny entry, never one of the user's.
+        "deny": list(dict.fromkeys([h for h in AWS_DENY if h not in config.egress.undeny] + config.egress.deny)),
         # Only what the user named may resolve to a private address.
         "allow_private": user,
         "ports": [443],
