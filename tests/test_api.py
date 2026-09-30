@@ -924,7 +924,7 @@ class TestOriginAndHost:
         assert "](#/docs/design-platforms#an-editor-reopening-a-finished-session)" in design["markdown"]
         assert "](#/docs/design-container#agents)" in client.get("/api/documentation/agents-and-editors").json()["markdown"]
         page = client.get("/api/documentation/readme").json()
-        assert page["section"] == "Overview" and page["markdown"].startswith("# Cactus")
+        assert page["section"] == "Overview" and page["markdown"].startswith("## What is Cactus?")
         assert "](#/docs/getting-started)" in page["markdown"]  # docs/*.md links are rewritten to the UI's routes
         assert (page["previous"], page["next"]) == (None, "getting-started")
         assert page["base"] == "" and client.get("/api/documentation/cli").json()["base"] == "docs"
