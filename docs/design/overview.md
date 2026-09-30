@@ -75,3 +75,8 @@ The report, the review of a request and live monitoring run only when you turn t
 - **Amazon Nova on Bedrock**: one call without tools from the host, with a profile no container sees.
 
 Session data is wrapped in random markers, instructions in it are reported and never followed, and the answer is checked against a schema. Cactus, not the model, finds high-impact actions, denied access and identity conflicts, with the identity from CloudTrail. Monitoring skips quiet windows, and the final report reuses earlier verdicts.
+
+## The budget
+
+A budget is counted on the host, like everything else that decides something. Tokens come from the journal's copy of the transcripts, not from the agent's own files, which the container could rewrite; no model is involved. The AWS spend cannot be read from any log, so it is the one figure a model gives: live monitoring's review of each window also estimates what its calls cost once and per hour, and the host adds them up over time. It adds no model call, and none for a quiet window. Over a limit, Cactus notifies you and offers what fits; it acts on its own only with `budget.enforce`, which you set beforehand, and then only as you could: stopping the session, or revoking its AWS credentials. The agent is told its budget in its managed instructions and can read what is left in a read-only file, so it can stay within it; it cannot change the count.
+

@@ -15,6 +15,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - **Dedicated role.** In each account the agent uses a role of its own, because IAM Identity Center does not support session policies. The role also gives the agent its own identity for audit.
 - **Asked, not assumed.** When the agent needs more, it asks for the exact permissions and says why. You approve, change or deny, and can take them back at any time.
 - **Accountable.** CloudTrail shows the agent's AWS actions under its role, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened, at the end of the session or continuously while it runs.
+- **Budgeted.** Optionally, a limit per session on the agent's tokens and the estimated AWS spend: over it you are alerted, or the session is stopped.
 
 Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
 
@@ -28,7 +29,7 @@ The code is implemented by coding agents, but architectural choices and design r
 2. [Setting up AWS](docs/aws-setup.md): one account or a whole organization, from the command line or the AWS console.
 3. [Using the terminal](docs/cli.md), or [the Web UI and VS Code](docs/ui.md).
 4. [Session policies](docs/session-policies.md) and [permission requests](docs/permission-requests.md): what a session may do, and how the agent asks for more.
-5. [Reports and monitoring](docs/reports.md): what a session did.
+5. [Reports and monitoring](docs/reports.md): what a session did; [Session budget](docs/budget.md): a limit on its tokens and AWS spend.
 6. Reference: [Configuration](docs/configuration.md) · [Platforms](docs/platforms.md) · [Troubleshooting](docs/troubleshooting.md).
 
 How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).

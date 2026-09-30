@@ -534,7 +534,11 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
     const monitor = notification.kind === 'monitor';
     // An SSO login about to end: its first reason is "Run: aws sso login --profile ...".
     const command = notification.kind === 'login' && detail.startsWith('Run: ') ? detail.slice(5) : '';
-    const actions = monitor ? ['Revoke AWS session', 'Dismiss']
+    // Over its budget: what the alert offers (nothing when budget.enforce already acted).
+    const budget = notification.kind === 'budget';
+    const actions = budget ? [...(notification.actions?.includes('stop') ? ['Stop session'] : []),
+      ...(notification.actions?.includes('revoke') ? ['Revoke AWS session'] : []), 'Dismiss']
+      : monitor ? ['Revoke AWS session', 'Dismiss']
       : command ? ['Copy command', 'Dismiss']
       : notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
     void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
@@ -542,6 +546,13 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
         await vscode.env.clipboard.writeText(command);
       } else if (choice === 'Open report' && notification.report_path) {
         await openReportFile(notification.report_path);
+      } else if (choice === 'Stop session') {
+        try {
+          await api.stopSession(notification.session_id);
+          vscode.window.showInformationMessage(`Session ${notification.session_id} stopped.`);
+        } catch (e) {
+          vscode.window.showErrorMessage(`Could not stop (a session started from a terminal is stopped there, or with cactus stop): ${(e as Error).message}`);
+        }
       } else if (choice === 'Revoke AWS session') {
         try {
           const result = await api.revokeCredentials(notification.session_id);

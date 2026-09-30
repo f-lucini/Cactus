@@ -68,6 +68,7 @@ from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_
 from .gitguard import describe_findings, snapshot_git_state
 from .host import detached, process_alive
 from .monitor import Monitor
+from .budget import BudgetWatch, context_lines as budget_context
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import ATTACH_SSH, close_editor_window, open_in_devcontainer
@@ -234,6 +235,8 @@ def start_options(
     ide: Optional[str] = None,
     settings: Optional[list[str]] = None,
     git_credentials: Optional[list[str]] = None,
+    token_budget: Optional[int] = None,
+    aws_budget: Optional[float] = None,
 ) -> dict[str, Any]:
     """
     The options of `cactus start`, spelled as on the command line, as the
@@ -252,7 +255,7 @@ def start_options(
         ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
         ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide),
-        ("git_credentials", git_credentials),
+        ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
     ):
         if value is not None:
             record[key] = value
@@ -523,6 +526,8 @@ class Session:
         # it raised that the terminal or the UI has not shown yet.
         self.monitor: Optional[Monitor] = None
         self._alerts: "queue.SimpleQueue[Notification]" = queue.SimpleQueue()
+        # The session's budget (budget:), counted every minute; its alerts share the queue.
+        self.budget: Optional[BudgetWatch] = None
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -674,6 +679,7 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
 
         self._start_rotation()
+        self._start_budget()
         self._start_monitor()
         self._open_editor(f"SESSION {self.session_id} STARTED")
 
@@ -703,6 +709,7 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
         if self._agent_profile:
             self._start_rotation()
+        self._start_budget()
         self._start_monitor()
         self._open_editor(f"SESSION {self.session_id} STARTED (no AWS access)")
 
@@ -846,6 +853,8 @@ class Session:
 
         if self.monitor:
             self.monitor.stop()  # the final report covers what it did not get to
+        if self.budget:
+            self.budget.stop()
         if self._rotator:
             self._rotator.stop()
         # Credentials and tokens first, under the lock: a renewal still running
@@ -863,6 +872,8 @@ class Session:
             # Last, with the container gone: nothing can write to the
             # transcripts any more, and everything copied is checked once more.
             self._stop_journal()
+            if self.budget:
+                self.budget.final()  # the session's last count, for the UI
         finally:
             # Only now: `cactus stop` waits for this file to go, and a new start
             # on this workspace is refused while it exists. Removed earlier, a
@@ -1271,7 +1282,9 @@ class Session:
             instructions = render_context(
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
-                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title)
+                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title,
+                budget=budget_context(self.config.budget, self.agents, self.config.analysis.monitor_minutes,
+                                      aws=not self.config.no_aws))
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
@@ -1331,6 +1344,35 @@ class Session:
         print(f"Live monitoring: every {minutes} min, windows with AWS activity, permission requests or refused "
               f"connections are checked by {model}; you are alerted only on anomalies.")
 
+    def _start_budget(self) -> None:
+        """budget: count the agents' tokens every minute, and the AWS spend the monitor estimates (budget.py)."""
+        budget = self.config.budget
+        if not budget.enabled:
+            return
+        self.budget = BudgetWatch(self, self._alerts.put)
+        self.budget.start()
+        parts = []
+        if budget.agent_tokens is not None and not self.agents:
+            print(f"Budget: budget.agent_tokens counts nothing in this session: {self.ai_title} records no token use.")
+        elif budget.agent_tokens is not None:
+            parts.append(f"{budget.agent_tokens:,} agent tokens")
+        if budget.aws_usd is not None:
+            if self.budget.aws_checked:
+                parts.append(f"${budget.aws_usd:,.2f} of AWS spend, estimated by the live monitor")
+            elif self.config.no_aws:
+                print("Budget: budget.aws_usd does not apply, this session has no AWS access.")
+            else:
+                print("Budget: budget.aws_usd is not checked in this session: the AWS spend is estimated by live "
+                      "monitoring, which is off (analysis.monitor_minutes, --monitor-every).")
+        if parts:
+            then = ("the session stops (tokens) or loses its AWS credentials (AWS)" if budget.enforce
+                    else "you are alerted and decide")
+            print(f"Budget: {' and '.join(parts)}; over it, {then}.")
+
+    def request_stop(self) -> None:
+        """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""
+        atomic_write(self.layout.stop_request_file(self.session_id), "", 0o600)
+
     def drain_alerts(self) -> list[Notification]:
         """The monitor's alerts not shown yet (the terminal and the UI each take them from here)."""
         alerts = []
@@ -1349,7 +1391,13 @@ class Session:
         alerts = self.drain_alerts()
         for alert in alerts:
             print(desktop_hint(alert))
-        if alerts and self._states and not self.credentials_revoked and not self.assume_yes:
+        # A budget alert offers what it names (budget.py); the monitor's, the revocation.
+        offered = {action for a in alerts if a.kind == "budget" for action in a.actions}
+        if offered and not self.assume_yes:
+            self._offer_budget_actions(offered, prompt_input)
+            return len(alerts)
+        monitor = [a for a in alerts if a.kind != "budget"]
+        if monitor and self._states and not self.credentials_revoked and not self.assume_yes:
             try:
                 answer = prompt_input("Revoke this session's AWS credentials now? The container keeps running. [y/N] ")
             except EOFError:
@@ -1358,6 +1406,20 @@ class Session:
                 for warning in self.revoke_credentials():
                     print(f"  Warning: {warning}")
         return len(alerts)
+
+    def _offer_budget_actions(self, actions: set[str], prompt_input) -> None:
+        """A session over its budget: stop it, revoke its AWS credentials, or carry on. The user decides."""
+        revoke = "revoke" in actions and self._states and not self.credentials_revoked
+        choices = "[s] stop the session" + (", [r] revoke its AWS credentials" if revoke else "")
+        try:
+            answer = prompt_input(f"Over budget: {choices}, or Enter to carry on: ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer in ("s", "stop"):
+            self.request_stop()
+        elif revoke and answer in ("r", "revoke"):
+            for warning in self.revoke_credentials():
+                print(f"  Warning: {warning}")
 
     def _prepare_network(self) -> None:
         """

@@ -3,7 +3,7 @@
  *
  *   workspace, -p PROFILE[=POLICY] (repeatable), --policy-file [PROFILE=]PATH,
  *   --role [PROFILE=]ROLE, --region, --ask-access, --escalation-guard,
- *   --egress, --agent, --ide, --extension, --tool, --report-after, --monitor-every,
+ *   --egress, --agent, --ide, --extension, --tool, --report-after, --monitor-every, --token-budget, --aws-budget,
  *   --set KEY=VALUE, --git-token, --no-ide, --yes (create the directory), --config.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
@@ -77,6 +77,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
   const [reportAfter, setReportAfter] = useState(initialOptions?.report_after != null ? String(initialOptions.report_after) : '');
   const [monitorEvery, setMonitorEvery] = useState(initialOptions?.monitor_every != null ? String(initialOptions.monitor_every) : '');
+  const [tokenBudget, setTokenBudget] = useState(initialOptions?.token_budget != null ? String(initialOptions.token_budget) : '');
+  const [awsBudget, setAwsBudget] = useState(initialOptions?.aws_budget != null ? String(initialOptions.aws_budget) : '');
   const [launchIde, setLaunchIde] = useState(initialOptions?.launch_ide !== false);
   const [egressAllow, setEgressAllow] = useState<string[]>(initialOptions?.egress_allow || []);
   const [egressDeny, setEgressDeny] = useState<string[]>(initialOptions?.egress_deny || []);
@@ -206,6 +208,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       tools,
       report_after: minutes(reportAfter),
       monitor_every: minutes(monitorEvery),
+      token_budget: minutes(tokenBudget),
+      aws_budget: minutes(awsBudget),
       launch_ide: launchIde,
       create_workspace: false,
       config_path: configPath.trim() || null,
@@ -225,7 +229,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
   }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
-      launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
+      tokenBudget, awsBudget, launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
@@ -320,8 +324,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   // Where this session's analyses run, as the server resolves it: bedrock when the config says so,
   // else the CLI of the agents ticked (the config's claude or codex only a preference among them).
   const analysisEngine = analysisEngineFor(config, chosenAgents);
-  const analysisOn = (minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0
-    || (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
+  const monitorOn = (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
+  const analysisOn = (minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0 || monitorOn;
+  const enforce = Boolean(config?.budget?.enforce);
   const bedrock = config?.auth.mode === 'bedrock';
   const packagesOn = egressPackages ? egressPackages === 'true' : config?.egress?.packages !== false;
   const egressBuiltin = builtinEgressHosts(config?.defaults, chosenAgents, chosenIdeKey, bedrock, packagesOn);
@@ -586,7 +591,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
           </Group>
 
-          <Group title="Reports and monitoring">
+          <Group title="Reports, monitoring and budget">
             <div style={styles.grid2}>
               <Field label="Report after the session, minutes (--report-after)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
                 <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
@@ -602,6 +607,16 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && ', since the session has no agent of its own'}).
               {chosenAgents.length === 0 && analysisEngine === 'claude' && <> That needs a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>}
               {chosenAgents.length === 0 && analysisEngine === 'codex' && <> That needs a Codex login from an earlier session.</>}
+            </div>
+            <div style={styles.grid2}>
+              <Field label="Token budget (--token-budget)" hint={`The agents' tokens for this session; 0: none. ${enforce ? 'Over it the session stops (budget.enforce).' : 'Over it you are alerted.'}`}>
+                <input style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
+              </Field>
+              <Field label="AWS budget, USD (--aws-budget)" hint={monitorOn
+                ? `Estimated by live monitoring; 0: none. ${enforce ? 'Over it the AWS credentials are revoked (budget.enforce).' : 'Over it you are alerted.'}`
+                : 'Estimated by live monitoring, which is off for this session: not checked.'}>
+                <input style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />
+              </Field>
             </div>
           </Group>
 

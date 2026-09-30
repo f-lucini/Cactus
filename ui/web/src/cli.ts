@@ -29,6 +29,8 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
   if (options.report_after != null) parts.push('--report-after', String(options.report_after));
   if (options.monitor_every != null) parts.push('--monitor-every', String(options.monitor_every));
+  if (options.token_budget != null) parts.push('--token-budget', String(options.token_budget));
+  if (options.aws_budget != null) parts.push('--aws-budget', String(options.aws_budget));
   for (const item of settingItems(options)) parts.push('--set', shellQuote(item));
   const tokens = gitTokenHosts(options);
   if (tokens) parts.push(...(tokens.length ? tokens.flatMap((h) => ['--git-token', h]) : ['--git-token', 'none']));

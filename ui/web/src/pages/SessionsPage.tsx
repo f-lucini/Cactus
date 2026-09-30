@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
-import type { PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
+import type { BudgetUsage, PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
 import { Button, Modal, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
@@ -347,6 +347,7 @@ function SessionDetailView({
           {detail.credentials_revoked && (
             <Row label="AWS"><span style={{ color: colors.danger }}>credentials revoked (container still running)</span></Row>
           )}
+          {detail.budget && <BudgetRows budget={detail.budget} />}
           {detail.error && <Row label="Error"><span style={{ color: colors.danger }}>{detail.error}</span></Row>}
           {detail.start_time && <Row label="Started">{formatDate(detail.start_time)}</Row>}
           {detail.end_time && <Row label="Ended">{formatDate(detail.end_time)}</Row>}
@@ -427,6 +428,34 @@ function SessionDetailView({
 }
 
 /** The yellow triangle: the escalation guard was raised to medium at start because the permissions were broad. */
+/** The session's budget and what it used so far (budget.json, counted every minute). */
+function BudgetRows({ budget }: { budget: BudgetUsage }) {
+  const tokens = budget.agent_tokens;
+  const aws = budget.aws_usd;
+  const over = (when: string | null) => when ? <span style={{ color: colors.danger }}> — over budget since {formatDate(when)}</span> : null;
+  return (
+    <>
+      {tokens.budget != null && (
+        <Row label="Tokens">
+          {tokens.used.toLocaleString()} of {tokens.budget.toLocaleString()}
+          <span style={s.muted}> (cache reads, not counted: {tokens.cache_read.toLocaleString()})</span>
+          {over(budget.exceeded.agent_tokens)}
+        </Row>
+      )}
+      {aws.budget != null && (
+        <Row label="AWS spend">
+          {aws.checked
+            ? <>~${aws.estimate.toFixed(2)} of ${aws.budget.toFixed(2)}
+                <span style={s.muted}> (estimated; running now ~${aws.hourly.toFixed(2)}/h, {aws.windows} window(s) reviewed)</span>
+                {over(budget.exceeded.aws_usd)}</>
+            : <span style={s.muted}>${aws.budget.toFixed(2)} budget, not checked (live monitoring is off)</span>}
+        </Row>
+      )}
+      {budget.actions.map((action, i) => <Row key={i} label="Budget"><span style={{ color: colors.danger }}>{action}</span></Row>)}
+    </>
+  );
+}
+
 function GuardRaisedBadge({ guardRaised }: { guardRaised?: Record<string, string[]> }) {
   const profiles = Object.keys(guardRaised || {});
   if (profiles.length === 0) return null;

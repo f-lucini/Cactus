@@ -184,6 +184,17 @@ analysis:
   # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
   # region: eu-west-1      # bedrock: default region, then the profile's
 
+# A budget per session, none by default (docs/budget.md). Tokens are counted on
+# this machine from the recorded chat (input, cache writes, output); the AWS
+# spend is estimated by live monitoring (analysis.monitor_minutes) in the same
+# model call. Over it you are notified and offered to stop the session or
+# revoke its AWS credentials; `enforce: true` does it at once. With ask_access
+# the agent is told its budget. CLI: --token-budget N, --aws-budget USD (0: none)
+budget:
+  agent_tokens: null    # e.g. 2000000
+  aws_usd: null         # e.g. 20 (US dollars)
+  enforce: false
+
 # The organization's log archive account: with Athena the report runs one query
 # on the organizational trail instead of LookupEvents in every account. The
 # values are written by `cactus setup` (docs/aws-setup.md).

@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -33,7 +33,7 @@ COMMANDS = ("start", "setup", "stop", "report")
 START_VALUE_OPTIONS = (
     "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
     "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org", "--egress", "--agent", "--ide",
-    "--report-after", "--monitor-every", "--set", "-s", "--git-token",
+    "--report-after", "--monitor-every", "--set", "-s", "--git-token", "--token-budget", "--aws-budget",
 )
 HELP_OPTIONS = ("--help", "-h")
 
@@ -187,6 +187,17 @@ def build_parser() -> argparse.ArgumentParser:
              "alerting only on anomalies. Default from analysis.monitor_minutes",
     )
     start.add_argument(
+        "--token-budget", type=int, metavar="TOKENS", default=None,
+        help="the agents' token budget for this session (0: none). Default from budget.agent_tokens; over it "
+             "you are notified, or with budget.enforce the session stops",
+    )
+    start.add_argument(
+        "--aws-budget", type=float, metavar="USD", default=None,
+        help="the AWS spend budget for this session in US dollars, estimated by the live monitor (0: none). "
+             "Default from budget.aws_usd; over it you are notified, or with budget.enforce the session's AWS "
+             "credentials are revoked",
+    )
+    start.add_argument(
         "--extension", "-e", action="append", metavar="ID",
         help="extra editor extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
     )
@@ -329,7 +340,8 @@ def cmd_start(args: argparse.Namespace) -> int:
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
-            "analysis": _analysis_overrides(args), "agent": agents, "ide": args.ide,
+            "analysis": _analysis_overrides(args), "budget": budget_overrides(args.token_budget, args.aws_budget),
+            "agent": agents, "ide": args.ide,
         },
     )
     if permissions or args.policy_file:
@@ -343,6 +355,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
         config_path=str(args.config) if args.config else None, org=org,
         report_after=args.report_after, monitor_every=args.monitor_every,
+        token_budget=args.token_budget, aws_budget=args.aws_budget,
         agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
         settings=args.settings, git_credentials=git_tokens,
     )
@@ -383,6 +396,12 @@ def _analysis_overrides(args: argparse.Namespace) -> Optional[dict[str, int]]:
     """`--report-after` and `--monitor-every` as the `analysis:` keys they set; None when neither was given."""
     given = {key: value for key, value in (("auto_minutes", args.report_after),
                                            ("monitor_minutes", args.monitor_every)) if value is not None}
+    return given or None
+
+
+def budget_overrides(tokens: Optional[float], usd: Optional[float]) -> Optional[dict[str, Any]]:
+    """`--token-budget` and `--aws-budget` as the `budget:` keys they set (0: none for this session); None without."""
+    given = {key: (value or None) for key, value in (("agent_tokens", tokens), ("aws_usd", usd)) if value is not None}
     return given or None
 
 

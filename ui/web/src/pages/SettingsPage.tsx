@@ -347,6 +347,9 @@ function ConfigForm({ config, data, org, set }: {
     set(['egress'], { ...(typeof data.egress === 'string' ? { mode: data.egress } : asRecord(data.egress)), [key]: value });
   const egressMode = String(getPath(data, ['egress', 'mode']) ?? (typeof data.egress === 'string' ? data.egress : config.egress.mode));
   const athenaOn = (getPath(data, ['logging_account', 'athena', 'enabled']) ?? la.athena.enabled) === true;
+  // The AWS budget is estimated by live monitoring only.
+  const monitorOn = Number(getPath(data, ['analysis', 'monitor_minutes']) ?? config.analysis.monitor_minutes) > 0;
+  const aws = (getPath(data, ['budget', 'aws_usd']) ?? config.budget.aws_usd) != null;
   // What an unset analysis.engine means here: the main config's choice for an
   // organization's file, else Nova with auth bedrock, else the session's agent.
   const fileEngine = getPath(data, ['analysis', 'engine']) as AnalysisEngine | undefined;
@@ -623,6 +626,24 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
             <Field label="analysis.notify" hint="Notify when a finding is dangerous.">
               {bool(['analysis', 'notify'], config.analysis.notify)}
+            </Field>
+          </div>
+        </Sub>
+        <Sub title="Budget">
+          <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
+            An indicative limit per session, none by default. Tokens are counted on this machine from the recorded
+            chat; the AWS spend is estimated by live monitoring, in the same model call.
+            {aws && !monitorOn && <strong> Live monitoring is off: the AWS budget would not be checked.</strong>}
+          </div>
+          <div style={GRID}>
+            <Field label="budget.agent_tokens" hint="The agents' tokens per session (input, cache writes, output). Empty = none.">
+              {text(['budget', 'agent_tokens'], config.budget.agent_tokens ?? 'none', { type: 'number' })}
+            </Field>
+            <Field label="budget.aws_usd" hint="Estimated AWS spend per session, in US dollars; needs analysis.monitor_minutes. Empty = none.">
+              {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
+            </Field>
+            <Field label="budget.enforce" hint="Over the budget: stop the session (tokens), revoke its AWS credentials (AWS). Off: you are alerted and decide.">
+              {bool(['budget', 'enforce'], config.budget.enforce)}
             </Field>
           </div>
         </Sub>

@@ -119,6 +119,30 @@ class TestNoAws:
         assert seen["profiles"] == [] and seen["no_aws"] is True
         assert seen["options"]["no_aws"] is True
 
+    def test_start_takes_the_budget_flags(self, monkeypatch, tmp_path):
+        seen = {}
+
+        class FakeSession:
+            def __init__(self, config, workspace, options=None, **kwargs):
+                seen.update(budget=config.budget, options=options)
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("budget: {agent_tokens: 9000, enforce: true}\n")
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--aws-budget", "2.5", "--token-budget", "0",
+                     "--no-ide", "-y"]) == 0
+        assert (seen["budget"].agent_tokens, seen["budget"].aws_usd, seen["budget"].enforce) == (None, 2.5, True)
+        assert seen["options"]["aws_budget"] == 2.5 and seen["options"]["token_budget"] == 0
+
     def test_mixing_is_reported_as_an_error(self, monkeypatch, tmp_path, capsys):
         assert main(["start", str(tmp_path), "-p", "none", "-p", "dev", "-y"]) == 1
         assert "cannot be combined" in capsys.readouterr().err

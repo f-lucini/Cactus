@@ -1071,6 +1071,31 @@ class TestMonitorWiring:
         assert session.monitor._stop.is_set()
 
 
+    def test_a_budget_is_counted_while_the_session_runs(self, quiet_host, workspace, tmp_path, monkeypatch, capsys):
+        from cactus.budget import BUDGET_FILE, BudgetWatch
+        from cactus.config import BudgetConfig
+
+        started = []
+        monkeypatch.setattr(BudgetWatch, "start", lambda self: started.append(self))
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        session = make_session(Config(profiles=[], budget=BudgetConfig(agent_tokens=5000, aws_usd=3)), workspace,
+                               Layout(tmp_path / ".cactus"))
+        session.start()
+        out = capsys.readouterr().out
+        assert started == [session.budget] and "Budget: 5,000 agent tokens" in out
+        assert "budget.aws_usd does not apply" in out  # no AWS in this session
+        session.stop()
+        assert session.budget._stop.is_set() and (session.session_dir / BUDGET_FILE).exists()
+
+    def test_no_budget_no_thread(self, quiet_host, workspace, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        session = make_session(Config(profiles=[]), workspace, Layout(tmp_path / ".cactus"))
+        session.start()
+        try:
+            assert session.budget is None
+        finally:
+            session.stop()
+
 class TestEgressAllowlist:
     """`egress: allowlist`: an internal network, the proxy as its only way out, fail closed."""
 
@@ -1679,6 +1704,40 @@ class TestRemovingPermissions:
             assert session.credentials_revoked is revoked
             assert "DeleteTable" in capsys.readouterr().out
             assert session.handle_alerts(prompt_input=lambda _question: pytest.fail("asked twice")) == 0
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("answer, revoked, stop", [("r", True, False), ("s", False, True), ("", False, False)])
+    def test_a_budget_alert_offers_what_it_names(self, monkeypatch, quiet_host, layout, workspace, answer, revoked,
+                                                 stop):
+        from cactus.notify import Notification
+
+        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session.assume_yes = False
+        asked = []
+        try:
+            session._alerts.put(Notification(session_id=session.session_id, severity="high", kind="budget",
+                                             title="A cactus session went over its budget", reasons=["$5 of $1"],
+                                             actions=["revoke", "stop"]))
+            assert session.handle_alerts(prompt_input=lambda question: asked.append(question) or answer) == 1
+            assert "[r] revoke" in asked[0] and "[s] stop" in asked[0]
+            assert session.credentials_revoked is revoked
+            assert layout.stop_request_file(session.session_id).exists() is stop
+        finally:
+            layout.stop_request_file(session.session_id).unlink(missing_ok=True)
+            session.stop()
+
+    def test_an_enforced_budget_alert_asks_nothing(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        from cactus.notify import Notification
+
+        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session.assume_yes = False
+        try:
+            session._alerts.put(Notification(session_id=session.session_id, severity="high", kind="budget",
+                                             title="A cactus session went over its budget",
+                                             reasons=["The session is being stopped (budget.enforce)."]))
+            assert session.handle_alerts(prompt_input=lambda _q: pytest.fail("asked")) == 1
+            assert "being stopped" in capsys.readouterr().out
         finally:
             session.stop()
 

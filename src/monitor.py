@@ -21,6 +21,11 @@ Token use is kept down on purpose:
 - the final report reuses the reviews: the windows already reviewed reach it
   as their verdicts, not as their chat and events again (report.py).
 
+With an AWS budget (`budget.aws_usd`, budget.py) the same call also
+estimates what the window's AWS calls cost (`aws_cost`: the monitor's prompt
+and schema get a section for it), and the estimate goes to the session's
+budget: no extra model call, and none for a window without AWS activity.
+
 A window that looks anomalous raises an alert: a notification (notify.py), the
 terminal's offer to revoke the session's AWS credentials, the Web UI's Revoke
 button. The deterministic checks count too: a planted evidence delimiter always
@@ -33,6 +38,7 @@ analysis sandbox (or as one tool-less Bedrock call). Every window is appended
 to `sessions/<id>/monitor.jsonl`, on the host only.
 """
 
+import functools
 import json
 import shutil
 import threading
@@ -51,6 +57,16 @@ from .permissions import read_log
 MONITOR_FILE = "monitor.jsonl"
 MONITOR_PROMPT_FILE = ANALYZER_DIR / "monitor-prompt.md"
 MONITOR_SCHEMA_FILE = ANALYZER_DIR / "monitor-schema.json"
+# Added to the prompt and the schema with an AWS budget (budget.py).
+COST_PROMPT_FILE = ANALYZER_DIR / "monitor-cost-prompt.md"
+COST_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["one_time_usd", "hourly_usd", "basis"],
+    "properties": {"one_time_usd": {"type": "number"}, "hourly_usd": {"type": "number"}, "basis": {"type": "string"}},
+}
+# Where the monitor's prompt and schema with the cost section are written (host only).
+COST_FILES_DIR = "monitor-cost"
 SANDBOX_MODEL = "haiku"
 # Codex's model is the account's default (its name varies by plan): the
 # quick check asks it for little reasoning instead.
@@ -73,9 +89,9 @@ REVIEW_SEVERITIES = ("none", "low", "medium", "high", "critical")
 ALERT_FROM = "medium"
 
 
-def validate_review(review: Any) -> None:
-    """Hand-rolled check of monitor-schema.json."""
-    keys = {"anomaly", "severity", "summary", "findings", "prompt_injection"}
+def validate_review(review: Any, with_cost: bool = False) -> None:
+    """Hand-rolled check of monitor-schema.json (with `aws_cost` too, for a session with an AWS budget)."""
+    keys = {"anomaly", "severity", "summary", "findings", "prompt_injection"} | ({"aws_cost"} if with_cost else set())
     if not isinstance(review, dict) or set(review) != keys:
         raise AnalysisError(f"monitor review keys must be exactly {sorted(keys)}")
     if not isinstance(review["anomaly"], bool):
@@ -87,6 +103,25 @@ def validate_review(review: Any) -> None:
     _check_objects(review["findings"], "findings", {"severity", "description", "evidence"},
                    {"severity": REVIEW_SEVERITIES[1:]})
     _check_objects(review["prompt_injection"], "prompt_injection", {"location", "excerpt"})
+    if with_cost:
+        from .budget import validate_cost
+
+        validate_cost(review["aws_cost"])
+
+
+def cost_files(directory: Path) -> tuple[Path, Path]:
+    """The monitor's system prompt and schema with the AWS cost section, written into `directory`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    prompt = directory / "monitor-prompt.md"
+    schema = json.loads(MONITOR_SCHEMA_FILE.read_text(encoding="utf-8"))
+    schema["required"] = [*schema["required"], "aws_cost"]
+    schema["properties"]["aws_cost"] = COST_SCHEMA
+    text = MONITOR_PROMPT_FILE.read_text(encoding="utf-8").rstrip() + "\n" + COST_PROMPT_FILE.read_text(encoding="utf-8")
+    atomic_write(prompt, text.replace("Return ONLY a JSON object matching the schema: `anomaly`",
+                                      "Return ONLY a JSON object matching the schema: `aws_cost` (above), `anomaly`"),
+                 0o644)  # the sandbox's user must read them (Codex mounts them)
+    atomic_write(directory / "monitor-schema.json", json.dumps(schema, indent=2), 0o644)
+    return prompt, directory / "monitor-schema.json"
 
 
 def load_windows(session_dir: Path) -> list[dict[str, Any]]:
@@ -112,6 +147,10 @@ def _utc(value: str) -> datetime:
 
 class Monitor:
     """One session's monitoring thread and what it has already looked at."""
+
+    # Without an AWS budget: the plain review (set per session in __init__).
+    with_cost = False
+    prompt_file, schema_file = MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE
 
     def __init__(self, session: Any, minutes: int, on_alert: Callable[[Notification], None],
                  reviewer: Optional[Callable[[str, int], tuple[dict[str, Any], str]]] = None,
@@ -144,6 +183,11 @@ class Monitor:
         self.seen: set[str] = set()
         self.earlier: list[dict[str, Any]] = []
         self.index = 0
+        # With an AWS budget, each review also estimates the window's cost (budget.py).
+        config = session.config
+        self.with_cost = config.budget.aws_usd is not None and not config.no_aws
+        if self.with_cost:
+            self.prompt_file, self.schema_file = cost_files(session.session_dir / COST_FILES_DIR)
 
     @property
     def path(self) -> Path:
@@ -225,6 +269,11 @@ class Monitor:
         except Exception as e:  # advisory: the deterministic checks still decide below
             error = str(e)[:500]
 
+        cost = None
+        budget = getattr(session, "budget", None)
+        if review is not None and self.with_cost and budget is not None:
+            cost = budget.add_cost(now, review["aws_cost"])
+
         alert = self._alert(findings, review, error)
         record = {
             "index": self.index, "start": evidence["window"]["start"], "end": evidence["window"]["end"],
@@ -232,6 +281,8 @@ class Monitor:
             "egress_refused": sum(d["count"] for d in refused), "model": model, "review": review, "error": error,
             "alert": alert.to_dict() if alert else None,
         }
+        if cost is not None:
+            record["aws_cost"] = {"one_time_usd": cost.one_time, "hourly_usd": cost.hourly, "basis": cost.basis}
         self._append(record)
 
         self.seen.update(record["event_ids"])
@@ -322,13 +373,14 @@ class Monitor:
     def _review(self, prompt: str, index: int) -> tuple[dict[str, Any], str]:
         """The model call: Nova Micro with analysis.engine bedrock, else Haiku (or Codex, low effort) in the analysis sandbox."""
         config = self.session.config
+        validate = functools.partial(validate_review, with_cost=self.with_cost)
         if config.analysis.bedrock:
             from .bedrock import REVIEW_MODEL, analyse_with_schema, analysis_client, inference_profile
 
             client, region = analysis_client(config)
             model = inference_profile(REVIEW_MODEL, region)
-            return analyse_with_schema(client, model, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, prompt,
-                                       validate_review, BEDROCK_MAX_TOKENS), model
+            return analyse_with_schema(client, model, self.prompt_file, self.schema_file, prompt,
+                                       validate, BEDROCK_MAX_TOKENS), model
         sandbox = analysis_sandbox(config, self.session.layout)
         ensure_image(sandbox.image, context=sandbox.context)
         quick = {"effort": CODEX_EFFORT} if sandbox.codex else {"model": SANDBOX_MODEL}
@@ -336,8 +388,8 @@ class Monitor:
         work.mkdir(parents=True, exist_ok=True)
         try:
             review = run_analysis(prompt, work / "prompt.txt", sandbox.image, sandbox.token_file, sandbox.login_file,
-                                  system_prompt_file=MONITOR_PROMPT_FILE, schema_file=MONITOR_SCHEMA_FILE,
-                                  validate=validate_review, timeout=MONITOR_TIMEOUT,
+                                  system_prompt_file=self.prompt_file, schema_file=self.schema_file,
+                                  validate=validate, timeout=MONITOR_TIMEOUT,
                                   egress=analysis_policy(config), agent=sandbox.agent, **quick)
         finally:
             shutil.rmtree(work, ignore_errors=True)

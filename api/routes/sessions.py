@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from typing import Any, Optional
 
-from cactus.cli import resolve_workspace, wants_no_aws
+from cactus.cli import budget_overrides, resolve_workspace, wants_no_aws
 from cactus.config import (
     Config,
     apply_cli_policies,
@@ -100,6 +100,7 @@ def _start(request: StartSessionRequest) -> dict:
                 "escalation_guard": request.escalation_guard, "egress": request.egress,
                 "extensions": request.extensions or None, "tools": request.tools or None,
                 "analysis": _analysis_overrides(request), "agent": request.agent, "ide": request.ide,
+                "budget": budget_overrides(request.token_budget, request.aws_budget),
             },
         )
         if permissions or request.policy_files:
@@ -113,6 +114,7 @@ def _start(request: StartSessionRequest) -> dict:
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
             egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
             agent=request.agent, ide=request.ide, settings=request.settings,
+            token_budget=request.token_budget, aws_budget=request.aws_budget,
             launch_ide=request.launch_ide, config_path=request.config_path,
             # "" is recorded as such, so Start again keeps "no organization".
             org=org if org or request.org is None else "",

@@ -19,7 +19,7 @@ from .policies import describe_inline, describe_managed
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
                    egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
-                   agent_title: str = "Claude Code") -> str:
+                   agent_title: str = "Claude Code", budget: Optional[list[str]] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -36,6 +36,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             (auth `bedrock`), also in the container's AWS config but not part
             of the session's AWS access.
         agent_title: the agent's name, as the text calls it.
+        budget: the section on the session's budget (budget.context_lines), if it has one.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -94,7 +95,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "refused with `cactus: the host did not record this` did not run: tell the user, do not retry it another "
         "way.",
         "",
-    ] + container_lines(git_remotes or {}, egress_hosts) + [
+    ] + (budget or []) + container_lines(git_remotes or {}, egress_hosts) + [
         "## Requesting an additional permission",
         "",
         "If the user's task strictly requires an action the session policy denies, ask the user for it with "

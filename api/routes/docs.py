@@ -36,6 +36,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "session-policies": ("Features", "Session policies", DOCS_DIR / "session-policies.md"),
     "permission-requests": ("Features", "Permission requests", DOCS_DIR / "permission-requests.md"),
     "reports": ("Features", "Reports and monitoring", DOCS_DIR / "reports.md"),
+    "budget": ("Features", "Session budget", DOCS_DIR / "budget.md"),
     "agents-and-editors": ("Features", "Agents and editors", DOCS_DIR / "agents-and-editors.md"),
     "sign-in": ("Features", "Agent sign-in", DOCS_DIR / "sign-in.md"),
     "chat-journal": ("Features", "Chat journal", DOCS_DIR / "chat-journal.md"),

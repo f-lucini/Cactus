@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from cactus.budget import load_usage
 from cactus.config import Config, Layout
 from cactus.permissions import (
     Incoming,
@@ -481,6 +482,7 @@ class SessionManager:
             error=managed.error,
             guard_raised=managed.session.metadata.guard_raised if managed.session else {},
             start_options=managed.session.metadata.start_options if managed.session else None,
+            budget=load_usage(managed.session.session_dir) if managed.session else None,
         )
 
     def _build_session_detail_from_meta(self, meta: SessionMetadata) -> SessionDetail:
@@ -509,6 +511,7 @@ class SessionManager:
             **self._agents_and_editor(meta),
             guard_raised=meta.guard_raised,
             start_options=meta.start_options,
+            budget=load_usage(self._layout.session_dir(meta.session_id)),
         )
 
     @staticmethod

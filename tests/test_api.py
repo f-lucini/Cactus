@@ -603,6 +603,46 @@ class TestOriginAndHost:
         for bad in (True, "10"):  # never read as a number of minutes
             assert client.post("/api/sessions", json={**base, "report_after": bad}).status_code == 422
 
+    def test_start_session_takes_the_budget(self, client, monkeypatch, tmp_path):
+        """--token-budget / --aws-budget set their `budget:` key (0: none), the file keeps enforce; Start again replays them."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("budget: {agent_tokens: 5000, enforce: true}\nanalysis: {monitor_minutes: 10}\n")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        base = {"workspace": str(ws), "config_path": str(cfg)}
+
+        r = client.post("/api/sessions", json={**base, "aws_budget": 7.5})
+        assert r.status_code == 202, r.text
+        budget = seen["config"].budget
+        assert (budget.agent_tokens, budget.aws_usd, budget.enforce) == (5000, 7.5, True)
+        assert seen["options"]["aws_budget"] == 7.5 and "token_budget" not in seen["options"]
+
+        r = client.post("/api/sessions", json={**base, "token_budget": 0})
+        assert r.status_code == 202 and seen["config"].budget.agent_tokens is None
+        assert client.post("/api/sessions", json={**base, "aws_budget": -2}).status_code == 400
+        assert client.post("/api/sessions", json={**base, "token_budget": "10"}).status_code == 422
+
+    def test_session_detail_has_its_budget(self, client, layout):
+        sid = "cactus-00000000000000aa"
+        (layout.session_dir(sid)).mkdir(parents=True)
+        (layout.session_dir(sid) / "meta.json").write_text(json.dumps({"session_id": sid, "start_time": "2026-09-01T10:00:00+00:00"}))
+        (layout.session_dir(sid) / "budget.json").write_text(json.dumps({"agent_tokens": {"budget": 10, "used": 3}}))
+        detail = client.get(f"/api/sessions/{sid}").json()
+        assert detail["budget"]["agent_tokens"]["used"] == 3
+
+    def test_config_has_the_budget(self, client, monkeypatch, tmp_path):
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        body = client.get("/api/config").json()
+        assert body["budget"] == {"agent_tokens": None, "aws_usd": None, "enforce": False}
+        assert body["defaults"]["budget"]["enforce"] is False and "budget" in body["defaults"]["known_keys"]
+
     def test_start_session_takes_the_agent_and_the_editor(self, client, monkeypatch, tmp_path):
         """--agent and --ide from the form: the config's unless given, checked by the config's parser."""
         seen = {}

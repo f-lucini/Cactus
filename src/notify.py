@@ -51,8 +51,12 @@ class Notification:
     workspace: Optional[str] = None
     time: str = ""
     # "report": a finished analysis; "monitor": a window of a running session
-    # (monitor.py), which the UI pairs with a Revoke button.
+    # (monitor.py), which the UI pairs with a Revoke button; "budget": a
+    # running session over its budget (budget.py).
     kind: str = "report"
+    # What the UI offers to do about it, for a budget alert: "stop" (the
+    # session), "revoke" (its AWS credentials).
+    actions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +69,7 @@ class Notification:
             "workspace": self.workspace,
             "time": self.time or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "kind": self.kind,
+            "actions": list(self.actions),
             "read": False,
         }
 

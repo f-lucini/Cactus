@@ -134,8 +134,10 @@ export interface ConfigInfo {
 export interface NotificationRecord {
   id: string;
   session_id: string;
-  /** report: a finished analysis; monitor: an anomaly in a running session. */
-  kind?: 'report' | 'monitor' | 'login';
+  /** report: a finished analysis; monitor: an anomaly in a running session; budget: a running session over its budget. */
+  kind?: 'report' | 'monitor' | 'login' | 'budget';
+  /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
+  actions?: ('stop' | 'revoke')[];
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
   title: string;
   reasons: string[];

@@ -63,6 +63,7 @@ Every N minutes a small model checks what is new (events from LookupEvents, neve
 - **Alerts** come only on an anomaly: actions the task does not need, attempts to get around the session's limits, data sent to unrelated places, or instructions planted in what the agent read. If the model cannot run, deterministic checks decide.
 - **Revoking**: the alert offers **Revoke AWS session** in the Web UI and VS Code; a terminal session asks. The container keeps running without AWS access ([Taking permissions back](permission-requests.md#taking-permissions-back)).
 - **Cost**: a quiet window sends nothing; a busy one sends only what is new, to Claude Haiku, Codex at low reasoning effort, or Nova Micro, and the final report reuses the verdicts.
+- **AWS budget**: with `budget.aws_usd`, the same review also estimates what the window's AWS calls cost ([Session budget](budget.md)).
 
 ## Notifications
 

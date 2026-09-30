@@ -8,7 +8,9 @@
  * writes nothing, so this component renders nothing at all most of the time.
  * That is deliberate: a banner that appears after every session is one nobody
  * reads. A monitor alert (kind "monitor") comes with the action it may call
- * for: revoking the running session's AWS credentials.
+ * for: revoking the running session's AWS credentials. A budget alert (kind
+ * "budget") offers what it names: stopping the session, revoking its AWS
+ * credentials, or nothing when budget.enforce already did it.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -67,6 +69,17 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
     }
   };
 
+  // A session started from the Web UI (or the extension's server) stops from here; one from a terminal, there.
+  const stop = async (sessionId: string) => {
+    if (!window.confirm(`Stop session ${sessionId}? Its container is removed and its credentials deleted.`)) return;
+    try {
+      await api.stopSession(sessionId);
+      setRevoked({ ...revoked, [sessionId]: 'Stopped.' });
+    } catch (e) {
+      setRevoked({ ...revoked, [sessionId]: `Not stopped (a session started from a terminal is stopped there, or with cactus stop): ${(e as Error).message}` });
+    }
+  };
+
   const worst = unread.reduce((a, b) => (b.severity === 'critical' ? b : a), unread[0]);
   const accent = SEVERITY_COLOR[worst.severity] ?? colors.primary;
 
@@ -109,7 +122,14 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
                   </ul>
                 </div>
                 <div style={s.row}>
-                  {n.kind === 'monitor' ? (
+                  {n.kind === 'budget' ? (
+                    revoked[n.session_id]
+                      ? <span style={s.muted}>{revoked[n.session_id]}</span>
+                      : <>
+                          {n.actions?.includes('stop') && <Button kind="danger" onClick={() => void stop(n.session_id)}>Stop session</Button>}
+                          {n.actions?.includes('revoke') && <Button onClick={() => void revoke(n.session_id)}>Revoke AWS session</Button>}
+                        </>
+                  ) : n.kind === 'monitor' ? (
                     revoked[n.session_id]
                       ? <span style={s.muted}>{revoked[n.session_id]}</span>
                       : <>

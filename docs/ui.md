@@ -43,7 +43,7 @@ It starts the server if needed and opens the browser, signed in. The first start
 
 ## Using the Web UI
 
-The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**. Findings of a report or the live monitor show as a banner on every page, with **Revoke AWS session** for a running session.
+The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settings** and **Documentation**. Findings of a report or the live monitor show as a banner on every page, with **Revoke AWS session** for a running session; a session over its [budget](budget.md) shows there with **Stop session** or **Revoke AWS session**.
 
 ### Sessions
 
@@ -62,7 +62,7 @@ The sidebar has five pages: **Sessions**, **Permissions**, **Reports**, **Settin
 
 The exact **Equivalent command** carries these as `--set` and `--git-token`.
 
-Below the form are the running sessions, then the latest run for each workspace and set of permissions. A session's details show its agents, editor, profiles, credential expiry and git review, with *Stop* and *Start again* (same options; those left to the configuration take its current value). A yellow triangle marks an escalation guard raised automatically.
+Below the form are the running sessions, then the latest run for each workspace and set of permissions. A session's details show its agents, editor, profiles, credential expiry, [budget](budget.md) use and git review, with *Stop* and *Start again* (same options; those left to the configuration take its current value). A yellow triangle marks an escalation guard raised automatically.
 
 ### Permissions
 
@@ -97,7 +97,7 @@ The extension calls the API at the `cactus.apiUrl` user setting (default `http:/
 | Permission Requests | Approve, always, edit or deny, from the list or the notification |
 | Reports | Generate and open reports |
 
-*Customize…* (and *Edit & Start again*) asks for the workspace, role, region, permission requests, **coding agents** (none keeps the configuration's), **editor** and editor window. Notifications are VS Code messages; a monitor alert offers **Revoke AWS session**. Edit settings in the Web UI, or as a file with **Cactus: Edit Config File**. The extension is untested in Cursor and Kiro, but manages sessions in any editor.
+*Customize…* (and *Edit & Start again*) asks for the workspace, role, region, permission requests, **coding agents** (none keeps the configuration's), **editor** and editor window. Notifications are VS Code messages; a monitor alert offers **Revoke AWS session**, a budget alert **Stop session** or **Revoke AWS session**. Edit settings in the Web UI, or as a file with **Cactus: Edit Config File**. The extension is untested in Cursor and Kiro, but manages sessions in any editor.
 
 ## Updating
 

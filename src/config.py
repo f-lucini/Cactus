@@ -55,6 +55,16 @@ DEFAULT_MONITOR_MINUTES = 0
 MIN_MONITOR_MINUTES = 5
 MAX_MONITOR_MINUTES = 240
 
+# `budget:`: an indicative limit per session on the agents' tokens and on the
+# AWS spend (budget.py). Not set by default; the AWS one is estimated by the
+# live monitor's model, so it needs `analysis.monitor_minutes`. With `enforce`
+# (off by default) a session over its token budget is stopped, and one over
+# its AWS budget loses its AWS credentials; without it the user is told and
+# decides.
+MAX_BUDGET_TOKENS = 10_000_000_000
+MAX_BUDGET_USD = 1_000_000
+DEFAULT_BUDGET_ENFORCE = False
+
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py:
@@ -191,7 +201,7 @@ BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide",
+    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -280,6 +290,30 @@ class AnalysisConfig:
     @property
     def monitor(self) -> bool:
         return self.monitor_minutes > 0
+
+
+@dataclass
+class BudgetConfig:
+    """
+    `budget:` - an indicative limit per session (budget.py), none by default.
+
+    `agent_tokens`: the tokens the session's agents use, counted on the host
+    from the journal's copy of their transcripts (input, cache writes and
+    output; cache reads are shown but not counted). `aws_usd`: the AWS spend,
+    estimated by the live monitor's model from the calls in CloudTrail, so
+    only with `analysis.monitor_minutes`. Over either the user is notified
+    and offered to stop the session or revoke its AWS credentials; with
+    `enforce` that is done at once (tokens: the session stops; AWS: its AWS
+    credentials are revoked). With `ask_access` the agent is told its budget.
+    """
+
+    agent_tokens: Optional[int] = None
+    aws_usd: Optional[float] = None
+    enforce: bool = DEFAULT_BUDGET_ENFORCE
+
+    @property
+    def enabled(self) -> bool:
+        return self.agent_tokens is not None or self.aws_usd is not None
 
 
 @dataclass
@@ -505,6 +539,7 @@ class Config:
     auth: AuthConfig = field(default_factory=AuthConfig)
     git: GitConfig = field(default_factory=GitConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -646,9 +681,10 @@ class Config:
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
-            if key == "analysis" and isinstance(value, dict) and isinstance(data.get("analysis"), dict):
-                # --report-after / --monitor-every set their own key; the file keeps the rest.
-                value = {**data["analysis"], **value}
+            if key in ("analysis", "budget") and isinstance(value, dict) and isinstance(data.get(key), dict):
+                # --report-after / --monitor-every, --token-budget / --aws-budget set their own
+                # key; the file keeps the rest.
+                value = {**data[key], **value}
             if key in ("extensions", "tools") and isinstance(value, list):
                 existing = data.get(key) or []
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
@@ -790,6 +826,9 @@ class Config:
 
         if "egress" in data:
             config.egress = parse_egress(data["egress"])
+
+        if "budget" in data:
+            config.budget = parse_budget(data["budget"])
 
         analysis = data.get("analysis")
         _resolve_analysis_engine(config, explicit=isinstance(analysis, dict) and analysis.get("engine") is not None)
@@ -1570,6 +1609,35 @@ def _legacy_auto_minutes(value: dict[str, Any]) -> Optional[int]:
     return _minutes(delay if delay else SUGGESTED_ANALYSIS_MINUTES, "analysis.delay_minutes", MAX_ANALYSIS_MINUTES)
 
 
+def parse_budget(value: Any) -> BudgetConfig:
+    """`budget:` - {agent_tokens, aws_usd, enforce}; null (or an empty VALUE) leaves a limit unset."""
+    if value is None:
+        return BudgetConfig()
+    if not isinstance(value, dict):
+        raise ValueError("budget must be a mapping with agent_tokens, aws_usd and/or enforce")
+    unknown = sorted(set(value) - {"agent_tokens", "aws_usd", "enforce"})
+    if unknown:
+        raise ValueError(f"budget: unknown keys {', '.join(unknown)}")
+    budget = BudgetConfig()
+    tokens = value.get("agent_tokens")
+    if tokens is not None:
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or not 1 <= tokens <= MAX_BUDGET_TOKENS:
+            raise ValueError(f"budget.agent_tokens must be a number of tokens, 1 to {MAX_BUDGET_TOKENS:,} "
+                             f"(null: no token budget)")
+        budget.agent_tokens = tokens
+    usd = value.get("aws_usd")
+    if usd is not None:
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 < usd <= MAX_BUDGET_USD:
+            raise ValueError(f"budget.aws_usd must be an amount in US dollars, above 0 and up to "
+                             f"{MAX_BUDGET_USD:,} (null: no AWS budget)")
+        budget.aws_usd = float(usd)
+    if "enforce" in value:
+        if not isinstance(value["enforce"], bool):
+            raise ValueError("budget.enforce must be true or false")
+        budget.enforce = value["enforce"]
+    return budget
+
+
 def _parse_escalation(value: Any) -> EscalationConfig:
     """
     `escalation_guard:` - the session level as a string (`off` | `low` | `medium`),
@@ -1648,6 +1716,7 @@ class Layout:
         sessions/<session-id>/evidence.json    report input (cactus report), host only
         sessions/<session-id>/report.md        analysis result, host only
         sessions/<session-id>/journal/         the chat as the host recorded it (journal.py), host only
+        sessions/<session-id>/budget.json      the session's use of its budget (budget.py), host only
         sessions/<session-id>/record/          prompts and tool calls from the agent's hooks, mounted read-write
         sessions/<session-id>/record-ack/      the host's acknowledgements, mounted read-only
         claude-auth/.credentials.json          Claude login, shared: copied to and from every workspace's

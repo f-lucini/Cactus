@@ -114,6 +114,14 @@ class StartSessionRequest(BaseModel):
         None, strict=True, description="--monitor-every MINUTES: live monitoring of the session's AWS activity "
                                        "(0: off; default from analysis.monitor_minutes)",
     )
+    token_budget: Optional[int] = Field(
+        None, strict=True, description="--token-budget TOKENS: the agents' token budget for this session "
+                                       "(0: none; default from budget.agent_tokens)",
+    )
+    aws_budget: Optional[float] = Field(
+        None, description="--aws-budget USD: the estimated AWS spend budget for this session, with live "
+                          "monitoring (0: none; default from budget.aws_usd)",
+    )
     settings: list[str] = Field(
         default_factory=list,
         description="--set KEY=VALUE (or KEY+=VALUE, added to a list): keys of the config file for this session",
@@ -382,6 +390,9 @@ class SessionDetail(BaseModel):
     # The `cactus start` options recorded at start (None for sessions older
     # than the record); what "start again" posts to /sessions/{id}/restart.
     start_options: Optional[dict[str, Any]] = None
+    # The session's budget and what it has used (budget.json, src/budget.py);
+    # None for a session without a budget.
+    budget: Optional[dict[str, Any]] = None
 
 
 class RestartSessionRequest(BaseModel):
@@ -447,6 +458,8 @@ class ConfigResponse(BaseModel):
     git: dict[str, Any] = {}
     # Outbound network access: {mode: open|allowlist, allow, packages, analysis}.
     egress: dict[str, Any] = {}
+    # budget: {agent_tokens, aws_usd, enforce}.
+    budget: dict[str, Any] = {}
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

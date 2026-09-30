@@ -33,6 +33,7 @@ cactus ~/proj --egress allowlist                # the container reaches only all
 cactus ~/proj --egress allowlist --set egress.deny+=marketplace.visualstudio.com   # one more denied host, this session only
 cactus ~/proj --git-token github.com            # only the github.com token from git.credentials
 cactus ~/proj --report-after 5 --monitor-every 15   # a report after the session, a review every 15 min
+cactus ~/proj --token-budget 500000 --monitor-every 10 --aws-budget 5   # a budget for this session
 ```
 
 ### Options
@@ -51,6 +52,8 @@ cactus ~/proj --report-after 5 --monitor-every 15   # a report after the session
 | `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
 | `--report-after MINUTES` | A report that long after the session; `0`: off (default `analysis.auto_minutes`) |
 | `--monitor-every MINUTES` | Review activity every 5 to 240 minutes; `0`: off (default `analysis.monitor_minutes`) |
+| `--token-budget TOKENS` | The agents' [token budget](budget.md) for this session; `0`: none (default `budget.agent_tokens`) |
+| `--aws-budget USD` | The estimated [AWS spend budget](budget.md), with live monitoring; `0`: none (default `budget.aws_usd`) |
 | `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable |
 | `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable |
 | `-s`, `--set KEY=VALUE` | Any configuration key, for this session, repeatable. See [below](#changing-a-setting-for-one-session) |

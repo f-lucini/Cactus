@@ -99,6 +99,26 @@ export interface SessionDetail {
   guard_raised?: Record<string, string[]>;
   /** The `cactus start` options recorded at start (absent for sessions older than the record). */
   start_options?: Partial<StartSessionOptions> | null;
+  /** The session's budget and what it used so far (null without a budget). */
+  budget?: BudgetUsage | null;
+}
+
+/** budget.json of a session (src/budget.py). */
+export interface BudgetUsage {
+  updated: string;
+  enforce: boolean;
+  agent_tokens: { budget: number | null; used: number; cache_read: number; by_agent: Record<string, number> };
+  /** checked: the live monitor estimates the AWS spend in this session. */
+  aws_usd: { budget: number | null; checked: boolean; estimate: number; hourly: number; windows: number; basis: string[] };
+  exceeded: { agent_tokens: string | null; aws_usd: string | null };
+  actions: string[];
+}
+
+/** budget: in the config file (null: no limit). */
+export interface BudgetConfig {
+  agent_tokens: number | null;
+  aws_usd: number | null;
+  enforce: boolean;
 }
 
 /** The deny set a session policy carries; each level is a compact set with a fixed character budget. */
@@ -122,6 +142,8 @@ export interface StartSessionOptions {
   tools?: string[];         // --tool PACKAGE
   report_after?: number | null;  // --report-after MINUTES (0: off)
   monitor_every?: number | null; // --monitor-every MINUTES (0: off)
+  token_budget?: number | null;  // --token-budget TOKENS (0: none)
+  aws_budget?: number | null;    // --aws-budget USD (0: none)
   launch_ide?: boolean;     // --no-ide when false
   create_workspace?: boolean;
   config_path?: string | null;
@@ -284,8 +306,10 @@ export interface NotificationRecord {
   report_path: string | null;
   workspace: string | null;
   time: string;
-  /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button). */
-  kind?: 'report' | 'monitor' | 'login';
+  /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget. */
+  kind?: 'report' | 'monitor' | 'login' | 'budget';
+  /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
+  actions?: ('stop' | 'revoke')[];
   read: boolean;
 }
 
@@ -393,6 +417,8 @@ export interface ConfigResponse {
   git: GitConfig;
   /** Outbound network access of the work container. */
   egress: EgressConfig;
+  /** A session's token and AWS budgets (none by default). */
+  budget: BudgetConfig;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
