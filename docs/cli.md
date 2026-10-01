@@ -40,7 +40,7 @@ cactus ~/proj --token-budget 500000 --monitor-every 10 --aws-budget 5   # a budg
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: `readonly`, `poweruser`, `viewonly`, a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable |
+| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable |
 | `--no-aws`, or `-p none` | No AWS credentials; with `auth: bedrock`, only the agent's profile. Git and the editor still work |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `-r`, `--role [PROFILE=]ROLE` | The IAM role to assume (default `CactusAgentRole`): *which* role, not a permission level |
@@ -52,8 +52,8 @@ cactus ~/proj --token-budget 500000 --monitor-every 10 --aws-budget 5   # a budg
 | `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
 | `--report-after MINUTES` | A report that long after the session; `0`: off (default `analysis.auto_minutes`) |
 | `--monitor-every MINUTES` | Review activity every 5 to 240 minutes; `0`: off (default `analysis.monitor_minutes`) |
-| `--token-budget TOKENS` | The agents' [token budget](budget.md) for this session; `0`: none (default `budget.agent_tokens`) |
-| `--aws-budget USD` | The estimated [AWS spend budget](budget.md), with live monitoring; `0`: none (default `budget.aws_usd`) |
+| `--token-budget TOKENS` | The agents' [token budget](reports.md#session-budget) for this session; `0`: none (default `budget.agent_tokens`) |
+| `--aws-budget USD` | The estimated [AWS spend budget](reports.md#session-budget), with live monitoring; `0`: none (default `budget.aws_usd`) |
 | `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable; `-e=-ms-vscode.live-server` leaves Live Preview out |
 | `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable; `-t=-terraform` or `-t=-aws-cli` leaves that one out |
 | `-s`, `--set KEY=VALUE` | Any configuration key, for this session, repeatable. See [below](#changing-a-setting-for-one-session) |

@@ -105,7 +105,7 @@ Cursor and Kiro have their own AI, so a session with either installs **no agent*
 | Status | Checked in the end-to-end suite | Not yet checked in the Cursor window |
 
 - **Permission requests** work as with an agent: the rules tell the AI about `cactus-perm`.
-- **The journal and the report** hold each prompt and tool call, but not the AI's replies: the editor keeps no transcript Cactus can copy ([Chat journal](chat-journal.md)).
+- **The journal and the report** hold each prompt and tool call, but not the AI's replies: the editor keeps no transcript Cactus can copy ([Chat journal](reports.md#the-chat-journal)).
 - **Weaker than an agent's settings.** User and project settings cannot remove these files. But Kiro runs hooks only in a trusted workspace and lets you switch one off, and a hook that does not run records nothing. The AWS activity is still in CloudTrail.
 - **The analyses** run on the CLI that `analysis.engine` names (`claude` or `codex`). If it is not set, they run on the agent in `agent:`, or on Claude Code ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 

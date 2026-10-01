@@ -196,7 +196,7 @@ api/                   local API for the Web UI and the VS Code extension
 ui/web, ui/vscode-extension
 iam/                   CloudFormation: the cactus role, the Athena audit table
 examples/              annotated cactus.yaml, setup files, policies
-docs/                  user guide: getting started, AWS setup, CLI, UI, one page per feature, reference (configuration, platforms, container engines, troubleshooting); development.md
+docs/                  user guide: getting started, AWS setup, CLI, UI, sign-in, the features (policies, requests, reports with monitoring, budget and the journal), advanced (container, network, git), reference (configuration, agents and editors, platforms and engines, troubleshooting); development.md, contributing.md
   design/              architecture and design: how each part works and why (no code details)
 tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end scenarios by need and platform (WSL, Linux, macOS, Windows)
 AGENTS.md              orientation for coding agents working on this repository

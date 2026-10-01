@@ -93,4 +93,4 @@ Set `ask_access: false`, or use `cactus start --ask-access false`: the session t
 
 ## How it works
 
-Why it is built this way: [Permission requests](design/overview.md#permission-requests), in [Architecture and design](design/overview.md).
+Why it is built this way: [How the agent asks for permissions](design/overview.md#how-the-agent-asks-for-permissions) and [Taking access back](design/overview.md#taking-access-back), in [Architecture and design](design/overview.md).

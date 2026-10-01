@@ -1,6 +1,8 @@
 # Setting up AWS
 
-Cactus needs one IAM role in every account the agent works in ([why](../README.md#how-does-it-work)), and optionally an Athena table over your organization's CloudTrail for the reports. `cactus setup` deploys both, from flags or a YAML **setup file**, and writes the client settings. You can also deploy the templates [from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand).
+Cactus needs one IAM role in every account the agent works in ([why](../README.md#how-it-works)). The role's policy is the **ceiling**: the most permissions any session can assume in that account, whatever it asks for. Deploy it in a single account, or as a StackSet on your organization's OUs so every account there gets it. If you can read your organization trail's bucket, also deploy the **Athena table** over it: the reports then see every account and region, and data events.
+
+`cactus setup` deploys both, from flags or a YAML **setup file**, and writes the client settings. You can also deploy the templates [from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand).
 
 **Topics**
 
@@ -47,7 +49,7 @@ A **StackSet** deploys one CloudFormation stack to many accounts. An **organizat
 | `--org NAME` | Write the client settings to `~/.cactus/orgs/NAME.yaml` |
 | `--dry-run`, `--yes` | Show the plan only; deploy without asking |
 
-**You always name the policy**: a short form (`readonly`, `poweruser`, `viewonly`, `admin` for AdministratorAccess, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`), an ARN, or a JSON policy file of at most 4,096 characters, created as the managed policy `<role>-Ceiling`. It becomes the role's policy and permissions boundary: the ceiling of every session in that account. Sessions pick their own policy inside it ([Session policies](session-policies.md)).
+**You always name the policy**: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`), an ARN, or a JSON policy file of at most 4,096 characters, created as the managed policy `<role>-Ceiling`. It becomes the role's policy and permissions boundary: the ceiling of every session in that account. Sessions pick their own policy inside it ([Session policies](session-policies.md)).
 
 Setup reads the rest from the deploying profile and prints it above the plan: its region, with `-m` the organization, and who the role trusts. By default that is the profile's **permission set** (what IAM Identity Center gives you in an account) or, for a profile that is not an Identity Center session, its own IAM role or user. A trusted ARN matches principals of the role's own account only. Nothing is deployed until you answer `y`.
 
@@ -120,11 +122,7 @@ roles:
     ous: [ou-abcd-infra000]
     accounts: ["111111111111"]            # only the Network account of that OU
     profiles: ["network"]
-  - name: CactusSecurityAuditor
-    policy: SecurityAudit
-    trust: SecurityTeam
-    require_source_identity: true
-    ous: [ou-abcd-security]
+  # ... CactusPlatformEngineer, CactusSecurityAuditor
 client:
   org: acme-teams
 ```
@@ -150,7 +148,7 @@ client:
 | `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | The [escalation guard](session-policies.md#escalation-guard) |
 | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolving policy names; checking permission requests |
 | `cloudtrail:LookupEvents` | Reports and live monitoring without Athena |
-| `pricing:GetProducts` | Optional: resource prices from the AWS Price List for an [AWS budget](budget.md#how-the-aws-spend-is-estimated); without it, EC2 instances are priced from the public pricing data and the rest is estimated by the model |
+| `pricing:GetProducts` | Optional: resource prices from the AWS Price List for an [AWS budget](reports.md#costly-commitments-and-the-aws-budget); without it, EC2 instances are priced from the public pricing data and the rest is estimated by the model |
 
 The policy matches roles named `Cactus*`: keep that prefix, or edit it. For IAM roles or users trusted by ARN, attach the same policy to them. In `~/.aws/config`, have one profile per account, named so one glob covers each role's accounts (`dev-shop`, `dev-crm` for `dev-*`), and map the globs in the configuration's `roles:`.
 

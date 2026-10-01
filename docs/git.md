@@ -118,4 +118,4 @@ Nothing is moved or deleted (a legitimate `git init` looks the same): review the
 
 ## How it works
 
-Design: [Hardening](design/container.md#hardening), in [Architecture and design](design/overview.md).
+Design: [Git](design/container.md#git), in [Architecture and design](design/overview.md).

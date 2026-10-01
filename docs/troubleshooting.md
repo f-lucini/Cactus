@@ -12,7 +12,7 @@
 
 ## Container engine and platform
 
-First, `docker version` must show a client and a server ([Checking the engine](container-engines.md#checking-the-engine)).
+First, `docker version` must show a client and a server ([Checking the engine](platforms.md#checking-the-engine)).
 
 **`permission denied while trying to connect to the Docker daemon socket` (Linux, WSL)**: `sudo usermod -aG docker $USER`, then sign out and in again (on WSL, `wsl --shutdown` from PowerShell).
 
@@ -28,7 +28,7 @@ First, `docker version` must show a client and a server ([Checking the engine](c
 
 **"An error occurred setting up the container" in VS Code (Windows)**: If *Show Log* has `Copy ...\.ssh\known_hosts` failing with `Aborted`, that file in `%USERPROFILE%\.ssh` is empty: delete it, or put a host in it.
 
-**`WARNING: UNPROTECTED PRIVATE KEY FILE!` on `git push` (Windows)**: Use `git.credentials`, not `git.ssh_key` ([Known differences](container-engines.md#known-differences)).
+**`WARNING: UNPROTECTED PRIVATE KEY FILE!` on `git push` (Windows)**: Use `git.credentials`, not `git.ssh_key` ([Known differences](platforms.md#known-differences)).
 
 **`failed to connect to the docker API at unix:///var/run/docker.sock` (macOS)**: `colima start --vm-type vz --mount-type virtiofs`. In VS Code's log with colima running, VS Code used the wrong Docker context: start the session with Cactus.
 
@@ -90,7 +90,7 @@ Kiro's log: *Output → Remote - SSH*.
 
 **The Claude Code or Codex extension does not start, or is missing**: Check the editor's attach extension (Dev Containers, or Open Remote - SSH for Kiro), then **Dev Containers: Rebuild Container**. Cursor's marketplace can lag behind. Kiro needs **Trust and Connect**.
 
-**"cactus: the host did not record this within 20 seconds, so it was not run"**: The process on your machine that runs the session is not answering: the session is stopping, its terminal or the Web UI server is paused (`Ctrl+Z`, a laptop that slept), or it is no longer running. Closing the browser does not end a session started from the Web UI: its server runs in the background, and the page opened again (shortcut, `cactus-ui`) finds the session. If `cactus-ui --status` finds no server, it was stopped from outside: its log, `~/.cactus/api.log`, may say why. On WSL, WSL can stop background processes once no WSL terminal or window is open ([microsoft/WSL#13291](https://github.com/microsoft/WSL/issues/13291)); keep a WSL terminal open while sessions run. `cactus-ui` ends such a session when it starts again (a notification says so), and so does `cactus stop <workspace>`; then start it again ([Chat journal](chat-journal.md#when-the-host-does-not-answer)).
+**"cactus: the host did not record this within 20 seconds, so it was not run"**: The process on your machine that runs the session is not answering: the session is stopping, its terminal or the Web UI server is paused (`Ctrl+Z`, a laptop that slept), or it is no longer running. Closing the browser does not end a session started from the Web UI: its server runs in the background, and the page opened again (shortcut, `cactus-ui`) finds the session. If `cactus-ui --status` finds no server, it was stopped from outside: its log, `~/.cactus/api.log`, may say why. On WSL, WSL can stop background processes once no WSL terminal or window is open ([microsoft/WSL#13291](https://github.com/microsoft/WSL/issues/13291)); keep a WSL terminal open while sessions run. `cactus-ui` ends such a session when it starts again (a notification says so), and so does `cactus stop <workspace>`; then start it again ([Chat journal](reports.md#when-the-host-does-not-answer)).
 
 **Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: Choose *Agent (full access)*. *Agent* (workspace-write) falls back to read-only ([Codex](agents-and-editors.md#codex)).
 

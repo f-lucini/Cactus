@@ -1,20 +1,46 @@
-# Platforms
+# Platforms and container engines
 
 Cactus runs on Windows (from a WSL shell or from PowerShell), macOS and Linux. Every platform needs:
 
-- A container engine that the `docker` command reaches ([Container engines](container-engines.md)).
+- A container engine that the `docker` command reaches ([Container engines](#container-engines)).
 - An editor on the same machine (VS Code with the Dev Containers extension, or experimental Cursor or Kiro), with its command (`code`, `cursor`, `kiro`) on the `PATH` ([Agents and editors](agents-and-editors.md)).
 - The editor set not to reopen its last windows ([below](#keep-the-editor-from-reopening-a-finished-session)).
 - Your projects under your home directory.
 
 **Topics**
 
+- [Container engines](#container-engines)
 - [Windows](#windows)
 - [macOS](#macos)
 - [Linux](#linux)
 - [On every platform](#on-every-platform)
 - [Keep the editor from reopening a finished session](#keep-the-editor-from-reopening-a-finished-session)
+- [Known differences](#known-differences)
 - [How it works](#how-it-works)
+
+## Container engines
+
+Cactus, like VS Code, uses the `docker` command, so any engine it reaches works:
+
+| Platform | Recommended (tested, no subscription) | Alternative |
+|---|---|---|
+| Windows, from a WSL shell | Docker Engine inside WSL | Docker Desktop |
+| Windows, natively from PowerShell | Podman with the Docker CLI (`docker.exe`) on `PATH` | Docker Desktop |
+| macOS | colima with the Docker CLI | Docker Desktop |
+| Linux | Docker Engine | Docker Desktop |
+
+Podman and colima run containers in a small Linux virtual machine. Docker Engine, the Docker CLI and Podman are Apache-2.0, colima is MIT; **Docker Desktop** needs a paid subscription in larger organizations ([Docker's licence terms](https://www.docker.com/pricing/)).
+
+### Checking the engine
+
+From the shell you run Cactus in:
+
+```bash
+docker version                 # both a Client and a Server section
+docker run --rm hello-world    # pulls and runs a container
+```
+
+If `docker version` shows only the client, start the engine (`colima start`, `podman machine start`, Docker Desktop, or `sudo systemctl start docker`); with several engines, check `docker context ls`. `permission denied` on the Docker socket (Linux, WSL): your user is not in the `docker` group yet.
 
 ## Windows
 
@@ -55,7 +81,7 @@ Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), 
 
 - Put the Docker CLI on your `PATH`, since Cactus and VS Code call `docker`: the static `docker.exe` from [download.docker.com](https://download.docker.com/win/static/stable/x86_64/) is enough. `docker version` must show a client and a server. Where licensed, Docker Desktop replaces both.
 - Install Cactus in a virtual environment ([Getting started, step 1](getting-started.md#step-1-install-cactus)). Sign in to AWS and run `cactus` from PowerShell. `~` in this guide is `C:\Users\<you>`, so the configuration is in `C:\Users\<you>\.cactus`.
-- For git, use `git.credentials`, not `git.ssh_key` ([Known differences](container-engines.md#known-differences)).
+- For git, use `git.credentials`, not `git.ssh_key` ([Known differences](#known-differences)).
 
 ## macOS
 
@@ -131,6 +157,13 @@ docker ps -a --filter status=created --filter label=cactus.workspace --format '{
 docker rm <id>
 ```
 
+## Known differences
+
+- **Capabilities**: Docker shows `ALL` dropped, Podman lists what it removed. The enforced set is the same.
+- **File modes on native Windows**: mounted files show mode `0777`. Read-only mounts stay read-only, so the container still cannot change the credentials, session files, `.git/config` or `.git/hooks`. But SSH refuses such a private key: use `git.credentials`, not `git.ssh_key` ([Git security](git.md)).
+- **File ownership on macOS with colima**: any container user can write shared files, except read-only mounts. Nothing to set up.
+- **Reaching the host**: on Docker Desktop and colima (as `host.lima.internal` or `host.docker.internal`), containers can reach your machine's `127.0.0.1`, where the Web UI's API listens. Its token keeps them out ([The Web UI server](design/overview.md#the-web-ui-and-its-tokens)). With Podman on Windows, containers cannot reach the API.
+
 ## How it works
 
-[Platforms and engines](design/platforms.md), in [Architecture and design](design/overview.md).
+[The same session everywhere](design/container.md#the-same-session-everywhere), in [Architecture and design](design/overview.md).

@@ -1,26 +1,51 @@
-# Contributing with Cactus
+# Contributing
 
-Working on Cactus with an agent in a Cactus session. Setup, tests and conventions: [Development](development.md).
+Issues and pull requests are welcome. Setup, tests and conventions are in [Development](development.md); this page says where help is most useful and what a change needs.
 
-## Starting the session
+**Topics**
 
-Start it on your checkout, even the one Cactus runs from: `cactus ~/cactus`, or **Start a session** in the Web UI. The agent edits, tests and commits there as in any project.
+- [What is tested where](#what-is-tested-where)
+- [Issues and pull requests](#issues-and-pull-requests)
+- [Tests for a change](#tests-for-a-change)
+- [Adding a sign-in mode, an agent or an editor](#adding-a-sign-in-mode-an-agent-or-an-editor)
+- [Cactus in Cactus](#cactus-in-cactus)
 
-## The risk
+## What is tested where
 
-The container can write the workspace. If that is the checkout your machine runs Cactus from (`pip install -e`), or it holds Cactus's Python environment, the agent can change the code your machine runs next: session policies, request checks, analyses, the Web UI page that holds the API token. None of it runs during the session, but the next `cactus` command or Web UI server start runs whatever the agent left.
+Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu, Windows with Podman and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
 
-What limits it:
+## Issues and pull requests
 
-- **Read before you run.** Before the next `cactus` command, review `git -C ~/cactus status`, `git -C ~/cactus diff`, the agent's commits (`git log -p`) and what git does not track: the virtual environment, ignored files.
-- **Restart the server after the review**, not before: `cactus-ui --stop && cactus-ui`. A running server keeps the code it started with.
-- **Or keep them apart.** A second working tree (`git worktree add ../cactus-dev test`) or clone for the session keeps the code your machine runs out of the agent's reach. Merge its commits after reading them.
+- **An issue** says the platform, container engine, agent and editor, what you ran, and what you expected. Logs help: `~/.cactus/api.log` for the Web UI, the session's terminal output, the editor's Dev Containers log. Remove account ids, user names and tokens first.
+- **A pull request** does one thing, says why in its description, and keeps the user guide, the design pages and the tests in step with the code. Commits use conventional prefixes (`feat(area): …`, `fix(area): …`, `docs(area): …`).
+- **Security first.** A change must keep the security invariants: your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you. A change that needs a new listener, service or dependency says what needs it.
 
-The git review at stop reports changes to git hooks and config ([Git security](git.md)), not to the code.
+## Tests for a change
 
-## Inside the session
+- **Unit tests** for every change: they run in seconds with no Docker, AWS or model ([Unit tests](development.md#unit-tests)).
+- **An end-to-end test** for anything that touches the container, an agent, an editor or a platform, run on the platforms you have, listed in the pull request ([End-to-end tests](development.md#end-to-end-tests)).
+- **The type checks** for the Web UI and the extension.
+- Tests that need AWS create nothing and use only `sts:GetCallerIdentity` and `sts:AssumeRole`; tests on paid infrastructure run only on purpose.
 
-- **Unit tests:** a virtual environment in the workspace, `pip install -e '.[dev,ui]'`, `pytest`. No Docker or AWS needed. Name it differently from your machine's (`venv-container`), or keep yours outside the checkout. With the allowlist, keep `egress.packages` on for PyPI.
-- **On the host:** the end-to-end and platform tests, as the container has no Docker, and the TypeScript checks if it has no Node.
-- **Committing and pushing:** the agent commits with the identity you set for it ([Git security](git.md)). The container has none of your git credentials: push from the host, or give the session a token scoped to the repository.
-- **The API port:** VS Code does not forward port 8420 from the container, so the host's clients cannot see a server started there. Do not forward it by hand.
+## Adding a sign-in mode, an agent or an editor
+
+Not every way to sign in is supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in the container and LLM gateways are not. Nor is every agent or editor. Each is a short description in the code, so adding one is mostly a matter of filling it in ([Adding an agent, an editor or a platform](development.md#adding-an-agent-an-editor-or-a-platform)), with these rules:
+
+- **Credentials are short-lived and delivered read-only**, renewed by the host, never a copy of host credential files. What the user prepares outside Cactus (accounts, model access) is expected ready, not set up by the tool.
+- **The session's rules and the journal's hooks go in the vendor's organization-level layer**, which user and project settings cannot override. A product that has none gets the strongest layer it offers, and its limits are documented.
+- **The AWS side does not change**: policies, requests, revocation and reports work the same whatever the agent or editor.
+- **Every prompt and tool call reaches the journal before it runs**, checked with a scripted model, alone and with the other agents.
+- **Its network hosts** are added to the allowlist only for the sessions that use it.
+
+## Cactus in Cactus
+
+You can work on Cactus with an agent in a Cactus session: start one on your checkout, `cactus ~/cactus`. The agent edits, tests and commits there as in any project.
+
+One risk to keep in mind: if that checkout, or the virtual environment inside it, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review the agent's changes (`git status`, `git diff`, its commits, and what git does not track) before you run Cactus again and before `cactus-ui --stop && cactus-ui`, or give the session a second working tree (`git worktree add ../cactus-dev test`) and merge its commits after reading them.
+
+Inside the session:
+
+- **Unit tests** work in a virtual environment in the workspace (name it differently from yours, such as `venv-container`); with the allowlist, keep `egress.packages` on for PyPI.
+- **The end-to-end and platform tests** run on the host: the container has no Docker.
+- **Pushing**: the container has none of your git credentials. Push from the host, or give the session a token scoped to the repository ([Git security](git.md)).
+- **The API port**: VS Code does not forward port 8420 from the container, so a server started there is not the host's. Do not forward it by hand.

@@ -77,7 +77,7 @@ Claude Code uses it with no login prompt. Codex uses its `amazon-bedrock` provid
 
 It is not one of the session's AWS profiles: it keeps working after you revoke the session's access, and a `-p none` session gets only it.
 
-**The analyses on Nova.** With `auth: bedrock`, `analysis.engine` defaults to `bedrock`: the analyses run on Amazon Nova from your machine, with `analysis.profile`, which never reaches the container and must differ from `agent_profile` ([Analyses on Bedrock](reports.md#analyses-on-bedrock-instead-of-claude)).
+**The analyses on Nova.** With `auth: bedrock`, `analysis.engine` defaults to `bedrock`: the analyses run on Amazon Nova from your machine, with `analysis.profile`, which never reaches the container and must differ from `agent_profile` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)). The analysis sandbox's Claude Code never runs on Bedrock.
 
 Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in the container, LLM gateways.
 

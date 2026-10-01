@@ -963,10 +963,10 @@ class TestOriginAndHost:
         design = client.get("/api/documentation/design-container").json()
         assert design["base"] == "docs/design"
         assert "](#/docs/agents-and-editors)" in design["markdown"] and "](#/docs/design-overview)" in design["markdown"]
-        assert "](#/docs/design-platforms#an-editor-reopening-a-finished-session)" in design["markdown"]
+        assert "](#/docs/design-overview#the-web-ui-and-its-tokens)" in design["markdown"]
         assert "](#/docs/design-container#agents)" in client.get("/api/documentation/agents-and-editors").json()["markdown"]
         page = client.get("/api/documentation/readme").json()
-        assert page["section"] == "Overview" and page["markdown"].startswith("## What is Cactus?")
+        assert page["section"] == "Overview" and page["markdown"].startswith("# Cactus\n")
         assert "](#/docs/getting-started)" in page["markdown"]  # docs/*.md links are rewritten to the UI's routes
         assert (page["previous"], page["next"]) == (None, "getting-started")
         assert page["base"] == "" and client.get("/api/documentation/cli").json()["base"] == "docs"

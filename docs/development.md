@@ -13,7 +13,7 @@ For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where
 ## Setting up
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
+python3 -m venv venv && . venv/bin/activate
 pip install -e '.[dev,ui]'          # the package `cactus` is the src/ directory itself
 ```
 
@@ -25,7 +25,7 @@ venv\Scripts\activate
 pip install -e ".[dev,ui]"
 ```
 
-Working from a Cactus session: [Contributing with Cactus](contributing.md).
+Working from a Cactus session: [Cactus in Cactus](contributing.md#cactus-in-cactus). What a pull request needs: [Contributing](contributing.md).
 
 ## Unit tests
 
@@ -74,7 +74,7 @@ The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
 On macOS, colima shares only your home directory with containers, but pytest's temporary directories are under `/var/folders`: add `--basetemp ~/e2e-tmp` to the e2e command.
 
-On Podman, the confinement checks read capabilities as the kernel sees them ([Known differences](container-engines.md#known-differences)).
+On Podman, the confinement checks read capabilities as the kernel sees them ([Known differences](platforms.md#known-differences)).
 
 For a platform you do not have, [`tests/infra/`](../tests/infra/README.md) creates throwaway EC2 machines (Ubuntu, Windows, macOS), reached through SSM only. It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac host is billed 24 hours at least.
 

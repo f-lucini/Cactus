@@ -85,9 +85,9 @@ See [Network access](egress.md) and [Git security](git.md).
 | `analysis.engine` | the session's agents; `bedrock` with `auth: bedrock` | Where analyses run (below). CLI: `cactus report --engine` |
 | `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required), never copied into a container |
 | `analysis.region` | `region`, then the profile's | `bedrock`: Nova's region |
-| `budget.agent_tokens` | none | The agents' [token budget](budget.md) per session. CLI: `--token-budget` |
+| `budget.agent_tokens` | none | The agents' [token budget](reports.md#session-budget) per session. CLI: `--token-budget` |
 | `budget.aws_usd` | none | The estimated AWS spend per session, in US dollars; needs `analysis.monitor_minutes`. CLI: `--aws-budget` |
-| `budget.pricing_profile` | the session's profiles | A host profile that may call `pricing:GetProducts`, for the [resource prices](budget.md#how-the-aws-spend-is-estimated) |
+| `budget.pricing_profile` | the session's profiles | A host profile that may call `pricing:GetProducts`, for the [resource prices](reports.md#costly-commitments-and-the-aws-budget) |
 | `budget.enforce` | `false` | Over the budget, stop the session (tokens) or revoke its AWS credentials (AWS); `false`: notify and offer |
 | `logging_account.profile` | none | Host profile of the organization's log archive account |
 | `logging_account.region` | the profile's | Its region |
@@ -121,7 +121,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 |---|---|---|
 | `cactus.yaml`, `orgs/` | Configuration | Never |
 | `sessions/<id>/meta.json` | The session record: times, accounts, roles, policies, credentials issued, git review | Never |
-| `sessions/<id>/permission-requests.jsonl`, `journal/` ([Chat journal](chat-journal.md)), `report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl`, `budget.json` | Requests and answers, the recorded chat, reports, monitoring, [budget](budget.md) use | Never |
+| `sessions/<id>/permission-requests.jsonl`, `journal/` ([Chat journal](reports.md#the-chat-journal)), `report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl`, `budget.json` | Requests and answers, the recorded chat, reports, monitoring, [budget](reports.md#session-budget) use | Never |
 | `sessions/<id>/aws/` | Credentials, deleted at stop | Read-only, as `~/.aws` |
 | `sessions/<id>/git/` | Git configuration and tokens (deleted at stop) | Read-only |
 | `sessions/<id>/egress/` | The network allowlist and its log | Never (only the proxy) |

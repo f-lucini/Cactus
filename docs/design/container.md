@@ -1,35 +1,28 @@
-# The container, agents and editors
+# The container and the platforms
 
-What the container is kept from, and how agents and editors fit in. User guide: [Container tools](../container.md), [Network access](../egress.md), [Git security](../git.md) and [Agents and editors](../agents-and-editors.md). Part of [Architecture and design](overview.md).
+What the container is kept from, how agents and editors fit in, and how a session stays the same on every platform. Part of [Architecture and design](overview.md); the user guide is in [Container tools](../container.md), [Network access](../egress.md), [Git security](../git.md), [Agents and editors](../agents-and-editors.md) and [Platforms](../platforms.md).
 
 ## The container
 
 - **Configured by the host.** Cactus writes `.devcontainer/devcontainer.json` at every start, and the container sees it read-only, so it cannot change its own mounts or capabilities. A `.devcontainer` that is a symbolic link is refused.
 - **Built once.** The tools image is built on your machine and fingerprinted with its source files, so an update rebuilds it and a session downloads nothing.
-- **Refused workspaces.** Your home, any directory above it, and anything inside a private directory such as `~/.aws`, `~/.ssh` or `~/.cactus`. The Cactus checkout is allowed, with a risk: [Contributing with Cactus](../contributing.md).
+- **Hardened.** All capabilities are dropped except the few the start needs; no new privileges, no `sudo`. The editor's gpg-agent and X11 forwarding are covered by empty read-only files. Each session has its own network, so sessions cannot reach each other.
+- **Refused workspaces.** Your home, any directory above it, and anything inside a private directory such as `~/.aws`, `~/.ssh` or `~/.cactus`.
 
-### Hardening
-
-- All capabilities are dropped except the few the start needs. No new privileges, no `sudo`.
-- The editor's gpg-agent and X11 forwarding are covered by empty read-only files.
-- Each session has its own network, so sessions cannot reach each other.
-- `.git/hooks` and `.git/config` are read-only. At stop, Cactus lists hooks, risky settings and repositories the session added, before your machine's git runs them.
+A container shares the kernel, or the engine's virtual machine: containment, not a virtual machine of its own.
 
 ### Git
 
-The Dev Containers extension copies your `~/.gitconfig`, forwards your git credentials and answers git prompts with your editor account. In a session, git reads only the session's read-only config, and a small credential helper serves only the tokens and repositories you listed. With no token for a remote, a push fails and says so, instead of using your account.
+The Dev Containers extension would copy your `~/.gitconfig`, forward your git credentials and answer git prompts with your editor account. In a session, git reads only the session's read-only config, and a small credential helper serves only the tokens and repositories you listed: with no token for a remote, a push fails instead of using your account. `.git/hooks` and `.git/config` are read-only, and at stop Cactus lists hooks, risky settings and repositories the session added, before your machine's git runs them.
 
 ### The network allowlist
 
-With `egress: allowlist`, the container sits on an internal network with no route out. The only other container there is the session's proxy, which can reach outside.
+With `egress: allowlist`, the container sits on an internal network with no route out; the only other container there is the session's proxy.
 
 - **No route but the proxy**, so the limit does not rely on the agent using `HTTPS_PROXY`.
 - **Why a proxy container.** Firewall rules in the container need privileges it lacks, and host firewalls differ on each platform. A proxy container is plain Docker everywhere, with no listener on the host.
 - **Minimal.** Standard-library Python, read-only, unprivileged. It resolves each name itself and connects to the address it checked, refusing built-in names that resolve to private addresses or the metadata service.
-- **It follows the session**: only the hosts of its agents and editor. No proxy, no session.
-- **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints), since data could leave through them. Only you lift one, with `egress.undeny`: Cactus warns, you decide. Elsewhere `egress.deny` wins over allow.
-
-A container shares the kernel, or the engine's virtual machine: containment, not a virtual machine of its own.
+- **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints), since data could leave through them. Only you lift one, with `egress.undeny`.
 
 ## Agents
 
@@ -42,15 +35,13 @@ Each agent and editor is one short description in the code, and the AWS side doe
 | Bedrock | Environment in managed settings | Built-in Bedrock provider, pinned in the requirements |
 | Own sandbox | Not used | Full access: the container is the sandbox |
 
-Both are the vendor's organization-level layer, mounted read-only, which user and project settings cannot override. **Why the container is Codex's sandbox:** Codex's Linux sandboxes need user namespaces or Landlock, which a container without capabilities lacks.
+Both are the vendor's organization-level layer, mounted read-only, which user and project settings cannot override. **Why the container is Codex's sandbox:** Codex's Linux sandboxes need user namespaces or Landlock, which a container without capabilities lacks. **Two agents** keep separate homes, logins and transcripts; their managed files have different names, so one read-only directory serves both.
 
-**Two agents** keep separate homes, logins and transcripts. Their managed files have different names, so one read-only directory serves both, and the journal keeps each agent's records apart.
-
-**The editor's own AI** (Cursor, Kiro) gets the rules and the same `cactus-record` hooks through the editor's global layer: Kiro's global steering and hooks, Cursor's administrator hooks. This is weaker than managed settings: an editor may let its user switch a hook off, and Kiro runs hooks only in a trusted workspace. With no transcript, the hook records are that AI's chat for the analyses.
+**The editor's own AI** (Cursor, Kiro) gets the rules and the same `cactus-record` hooks through the editor's global layer: Kiro's global steering and hooks, Cursor's administrator hooks. This is weaker than managed settings: an editor may let its user switch a hook off, and Kiro runs hooks only in a trusted workspace.
 
 ### Signing in once
 
-Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each workspace's copy is kept equal to the shared one while the session runs, so a token refreshed in one container reaches the others. The copy that expires last wins, and a logged-out file never replaces a login. A login already on your machine counts (for WSL and the macOS Keychain, see [Platforms](platforms.md#the-same-session-everywhere)). With `auth: bedrock`, the host turns the agent's profile into temporary credentials: its configuration and keys stay on your machine, and Cactus does not narrow it.
+Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each workspace's copy is kept equal to the shared one while the session runs, so a token refreshed in one container reaches the others; the copy that expires last wins, and a logged-out file never replaces a login. With `auth: bedrock`, the host turns the agent's profile into temporary credentials: its configuration and keys stay on your machine.
 
 ## Editors
 
@@ -60,6 +51,24 @@ Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each wo
 | Starts the container | The editor | The editor | Cactus, with the Dev Containers CLI |
 | Extensions from | Microsoft's marketplace | Cursor's | Open VSX |
 
-**Kiro.** Kiro has no Dev Containers support, so Cactus starts the container from the same configuration, installs Kiro's server and adds one SSH host per workspace, whose connection is `sshd` over `docker exec`: no daemon, no port. Kiro's AI runs in the container and reads its login from `~/.aws/sso/cache`, the one writable place under the read-only `~/.aws`, which holds only Kiro's token, never your AWS CLI's. DevPod was not used: no stable release since March 2025, and it forwards git credentials and the SSH agent by default.
+**Kiro** has no Dev Containers support, so Cactus starts the container from the same configuration, installs Kiro's server and adds one SSH host per workspace, whose connection is `sshd` over `docker exec`: no daemon, no port. Kiro's AI reads its login from `~/.aws/sso/cache`, the one writable place under the read-only `~/.aws`, which holds only Kiro's token. DevPod was not used: no stable release since March 2025, and it forwards git credentials and the SSH agent by default.
 
-**Closing the window at stop.** An extension in the image, *Cactus session window*, closes the editor's window when the host signals it through a read-only directory, asking first about unsaved files. It needs the editor's extension host running in the container. For WSL, and an editor that reopens the window later, see [Platforms](platforms.md#an-editor-reopening-a-finished-session).
+**Closing the window at stop.** An extension in the image, *Cactus session window*, closes the editor's window when the host signals it through a read-only directory, asking first about unsaved files. Cactus does not set `window.restoreWindows` for you: it applies to all your work, and Cactus changes nothing on your machine beyond what a session needs (except a separate SSH config file and one `Include` line for Kiro).
+
+## The same session everywhere
+
+Policies, container, mounts, journal and requests are the same on WSL, Linux, native Windows and macOS. Platform specifics live in one module, and every platform runs both test suites. Three choices make this possible:
+
+- **Only the `docker` CLI**, so any engine it reaches works: Docker Engine, colima, Podman, Docker Desktop.
+- **Files between host and container**: no port, socket or firewall, which differ most between engines.
+- **Paths written by the host**, absolute and in a form every engine accepts (`C:/Users/you/.cactus`), not variables each editor expands its own way.
+
+| What differs | What Cactus does |
+|---|---|
+| File ownership: mapped on Linux and WSL, anyone's on colima, `0777` on native Windows | Read-only mounts stay read-only. On Windows, where a key cannot look private, git uses HTTPS tokens |
+| Windows: the "is it alive" signal ends a process | Processes are checked without signals, and a session stops through a request file |
+| Time zone names on Windows | The container gets the host's zone in standard naming |
+| Docker contexts (colima, Docker Desktop) | The editor opens on the context the Docker CLI uses |
+| Containers reaching the host's loopback (Docker Desktop, colima) | The Web UI's API requires [its token](overview.md#the-web-ui-and-its-tokens) |
+| Logins on the Windows side of WSL, the macOS Keychain | Windows `~/.claude` and `~/.codex` are read from WSL, the Keychain is not |
+| The editor's window on another OS (WSL) | Also closed from Windows, by its title |

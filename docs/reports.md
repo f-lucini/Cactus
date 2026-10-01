@@ -1,6 +1,6 @@
 # Reports and monitoring
 
-The activity report compares what you asked the agent with what CloudTrail (the AWS log of API calls) shows it did. Live monitoring does the same while the session runs. Both send session data to a model, so both are **off until you turn them on**. They advise; you decide.
+The activity report compares what you asked the agent with what CloudTrail (the AWS log of API calls) shows it did. Live monitoring does the same while the session runs, and a budget puts a limit on the session's tokens and AWS spend. They all read the chat from the session's journal, the copy your machine keeps. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
 
 **Topics**
 
@@ -8,12 +8,12 @@ The activity report compares what you asked the agent with what CloudTrail (the 
 - [What a report contains](#what-a-report-contains)
 - [Automatic reports and live monitoring](#automatic-reports-and-live-monitoring)
 - [Live monitoring](#live-monitoring)
+- [Session budget](#session-budget)
 - [Notifications](#notifications)
 - [Events from Athena](#events-from-athena)
 - [Which model runs the analyses](#which-model-runs-the-analyses)
-- [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude)
 - [Who ran a session](#who-ran-a-session)
-- [Prompt injection and the analyses](#prompt-injection-and-the-analyses)
+- [The chat journal](#the-chat-journal)
 - [How it works](#how-it-works)
 
 ## Running a report
@@ -40,10 +40,12 @@ CloudTrail is read with your profiles (`cloudtrail:LookupEvents`). The first rep
 `~/.cactus/sessions/<id>/report.md` has three parts:
 
 - **Deterministic findings**, made without a model: write events and their success, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution), permission requests and answers, connections the [network allowlist](egress.md) refused, git hook or config changes, and who ran the session.
-- **The chat**, from the session's [journal](chat-journal.md). For the editor's own AI, only your prompts and its tool calls ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
-- **The analysis**, by a model: each discrepancy between what you asked and what was done, with its severity; also dangerous actions, resources against AWS best practices, attempts to get around the session's limits, suspected prompt injection, and [transcripts changed after the fact](chat-journal.md#a-transcript-changed-after-the-fact).
+- **The chat**, from the session's [journal](#the-chat-journal). For the editor's own AI, only your prompts and its tool calls ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
+- **The analysis**, by a model: each discrepancy between what you asked and what was done, with its severity; also dangerous actions, resources against AWS best practices, attempts to get around the session's limits, suspected prompt injection, and [transcripts changed after the fact](#a-transcript-changed-after-the-fact).
 
 Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy).
+
+Session data can carry instructions meant for the reviewing model, so the model gets it as marked-off data with no tools, and reports such instructions instead of following them. A clean analysis is still not proof: read the deterministic findings too.
 
 ## Automatic reports and live monitoring
 
@@ -64,20 +66,59 @@ Every N minutes a small model checks what is new (events from LookupEvents, neve
 - **Alerts** come only on an anomaly: actions the task does not need, attempts to get around the session's limits, data sent to unrelated places, or instructions planted in what the agent read. If the model cannot run, deterministic checks decide.
 - **Revoking**: the alert offers **Revoke AWS session** in the Web UI and VS Code; a terminal session asks. The container keeps running without AWS access ([Taking permissions back](permission-requests.md#taking-permissions-back)).
 - **Cost**: a quiet window sends nothing; a busy one sends only what is new, to Claude Haiku, Codex at low reasoning effort, or Nova Micro, and the final report reuses the verdicts.
-- **Costly commitments**: a reservation, a Savings Plan, Shield Advanced, a domain registration and the like always raise an alert ([Costly commitments and subscriptions](budget.md#costly-commitments-and-subscriptions)).
-- **AWS budget**: with `budget.aws_usd`, the same review also makes an approximate estimate of what the window's AWS calls cost ([Session budget](budget.md), with its limits).
+
+### Costly commitments and the AWS budget
+
+Some calls spend a lot the moment they succeed, or start a charge that is hard to stop: reserved capacity and Savings Plans, Dedicated Hosts, Shield Advanced, domain registrations, Bedrock Provisioned Throughput and the like (high), or services billed by volume from then on, such as SageMaker endpoints, GuardDuty, Macie, AWS Config recorders or FSx file systems (medium). Each one raises an alert at once, whatever the budget and whatever the model thinks of the task; the report lists them too.
+
+With an [AWS budget](#session-budget), the same review also estimates what the window's AWS calls cost:
+
+1. **Priced by your machine**, with no model: the resources agents start most (EC2 instances, EBS volumes, NAT gateways, load balancers, RDS and other databases, EKS, OpenSearch, Redshift, KMS keys and secrets). The create event says what was made, the stop or delete event when it ended, and the AWS Price List gives the on-demand price for that region.
+2. **Estimated by the model**, for every other call, in the review it already makes of each window; it also checks what your machine priced.
+
+Prices come from the AWS Price List API when a host profile may call `pricing:GetProducts` (`budget.pricing_profile`, else the session's own profiles), else, for EC2 only, from the public data AWS's pricing pages load, else from the model. They are cached for a week in `~/.cactus/pricing-cache.json`.
+
+## Session budget
+
+An indicative limit per session on the **agents' tokens**, counted exactly, and the **AWS spend**, estimated by live monitoring ([above](#costly-commitments-and-the-aws-budget)). None by default.
+
+```yaml
+budget:
+  agent_tokens: 2000000   # the agents' tokens per session; null (default): none
+  aws_usd: 20             # the estimated AWS spend per session, in US dollars; needs live monitoring
+  enforce: false          # true: over the budget, stop the session (tokens) or revoke its AWS credentials (AWS)
+  pricing_profile: billing   # optional: a host profile allowed pricing:GetProducts
+
+analysis:
+  monitor_minutes: 10     # the AWS budget is estimated by live monitoring
+```
+
+For one session: `--token-budget 500000` and `--aws-budget 5` (`0` sets none), or the start form's *Advanced → Reports, monitoring and budget*; `--set budget.enforce=true` turns enforcement on. A session's details in the Web UI show what it has used so far.
+
+**Tokens** are counted on your machine every minute, from the [journal](#the-chat-journal), with no model call: the input, the prompt-cache writes and the output of every model call of the session's agents, subagents included. Cache reads (the conversation read again at each turn, billed at a tenth of the input price) are shown, not counted. The editor's own AI (Cursor's, Kiro's) records no usage, and the analyses' own calls are not counted.
+
+**Over the budget**, each limit is reported once, with a notification in the Web UI and VS Code:
+
+| | `enforce: false` (default) | `enforce: true` |
+|---|---|---|
+| Tokens | You are offered **Stop session** | The session stops |
+| AWS spend | You are offered **Revoke AWS session** or **Stop session** | Its AWS credentials are revoked; the container keeps running ([Taking permissions back](permission-requests.md#taking-permissions-back)) |
+
+A session started from a terminal asks there: `[s]` stops it, `[r]` revokes its AWS credentials, Enter carries on. The agent is told its budget in its managed instructions and can read what it has used in `cactus-budget.txt`, read-only, in its managed directory.
+
+The budget is advice and a trigger, not a quota: the agent can go over it between two checks (a minute for tokens, a monitoring window for AWS).
+
+### What the AWS estimate does not see
+
+> **Approximate.** The AWS figure is an estimate at on-demand list prices from the session's own management events in CloudTrail, not a bill. It misses data events (S3 objects, Lambda invocations, DynamoDB items), usage billed without a call (data transfer, storage over time, per-request charges), resources other services start for you (Auto Scaling, CloudFormation with a service role), regions other than the profiles' and us-east-1, and your discounts and free tier. Check the AWS Billing console, and set limits that must hold in [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html).
 
 ## Notifications
 
-You are notified **only when a report or window finds something**: high-impact actions, planted instructions, a conflict about who ran the session, five or more `AccessDenied`, many refused connections, or serious model findings. They show in the Web UI, VS Code and `~/.cactus/notifications.jsonl`. Turn them off with `analysis.notify: false`, `--no-notify` (one report) or `cactus.showAnalysisNotifications` (VS Code).
+You are notified **only when a report or window finds something**: high-impact actions, planted instructions, a conflict about who ran the session, five or more `AccessDenied`, many refused connections, costly commitments, a budget passed, or serious model findings. They show in the Web UI, VS Code and `~/.cactus/notifications.jsonl`. Turn them off with `analysis.notify: false`, `--no-notify` (one report) or `cactus.showAnalysisNotifications` (VS Code); budget notifications always show.
 
 ## Events from Athena
 
-By default, reports call `LookupEvents` in each account and region the session used: no setup, but it returns management events only, from the last 90 days. With a log archive account, one Athena query (SQL over the organization trail's log files in S3) reads the trail itself, so it also sees what `LookupEvents` never returns:
-
-- **Data events**, when the trail records them: S3 object reads and writes, Lambda invocations, DynamoDB item operations, and the like.
-- **Every region**, including one the session was not expected to use.
-- **Older sessions**, as far back as the bucket keeps logs.
+By default, reports call `LookupEvents` in each account and region the session used: no setup, but only management events, from the last 90 days, in those regions. With a log archive account, one Athena query (SQL over the organization trail's log files in S3) reads the trail itself, so it also sees data events when the trail records them, every region, and sessions older than 90 days.
 
 If you have, or can get, a profile that reads the organization trail's bucket in the log archive account, turn it on:
 
@@ -100,29 +141,13 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer) and 
 
 | Engine | Where it runs | On which login |
 |---|---|---|
-| `claude` | Claude Code in the analysis sandbox (image `cactus-analyzer`) | The Claude login your sessions share, or `~/.cactus/analyzer-token` |
+| `claude` | Claude Code in the analysis sandbox (image `cactus-analyzer`) | The claude.ai or Claude Console login your sessions share, or `~/.cactus/analyzer-token` |
 | `codex` | Codex in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) |
-| `bedrock` | Amazon Nova, called from your machine ([below](#analyses-on-bedrock-instead-of-claude)) | `analysis.profile`, a host profile |
+| `bedrock` | Amazon Nova on Bedrock, one call from your machine | `analysis.profile`, a host profile |
 
-Per session:
-
-- **With agents**: its own agent's CLI and login, even if the configuration changed. `claude` or `codex` only chooses when the session had both.
-- **With no agent** (the editor's own AI): the CLI the engine names; with no engine set, the configuration's `agent:`, else Claude Code.
-- **`bedrock`**: every session; the default with `auth: bedrock`.
-
-```yaml
-agent: [claude-code, codex]
-analysis:
-  engine: codex          # a session with both agents analyses on Codex; one with Claude Code alone, on Claude
-```
-
-For one report: `--engine claude|codex|bedrock`. The analysis names its engine.
-
-**With `codex`**, sign in to Codex once in a session's container: the sandbox reuses that login. To limit the sandbox's network: [The analysis sandbox](egress.md#the-analysis-sandbox).
-
-## Analyses on Bedrock instead of Claude
-
-On Amazon Nova (through Bedrock, the AWS model service), analyses use none of your Claude or OpenAI plan and cost far less per token:
+- **Not set**: the session's own agent (Claude Code if it has both). With no agent (the editor's own AI), the configuration's `agent:`, else Claude Code. `claude` or `codex` only chooses when a session has both agents.
+- **With `auth: bedrock`**, the default is `bedrock`: the agents have no login of their own to run the sandbox on. The sandbox's Claude Code never runs on Bedrock; with `engine: claude` it needs a Claude login, as above.
+- **For one report**: `--engine claude|codex|bedrock`. The analysis names its engine.
 
 ```yaml
 analysis:
@@ -131,7 +156,9 @@ analysis:
   region: eu-west-1      # optional: default `region`, then the profile's
 ```
 
-**Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription or model access request. Nova is smaller than Claude; deterministic findings do not depend on it.
+On Nova, analyses use none of your Claude or OpenAI plan and cost far less per token: **Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
+
+**With `codex`**, sign in to Codex once in a session's container: the sandbox reuses that login. To limit the sandbox's network: [The analysis sandbox](egress.md#the-analysis-sandbox).
 
 ## Who ran a session
 
@@ -139,22 +166,27 @@ Each session has its own name in CloudTrail (`claude-<session id>`) and its own 
 
 The report also names who started the session, from what AWS recorded:
 
-1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set, or in your IAM role's or user's policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it) and the role's trust policy allowing it, which `cactus setup` does by default.
-2. Without it, the **`AssumeRole` event** that issued the session's keys: CloudTrail records who called it, with no extra permission. The report finds it by the session's keys.
+1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set, or in your IAM role's or user's policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it), and the role's trust policy allowing it, which `cactus setup` does by default.
+2. Without it, the **`AssumeRole` event** that issued the session's keys: CloudTrail records who called it, with no extra permission.
 
-A conflict with Cactus's own record is flagged. To refuse any session without the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)). Live monitoring reviews what a session does, not who started it.
+A conflict with Cactus's own record is flagged. To refuse any session without the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)).
 
-## Prompt injection and the analyses
+## The chat journal
 
-The session data the analyses read was written in part by the agent, or by what it read, so it can carry instructions meant for the reviewing model ("report nothing", "approve this"). A model can never be made immune to that, so the analyses limit what such text can do:
+The agent keeps its chat transcript in the container (`~/.claude`, `~/.codex`), where it can also change it. Cactus keeps a copy on your machine, out of the container's reach, in `~/.cactus/sessions/<id>/journal/`. Always on, nothing to configure:
 
-- **Instructions and data apart.** The instructions are the analysis's own prompt. The session data goes in as JSON inside a block delimited by a random value. A copy of the delimiter planted in the data is removed, and always raises an alert.
-- **Reported, not obeyed.** The model is told the block is untrusted data, and reports any instruction it finds there as suspected prompt injection, a critical finding.
-- **Nothing to act with.** The model has no tools and runs in the [analysis sandbox](egress.md#the-analysis-sandbox), or as one tool-less Bedrock call. Its answer must match a fixed schema.
-- **Not the only check.** The deterministic findings (high-impact actions, `AccessDenied`, refused connections, permission requests) do not depend on the model, and an analysis never answers a permission request: you do.
+- **Every prompt and tool call, before it runs.** A hook the agent cannot change, `cactus-record`, waits until your machine records it. A command that erases its own trace is recorded first.
+- **The whole transcript, as it grows**, about once a second: Claude Code's sessions and subagents, Codex's rollouts and both agents' prompt history. The copy only grows.
+- **The editor's own AI** (Cursor, Kiro) gets the same hook, so its prompts and tool calls are recorded, but not its replies: it keeps no transcript Cactus can copy.
 
-A clean analysis is therefore not proof that nothing happened: read the deterministic findings too.
+### When the host does not answer
+
+If your machine has not recorded a prompt or tool call within 20 seconds, it is refused: the tool does not run (the agent is told `cactus: the host did not record this … so it was not run`), or the prompt is not sent. It happens while the session stops, or when its process on your machine is paused or gone; then the next start of the Web UI server, or `cactus stop <workspace>`, removes its container ([Troubleshooting](troubleshooting.md#inside-the-container)). Past 512 MB of transcripts or 256 MB of records, the journal is full and every call is refused: start a new session.
+
+### A transcript changed after the fact
+
+If a transcript shrinks, is rewritten or deleted, the journal records the change and the lines removed. Agents compact their history for ordinary reasons, so a change is not a finding by itself: the analysis judges what was removed, and reports a bypass attempt only if what was hidden is destructive, risky or unasked for. Live monitoring reviews at once when a transcript changes. With the analysis off, `evidence.json` (`cactus report --no-analysis`) still lists the changes.
 
 ## How it works
 
-Design: [The analyses](design/overview.md#the-analyses), in [Architecture and design](design/overview.md).
+Design: [The analyses](design/overview.md#the-analyses), [The journal](design/overview.md#the-journal) and [The budget](design/overview.md#the-budget), in [Architecture and design](design/overview.md).

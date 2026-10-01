@@ -23,7 +23,7 @@ Every session runs in a container made from a **tools image**, built once and re
 | IAM Policy Autopilot | A pinned release ([below](#generating-iam-policies)) |
 | The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
 | Extensions | The agent's, Live Preview, *Cactus session window* (closes the window at stop), and yours |
-| `cactus-record` | Mounted read-only: the [journal](chat-journal.md)'s hook |
+| `cactus-record` | Mounted read-only: the [journal](reports.md#the-chat-journal)'s hook |
 
 The container runs as the user `vscode`, without `sudo`. `pip install <package>` still works, under `~/.local`, until the container is recreated. Anything every session needs goes in the image.
 

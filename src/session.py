@@ -1377,7 +1377,7 @@ class Session:
                   "(S3 objects, Lambda invocations, DynamoDB items...), usage billed without a call (data transfer, "
                   "storage over time, requests), resources other services start for you, discounts and the free "
                   "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
-                  "(docs/budget.md#limits).")
+                  "(docs/reports.md#what-the-aws-estimate-does-not-see).")
 
     def request_stop(self) -> None:
         """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""

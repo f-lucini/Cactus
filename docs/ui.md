@@ -45,7 +45,7 @@ The API is on `127.0.0.1:8420`. The Web UI gets a new port at every start, so a 
 
 ## Using the Web UI
 
-The sidebar has five pages, and the [help assistant](#the-help-assistant) at its bottom right. Findings of a report or of the live monitor show as a banner on every page, with **Revoke AWS session**; a session over its [budget](budget.md), with **Stop session**.
+The sidebar has five pages, and the [help assistant](#the-help-assistant) at its bottom right. Findings of a report or of the live monitor show as a banner on every page, with **Revoke AWS session**; a session over its [budget](reports.md#session-budget), with **Stop session**.
 
 ### Sessions
 
@@ -56,7 +56,7 @@ The sidebar has five pages, and the [help assistant](#the-help-assistant) at its
 - **AWS profiles**, each with a [session policy](session-policies.md).
 - *Advanced*: every other option of `cactus start`. Network, git, extension and tool changes apply to this session only. On a built-in entry, ✕ removes it and ↺ restores it, as in **Settings**.
 
-Below the form: the running sessions, then the latest run of each workspace. A session's details show its access, credential expiry, [budget](budget.md) use and git review, with *Stop* and *Start again*.
+Below the form: the running sessions, then the latest run of each workspace. A session's details show its access, credential expiry, [budget](reports.md#session-budget) use and git review, with *Stop* and *Start again*.
 
 ### Permissions
 
@@ -118,4 +118,4 @@ The Web UI and the extension both say when they and the server come from differe
 
 ## How it works
 
-Design: [The Web UI server](design/platforms.md#the-web-ui-server), in [Architecture and design](design/overview.md).
+Design: [The Web UI server](design/overview.md#the-web-ui-and-its-tokens), in [Architecture and design](design/overview.md).
