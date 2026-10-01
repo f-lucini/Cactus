@@ -38,7 +38,8 @@ except ImportError:
     __version__ = "0.0.0"
 
 
-# See HealthResponse.api_revision; the Web UI requires the value it was built for,
+# See HealthResponse.api_revision; the Web UI (and the VS Code extension, which
+# says so in a message) requires the value it was built for,
 # and its index.html names it (UI_REVISION_META): a build made for an earlier
 # revision gets a notice to rebuild it (_index_response).
 API_REVISION = 8

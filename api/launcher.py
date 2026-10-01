@@ -238,15 +238,16 @@ def log_tail(lines: int = 15) -> str:
 # Server management
 # =============================================================================
 
-def start_server_background(port: int) -> int:
+def start_server_background(port: int, ui_port: int = 0) -> int:
     """
-    Start the API server as a background process.
+    Start the API server as a background process, the Web UI on `ui_port`
+    (0: a free one, new at every start).
     
     Returns the PID of the background process.
     """
     system = platform.system()
     python = sys.executable
-    command = [python, "-m", SERVER_MODULE, "--port", str(port)]
+    command = [python, "-m", SERVER_MODULE, "--port", str(port), "--ui-port", str(ui_port)]
 
     # Ensure PID file directory exists (private, like the rest of ~/.cactus)
     PID_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -725,6 +726,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         help=f"Port to run the server on (default: {DEFAULT_PORT})",
     )
     parser.add_argument(
+        "--ui-port",
+        type=int,
+        default=0,
+        help="Web UI port (default: a free one, new at every start, so nothing a browser kept for an earlier "
+             "server on that address is used with this one)",
+    )
+    parser.add_argument(
         "--no-browser",
         action="store_true",
         help="Don't open the browser automatically",
@@ -761,6 +769,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     
     args = parser.parse_args(argv)
+    if args.ui_port and args.ui_port == args.port:
+        parser.error("--ui-port must differ from --port: the API port turns browsers away")
     
     # Handle commands
     if args.status:
@@ -830,12 +840,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if wait_for_server(args.port, timeout=30.0):
                     open_ui(args.port)
             threading.Thread(target=open_later, daemon=True).start()
-        run(port=args.port)
+        run(port=args.port, ui_port=args.ui_port)
         return 0
 
     # Start in background
     print(f"Starting Cactus UI (API on 127.0.0.1:{args.port})")
-    pid = start_server_background(args.port)
+    pid = start_server_background(args.port, args.ui_port)
 
     # Wait for server to be ready
     if not wait_for_server(args.port, timeout=15.0, pid=pid):

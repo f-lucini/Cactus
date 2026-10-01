@@ -19,6 +19,7 @@ import * as path from 'path';
 
 export interface ServerInfo {
   platform?: string;
+  api_revision?: number;
   token_file?: string;
   wsl_distro?: string | null;
   proof?: string | null;

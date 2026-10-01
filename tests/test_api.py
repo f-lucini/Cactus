@@ -51,7 +51,7 @@ class TestLauncher:
 
         assert start_server_background(8420) == 4242
         cmd, kwargs = calls[0]
-        assert cmd[1:3] == ["-m", "api.main"] and cmd[-2:] == ["--port", "8420"]
+        assert cmd[1:3] == ["-m", "api.main"] and cmd[3:] == ["--port", "8420", "--ui-port", "0"]
         assert all(kwargs[k] == v for k, v in detached().items())  # setsid on Unix, a new group on Windows
         assert "preexec_fn" not in kwargs
         assert kwargs["stdout"].closed  # the parent does not keep the log handle
@@ -485,6 +485,8 @@ class TestOriginAndHost:
         assert main.ui_build_revision((root / "index.html").read_bytes()) == main.API_REVISION
         required = re.search(r"REQUIRED_API_REVISION = (\d+);", (root / "src" / "App.tsx").read_text()).group(1)
         assert int(required) == main.API_REVISION
+        extension = (root.parent / "vscode-extension" / "src" / "api.ts").read_text()
+        assert int(re.search(r"export const API_REVISION = (\d+);", extension).group(1)) == main.API_REVISION
 
     def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
         """-p / --policy-file / --role / --region / --ask-access / --no-ide / --yes, parsed by the CLI's own code."""

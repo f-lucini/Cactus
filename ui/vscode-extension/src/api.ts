@@ -18,6 +18,10 @@ import type {
 import { newChallenge, readToken, serverProofHolds, type ServerInfo } from './auth';
 
 const DEFAULT_API_URL = 'http://127.0.0.1:8420';
+// The API revision this build relies on (api/main.py API_REVISION, as the Web
+// UI's REQUIRED_API_REVISION): a server that reports another one was updated
+// without this extension, or the other way round (see onRevision).
+export const API_REVISION = 8;
 // The token goes only to this machine's loopback: a user setting cannot point it elsewhere either.
 const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 
@@ -25,6 +29,8 @@ export class ApiClient {
   private token: string | undefined;
   // The server's clock minus this one's, from the last health check (login codes are checked on the server's).
   private clockOffset = 0;
+  // Called with the server's API revision at every health check that holds one.
+  onRevision: ((revision: number) => void) | undefined;
 
   get baseUrl(): string {
     const configured = vscode.workspace.getConfiguration('cactus').get<string>('apiUrl', DEFAULT_API_URL).replace(/\/+$/, '');
@@ -49,6 +55,9 @@ export class ApiClient {
       const token = await readToken(server);
       this.token = token && serverProofHolds(token, challenge, server.proof) ? token : undefined;
       this.clockOffset = typeof server.time === 'number' && Number.isFinite(server.time) ? server.time * 1000 - Date.now() : 0;
+      if (typeof server.api_revision === 'number') {
+        this.onRevision?.(server.api_revision);
+      }
     }
     return this.token;
   }

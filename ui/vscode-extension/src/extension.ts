@@ -8,7 +8,7 @@
  */
 
 import * as vscode from 'vscode';
-import { ApiClient } from './api';
+import { API_REVISION, ApiClient } from './api';
 import { mintLoginCode, withLoginCode } from './auth';
 import { WebSocketClient } from './websocket';
 import { SessionTreeProvider, SessionTreeItem, describeAgents, describePermissions } from './sessionTreeProvider';
@@ -26,11 +26,44 @@ import type {
 
 let outputChannel: vscode.OutputChannel;
 
+// What updates the extension from the Cactus checkout (docs/ui.md, Updating).
+const REINSTALL = 'cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force';
+
+/**
+ * The extension and the server come from the same checkout, and an update
+ * rebuilds neither: a server newer than this build has options it does not
+ * show, an older one lacks what it asks for.
+ */
+async function warnOnRevision(revision: number): Promise<void> {
+  if (revision > API_REVISION) {
+    const choice = await vscode.window.showWarningMessage(
+      'This Cactus extension is older than the Cactus server: options added since are missing from it. '
+      + 'Reinstall it from the Cactus checkout, then run "Developer: Reload Window".', 'Copy command');
+    if (choice === 'Copy command') {
+      await vscode.env.clipboard.writeText(REINSTALL);
+    }
+  } else if (revision < API_REVISION) {
+    const choice = await vscode.window.showWarningMessage(
+      'The Cactus API server is older than this extension (it was started before the last update): restart it.',
+      'Copy command');
+    if (choice === 'Copy command') {
+      await vscode.env.clipboard.writeText('cactus-ui --stop && cactus-ui --no-browser');
+    }
+  }
+}
+
 export async function activate(context: vscode.ExtensionContext) {
   outputChannel = vscode.window.createOutputChannel('Cactus');
   context.subscriptions.push(outputChannel);
 
   const api = new ApiClient();
+  // Said once per revision seen: the token is read again at every (re)connect.
+  let revisionSeen: number | undefined;
+  api.onRevision = (revision) => {
+    if (revision === revisionSeen) return;
+    revisionSeen = revision;
+    void warnOnRevision(revision);
+  };
   // Read the token file on every (re)connect: a new token then needs no reload.
   const ws = new WebSocketClient(() => api.getToken(true), () => api.baseUrl);
 
