@@ -6,10 +6,13 @@
  * model; each one lists the pages it drew on, linked to the Documentation
  * page. The conversation lives in this component (and is lost on reload): the
  * server keeps nothing, and the last turns are sent back with each question.
- * Off with `assistant: false` in Settings: the button is then not shown.
+ * Off with `assistant: false` in Settings: the button is then not shown,
+ * as soon as the settings are saved. The panel is rendered on <body>, above
+ * the page's own sticky elements (the documentation's contents).
  */
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import * as api from '../api';
 import type { AssistantSource, AssistantStatus, AssistantTurn } from '../types';
 import { Button, colors, s } from '../ui';
@@ -23,23 +26,26 @@ interface Message extends AssistantTurn {
 const INTRO = 'Ask me how to use Cactus: starting sessions, settings, permissions, reports, budgets, '
   + 'troubleshooting. I answer from the documentation only, and link the pages I used.';
 
-export function AssistantButton({ refreshKey = 0 }: { refreshKey?: number }) {
+export function AssistantButton() {
   const [status, setStatus] = useState<AssistantStatus | null>(null);
   const [open, setOpen] = useState(false);
 
-  // Read again when the page changes: turning it off in Settings hides the button.
+  // Read again whenever the settings are saved: turning it off or on there shows at once.
   useEffect(() => {
-    api.getAssistant().then(setStatus).catch(() => setStatus(null));
-  }, [refreshKey]);
+    const read = () => { api.getAssistant().then(setStatus).catch(() => setStatus(null)); };
+    read();
+    window.addEventListener(api.CONFIG_SAVED, read);
+    return () => window.removeEventListener(api.CONFIG_SAVED, read);
+  }, []);
 
   if (!status?.enabled) return null;
   return (
     <>
       <button type="button" title="Ask the Cactus assistant" aria-label="Ask the Cactus assistant" aria-expanded={open}
         onClick={() => setOpen(!open)} style={{ ...styles.fab, ...(open ? styles.fabOpen : {}) }}>
-        <IconChat />
+        <IconBot />
       </button>
-      {open && <AssistantPanel model={status.model} onClose={() => setOpen(false)} />}
+      {open && createPortal(<AssistantPanel model={status.model} onClose={() => setOpen(false)} />, document.body)}
     </>
   );
 }
@@ -132,18 +138,22 @@ function AssistantPanel({ model, onClose }: { model: string; onClose: () => void
   );
 }
 
-function IconChat() {
+function IconBot() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M2.5 3.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M6.3 5.6a1.7 1.7 0 1 1 2.4 1.6c-.5.2-.7.5-.7 1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      <circle cx="8" cy="9.4" r=".7" fill="currentColor" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 3v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="12" cy="2.6" r="1.1" fill="currentColor" />
+      <rect x="4" y="6.5" width="16" height="12" rx="3.5" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="9" cy="12" r="1.5" fill="currentColor" />
+      <circle cx="15" cy="12" r="1.5" fill="currentColor" />
+      <path d="M9.5 15.5h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M2 11v3M22 11v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
 
 const styles: Record<string, CSSProperties> = {
-  fab: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: '50%', border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.primary, cursor: 'pointer', flexShrink: 0 },
+  fab: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 42, height: 42, marginBottom: 8, borderRadius: '50%', border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.primary, cursor: 'pointer', flexShrink: 0 },
   fabOpen: { backgroundColor: colors.primaryBg },
   // Next to the sidebar (244px wide), at the bottom, over the page.
   panel: { position: 'fixed', left: 256, bottom: 16, width: 400, maxWidth: 'calc(100vw - 272px)', height: 560, maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column', backgroundColor: colors.surfaceRaised, border: `1px solid ${colors.border}`, borderRadius: 12, boxShadow: colors.shadow, zIndex: 90, fontSize: 13, color: colors.text },

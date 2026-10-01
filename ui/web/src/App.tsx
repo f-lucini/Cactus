@@ -199,7 +199,7 @@ export function App() {
           <ThemeSwitch current={theme} onChange={chooseTheme} />
           <div style={styles.footerRow}>
             <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
-            <AssistantButton refreshKey={page === 'settings' ? 0 : 1} />
+            <AssistantButton />
           </div>
         </div>
       </aside>

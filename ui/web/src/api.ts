@@ -171,8 +171,16 @@ export async function getConfig(org?: string | null): Promise<ConfigResponse> {
   return apiFetch(`/config${query({ org: org || undefined })}`);
 }
 
+/** Fired on `window` after the config was saved: what shows a setting outside its page reads it again. */
+export const CONFIG_SAVED = 'cactus:config-saved';
+
+function configSaved<T>(result: T): T {
+  window.dispatchEvent(new Event(CONFIG_SAVED));
+  return result;
+}
+
 export async function saveConfig(data: Record<string, unknown>, org?: string | null): Promise<ConfigResponse> {
-  return apiFetch(`/config${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ data }) });
+  return configSaved(await apiFetch(`/config${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ data }) }));
 }
 
 export async function getConfigFile(org?: string | null): Promise<ConfigFile> {
@@ -181,7 +189,7 @@ export async function getConfigFile(org?: string | null): Promise<ConfigFile> {
 
 /** Writes (or, for a new organization, creates) the file. */
 export async function saveConfigFile(content: string, org?: string | null): Promise<ConfigFile> {
-  return apiFetch(`/config/file${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ content }) });
+  return configSaved(await apiFetch(`/config/file${query({ org: org || undefined })}`, { method: 'PUT', body: JSON.stringify({ content }) }));
 }
 
 export async function getAwsProfiles(): Promise<AwsProfile[]> {
