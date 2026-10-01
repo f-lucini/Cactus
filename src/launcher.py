@@ -33,7 +33,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 
-from .host import WSL, detect_platform, wsl_distro, wsl_path_to_unc
+from .host import WSL, detect_platform, ensure_wsl_interop, unix_socket_answers, wsl_distro, wsl_path_to_unc
 
 # How an editor reaches the container.
 ATTACH_DEV_CONTAINER = "dev-container"
@@ -187,28 +187,19 @@ def editor_cli_env(environ: Optional[dict[str, str]] = None) -> dict[str, str]:
     process started there outlives the window (the Web UI's server does), and
     once the window is gone the socket refuses every connection: then the
     socket and the remote commands are dropped, so the host's own command
-    (on WSL, the Windows one) is found instead.
+    (on WSL, the Windows one) is found instead. On WSL the Windows command
+    also needs an interop server that still runs (host.ensure_wsl_interop).
     """
+    if environ is None:
+        ensure_wsl_interop()
     env = dict(os.environ if environ is None else environ)
     hook = env.get(IPC_HOOK_ENV)
-    if not hook or _socket_answers(hook):
+    if not hook or unix_socket_answers(hook):
         return env
     del env[IPC_HOOK_ENV]
     env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
                                   if "/remote-cli" not in p.replace("\\", "/"))
     return env
-
-
-def _socket_answers(path: str) -> bool:
-    if not hasattr(socket, "AF_UNIX"):
-        return True  # nothing to check there: leave it to the command
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(2)
-            probe.connect(path)
-        return True
-    except OSError:
-        return False
 
 
 def editor_command(editor: Editor, env: dict[str, str]) -> Optional[str]:
@@ -342,6 +333,7 @@ def close_editor_window(workspace_path: str, ws_hash: Optional[str] = None, edit
     """
     if detect_platform() != WSL:
         return False
+    ensure_wsl_interop()
 
     script = (
         f"Add-Type -TypeDefinition @'\n{_ENUM_WINDOWS_TYPE}\n'@\n"

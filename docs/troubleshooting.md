@@ -54,7 +54,7 @@ First, `docker version` must show a client and a server ([Checking the engine](c
 
 **`docker: unknown command: docker buildx` in the Dev Containers log**: Harmless. Install `docker-buildx` to remove it.
 
-**VS Code does not open**: Run the `code --folder-uri …` command the terminal prints, or open the folder and run **Dev Containers: Reopen in Container**.
+**VS Code does not open** (in the Web UI, the notification *VS Code did not open on the session*): The terminal, or the notification, gives the reason and a `code --folder-uri …` command: run it, or open the folder and run **Dev Containers: Reopen in Container**.
 
 **Cursor does not open, or opens a local window**: `cursor` must be on the `PATH`, with Cursor's Dev Containers extension (`cursor --install-extension anysphere.remote-containers`). On WSL, also its WSL extension (`anysphere.remote-wsl`).
 

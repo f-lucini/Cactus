@@ -10,6 +10,7 @@ reached with the docker CLI, VS Code on Windows).
 
 import os
 import platform
+import socket
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -98,6 +99,52 @@ def wsl_path_to_unc(wsl_path: str) -> str:
     return f"\\\\wsl.localhost\\{wsl_distro()}" + wsl_path.replace("/", "\\")
 
 
+# Where WSL's per-session interop servers listen: Windows programs started
+# from WSL (code, powershell.exe, cmd.exe) reach Windows through the one
+# named in WSL_INTEROP.
+WSL_INTEROP_DIR = Path("/run/WSL")
+
+
+def ensure_wsl_interop(environ=None) -> None:
+    """
+    Point WSL_INTEROP at an interop server that answers. A process inherits
+    the variable from the WSL session that started it, and that session's
+    server goes when it ends: the Web UI's server, detached from the terminal
+    or the Desktop shortcut's wsl.exe that started it, then fails to start
+    any Windows program, the editor first. The newest server that answers is
+    taken instead; outside WSL, or when the current one answers, nothing
+    changes. `environ` defaults to this process's own environment, so its
+    children inherit the repair.
+    """
+    if detect_platform() != WSL:
+        return
+    env = os.environ if environ is None else environ
+    current = env.get("WSL_INTEROP")
+    if current and unix_socket_answers(current):
+        return
+    try:
+        servers = sorted(WSL_INTEROP_DIR.glob("*_interop"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for server in servers:
+        if str(server) != current and unix_socket_answers(str(server)):
+            env["WSL_INTEROP"] = str(server)
+            return
+
+
+def unix_socket_answers(path: str) -> bool:
+    """Whether something accepts connections on a Unix socket (True where there are none to check)."""
+    if not hasattr(socket, "AF_UNIX"):
+        return True
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(2)
+            probe.connect(path)
+        return True
+    except OSError:
+        return False
+
+
 def windows_home() -> Optional[Path]:
     """
     The Windows user's home, seen from WSL (e.g. /mnt/c/Users/me), or None
@@ -124,6 +171,7 @@ def windows_home() -> Optional[Path]:
 
 def _run(command: list[str]) -> str:
     """stdout of a short helper command, or "" when it is missing or fails."""
+    ensure_wsl_interop()
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
     except (subprocess.SubprocessError, OSError):

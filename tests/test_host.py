@@ -66,3 +66,47 @@ class TestProcesses:
             assert kwargs["creationflags"] & 0x00000008  # DETACHED_PROCESS
         else:
             assert kwargs == {"start_new_session": True}
+
+
+@pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX"), reason="Unix sockets only")
+class TestWslInterop:
+    """A detached server keeps the WSL_INTEROP of a session that ended: Windows programs then fail to start."""
+
+    @staticmethod
+    def _listen(path: Path):
+        import socket
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(path))
+        server.listen(1)
+        return server
+
+    def test_a_gone_server_is_replaced_by_one_that_answers(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
+        monkeypatch.setattr(host, "WSL_INTEROP_DIR", tmp_path)
+        live = tmp_path / "42_interop"
+        server = self._listen(live)
+        try:
+            env = {"WSL_INTEROP": str(tmp_path / "7_interop")}
+            host.ensure_wsl_interop(env)
+            assert env["WSL_INTEROP"] == str(live)
+        finally:
+            server.close()
+
+    def test_one_that_answers_is_kept(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
+        monkeypatch.setattr(host, "WSL_INTEROP_DIR", tmp_path)
+        current = tmp_path / "7_interop"
+        servers = [self._listen(current), self._listen(tmp_path / "42_interop")]
+        try:
+            env = {"WSL_INTEROP": str(current)}
+            host.ensure_wsl_interop(env)
+            assert env["WSL_INTEROP"] == str(current)
+        finally:
+            for server in servers:
+                server.close()
+
+    def test_nothing_changes_outside_wsl(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(host, "detect_platform", lambda: host.LINUX)
+        env = {"WSL_INTEROP": str(tmp_path / "7_interop")}
+        host.ensure_wsl_interop(env)
+        assert env == {"WSL_INTEROP": str(tmp_path / "7_interop")}
