@@ -7,6 +7,7 @@ Every session runs in a container made from a **tools image**, built once and re
 - [What is in the container](#what-is-in-the-container)
 - [Extensions](#extensions)
 - [Ubuntu packages](#ubuntu-packages)
+- [Leaving out a built-in one](#leaving-out-a-built-in-one)
 - [Other tools](#other-tools)
 - [Generating IAM policies](#generating-iam-policies)
 - [Rebuilding the image](#rebuilding-the-image)
@@ -43,6 +44,17 @@ tools: [jq, ripgrep, postgresql-client]
 ```
 
 For one session: `cactus ~/proj -t jq -t ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Container**, or *Advanced* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
+
+## Leaving out a built-in one
+
+An entry that starts with `-` leaves a built-in one out: Live Preview among the extensions, the AWS CLI and Terraform among the tools.
+
+```yaml
+extensions: [-ms-vscode.live-server]
+tools: [-terraform, jq]          # an image without Terraform, with jq
+```
+
+For one session: `cactus ~/proj -e=-ms-vscode.live-server -t=-terraform` (with `=`, since the value starts with `-`). In the Web UI, hover the built-in chip and click ✕; ↺ gives it back. The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)); git and Python stay, because the session's git access and IAM Policy Autopilot need them.
 
 ## Other tools
 

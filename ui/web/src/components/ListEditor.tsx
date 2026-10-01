@@ -10,9 +10,13 @@
  * goes on the deny list; a built-in deny entry on `egress.undeny`). Entries
  * taken back (`struck`) are shown struck through; those the caller can give
  * back (`onRestore`, when `restorable`) show ↺ on hover.
+ *
+ * `BuiltInList` is the same for `extensions` and `tools`, whose removable
+ * built-in entries are left out by a `-<id>` entry in the same list.
  */
 
 import { useState, type CSSProperties } from 'react';
+import { addedOnly, LEAVE_OUT_TITLE, leftOut, LEFT_OUT_TITLE } from '../defaults';
 import { Button, colors, s } from '../ui';
 
 export function ListEditor({
@@ -127,6 +131,34 @@ export function ListEditor({
       </div>
       {error && <div style={{ fontSize: 12, color: colors.danger, marginTop: 4 }}>{error}</div>}
     </div>
+  );
+}
+
+/**
+ * `extensions` or `tools`: the built-in entries (`fixed`), those of them that
+ * can be left out (`removable`: ✕ adds `-<id>` to `list`, ↺ takes it away),
+ * and the entries the list adds. `leftOutElsewhere`: left out by the config
+ * under a session's own list, struck without ↺.
+ */
+export function BuiltInList({ fixed, fixedTitle, removable, list, onChange, leftOutElsewhere = [], placeholder, pattern, hint }: {
+  fixed: string[];
+  fixedTitle: string;
+  removable: string[];
+  list: string[];
+  onChange: (v: string[]) => void;
+  leftOutElsewhere?: string[];
+  placeholder: string;
+  pattern: RegExp;
+  hint: string;
+}) {
+  const gone = leftOut(list);
+  return (
+    <ListEditor fixed={fixed} fixedTitle={fixedTitle}
+      takeBack={removable} takeBackTitle={LEAVE_OUT_TITLE} onTakeBack={(x) => onChange([...list, `-${x}`])}
+      struck={(x) => gone.includes(x) || leftOutElsewhere.includes(x)} struckTitle={LEFT_OUT_TITLE}
+      restorable={(x) => gone.includes(x)} onRestore={(x) => onChange(list.filter((v) => v !== `-${x}`))}
+      value={addedOnly(list)} onChange={(v) => onChange([...list.filter((x) => x.startsWith('-')), ...v])}
+      placeholder={placeholder} pattern={pattern} hint={hint} />
   );
 }
 

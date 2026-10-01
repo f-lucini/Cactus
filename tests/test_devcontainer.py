@@ -321,6 +321,20 @@ class TestDocker:
         config = devcontainer.generate_devcontainer_json(tmp_path, "abc", "cactus-1", tools=["jq"])
         assert config["image"] == devcontainer.devcontainer_image(False, ["jq"])
 
+    def test_built_in_tools_left_out_reach_the_build_and_name_their_image(self, monkeypatch):
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(list(args))
+            return subprocess.CompletedProcess(args, 1 if args[0] == "image" else 0, "", "")
+
+        monkeypatch.setattr(devcontainer, "_docker", fake_docker)
+        image = devcontainer.devcontainer_image(False, ["-terraform", "jq"])
+        assert image != devcontainer.devcontainer_image(False, ["jq"])
+        devcontainer.ensure_devcontainer_image(image, tools=["-terraform", "jq"])
+        build = next(a for a in calls if a[0] == "build")
+        assert "EXTRA_APT_PACKAGES=jq" in build and "WITHOUT_TOOLS=terraform" in build
+
     def test_ensure_image_builds_only_when_absent(self, monkeypatch):
         calls = []
         # The image label holds the digest of the Dockerfile it was built from;

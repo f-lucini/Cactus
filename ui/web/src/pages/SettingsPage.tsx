@@ -18,7 +18,7 @@ import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCred
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
-import { ListEditor } from '../components/ListEditor';
+import { BuiltInList, ListEditor } from '../components/ListEditor';
 import { GitCredentialsEditor } from '../components/GitCredentialsEditor';
 import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
@@ -522,12 +522,14 @@ function ConfigForm({ config, data, org, set }: {
           </div>
         )}
         <div style={GRID}>
-          <Field label="extensions" hint="Installed in every container (publisher.name).">
-            <ListEditor fixed={builtinExtensions(d, agents, ide)} fixedTitle="Always installed, for the agents and the editor above" value={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
+          <Field label="extensions" hint="Installed in every container (publisher.name). Hover Live Preview and click ✕ to leave it out.">
+            <BuiltInList fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor above"
+              removable={d.removable_extensions || []} list={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
               placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />
           </Field>
-          <Field label="tools" hint="Ubuntu packages in the tools image; a new set builds a new image once.">
-            <ListEditor fixed={d.builtin_tools} fixedTitle="Always in the image" value={asList(data.tools)} onChange={(v) => set(['tools'], v)}
+          <Field label="tools" hint="Ubuntu packages in the tools image; a new set builds a new image once. Hover aws-cli or terraform and click ✕ to leave it out.">
+            <BuiltInList fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
+              list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
               placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />
           </Field>
         </div>

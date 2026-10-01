@@ -421,6 +421,28 @@ class TestTools:
             Config._from_dict({"tools": value})
 
 
+class TestLeavingOutBuiltIns:
+    """`-<id>` in `extensions` or `tools` leaves a removable built-in one out."""
+
+    def test_removable_ones_are_accepted(self):
+        config = Config._from_dict({"tools": ["-terraform", "jq"], "extensions": ["-ms-vscode.live-server"]})
+        assert config.tools == ["-terraform", "jq"]
+        assert config.extensions == ["-ms-vscode.live-server"]
+
+    @pytest.mark.parametrize("key,value", [("tools", "-git"), ("tools", "-python3"), ("tools", "-jq"),
+                                           ("extensions", "-anthropic.claude-code"), ("extensions", "-x.y")])
+    def test_others_are_refused(self, key, value):
+        with pytest.raises(ValueError, match="can be left out"):
+            Config._from_dict({key: [value]})
+
+    def test_the_container_gets_the_rest(self):
+        from cactus.agents import CLAUDE_CODE
+        from cactus.config import session_extensions
+        assert session_extensions([CLAUDE_CODE], None, ["-ms-vscode.live-server", "ms-python.python"]) == \
+            [CLAUDE_CODE.vscode_extension, "ms-python.python"]
+        assert "ms-vscode.live-server" in session_extensions([CLAUDE_CODE], None, [])
+
+
 class TestEditor:
     def test_value_is_trimmed(self):
         assert Config._from_dict({"editor": "  vim  "}).editor == "vim"

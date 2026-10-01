@@ -21,7 +21,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, builtin_extensions, restrict
+from .config import Config, Layout, added, builtin_extensions, restrict, session_extensions
 from .context import render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -797,8 +797,8 @@ class Session:
                   f"needs to attach: {editor.command} --install-extension {editor.remote_extension}")
         try:
             container = sshremote.start_container(Path(self.workspace_path))
-            print(sshremote.prepare_editor_server(container, editor, [*builtin_extensions(*self.agents, editor=editor),
-                                                                      *self.config.extensions],
+            print(sshremote.prepare_editor_server(container, editor,
+                                                  session_extensions(self.agents, editor, self.config.extensions),
                                                   self._ssh_editor_settings()))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
                 print(f"SSH: {change}")
@@ -1489,7 +1489,8 @@ class Session:
         first time and remembers the answer, so the moment to think about it is
         when the session starts, not when the dialog appears.
         """
-        extra = [e for e in self.config.extensions if e not in builtin_extensions(*self.agents, editor=self.editor)]
+        extra = [e for e in added(self.config.extensions)
+                 if e not in builtin_extensions(*self.agents, editor=self.editor)]
         if extra:
             editor = self.editor.name
             print(f"Extensions added to this session: {', '.join(extra)}. One can ask your {editor} for the "

@@ -454,6 +454,8 @@ export interface ConfigResponse {
     /** own_ai: the editor brings its own AI, so a session gets no agent unless one is chosen. */
     ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string; command?: string; experimental?: boolean; own_ai?: boolean }[];
     builtin_tools: string[];
+    removable_extensions?: string[];
+    removable_tools?: string[];
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };
     escalation_guard: { level: SessionEscalationLevel };

@@ -203,6 +203,30 @@ def builtin_extensions(*agents: Agent, editor: Optional[Editor] = None) -> tuple
     return own if editor is not None and editor.own_ai else (*own, LIVE_PREVIEW_EXTENSION)
 BUILTIN_TOOLS = ("aws-cli", "terraform", "git", "python3", "pip")
 
+# The built-in ones a `-<id>` entry in `extensions` or `tools` leaves out. The
+# agents' extensions are the agents (choose them with `agent`); git and Python
+# are what the session's git access and IAM Policy Autopilot run on.
+REMOVABLE_EXTENSIONS = (LIVE_PREVIEW_EXTENSION,)
+REMOVABLE_TOOLS = ("aws-cli", "terraform")
+REMOVE_PREFIX = "-"
+
+
+def removed(entries: Sequence[str]) -> list[str]:
+    """The built-in ones `extensions` or `tools` leave out (their `-<id>` entries)."""
+    return [e[len(REMOVE_PREFIX):] for e in entries if e.startswith(REMOVE_PREFIX)]
+
+
+def added(entries: Sequence[str]) -> list[str]:
+    """The entries of `extensions` or `tools` that add one."""
+    return [e for e in entries if not e.startswith(REMOVE_PREFIX)]
+
+
+def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extensions: Sequence[str]) -> list[str]:
+    """The extensions a container gets: the built-in ones the config does not leave out, then the config's."""
+    gone = removed(extensions)
+    return list(dict.fromkeys([*(e for e in builtin_extensions(*agents, editor=editor) if e not in gone),
+                               *added(extensions)]))
+
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
@@ -579,10 +603,12 @@ class Config:
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
     editor: Optional[str] = None
-    # Extra VS Code extension ids installed in the container besides claude-code.
+    # Extra VS Code extension ids installed in the container besides the
+    # built-in ones; `-<id>` leaves a removable built-in one out.
     extensions: list[str] = field(default_factory=list)
-    # Extra Ubuntu packages baked into the tools image besides the AWS CLI and
-    # Terraform (installed from the distro repos, APT-verified; one image per set).
+    # Extra Ubuntu packages baked into the tools image besides the built-in
+    # tools (installed from the distro repos, APT-verified; one image per
+    # set); `-aws-cli` and `-terraform` leave those out.
     tools: list[str] = field(default_factory=list)
     # Profile to use as [default] in the container. None means no [default] section
     # is created (each profile keeps only its own name). When set, the profile
@@ -1698,7 +1724,10 @@ def _parse_tools(value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
         raise ValueError("tools must be a list of Ubuntu package names")
     for tool in value:
-        if not TOOL_PATTERN.match(tool):
+        if tool.startswith(REMOVE_PREFIX):
+            if tool[len(REMOVE_PREFIX):] not in REMOVABLE_TOOLS:
+                raise ValueError(f"tools: {tool!r}: only {', '.join(REMOVABLE_TOOLS)} can be left out")
+        elif not TOOL_PATTERN.match(tool):
             raise ValueError(f"tools: {tool!r} is not a valid package name (lowercase letters, digits, '+', '.', '-')")
     if len(value) > MAX_TOOLS:
         raise ValueError(f"tools: at most {MAX_TOOLS} packages")
@@ -1713,7 +1742,11 @@ def _parse_extensions(value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(e, str) for e in value):
         raise ValueError("extensions must be a list of VS Code extension ids (publisher.name)")
     for ext in value:
-        if not EXTENSION_PATTERN.match(ext):
+        if ext.startswith(REMOVE_PREFIX):
+            if ext[len(REMOVE_PREFIX):] not in REMOVABLE_EXTENSIONS:
+                raise ValueError(f"extensions: {ext!r}: only {', '.join(REMOVABLE_EXTENSIONS)} can be left out "
+                                 f"(an agent's extension goes with the agent: see `agent`)")
+        elif not EXTENSION_PATTERN.match(ext):
             raise ValueError(f"extensions: {ext!r} is not a valid extension id (publisher.name)")
     if len(value) > MAX_EXTENSIONS:
         raise ValueError(f"extensions: at most {MAX_EXTENSIONS} extensions")

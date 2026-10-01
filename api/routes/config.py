@@ -23,6 +23,8 @@ from cactus.config import (
     BUILTIN_EXTENSIONS,
     builtin_extensions,
     BUILTIN_TOOLS,
+    REMOVABLE_EXTENSIONS,
+    REMOVABLE_TOOLS,
     DEFAULT_ANALYSIS_AUTO_MINUTES,
     DEFAULT_ANALYSIS_LEVEL,
     DEFAULT_ANALYSIS_NOTIFY,
@@ -124,6 +126,9 @@ DEFAULTS: dict[str, Any] = {
     "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension,
               "command": e.command, "experimental": e.experimental, "own_ai": e.own_ai} for e in EDITORS.values()],
     "builtin_tools": list(BUILTIN_TOOLS),
+    # The built-in ones `-<id>` in `extensions` or `tools` leaves out.
+    "removable_extensions": list(REMOVABLE_EXTENSIONS),
+    "removable_tools": list(REMOVABLE_TOOLS),
     "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
     "analysis": {
         "auto_minutes": DEFAULT_ANALYSIS_AUTO_MINUTES,

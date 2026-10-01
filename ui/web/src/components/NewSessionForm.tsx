@@ -23,11 +23,11 @@ import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
-import { ListEditor } from './ListEditor';
+import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { agentList, cliCommand } from '../cli';
-import { analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
+import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, editorHasOwnAi, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -463,22 +463,26 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <Group title="Container">
             <div style={styles.grid2}>
-              <Field label="Extensions (--extension)" hint="Added to the built-in ones and the config's.">
-                <ListEditor
-                  fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...(config?.extensions || [])])]}
+              <Field label="Extensions (--extension)" hint="Added to the built-in ones and the config's; ✕ on Live Preview leaves it out.">
+                <BuiltInList
+                  fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
                   fixedTitle="Installed in every session (built in, or from the config)"
-                  value={extensions}
+                  removable={(config?.defaults.removable_extensions || []).filter((x) => !leftOut(config?.extensions || []).includes(x))}
+                  leftOutElsewhere={leftOut(config?.extensions || [])}
+                  list={extensions}
                   onChange={setExtensions}
                   placeholder="publisher.name, e.g. ms-python.python"
                   pattern={EXTENSION_ID}
                   hint="publisher.name"
                 />
               </Field>
-              <Field label="Tools in the image (--tool)" hint="Ubuntu packages; a new set builds a new image once.">
-                <ListEditor
-                  fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...(config?.tools || [])]}
+              <Field label="Tools in the image (--tool)" hint="Ubuntu packages; a new set builds a new image once. ✕ on aws-cli or terraform leaves it out.">
+                <BuiltInList
+                  fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...addedOnly(config?.tools || [])]}
                   fixedTitle="In every image (built in, or from the config)"
-                  value={tools}
+                  removable={(config?.defaults.removable_tools || []).filter((x) => !leftOut(config?.tools || []).includes(x))}
+                  leftOutElsewhere={leftOut(config?.tools || [])}
+                  list={tools}
                   onChange={setTools}
                   placeholder="package name, e.g. jq ripgrep"
                   pattern={PACKAGE_NAME}

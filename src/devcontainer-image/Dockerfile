@@ -19,12 +19,16 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # before install, so a tampered download is rejected. The key is fetched from a
 # keyserver by that exact fingerprint.
 ARG AWSCLI_KEY_FINGERPRINT="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
+# The built-in tools the config leaves out (`tools: [-aws-cli, -terraform]`),
+# separated by spaces: their step installs nothing.
+ARG WITHOUT_TOOLS=""
 # git is part of the toolset (the base image ships it; installed explicitly so the
 # guarantee does not depend on the base image's contents).
 RUN set -eux; \
     arch="$(uname -m)"; \
     apt-get update; apt-get install -y --no-install-recommends unzip curl gnupg ca-certificates git; \
     git --version; \
+    case " ${WITHOUT_TOOLS} " in *" aws-cli "*) exit 0;; esac; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o /tmp/awscliv2.zip; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip.sig" -o /tmp/awscliv2.sig; \
     export GNUPGHOME="$(mktemp -d)"; \
@@ -38,6 +42,7 @@ RUN set -eux; \
 
 # --- Terraform (HashiCorp APT repo, GPG-verified) ---------------------------
 RUN set -eux; \
+    case " ${WITHOUT_TOOLS} " in *" terraform "*) exit 0;; esac; \
     install -m 0755 -d /etc/apt/keyrings; \
     curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /etc/apt/keyrings/hashicorp.gpg; \
     chmod a+r /etc/apt/keyrings/hashicorp.gpg; \

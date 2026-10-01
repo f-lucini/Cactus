@@ -75,6 +75,19 @@ export function deniedBy(host: string, deny: string[]): boolean {
 export const LIFT_TITLE = 'lifts it (egress.undeny): the session can then reach such endpoints, which anyone can own, so data can leave through them';
 export const LIFTED_TITLE = 'Lifted by egress.undeny: reachable, although anyone can own such an endpoint';
 
+/** `-<id>` in `extensions` or `tools` leaves a removable built-in one out (config.py, REMOVABLE_EXTENSIONS and _TOOLS). */
+export function leftOut(list: string[]): string[] {
+  return list.filter((x) => x.startsWith('-')).map((x) => x.slice(1));
+}
+
+/** The entries of `extensions` or `tools` that add one. */
+export function addedOnly(list: string[]): string[] {
+  return list.filter((x) => !x.startsWith('-'));
+}
+
+export const LEAVE_OUT_TITLE = 'leaves it out (a -<id> entry)';
+export const LEFT_OUT_TITLE = 'Left out by a -<id> entry';
+
 /** Shown wherever an AWS budget is set: the figure is easy to over-trust (docs/budget.md#limits). */
 export const AWS_ESTIMATE_WARNING = 'Approximate: estimated from list prices, from the session\'s own management events '
   + 'in CloudTrail (its profiles\' regions and us-east-1). It misses data events (S3 objects, Lambda invocations, '

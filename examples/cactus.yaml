@@ -115,14 +115,16 @@ auth: login
 #   region: us-east-1               # default: the agent profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 
-# Extra editor extensions (besides the agent's and Live Preview). CLI: -e ID
+# Extra editor extensions (besides the agent's and Live Preview; -ms-vscode.live-server
+# leaves Live Preview out). CLI: -e ID
 extensions: []
 #   [hashicorp.terraform, ms-python.python]
 
-# Extra Ubuntu packages in the tools image (the AWS CLI and Terraform are always
-# there). Each set builds its image once. CLI: -t PACKAGE
+# Extra Ubuntu packages in the tools image (besides the AWS CLI, Terraform, git and
+# Python; -aws-cli and -terraform leave those out). Each set builds its image once.
+# CLI: -t PACKAGE
 tools: []
-#   [jq, ripgrep, python3-pip]
+#   [jq, ripgrep, -terraform]
 
 # Also install the agent's CLI (`claude` or `codex` in the terminal); the
 # extensions do not need it. Formerly claude_cli.

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional, Sequence, Union
 
 from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent, agents_title, as_agents, editor_ai_files
-from .config import BASE_DIR_NAME, builtin_extensions
+from .config import BASE_DIR_NAME, added, removed, session_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
 from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
@@ -334,9 +334,9 @@ def generate_devcontainer_json(
         # is off in its requirements.
         container_env["DISABLE_AUTOUPDATER"] = "1"
 
-    # The built-in extensions (the agents' first, then Live Preview) are always
-    # installed; the config's `extensions` are added after them, de-duplicated.
-    extension_ids = list(dict.fromkeys([*builtin_extensions(*agents, editor=editor), *(extensions or [])]))
+    # The built-in extensions (the agents' first, then Live Preview unless the
+    # config leaves it out); the config's `extensions` are added after them.
+    extension_ids = session_extensions(agents, editor, extensions or [])
 
     # No postStartCommand: every tool is already in the image and the login needs
     # no wiring inside the container, so nothing runs at start.
@@ -454,7 +454,8 @@ def ensure_devcontainer_image(
 
     Args:
         tools: extra Ubuntu packages to install (the config's `tools`; already
-            validated as package names, so they are passed as one build arg).
+            validated as package names, so they are passed as one build arg),
+            and `-<tool>` for a built-in one to leave out.
 
     Returns:
         (built, message). `built` is True when a build ran, False when the image
@@ -473,7 +474,9 @@ def ensure_devcontainer_image(
         "build", "--pull",
         # The CLIs' npm packages, separated by spaces (validated names: agents.py).
         "--build-arg", f"AGENT_CLI_PACKAGE={' '.join(a.cli_package for a in as_agents(agents)) if agent_cli else ''}",
-        "--build-arg", f"EXTRA_APT_PACKAGES={' '.join(sorted(tools or []))}",
+        "--build-arg", f"EXTRA_APT_PACKAGES={' '.join(sorted(added(tools or [])))}",
+        # The built-in tools the config leaves out (validated: config.REMOVABLE_TOOLS).
+        "--build-arg", f"WITHOUT_TOOLS={' '.join(sorted(removed(tools or [])))}",
         "--label", f"{DOCKERFILE_LABEL}={digest}",
         "-t", image, str(DEVCONTAINER_IMAGE_DIR),
         timeout=IMAGE_BUILD_TIMEOUT,
