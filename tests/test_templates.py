@@ -155,14 +155,22 @@ class TestAgentRoleCeiling:
 
     def test_the_role_policy_is_also_the_permissions_boundary(self, agent_role):
         role = agent_role["Resources"]["CactusAgentRole"]["Properties"]
-        assert role["PermissionsBoundary"] == {"Ref": "RolePolicyArn"}
-        assert role["ManagedPolicyArns"] == [{"Ref": "RolePolicyArn"}]
+        ceiling = {"Fn::If": ["CustomCeiling", {"Ref": "CeilingPolicy"}, {"Ref": "RolePolicyArn"}]}
+        assert role["PermissionsBoundary"] == ceiling
+        assert role["ManagedPolicyArns"] == [ceiling]
+
+    def test_a_ceiling_from_a_file_is_a_managed_policy_of_its_own(self, agent_role):
+        """Only a managed policy can be a boundary; it is not attached through Roles, so it is the ceiling only."""
+        ceiling = agent_role["Resources"]["CeilingPolicy"]
+        assert ceiling["Type"] == "AWS::IAM::ManagedPolicy" and ceiling["Condition"] == "CustomCeiling"
+        assert ceiling["Properties"]["PolicyDocument"] == {"Ref": "CeilingPolicyDocument"}
+        assert "Roles" not in ceiling["Properties"]
 
     def test_the_escalation_denies_cannot_be_overwritten_with_put_role_policy(self, agent_role):
         """PutRolePolicy replaces an inline policy of the same name; a managed policy it cannot touch."""
         resources = agent_role["Resources"]
         assert not [n for n, r in resources.items() if r["Type"] == "AWS::IAM::Policy"]
-        denies = {n: r for n, r in resources.items() if r["Type"] == "AWS::IAM::ManagedPolicy"}
+        denies = {n: r for n, r in resources.items() if r["Type"] == "AWS::IAM::ManagedPolicy" and n != "CeilingPolicy"}
         assert set(denies) == {"DenyPrivilegeEscalationPolicy"}
         for resource in denies.values():
             properties = resource["Properties"]

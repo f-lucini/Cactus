@@ -53,7 +53,7 @@ The sidebar has five pages, and the [help assistant](#the-help-assistant) at its
 **Start a session** is `cactus start` as a form, with the **Equivalent command** below it:
 
 - **Workspace**, **coding agents** (none ticked keeps the configuration's) and **editor**.
-- **Organization**: the [organization file](cli.md#working-with-several-accounts) laid over your configuration for this session (`--org`); empty for your configuration alone.
+- **Organization**: the [organization file](cli.md#settings-per-organization) laid over your configuration for this session (`--org`); empty for your configuration alone.
 - **AWS profiles**, each with a [session policy](session-policies.md).
 - *Advanced*: every other option of `cactus start`. Network, git, extension and tool changes apply to this session only. On a built-in entry, ✕ removes it and ↺ restores it, as in **Settings**.
 

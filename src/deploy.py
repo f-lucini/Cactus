@@ -69,6 +69,10 @@ CALL_AS = ("SELF", "DELEGATED_ADMIN")
 AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
 # Identity Center permission set names: 1-32 of [\w+=,.@-].
 PERMISSION_SET_PATTERN = re.compile(r"^[A-Za-z0-9+=,.@_-]{1,32}$")
+# What `trust` takes besides a permission set: an IAM role or user ARN, `*` allowed (the template's own pattern).
+TRUSTED_ARN_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::(\d{12}|\*):(role|user)/[\w+=,.@*/-]{1,512}$")
+# A ceiling from a file: the template passes it as a parameter, at most 4096 bytes.
+MAX_POLICY_DOCUMENT = 4096
 # An OU id, or the organization root (the whole organization).
 OU_PATTERN = re.compile(r"^(ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}|r-[0-9a-z]{4,32})$")
 STACK_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
@@ -78,7 +82,7 @@ WORKGROUP_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,127}$")
 PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
-ROLE_KEYS = {"name", "policy", "permission_set", "require_source_identity",
+ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "require_source_identity",
              "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
@@ -101,8 +105,15 @@ class SetupError(Exception):
 class RoleSpec:
     name: str
     policy_arn: str
+    # Who may assume the role: an IAM Identity Center permission set, or an
+    # IAM role or user ARN (ArnLike, `*` allowed) for callers that are not
+    # Identity Center sessions (`trust`, `-t`).
     permission_set: str
     stack_name: str
+    trusted_arn: str = ""
+    # A ceiling from a policy file instead of a managed policy (minified JSON):
+    # the template creates it as <name>-Ceiling. `policy_arn` then names the file.
+    policy_document: str = ""
     require_source_identity: bool = False
     bind_source_identity: bool = True
     ous: list[str] = field(default_factory=list)
@@ -117,11 +128,24 @@ class RoleSpec:
         """The parameters of iam/cactus-agent-role.yaml."""
         return {
             "RoleName": self.name,
-            "PermissionSetName": self.permission_set,
-            "RolePolicyArn": self.policy_arn,
+            "PermissionSetName": self.permission_set or "none",
+            "TrustedPrincipalArn": self.trusted_arn,
+            # Unused with a policy document, but always a valid ARN for the template.
+            "RolePolicyArn": self.policy_arn if not self.policy_document else AWS_MANAGED_PREFIX + "ReadOnlyAccess",
+            "CeilingPolicyDocument": self.policy_document,
             "RequireSourceIdentity": str(self.require_source_identity).lower(),
             "BindSourceIdentityToCaller": str(self.bind_source_identity).lower(),
         }
+
+    @property
+    def trust(self) -> str:
+        """Who may assume the role, for the plan."""
+        return f"principals {self.trusted_arn}" if self.trusted_arn else f"permission set {self.permission_set}"
+
+    @property
+    def ceiling(self) -> str:
+        """The ceiling, for the plan."""
+        return f"{self.policy_arn} (as policy {self.name}-Ceiling)" if self.policy_document else _short(self.policy_arn)
 
 
 @dataclass
@@ -178,10 +202,11 @@ def load_setup(path: Path, profile: Optional[str] = None) -> SetupPlan:
         raise SetupError(f"cannot read the setup file {path}: {e}") from e
     except yaml.YAMLError as e:
         raise SetupError(f"the setup file {path} is not valid YAML: {e}") from e
-    return parse_setup(data, profile)
+    return parse_setup(data, profile, Path(path).expanduser().resolve().parent)
 
 
-def parse_setup(data: Any, profile: Optional[str] = None) -> SetupPlan:
+def parse_setup(data: Any, profile: Optional[str] = None, base_dir: Optional[Path] = None) -> SetupPlan:
+    """A setup file's contents as a plan; `base_dir` is where its relative `policy_file` paths start."""
     if not isinstance(data, dict):
         raise SetupError("the setup file must be a YAML mapping")
     _no_unknown(data, SETUP_KEYS, "setup file")
@@ -208,7 +233,7 @@ def parse_setup(data: Any, profile: Optional[str] = None) -> SetupPlan:
     if not isinstance(roles_data, list) or not roles_data:
         raise SetupError("roles must be a non-empty list")
     names = [r.get("name") for r in roles_data if isinstance(r, dict)]
-    roles = [_parse_role(r, i, target, prefix, names) for i, r in enumerate(roles_data)]
+    roles = [_parse_role(r, i, target, prefix, names, base_dir) for i, r in enumerate(roles_data)]
 
     stacks = [r.stack_name for r in roles]
     duplicated = sorted({s for s in stacks if stacks.count(s) > 1})
@@ -250,7 +275,8 @@ def policy_arn(ref: Any, where: str) -> str:
     return ref if ref.startswith("arn:") else AWS_MANAGED_PREFIX + ref
 
 
-def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any]) -> RoleSpec:
+def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any],
+                base_dir: Optional[Path] = None) -> RoleSpec:
     where = f"roles[{index}]"
     if not isinstance(data, dict):
         raise SetupError(f"{where} must be a mapping")
@@ -260,10 +286,24 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     if not isinstance(name, str) or not ROLE_NAME_PATTERN.match(name):
         raise SetupError(f"{where}.name must be an IAM role name")
     where = f"role {name}"
-    arn = policy_arn(data.get("policy"), f"{where}: policy")
-    permission_set = data.get("permission_set")
-    if not isinstance(permission_set, str) or not PERMISSION_SET_PATTERN.match(permission_set):
-        raise SetupError(f"{where}: permission_set must be the name of an IAM Identity Center permission set")
+    if ("policy" in data) == ("policy_file" in data):
+        raise SetupError(f"{where}: give policy (a managed policy) or policy_file (a JSON policy), one of them")
+    document = ""
+    if "policy_file" in data:
+        source = data["policy_file"]
+        if not isinstance(source, str) or not source.strip():
+            raise SetupError(f"{where}: policy_file must be the path of a JSON policy")
+        path = Path(source).expanduser()
+        if not path.is_absolute() and base_dir is not None:
+            path = base_dir / path
+        arn, document = str(path), policy_document(path, f"{where}: policy_file")
+    else:
+        arn = policy_arn(data.get("policy"), f"{where}: policy")
+    if ("permission_set" in data) == ("trust" in data):
+        raise SetupError(f"{where}: give trust (a permission set or an IAM principal ARN) or permission_set, "
+                         f"one of them")
+    key = "trust" if "trust" in data else "permission_set"
+    permission_set, trusted_arn = trust_of(data[key], f"{where}: {key}")
     flags = {}
     for key, default in (("require_source_identity", False), ("bind_source_identity", True)):
         value = data.get(key, default)
@@ -301,8 +341,44 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         raise SetupError(f"role {name} is listed more than once: give each entry its own `stack_name:`")
 
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
+                    trusted_arn=trusted_arn, policy_document=document,
                     ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
                     profiles=list(dict.fromkeys(profiles)), **flags)
+
+
+def trust_of(value: Any, where: str) -> tuple[str, str]:
+    """(permission set, trusted ARN) of a `trust` value: a permission set name, or an IAM role or user ARN."""
+    if isinstance(value, str) and value.startswith("arn:"):
+        if not TRUSTED_ARN_PATTERN.match(value):
+            raise SetupError(f"{where}: {value!r} must be an IAM role or user ARN, such as "
+                             f"arn:aws:iam::*:role/Developers (* matches any characters)")
+        return "", value
+    if not isinstance(value, str) or not PERMISSION_SET_PATTERN.match(value):
+        raise SetupError(f"{where} must be the name of an IAM Identity Center permission set, or an IAM role or "
+                         f"user ARN")
+    return value, ""
+
+
+def policy_document(path: Path, where: str) -> str:
+    """
+    A JSON policy file as the template's CeilingPolicyDocument: minified, and
+    checked for what CloudFormation would only refuse halfway through.
+    """
+    import json
+
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise SetupError(f"{where}: cannot read {path}: {e}") from e
+    except ValueError as e:
+        raise SetupError(f"{where}: {path} is not valid JSON: {e}") from e
+    if not isinstance(document, dict) or not document.get("Statement"):
+        raise SetupError(f"{where}: {path} must be an IAM policy document, with a Statement")
+    text = json.dumps(document, separators=(",", ":"))
+    if len(text.encode("utf-8")) > MAX_POLICY_DOCUMENT:
+        raise SetupError(f"{where}: {path} is {len(text)} characters without spaces; a ceiling from a file can be "
+                         f"at most {MAX_POLICY_DOCUMENT}. Create it as a customer managed policy and give its ARN")
+    return text
 
 
 def _parse_athena(data: Any) -> AthenaSpec:
@@ -382,7 +458,7 @@ def plan_from_flags(
     ous: Optional[list[str]] = None,
     athena: Optional[str] = None,
     region: Optional[str] = None,
-    permission_set: Optional[str] = None,
+    trust: Optional[str] = None,
     role: Optional[str] = None,
     org: Optional[str] = None,
     ask: Optional[Callable[[str], str]] = None,
@@ -394,6 +470,10 @@ def plan_from_flags(
         -m PROFILE -o OU=POLICY ...     one role per policy, on those OUs (StackSets)
         -a [PROFILE=]BUCKET             the Athena table on the organization trail
         -r NAME                         the role's name, instead of the default
+        -t PERMISSION_SET|ARN           who may assume it, instead of the deploying profile's own
+
+    POLICY may also be a JSON policy file (`*.json`), created as the role's own
+    customer managed policy.
 
     The policy is always spelled out. It becomes the role's own managed policy
     and its permissions boundary, so it is the ceiling of every session in those
@@ -432,9 +512,10 @@ def plan_from_flags(
     profile = management or _flag_key(permission, "-p", PROFILE_PATTERN, "an AWS profile name")
     session = _session(session_factory, profile)
     account, caller = _caller(session, profile)
-    permission_set = permission_set or _caller_permission_set(caller, profile, notes)
-    if not PERMISSION_SET_PATTERN.match(permission_set):
-        raise SetupError("--permission-set must be the name of an IAM Identity Center permission set")
+    if trust:
+        permission_set, trusted_arn = trust_of(trust, "-t")
+    else:
+        permission_set, trusted_arn = _caller_trust(caller, profile, notes, organization=bool(management))
     region = _region(session, profile, region, notes, ask)
 
     call_as, organization = "SELF", None
@@ -453,6 +534,8 @@ def plan_from_flags(
         roles = [_role(role or DEFAULT_ROLE_NAME, _ceiling(permission, "-p"), permission_set)]
     else:
         target, roles = "organization", _ou_roles(ous, permission_set, role)
+    for spec in roles:
+        spec.trusted_arn = trusted_arn
     plan = SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
                      athena=_athena_spec(athena, organization, profile), client_org=org_name(org))
     return plan, notes
@@ -486,13 +569,23 @@ def _ou_roles(ous: list[str], permission_set: str, role: Optional[str] = None) -
 
 
 def _role(name: str, ceiling: str, permission_set: str, ous: Optional[list[str]] = None) -> RoleSpec:
+    if _is_policy_file(ceiling):
+        path = Path(ceiling).expanduser()
+        return RoleSpec(name=name, policy_arn=str(path), policy_document=policy_document(path, f"the ceiling of {name}"),
+                        permission_set=permission_set, stack_name=f"cactus-{name}", ous=list(ous or []))
     return RoleSpec(name=name, policy_arn=policy_arn(ceiling, f"the ceiling of {name}"),
                     permission_set=permission_set, stack_name=f"cactus-{name}", ous=list(ous or []))
 
 
+def _is_policy_file(ceiling: str) -> bool:
+    """A ceiling written as a JSON policy file rather than a managed policy."""
+    return ceiling.lower().endswith(".json")
+
+
 def _role_name(ceiling: str) -> str:
-    """`Cactus` + the policy's own name: job-function/ViewOnlyAccess -> CactusViewOnlyAccess."""
-    name = "Cactus" + re.sub(r"[^A-Za-z0-9]", "", ceiling.rsplit("/", 1)[-1])[:58]
+    """`Cactus` + the policy's own name: job-function/ViewOnlyAccess -> CactusViewOnlyAccess (a file: its name)."""
+    base = Path(ceiling).stem if _is_policy_file(ceiling) else ceiling.rsplit("/", 1)[-1]
+    name = "Cactus" + re.sub(r"[^A-Za-z0-9]", "", base)[:58]
     if not ROLE_NAME_PATTERN.match(name):
         raise SetupError(f"cannot name a role after the policy {ceiling}: use a setup file, which names roles itself")
     return name
@@ -516,7 +609,10 @@ def _ceiling(value: str, flag: str) -> str:
     if not ref:
         raise SetupError(f"{flag} {key} does not say a policy: write {flag} {key}=POLICY, the role's own policy "
                          f"and so the most a session there will ever be able to do (readonly, poweruser, viewonly, "
-                         f"admin, a managed policy name such as AWSLambda_FullAccess, or a policy ARN)")
+                         f"admin, a managed policy name such as AWSLambda_FullAccess, a policy ARN, or a JSON "
+                         f"policy file ending in .json)")
+    if _is_policy_file(ref):
+        return ref  # read in _role
     ref = POLICY_SHORT_FORMS.get(ref.lower(), ref)
     policy_arn(ref, f"{flag} {value}: the ceiling")  # checked here, resolved in _role
     return ref
@@ -561,19 +657,39 @@ def _caller(session: Any, profile: str) -> tuple[str, str]:
         identity = session.client("sts").get_caller_identity()
         return identity["Account"], identity["Arn"]
     except (ClientError, BotoCoreError, KeyError) as e:
-        raise SetupError(f"cannot read who profile {profile} is ({e}). Sign in (aws sso login --profile {profile}), "
-                         f"or name the permission set with --permission-set") from e
+        raise SetupError(f"cannot read who profile {profile} is ({e}). Sign in (aws sso login --profile {profile}, "
+                         f"for an IAM Identity Center profile) and try again") from e
 
 
-def _caller_permission_set(arn: str, profile: str, notes: list[str]) -> str:
-    """The permission set `profile` is signed in with: the one the role will trust."""
+def _caller_trust(arn: str, profile: str, notes: list[str], organization: bool = False) -> tuple[str, str]:
+    """
+    Who the role trusts when -t does not say: the permission set `profile` is
+    signed in with or, for a profile that is not an Identity Center session,
+    its own IAM role or user. (permission set, trusted ARN), one of them empty.
+    """
     name = permission_set_of(arn)
-    if not name:
-        raise SetupError(f"profile {profile} is not an IAM Identity Center session ({arn}), so there is no permission "
-                         f"set to trust: name one with --permission-set")
-    notes.append(f"Permission set {name}, the one profile {profile} is signed in with; only it will be allowed to "
-                 f"assume the role. Pass --permission-set to trust another one.")
-    return name
+    if name:
+        notes.append(f"Permission set {name}, the one profile {profile} is signed in with; only it will be allowed "
+                     f"to assume the role. Pass -t to trust another permission set, or an IAM role or user ARN.")
+        return name, ""
+    parts = str(arn).split(":", 5)
+    resource = parts[5].split("/") if len(parts) == 6 else []
+    if len(resource) >= 2 and resource[0] == "assumed-role":
+        kind, principal = "role", resource[1]
+    elif len(resource) >= 2 and resource[0] == "user":
+        kind, principal = "user", "/".join(resource[1:])
+    else:
+        raise SetupError(f"profile {profile} ({arn}) is neither an IAM Identity Center session nor an IAM role or "
+                         f"user: name who may assume the role with -t")
+    # In an organization the role is in every account: the principal of each one (the trust names its own account).
+    account = "*" if organization else parts[4]
+    trusted = f"arn:{parts[1]}:iam::{account}:{kind}/{principal}"
+    if not TRUSTED_ARN_PATTERN.match(trusted):
+        raise SetupError(f"cannot trust {arn} as it is: name who may assume the role with -t")
+    notes.append(f"Profile {profile} is not an IAM Identity Center session: the role will trust {trusted}, the "
+                 f"{kind} it uses{' (a role with a path needs -t with its full ARN)' if kind == 'role' else ''}. "
+                 f"Pass -t to trust another principal or a permission set.")
+    return "", trusted
 
 
 def _region(session: Any, profile: str, region: Optional[str], notes: list[str],
@@ -632,8 +748,7 @@ def describe_plan(plan: SetupPlan) -> list[str]:
         if role.accounts:
             where += f" (only accounts {', '.join(role.accounts)})"
         lines.append(f"  {role.stack_name}: role {role.name}")
-        lines.append(f"      ceiling {_short(role.policy_arn)}, assumable from permission set {role.permission_set}, "
-                     f"denies sts:AssumeRole*")
+        lines.append(f"      ceiling {role.ceiling}, assumable from {role.trust}, denies sts:AssumeRole*")
         lines.append(f"      deployed to {where}")
     if plan.athena:
         a = plan.athena

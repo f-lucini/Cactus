@@ -1,0 +1,11 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyAssumeRole",
+      "Effect": "Deny",
+      "Action": ["sts:AssumeRole*", "sts:GetFederationToken"],
+      "Resource": "*"
+    }
+  ]
+}

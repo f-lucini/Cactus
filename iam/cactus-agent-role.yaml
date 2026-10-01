@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: |
   IAM role assumed by cactus on behalf of a user signed in through
-  IAM Identity Center. Every session is restricted by a session policy
+  IAM Identity Center (or of the IAM principals TrustedPrincipalArn
+  names). Every session is restricted by a session policy
   (ReadOnlyAccess by default, or the policies mapped to the profile).
 
   In CloudTrail a session appears as RoleSessionName = claude-<session-id>,
@@ -27,6 +28,26 @@ Parameters:
     Description: |
       IAM Identity Center permission set whose SSO role may assume this role.
       Matched with ArnLike on AWSReservedSSO_<PermissionSetName>_*.
+
+  TrustedPrincipalArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::(\d{12}|\*):(role|user)/[\w+=,.@*/-]+$'
+    Description: |
+      An IAM role or user ARN (ArnLike: * allowed, e.g. role/Developers or
+      arn:aws:iam::*:role/Dev*) that may assume this role INSTEAD of the
+      permission set's roles: for callers that are not IAM Identity Center
+      sessions. Only principals of this account match, whatever the ARN says
+      (the trust names the account itself). Empty: the permission set.
+
+  CeilingPolicyDocument:
+    Type: String
+    Default: ''
+    Description: |
+      A policy document (JSON) to use as the ceiling instead of
+      RolePolicyArn: it is created as the customer managed policy
+      <RoleName>-Ceiling, attached to the role and set as its permissions
+      boundary. Empty: RolePolicyArn.
 
   RolePolicyArn:
     Type: String
@@ -86,6 +107,8 @@ Parameters:
 Conditions:
   SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
   SourceIdentityBound: !Equals [!Ref BindSourceIdentityToCaller, 'true']
+  TrustsPrincipalArn: !Not [!Equals [!Ref TrustedPrincipalArn, '']]
+  CustomCeiling: !Not [!Equals [!Ref CeilingPolicyDocument, '']]
 
 Resources:
   CactusAgentRole:
@@ -114,8 +137,9 @@ Resources:
             Condition: !If
               - SourceIdentityRequired
               - ArnLike:
-                  # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>
-                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                  # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>,
+                  # or the principals TrustedPrincipalArn names.
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
                 StringLike:
                   # claude-<session-id>. The prefix is kept so roles deployed
                   # before the rename keep working.
@@ -124,7 +148,7 @@ Resources:
                 'Null':
                   sts:SourceIdentity: 'false'
               - ArnLike:
-                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
                 StringLike:
                   sts:RoleSessionName: 'claude-*'
 
@@ -142,7 +166,7 @@ Resources:
             Condition: !If
               - SourceIdentityBound
               - ArnLike:
-                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
                 StringLike:
                   # aws:userid of a role session is "<role unique id>:<session
                   # name>", and for an Identity Center session the session name
@@ -153,10 +177,10 @@ Resources:
                   # colleague's name is refused, and so is a prefix of your own.
                   aws:userid: '*:${sts:SourceIdentity}'
               - ArnLike:
-                  aws:PrincipalArn: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*'
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
 
       ManagedPolicyArns:
-        - !Ref RolePolicyArn
+        - !If [CustomCeiling, !Ref CeilingPolicy, !Ref RolePolicyArn]
 
       # The ceiling, enforced a second time: whatever inline policy is added to
       # the role later cannot grant more than RolePolicyArn.
@@ -169,13 +193,24 @@ Resources:
       # With the boundary, and with the deny below as a managed policy
       # (PutRolePolicy cannot replace it), that permission can only take
       # access away from this role, never widen it.
-      PermissionsBoundary: !Ref RolePolicyArn
+      PermissionsBoundary: !If [CustomCeiling, !Ref CeilingPolicy, !Ref RolePolicyArn]
 
       Tags:
         - Key: Purpose
           Value: cactus
         - Key: ManagedBy
           Value: cactus-tool
+
+  # The ceiling from a policy file (cactus setup -p PROFILE=FILE.json, or
+  # policy_file:), when no managed policy says it. A managed policy, not an
+  # inline one: only a managed policy can be the permissions boundary.
+  CeilingPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: CustomCeiling
+    Properties:
+      ManagedPolicyName: !Sub '${RoleName}-Ceiling'
+      Description: Ceiling of the cactus sessions on this role (its policy and permissions boundary)
+      PolicyDocument: !Ref CeilingPolicyDocument
 
   # The one deny fixed on the role, whatever RolePolicyArn is: a session cannot
   # hop to another role and leave its session policy behind. PowerUserAccess

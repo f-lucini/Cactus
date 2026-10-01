@@ -22,21 +22,21 @@ region: eu-west-1
 roles:
   - name: CactusNetworkAdmin
     policy: job-function/NetworkAdministrator
-    permission_set: NetworkTeam
+    trust: NetworkTeam
     ous: [ou-abcd-infra000]
     accounts: ["111111111111"]              # Network
     profiles: ["network"]                   # optional: the host profile that reaches it
 
   - name: CactusPlatformEngineer
     policy: PowerUserAccess
-    permission_set: PlatformTeam
+    trust: PlatformTeam
     ous: [ou-abcd-infra000]
     accounts: ["222222222222"]              # Shared Services
     profiles: ["shared-services"]
 
   - name: CactusSecurityAuditor
     policy: SecurityAudit
-    permission_set: SecurityTeam
+    trust: SecurityTeam
     require_source_identity: true
     ous: [ou-abcd-security]
     accounts: ["333333333333"]              # Security

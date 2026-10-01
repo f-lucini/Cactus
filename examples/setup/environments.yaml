@@ -32,7 +32,7 @@ region: eu-west-1             # where the stack instances live (IAM itself is gl
 roles:
   - name: CactusDevPowerUser
     policy: PowerUserAccess                 # the ceiling (the role's policy and permissions boundary)
-    permission_set: Developers              # who may assume it: AWSReservedSSO_Developers_*
+    trust: Developers              # who may assume it: AWSReservedSSO_Developers_*
     ous: [ou-abcd-dev00000]
     # Optional, client side: the host profiles (names or globs) that reach
     # these accounts. Only used to write the org file below, so that a session
@@ -41,13 +41,13 @@ roles:
 
   - name: CactusPreprodReadOnly
     policy: ReadOnlyAccess
-    permission_set: Developers
+    trust: Developers
     ous: [ou-abcd-preprod0]
     profiles: ["preprod-*"]
 
   - name: CactusProdViewOnly
     policy: job-function/ViewOnlyAccess
-    permission_set: Developers
+    trust: Developers
     require_source_identity: true           # no prod session without its user stamped on it
     ous: [ou-abcd-prod0000]
     profiles: ["prod-*"]

@@ -227,12 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser(
         "setup",
-        allow_abbrev=False,  # --permission must not silently mean --permission-set
+        allow_abbrev=False,  # --permission must not silently mean --permission-set (-t's earlier name)
         help="deploy the cactus role (and the Athena table) in one account or across an organization",
         description="Deploy the IAM role the agent assumes (iam/cactus-agent-role.yaml): as a CloudFormation stack "
                     "in one account (-p), or as service-managed StackSets on organizational units (-m and -o, run "
                     "with the management account's profile); optionally the Athena table over the organization "
-                    "trail (-a). The permission set the role trusts, the region and the organization id are read "
+                    "trail (-a). Who the role trusts (-t), the region and the organization id are read "
                     "from the deploying profile, and shown before anything is deployed. A setup file says the same "
                     "and more (several roles, single accounts of an OU, source identity). Running it again applies "
                     "the changes.",
@@ -245,8 +245,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--permission", "-p", metavar="PROFILE=POLICY",
         help="deploy the role in this profile's own account. POLICY becomes the role's own managed policy, so it is "
              "the ceiling of every session in that account: the most one will ever be able to do, whatever policy it "
-             "is started with. A short form (readonly, poweruser, viewonly, admin), a managed policy name or an ARN; "
-             "always spelled out, there is no default",
+             "is started with. A short form (readonly, poweruser, viewonly, admin), a managed policy name, an ARN, or "
+             "a JSON policy file (*.json, created as the role's own managed policy); always spelled out, there is no "
+             "default",
     )
     setup.add_argument(
         "--management", "-m", metavar="PROFILE",
@@ -266,14 +267,15 @@ def build_parser() -> argparse.ArgumentParser:
              "host profile, BUCKET the bucket the trail delivers to (the organization id is read from AWS)",
     )
     setup.add_argument(
-        "--permission-set", metavar="NAME",
-        help="the IAM Identity Center permission set allowed to assume the role (default: the one the deploying "
-             "profile is signed in with)",
+        "--trust", "-t", "--permission-set", dest="trust", metavar="PERMISSION_SET|ARN",
+        help="who may assume the role: an IAM Identity Center permission set, or an IAM role or user ARN, where * "
+             "matches any characters (arn:aws:iam::*:role/Developers). Default: the deploying profile's permission "
+             "set or, for a profile that is not an Identity Center session, its own role or user",
     )
     setup.add_argument(
         "--role", "-r", metavar="NAME",
-        help=f"name of the IAM role to create (default {DEFAULT_ROLE_NAME}; with several ceilings, each role is "
-             "named after its own). The client config then needs the same `role_name`",
+        help=f"name of the IAM role to deploy in AWS (default {DEFAULT_ROLE_NAME}; with several ceilings, each role "
+             "is named after its own). The client config then needs the same `role_name`",
     )
     setup.add_argument("--region", help="region for the stacks or the StackSet instances (default: the deploying "
                                         "profile's own; without one, setup asks)")
@@ -376,7 +378,7 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 # `setup` flags that describe a deployment on their own; a setup file says all of it already.
 SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
-                      ("--permission-set", "permission_set"), ("--region", "region"), ("-r", "role"))
+                      ("-t", "trust"), ("--region", "region"), ("-r", "role"))
 
 
 def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
@@ -424,7 +426,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         else:
             plan, notes = plan_from_flags(
                 boto3.Session, permission=args.permission, management=args.management, ous=args.ou,
-                athena=args.athena, region=args.region, permission_set=args.permission_set,
+                athena=args.athena, region=args.region, trust=args.trust,
                 role=args.role, org=args.org,
                 ask=None if args.yes else input,  # a profile with no region is asked about, not given one
             )

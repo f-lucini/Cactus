@@ -6,8 +6,8 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 
 - [Commands](#commands)
 - [Starting a session](#starting-a-session)
-- [Working with several accounts](#working-with-several-accounts)
 - [The configuration file](#the-configuration-file)
+- [Working with several accounts](#working-with-several-accounts)
 - [Settings per organization](#settings-per-organization)
 
 ## Commands
@@ -54,8 +54,8 @@ cactus ~/proj --token-budget 500000 --monitor-every 10 --aws-budget 5   # a budg
 | `--monitor-every MINUTES` | Review activity every 5 to 240 minutes; `0`: off (default `analysis.monitor_minutes`) |
 | `--token-budget TOKENS` | The agents' [token budget](budget.md) for this session; `0`: none (default `budget.agent_tokens`) |
 | `--aws-budget USD` | The estimated [AWS spend budget](budget.md), with live monitoring; `0`: none (default `budget.aws_usd`) |
-| `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable |
-| `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable |
+| `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable; `-e=-ms-vscode.live-server` leaves Live Preview out |
+| `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable; `-t=-terraform` or `-t=-aws-cli` leaves that one out |
 | `-s`, `--set KEY=VALUE` | Any configuration key, for this session, repeatable. See [below](#changing-a-setting-for-one-session) |
 | `--git-token HOST` | Only these hosts' `git.credentials` tokens (repeatable, or comma-separated); `none`: no token. With the allowlist, a host without its token stays reachable |
 | `--org NAME` | The organization settings (default: the one selected in the Web UI) |
@@ -95,6 +95,10 @@ Before lifting a built-in deny entry, read [AWS names refused by default](egress
 | `--build` | Rebuild the analysis image |
 | `--org NAME`, `-c PATH` | As for `start` |
 
+## The configuration file
+
+`~/.cactus/cactus.yaml` (or `--config`) stays on your machine, never in the container. Every key is optional; command-line options win. The Web UI's **Settings** page edits it. See the [Configuration reference](configuration.md) and the annotated [examples/cactus.yaml](../examples/cactus.yaml).
+
 ## Working with several accounts
 
 Map a role and a policy to each host profile (first match wins):
@@ -118,10 +122,6 @@ policies:
 
 Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`). `default_profile` makes one of them the container's `[default]`. `-p PROFILE=POLICY` and `-r PROFILE=ROLE` come before the file's rules.
 
-## The configuration file
-
-`~/.cactus/cactus.yaml` (or `--config`) stays on your machine, never in the container. Every key is optional; command-line options win. The Web UI's **Settings** page edits it. See the [Configuration reference](configuration.md) and the annotated [examples/cactus.yaml](../examples/cactus.yaml).
-
 ## Settings per organization
 
 An organization file in `~/.cactus/orgs/` is laid over the main configuration. It holds only what differs, usually profiles, roles and the log archive account. `cactus setup --org <name>` writes one.
@@ -131,4 +131,4 @@ cactus start --org acme ~/project
 cactus report <id> --org acme
 ```
 
-Without `--org`, the one selected in the Web UI's **Settings** applies. To share these files with a team, point `orgs_dir` at a synced folder.
+Without `--org`, the one selected in the Web UI's **Settings** applies.

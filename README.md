@@ -10,20 +10,21 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 ## How does it work?
 
-- **Isolated.** The agent works in a container that sees only the project and the session's AWS credentials, not your AWS configuration or your SSO login.
-- **Restricted.** A session policy you choose, read-only by default, narrows each session. Its credentials last at most an hour and are rotated automatically.
-- **Dedicated role.** In each account the agent uses a role of its own, because IAM Identity Center does not support session policies. The role also gives the agent its own identity for audit.
-- **Asked, not assumed.** When the agent needs more, it asks for the exact permissions and says why. You approve, change or deny, and can take them back at any time.
-- **Accountable.** CloudTrail shows the agent's AWS actions under its role, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened, at the end of the session or continuously while it runs.
-- **Budgeted.** Optionally, a limit per session on the agent's tokens and the estimated AWS spend: over it you are alerted, or the session is stopped.
+| 🧱 **Isolated** | 🔐 **Restricted** | 🪪 **Dedicated role** |
+|---|---|---|
+| The agent works in a container that sees only the project and the session's AWS credentials, not your AWS configuration or your SSO login. | A session policy you choose, read-only by default, narrows each session. Its credentials last at most an hour and are rotated automatically. | In each account the agent uses a role of its own, because IAM Identity Center does not support session policies. The role also gives the agent its own identity for audit. |
+
+| 🙋 **Asked, not assumed** | 🔍 **Accountable** | 💰 **Budgeted** |
+|---|---|---|
+| When the agent needs more, it asks for the exact permissions and says why. You approve, change or deny, and can take them back at any time. | CloudTrail shows the agent's AWS actions under its role, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened, at the end of the session or while it runs. | Optionally, a limit per session on the agent's tokens and the estimated AWS spend: over it you are alerted, or the session is stopped. |
 
 Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
 
 ## Is this vibe coded?
 
-The code is implemented by coding agents, but architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation then make the result reviewable by its behaviour and design, without reading every line of code, so what is wrong or missing is found and improved. In addition, every change gets a security review, with standard static analysis and with agents that check both the implementation and the threat model of this use case: a container that must keep the agent isolated from your machine.
+The code is implemented by coding agents, but architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation then make the result reviewable by its behaviour and design, without reading every line of code, so what is wrong or missing is found and improved. Every change also gets a security review, with standard static analysis of both the code and its dependencies. Agents then check the implementation and the threat model of a container that keeps the agent isolated from your machine.
 
-## Where are the docs?
+## Documentation
 
 1. [Getting started](docs/getting-started.md): install, deploy the role, run a first session.
 2. [Setting up AWS](docs/aws-setup.md): one account or a whole organization, from the command line or the AWS console.
@@ -34,6 +35,6 @@ The code is implemented by coding agents, but architectural choices and design r
 
 In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). Contributors: [Development](docs/development.md) and [Contributing with Cactus](docs/contributing.md).
 
-## What is the license?
+## License
 
 MIT

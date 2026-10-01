@@ -36,7 +36,7 @@ First, `docker version` must show a client and a server ([Checking the engine](c
 
 **"your AWS SSO session has expired"**, or **"AWS SSO login for ... ends in N min"**: Run the `aws sso login --profile <name>` the message names. A running session renews within 30 seconds.
 
-**"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: Role `X` is missing in that account, or does not trust your permission set. Check the role's OUs and `permission_set` ([Setting up AWS](aws-setup.md)), or map the account's role name in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
+**"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: Role `X` is missing in that account, or does not trust your permission set (or role). Check the role's OUs and `trust` ([Setting up AWS](aws-setup.md)), or map the account's role name in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
 
 **"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"**: Check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one of the names. `AccessDenied` on the lookup: your profile cannot call `iam:GetPolicy` or `iam:ListPolicies`, so use ARNs.
 
@@ -100,7 +100,7 @@ Kiro's log: *Output → Remote - SSH*.
 
 **`cactus-perm: /run/cactus/requests is not writable`**: The session has `ask_access: false`: start it again with requests on.
 
-**"the credentials issued before … could not be revoked"**: Your permission set lacks `iam:PutRolePolicy` on the Cactus role ([Permissions](aws-setup.md#permissions)). The change applies to new credentials. The old ones stay valid until they expire.
+**"the credentials issued before … could not be revoked"**: Your permission set lacks `iam:PutRolePolicy` on the Cactus role ([Permissions](aws-setup.md#prerequisites-and-permissions)). The change applies to new credentials. The old ones stay valid until they expire.
 
 ## Network and git
 

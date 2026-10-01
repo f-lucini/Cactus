@@ -58,7 +58,7 @@ Without live monitoring the AWS budget is not checked, and the start says so. Wh
 | The public data AWS's pricing pages load (no credentials; not a documented API) | Without the permission | EC2 instances only |
 | The model's own knowledge | Neither has the price | The rest |
 
-Prices are cached in `~/.cactus/pricing-cache.json` for a week, so a resource type is looked up once. Add `pricing:GetProducts` to your permission set ([Setting up AWS](aws-setup.md#permissions)) or name a profile that has it:
+Prices are cached in `~/.cactus/pricing-cache.json` for a week, so a resource type is looked up once. Add `pricing:GetProducts` to your permission set ([Setting up AWS](aws-setup.md#prerequisites-and-permissions)) or name a profile that has it:
 
 ```yaml
 budget:

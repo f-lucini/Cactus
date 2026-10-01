@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowAssumeFromSSO",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::<ACCOUNT_ID>:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": "arn:aws:iam::<ACCOUNT_ID>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<PERMISSION_SET>_*"
+        },
+        "StringLike": { "sts:RoleSessionName": "claude-*" }
+      }
+    },
+    {
+      "Sid": "AllowSetSourceIdentity",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::<ACCOUNT_ID>:root" },
+      "Action": "sts:SetSourceIdentity",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": "arn:aws:iam::<ACCOUNT_ID>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<PERMISSION_SET>_*"
+        },
+        "StringLike": { "aws:userid": "*:${sts:SourceIdentity}" }
+      }
+    }
+  ]
+}

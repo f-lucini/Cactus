@@ -83,7 +83,7 @@ In the Web UI, **Permissions → Granted to running sessions** lists each sessio
 
 The agent can also give one back in its next request (`"remove": ["<id>"]`).
 
-Each action also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for them to the role, with your credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Permissions](aws-setup.md#permissions)); without them, the UI warns that old credentials stay valid until they expire. The deny takes a few seconds to apply.
+Each action also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for them to the role, with your credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns that old credentials stay valid until they expire. The deny takes a few seconds to apply.
 
 In a terminal session, [live monitoring](reports.md#live-monitoring) alerts offer to revoke, and `cactus stop` always ends it.
 

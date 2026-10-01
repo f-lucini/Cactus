@@ -40,10 +40,21 @@ class TestSetupFile:
         [role] = parse_setup(minimal()).roles
         assert role.stack_name == "cactus-CactusDev"
         assert role.parameters() == {
-            "RoleName": "CactusDev", "PermissionSetName": "Developers",
-            "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess",
+            "RoleName": "CactusDev", "PermissionSetName": "Developers", "TrustedPrincipalArn": "",
+            "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess", "CeilingPolicyDocument": "",
             "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true",
         }
+
+    def test_trust_and_a_policy_file_relative_to_the_setup_file(self, tmp_path):
+        (tmp_path / "ceiling.json").write_text('{"Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]}')
+        role = {k: v for k, v in minimal()["roles"][0].items() if k not in ("policy", "permission_set")}
+        setup = tmp_path / "setup.yaml"
+        setup.write_text(yaml.safe_dump(minimal(roles=[{**role, "policy_file": "ceiling.json",
+                                                        "trust": "arn:aws:iam::*:role/Ops"}])))
+        [spec] = load_setup(setup).roles
+        assert spec.trusted_arn == "arn:aws:iam::*:role/Ops" and spec.policy_document.startswith('{"Statement"')
+        with pytest.raises(SetupError, match="one of them"):
+            parse_setup(minimal(roles=[{**minimal()["roles"][0], "policy_file": "x.json"}]))
 
     def test_policy_paths_and_arns(self):
         role = minimal()["roles"][0]
@@ -183,10 +194,11 @@ class TestFlags:
         [role] = plan.roles
         assert role.name == "CactusAgentRole" and role.stack_name == "cactus-CactusAgentRole" and role.ous == []
         assert role.parameters() == {"RoleName": "CactusAgentRole", "PermissionSetName": "Developers",
+                                     "TrustedPrincipalArn": "", "CeilingPolicyDocument": "",
                                      "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess",
                                      "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true"}
         # The two lookups the user has to be able to check before confirming.
-        assert "Permission set Developers" in notes[0] and "--permission-set" in notes[0]
+        assert "Permission set Developers" in notes[0] and "-t" in notes[0]
         assert "Region eu-west-1, from profile my-sandbox." in notes
         assert client_settings(plan) == {"role_name": "CactusAgentRole"}
 
@@ -239,7 +251,7 @@ class TestFlags:
     def test_the_permission_set_can_be_named_when_it_is_not_the_one_signed_in_with(self):
         plan, notes = plan_from_flags(sessions(arn="arn:aws:iam::111122223333:user/deployer"),
                                       management="org-management", ous=["r-abcd=readonly"],
-                                      permission_set="Developers")
+                                      trust="Developers")
         assert plan.roles[0].permission_set == "Developers"
         assert not any("Permission set" in note for note in notes)  # nothing was guessed
 
@@ -267,7 +279,8 @@ class TestFlags:
         # The policy is never guessed: it is the role's own, the most a session there can ever do.
         ({"permission": "my-sandbox"}, "-p my-sandbox=POLICY"),
         ({"management": "b", "ous": ["r-abcd"]}, "-o r-abcd=POLICY"),
-        ({"permission": "a=readonly", "permission_set": "x" * 40}, "--permission-set"),
+        ({"permission": "a=readonly", "trust": "x" * 40}, "-t must be the name"),
+        ({"permission": "a=readonly", "trust": "arn:aws:iam::1:role/x"}, "IAM role or user ARN"),
         ({"permission": "a=readonly", "org": "../acme"}, "--org"),
         ({"permission": "a=readonly", "athena": "UPPER"}, "the bucket"),
         ({"permission": "a=readonly", "role": "bad name"}, "-r must be an IAM role name"),
@@ -276,10 +289,36 @@ class TestFlags:
         with pytest.raises(SetupError, match=re.escape(match)):
             plan_from_flags(sessions(), **flags)
 
-    def test_a_caller_that_is_not_an_identity_center_session_has_no_permission_set_to_trust(self):
-        with pytest.raises(SetupError, match="--permission-set"):
-            plan_from_flags(sessions(arn="arn:aws:iam::111122223333:user/deployer"),
-                            permission="my-sandbox=readonly")
+    def test_a_caller_that_is_not_an_identity_center_session_is_trusted_as_itself(self):
+        plan, notes = plan_from_flags(sessions(arn="arn:aws:iam::111122223333:user/deployer"),
+                                      permission="my-sandbox=readonly")
+        assert plan.roles[0].trusted_arn == "arn:aws:iam::111122223333:user/deployer"
+        assert any("not an IAM Identity Center session" in note for note in notes)
+        plan, _ = plan_from_flags(sessions(arn="arn:aws:sts::111122223333:assumed-role/Deployer/me"),
+                                  management="org-management", ous=["r-abcd=readonly"])
+        # In an organization the role is in every account: its own principal there.
+        assert plan.roles[0].trusted_arn == "arn:aws:iam::*:role/Deployer"
+        assert plan.roles[0].parameters()["TrustedPrincipalArn"] == "arn:aws:iam::*:role/Deployer"
+
+    def test_the_trust_can_be_an_arn_with_wildcards(self):
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=readonly", trust="arn:aws:iam::*:role/Dev*")
+        assert plan.roles[0].trusted_arn == "arn:aws:iam::*:role/Dev*" and plan.roles[0].permission_set == ""
+        assert "principals arn:aws:iam::*:role/Dev*" in "\n".join(describe_plan(plan))
+
+    def test_a_ceiling_from_a_policy_file(self, tmp_path):
+        policy = tmp_path / "lambda-dev.json"
+        policy.write_text('{"Version": "2012-10-17",\n "Statement": [{"Effect": "Allow", "Action": "lambda:*", '
+                          '"Resource": "*"}]}')
+        plan, _ = plan_from_flags(sessions(), permission=f"my-sandbox={policy}")
+        params = plan.roles[0].parameters()
+        assert params["CeilingPolicyDocument"].startswith('{"Version":"2012-10-17","Statement"')
+        assert params["RolePolicyArn"].startswith("arn:aws:iam::aws:policy/")  # unused, still valid
+        assert "CactusAgentRole-Ceiling" in "\n".join(describe_plan(plan))
+        plan, _ = plan_from_flags(sessions(), management="org-management", ous=[f"r-abcd={policy}", "ou-abcd-x1234567=readonly"])
+        assert sorted(r.name for r in plan.roles) == ["CactusReadOnlyAccess", "Cactuslambdadev"]
+        policy.write_text('{"Statement": []}')
+        with pytest.raises(SetupError, match="with a Statement"):
+            plan_from_flags(sessions(), permission=f"my-sandbox={policy}")
 
     def test_a_profile_without_a_region_is_asked_about_never_given_one(self):
         asked = []
