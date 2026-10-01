@@ -275,6 +275,10 @@ class TestEditorEnvironment:
         assert launcher.IPC_HOOK_ENV not in cleaned
         assert cleaned["PATH"] == "/usr/bin:/mnt/c/Program Files/Microsoft VS Code/bin"
 
+        server_dir = tmp_path / "vscode-server" / "bin" / "abc"
+        (server_dir / "bin" / "remote-cli").mkdir(parents=True)
+        (server_dir / "node").touch()
+        env["PATH"] = f"{server_dir}/bin/remote-cli:/usr/bin"
         live = tmp_path / "vscode-ipc-live.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(str(live))
@@ -282,3 +286,23 @@ class TestEditorEnvironment:
             env[launcher.IPC_HOOK_ENV] = str(live)
             assert launcher.editor_cli_env(env) == env  # the window is there: its `code` opens the session in it
         assert launcher.editor_cli_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}
+
+    @requires_posix
+    def test_remote_commands_without_a_window_or_a_node_binary_are_dropped(self, tmp_path):
+        # A shell that kept a remote `code` on its PATH after its window went
+        # (no socket at all), or whose server lost node in an update, must
+        # fall back to the host's own command instead of "node: not found".
+        import socket
+        server_dir = tmp_path / "vscode-server" / "bin" / "abc"
+        remote_cli = server_dir / "bin" / "remote-cli"
+        remote_cli.mkdir(parents=True)
+        host_code = "/mnt/c/Program Files/Microsoft VS Code/bin"
+        env = {"PATH": f"{remote_cli}:/usr/bin:{host_code}"}
+        assert launcher.editor_cli_env(env)["PATH"] == f"/usr/bin:{host_code}"
+
+        live = tmp_path / "vscode-ipc-live.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(live))
+            server.listen(1)
+            env[launcher.IPC_HOOK_ENV] = str(live)
+            assert launcher.editor_cli_env(env)["PATH"] == f"/usr/bin:{host_code}"  # no node next to it

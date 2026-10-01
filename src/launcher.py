@@ -187,19 +187,34 @@ def editor_cli_env(environ: Optional[dict[str, str]] = None) -> dict[str, str]:
     process started there outlives the window (the Web UI's server does), and
     once the window is gone the socket refuses every connection: then the
     socket and the remote commands are dropped, so the host's own command
-    (on WSL, the Windows one) is found instead. On WSL the Windows command
-    also needs an interop server that still runs (host.ensure_wsl_interop).
+    (on WSL, the Windows one) is found instead. The remote commands go too
+    without a socket (they cannot open anything then) and when the server
+    they belong to has lost its node binary (an update or a clean-up removes
+    it, and the command then fails with "node: not found"). On WSL the
+    Windows command also needs an interop server that still runs
+    (host.ensure_wsl_interop).
     """
     if environ is None:
         ensure_wsl_interop()
     env = dict(os.environ if environ is None else environ)
     hook = env.get(IPC_HOOK_ENV)
-    if not hook or unix_socket_answers(hook):
-        return env
-    del env[IPC_HOOK_ENV]
-    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
-                                  if "/remote-cli" not in p.replace("\\", "/"))
+    window = bool(hook) and unix_socket_answers(hook)
+    entries = env.get("PATH", "").split(os.pathsep)
+    kept = [p for p in entries if not _is_remote_cli(p) or (window and _remote_cli_works(p))]
+    if not window:
+        env.pop(IPC_HOOK_ENV, None)
+    if len(kept) < len(entries):
+        env["PATH"] = os.pathsep.join(kept)
     return env
+
+
+def _is_remote_cli(path_entry: str) -> bool:
+    return "/remote-cli" in path_entry.replace("\\", "/")
+
+
+def _remote_cli_works(path_entry: str) -> bool:
+    """Whether the remote command's server still has the node binary the command runs on (<server>/bin/remote-cli -> <server>/node)."""
+    return (Path(path_entry).parent.parent / "node").is_file()
 
 
 def editor_command(editor: Editor, env: dict[str, str]) -> Optional[str]:

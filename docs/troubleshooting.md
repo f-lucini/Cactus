@@ -54,7 +54,7 @@ First, `docker version` must show a client and a server ([Checking the engine](c
 
 **`docker: unknown command: docker buildx` in the Dev Containers log**: Harmless. Install `docker-buildx` to remove it.
 
-**VS Code does not open** (in the Web UI, the notification *VS Code did not open on the session*): The terminal, or the notification, gives the reason and a `code --folder-uri …` command: run it, or open the folder and run **Dev Containers: Reopen in Container**.
+**VS Code does not open** (in the Web UI, the notification *VS Code did not open on the session*): The terminal, or the notification, gives the reason and a `code --folder-uri …` command: run it, or open the folder and run **Dev Containers: Reopen in Container**. If `code` itself fails with `…/.vscode-server/…/node: not found`, the shell still has the `code` of a VS Code window that is gone (or whose server an update left incomplete) first on its `PATH`: run it from a new terminal, or use VS Code's own command (on WSL, `"/mnt/c/Users/<you>/AppData/Local/Programs/Microsoft VS Code/bin/code"`). Cactus itself skips such a `code` and uses VS Code's own.
 
 **Cursor does not open, or opens a local window**: `cursor` must be on the `PATH`, with Cursor's Dev Containers extension (`cursor --install-extension anysphere.remote-containers`). On WSL, also its WSL extension (`anysphere.remote-wsl`).
 
