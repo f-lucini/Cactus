@@ -76,7 +76,7 @@ Limits: the hook runs as the agent's user, so a record forged in its directory l
 
 The report, the review of a request and live monitoring run only when you turn them on, and the model **cannot act**:
 
-- **The analysis sandbox**: a throw-away, read-only container with no capabilities, only the prompt mounted, optionally limited to the model's API (`egress.analysis`). It runs the CLI of the agent whose login the sessions share: Claude with its tools removed by one switch, or Codex with each tool turned off by name, pinned to the version that list was checked against.
+- **The analysis sandbox**: a throw-away, read-only container with no capabilities, only the prompt mounted, optionally limited to the model's API (`egress.analysis`). It runs the sessions' agent CLI, signed in as they are: their shared login, or on Bedrock the agent profile's temporary credentials, which every session container already gets. Claude has its tools removed by one switch, Codex each tool turned off by name, pinned to the version that list was checked against. Which engine runs the analyses and how the agent signs in are separate choices.
 - **Amazon Nova on Bedrock**: one call without tools from the host, with a profile no container sees.
 
 Session data is wrapped in markers made of a random value (a copy planted in the data is removed, and raises an alert), instructions in it are reported and never followed, and the answer must match a fixed schema. Cactus, not the model, finds high-impact actions, denied access and identity conflicts. Monitoring skips quiet windows, and the final report reuses earlier verdicts.

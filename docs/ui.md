@@ -74,7 +74,7 @@ The selector at the top picks the file: your configuration, or an organization's
 
 The bot button at the bottom right of the sidebar opens the Cactus assistant: ask how to do something with Cactus, in any language, and it answers from this documentation, with links to the sections it used. It is a bot with guardrails: it answers only about Cactus, only from the documentation, and never explains how to get around Cactus's own controls.
 
-- **Where it runs**: where the analyses do, on their cheapest model: Claude Haiku (or Codex at low effort) in the [analysis sandbox](reports.md#which-model-runs-the-analyses) on your shared login, or Amazon Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
+- **Where it runs**: where the analyses do, on their cheapest model: Claude Haiku (or Codex at low effort) in the [analysis sandbox](reports.md#which-model-runs-the-analyses), signed in as your agents are, or Amazon Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
 - **What it is sent**: your question, the last turns of the conversation, and the documentation sections that match the question. No session data, configuration or credentials. Do not paste secrets into it.
 - **Turning it off**: `assistant: false` (**Settings → Advanced**) hides the button as soon as you save. It is on by default.
 

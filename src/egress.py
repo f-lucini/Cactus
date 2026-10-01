@@ -144,10 +144,24 @@ def session_policy(config: Config) -> dict[str, Any]:
 
 
 def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
-    """The analysis sandbox's allowlist (the model's API only), or None when `egress.analysis` is off."""
+    """
+    The analysis sandbox's allowlist (the model's API only), or None when
+    `egress.analysis` is off. With `auth: bedrock` the CLI signs in as the
+    agents do, so its API is Bedrock's endpoint in the agent's region:
+    bedrock-runtime for Claude (and the bedrock control plane it may ask
+    about inference profiles), Codex's Mantle endpoint.
+    """
     if not config.egress.analysis:
         return None
-    hosts = CODEX.login_hosts if config.analysis.codex else CLAUDE_HOSTS
+    from .analyzer import sandbox_bedrock  # analyzer imports this module
+
+    bedrock = sandbox_bedrock(config)
+    if bedrock is not None:
+        region = bedrock.region
+        hosts: tuple[str, ...] = ((f"bedrock-mantle.{region}.api.aws",) if config.analysis.codex
+                                  else (f"bedrock-runtime.{region}.amazonaws.com", f"bedrock.{region}.amazonaws.com"))
+    else:
+        hosts = CODEX.login_hosts if config.analysis.codex else CLAUDE_HOSTS
     return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443]}
 
 

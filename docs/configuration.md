@@ -82,8 +82,8 @@ See [Network access](egress.md) and [Git security](git.md).
 | `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
 | `analysis.notify` | `true` | Notify the Web UI and VS Code of findings |
 | `analysis.monitor_minutes` | `0` (off) | Live monitoring every 5 to 240 minutes. CLI: `--monitor-every` |
-| `analysis.engine` | the session's agents; `bedrock` with `auth: bedrock` | Where analyses run (below). CLI: `cactus report --engine` |
-| `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required), never copied into a container |
+| `analysis.engine` | the session's agents; `bedrock` when `analysis.profile` is set | Where analyses run (below). CLI: `cactus report --engine` |
+| `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required, and setting it chooses Nova), never copied into a container |
 | `analysis.region` | `region`, then the profile's | `bedrock`: Nova's region |
 | `budget.agent_tokens` | none | The agents' [token budget](reports.md#session-budget) per session. CLI: `--token-budget` |
 | `budget.aws_usd` | none | The estimated AWS spend per session, in US dollars; needs `analysis.monitor_minutes`. CLI: `--aws-budget` |
@@ -100,8 +100,8 @@ See [Network access](egress.md) and [Git security](git.md).
 **`analysis.engine`** ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)):
 
 - `bedrock`: Amazon Nova on `analysis.profile`, for every session, with no Claude or OpenAI tokens.
-- `claude` or `codex`: that agent's CLI in the analysis sandbox. A session with agents uses its own, so this only picks between two. A session with none (Cursor's or Kiro's own AI) uses this one.
-- Not set: the session's agents (Claude Code if both). With none, the `agent:` of the configuration, else Claude Code.
+- `claude` or `codex`: that agent's CLI in the analysis sandbox, signed in as the agents are (`auth`: their login, or Bedrock with `agent_profile`). A session with agents uses its own, so this only picks between two. A session with none (Cursor's or Kiro's own AI) uses this one.
+- Not set: the session's agents (Claude Code if both), whatever `auth` is; `bedrock` if `analysis.profile` is set. With no agent, the `agent:` of the configuration, else Claude Code.
 
 **`logging_account`** is where the report's CloudTrail events come from. With `athena.enabled`, one query covers every account and region, instead of LookupEvents in each. `cactus setup --org` writes it in the organization's file ([The Athena table](aws-setup.md#the-athena-table)).
 

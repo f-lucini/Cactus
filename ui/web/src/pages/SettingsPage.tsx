@@ -327,9 +327,11 @@ function ConfigForm({ config, data, org, set }: {
   const ownAi = editorHasOwnAi(d, ide);
   const defaultAgentList = ownAi ? [] : ['claude-code'];
   const agents = fileNone ? [] : fileAgents.length ? fileAgents : defaultAgentList;
-  // Unless the file names one, the analyses run on Nova with auth bedrock, else on the agents' own CLI.
+  // Unless the file names one, the analyses run on Nova when it names Nova's profile, else on the
+  // agents' own CLI, which signs in as they do (also on Bedrock): the sign-in does not choose.
   const analysisEngine = String(getPath(data, ['analysis', 'engine'])
-    ?? (bedrockMode ? 'bedrock' : agents.includes('claude-code') || !agents.includes('codex') ? 'claude' : 'codex'));
+    ?? (getPath(data, ['analysis', 'profile']) ? 'bedrock'
+      : agents.includes('claude-code') || !agents.includes('codex') ? 'claude' : 'codex'));
   const toggleAgent = (value: string, on: boolean) => {
     const next = on ? [...agents.filter((a) => a !== value), value] : agents.filter((a) => a !== value);
     // One agent is written as a name, several as a list, none as `none`; the editor's default is left unset.
@@ -351,11 +353,12 @@ function ConfigForm({ config, data, org, set }: {
   const monitorOn = Number(getPath(data, ['analysis', 'monitor_minutes']) ?? config.analysis.monitor_minutes) > 0;
   const aws = (getPath(data, ['budget', 'aws_usd']) ?? config.budget.aws_usd) != null;
   // What an unset analysis.engine means here: the main config's choice for an
-  // organization's file, else Nova with auth bedrock, else the session's agent.
+  // organization's file, else Nova when Nova's profile is set, else the session's agent (on Bedrock with auth bedrock).
   const fileEngine = getPath(data, ['analysis', 'engine']) as AnalysisEngine | undefined;
   const inherited = org && !fileEngine ? config.analysis.engine_preference as AnalysisEngine | null : null;
   const engineDefault = inherited ? `${ENGINE_LABELS[inherited]}, from the main config`
-    : bedrockMode ? 'Amazon Nova, with auth bedrock' : "The session's agent";
+    : getPath(data, ['analysis', 'profile']) ? 'Amazon Nova, as analysis.profile is set'
+      : bedrockMode ? "The session's agent, on Amazon Bedrock" : "The session's agent";
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });

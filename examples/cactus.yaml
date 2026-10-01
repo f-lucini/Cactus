@@ -102,12 +102,11 @@ agent: claude-code
 # CLI: --ide
 ide: vscode
 
-# How the agent (and the analyses) reach the model:
+# How the agent reaches the model (the analyses on the agent sign in the same way):
 #   login    the agent's own sign-in, made once in a container: claude.ai
 #            (Pro, Max, Team, Enterprise) or a Claude Console account for
 #            Claude Code; ChatGPT or an OpenAI API key for Codex
-#   bedrock  Amazon Bedrock through a host profile you prepared for the
-#            agent; the analyses run on Amazon Nova with analysis.profile
+#   bedrock  Amazon Bedrock through a host profile you prepared for the agent
 auth: login
 # auth:
 #   mode: bedrock
@@ -171,10 +170,10 @@ git:
 # ============================================================================
 
 # The activity report and the live monitor send the session's chat and AWS
-# activity to a model: both are off by default. The model is Claude or Codex
-# in a locked-down sandbox (the agent's, on its shared login), or with
-# engine: bedrock Amazon Nova instead (no Claude or OpenAI tokens; the default
-# with auth: bedrock).
+# activity to a model: both are off by default. The model is the agent's,
+# Claude or Codex in a locked-down sandbox, signed in as the agent is (its
+# shared login, or Bedrock with auth: bedrock); or, with engine: bedrock,
+# Amazon Nova on analysis.profile instead (no Claude or OpenAI tokens).
 # Both are minutes, and 0 is off. CLI: --report-after N, --monitor-every N
 analysis:
   auto_minutes: 0       # a report N min after a session ends (and the checks on requests)
@@ -183,7 +182,7 @@ analysis:
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
   # engine: bedrock     # bedrock for every session; claude or codex picks between a session's two agents,
                         # and is the one used by sessions with no agent (the editor's own AI)
-  # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine
+  # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine (setting it chooses Nova)
   # region: eu-west-1      # bedrock: default region, then the profile's
 
 # A budget per session, none by default (docs/reports.md#session-budget). Tokens are counted on

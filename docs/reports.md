@@ -137,16 +137,16 @@ logging_account:
 
 ## Which model runs the analyses
 
-Reports, [request reviews](permission-requests.md#checks-before-you-answer) and live monitoring run on one engine, `analysis.engine`:
+Reports, [request reviews](permission-requests.md#checks-before-you-answer) and live monitoring run on one engine, `analysis.engine`: the agent, or Amazon Nova. How the agent signs in ([Agent sign-in](sign-in.md)) is a separate choice: the agent's CLI in the sandbox signs in the same way.
 
-| Engine | Where it runs | On which login |
+| Engine | Where it runs | Signed in with |
 |---|---|---|
-| `claude` | Claude Code in the analysis sandbox (image `cactus-analyzer`) | The claude.ai or Claude Console login your sessions share, or `~/.cactus/analyzer-token` |
-| `codex` | Codex in the analysis sandbox (image `cactus-analyzer-codex`) | The Codex login your sessions share (ChatGPT or an API key) |
-| `bedrock` | Amazon Nova on Bedrock, one call from your machine | `analysis.profile`, a host profile |
+| `claude` | Claude Code in the analysis sandbox (image `cactus-analyzer`) | `auth: login`: the claude.ai or Claude Console login your sessions share, or `~/.cactus/analyzer-token`. `auth: bedrock`: the agent's profile, on Bedrock |
+| `codex` | Codex in the analysis sandbox (image `cactus-analyzer-codex`) | `auth: login`: the Codex login your sessions share (ChatGPT or an API key). `auth: bedrock`: the agent's profile, on Bedrock |
+| `bedrock` | Amazon Nova on Bedrock, one call from your machine | `analysis.profile`, a host profile of its own |
 
-- **Not set**: the session's own agent (Claude Code if it has both). With no agent (the editor's own AI), the configuration's `agent:`, else Claude Code. `claude` or `codex` only chooses when a session has both agents.
-- **With `auth: bedrock`**, the default is `bedrock`: the agents have no login of their own to run the sandbox on. The sandbox's Claude Code never runs on Bedrock; with `engine: claude` it needs a Claude login, as above.
+- **Not set**: the session's own agent (Claude Code if it has both), whatever `auth` is; Nova if you set `analysis.profile`. With no agent (the editor's own AI), the configuration's `agent:`, else Claude Code. `claude` or `codex` only chooses when a session has both agents.
+- **On Bedrock**, the sandbox gets the agent profile's temporary credentials, read-only and for the run only, as every session container does. The quick checks (request reviews, monitoring) ask for Claude Haiku: the agent's profile needs access to it too.
 - **For one report**: `--engine claude|codex|bedrock`. The analysis names its engine.
 
 ```yaml
@@ -156,7 +156,7 @@ analysis:
   region: eu-west-1      # optional: default `region`, then the profile's
 ```
 
-On Nova, analyses use none of your Claude or OpenAI plan and cost far less per token: **Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
+On Nova, analyses use none of your Claude or OpenAI tokens and cost far less per token: **Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
 
 **With `codex`**, sign in to Codex once in a session's container: the sandbox reuses that login. To limit the sandbox's network: [The analysis sandbox](egress.md#the-analysis-sandbox).
 

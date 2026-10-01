@@ -1227,17 +1227,19 @@ def sandbox_engine_for(agents: Sequence[Agent], preferred: Optional[str] = None,
 
 def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     """
-    `analysis.engine` once `auth` and the agents are known: `bedrock` when
-    the file says so, or sets none with `auth: bedrock` (no login of the
-    agent's to run on); otherwise the agents' own CLI, the file's claude or
-    codex being a preference among them (sandbox_engine_for).
+    `analysis.engine` once the agents are known: `bedrock` (Nova) when the
+    file says so, or names no engine but the profile Nova runs on
+    (`analysis.profile`); otherwise the agents' own CLI, the file's claude or
+    codex being a preference among them (sandbox_engine_for). How the agents
+    sign in (`auth`) does not choose: the sandbox's CLI signs in as they do,
+    on Bedrock too (analyzer.SandboxBedrock).
 
     Raises:
-        ValueError: Nova without a profile to run on, or on the Claude profile.
+        ValueError: Nova without a profile to run on, or on the agent's profile.
     """
     analysis = config.analysis
     analysis.engine_preference = analysis.engine if explicit else None
-    if not explicit and config.auth.bedrock:
+    if not explicit and analysis.profile:
         analysis.engine = ANALYSIS_ENGINE_BEDROCK
     elif not analysis.bedrock:
         analysis.engine = sandbox_engine_for(config.agent_records, analysis.engine_preference,
@@ -1248,8 +1250,7 @@ def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
         return
     if not analysis.profile:
         raise ValueError("analysis.engine bedrock needs analysis.profile: the host profile the analyses "
-                         "run on (Amazon Nova)" + (" - with auth: bedrock the analyses run on Nova by default"
-                                                   if config.auth.bedrock else ""))
+                         "run on (Amazon Nova)")
     # The agent's profile reaches the container with its full permissions; the
     # analysis profile is the host's own and must not.
     if config.auth.bedrock and analysis.profile == config.auth.agent_profile:

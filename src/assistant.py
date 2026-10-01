@@ -313,7 +313,7 @@ def _run(config: Config, layout: Layout, prompt: str, runner: Any, bedrock_clien
             return run_analysis(prompt, work / "prompt.txt", sandbox.image, sandbox.token_file, sandbox.login_file,
                                 system_prompt_file=SYSTEM_PROMPT_FILE, schema_file=SCHEMA_FILE,
                                 validate=validate_answer, timeout=TIMEOUT, egress=analysis_policy(config),
-                                agent=sandbox.agent, **quick, **extra)
+                                agent=sandbox.agent, bedrock=sandbox.bedrock, **quick, **extra)
         finally:
             shutil.rmtree(work, ignore_errors=True)
     except (AnalysisError, BedrockError) as e:

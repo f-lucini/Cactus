@@ -13,6 +13,15 @@ its shell and every other tool are turned off one feature at a time
 prompt, and the container's read-only root and missing capabilities stay the
 boundary if a later Codex adds a tool the list does not name (the image pins
 the version it was checked with).
+
+The CLI signs in the way the sessions' agents do, which is independent of
+the engine: with `auth: login` on a copy of their shared login (or Claude's
+token file), with `auth: bedrock` on Amazon Bedrock through the agent's own
+profile (SandboxBedrock). The profile is resolved on the host to its
+temporary credentials, which alone go in, read-only and for the run only:
+the same credentials, and no more, than every session container of that
+user already gets. Nova on `analysis.profile` (bedrock.py) is the other
+engine, with no container at all.
 """
 
 import contextlib
@@ -28,9 +37,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .agents import CLAUDE_CODE, CODEX, Agent
+from .agents import CLAUDE_CODE, CODEX, Agent, bedrock_env, toml_string
 from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
-from .credentials import atomic_write
+from .credentials import atomic_write, profile_credentials, write_credential_file
 from .devcontainer import bind_mount
 from .login import CREDENTIALS_FILE, has_login, sync_login
 
@@ -52,6 +61,8 @@ LOGIN_MOUNT = "/home/analyzer/.claude"
 CODEX_LOGIN_MOUNT = "/home/analyzer/.codex"
 # Where the CLI writes its `--debug` logs (under CLAUDE_CONFIG_DIR); a host directory is mounted there.
 DEBUG_MOUNT = f"{LOGIN_MOUNT}/debug"
+# auth `bedrock`: the AWS config and the agent profile's temporary credentials, read-only.
+AWS_MOUNT = "/home/analyzer/.aws"
 BUILD_TIMEOUT = 15 * 60
 RUN_TIMEOUT = 15 * 60
 ABORT_POLL_SECONDS = 5.0
@@ -81,6 +92,15 @@ Runner = Callable[[list[str], Optional[dict[str, str]], int], subprocess.Complet
 
 
 @dataclass(frozen=True)
+class SandboxBedrock:
+    """auth `bedrock`: the agent's profile, its region and pinned model, which the sandbox's CLI signs in with."""
+
+    profile: str
+    region: str
+    model: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Sandbox:
     """Which CLI the analysis sandbox runs, from which image, on which login."""
 
@@ -89,6 +109,7 @@ class Sandbox:
     context: Path  # the image's build directory
     login_file: Path  # the sessions' shared login of that agent
     token_file: Optional[Path] = None  # Claude only: `claude setup-token` output or an API key
+    bedrock: Optional[SandboxBedrock] = None  # auth `bedrock`: the agent's profile instead of a login
 
     @property
     def codex(self) -> bool:
@@ -96,17 +117,41 @@ class Sandbox:
 
     @property
     def description(self) -> str:
+        if self.bedrock is not None:
+            return f"{self.agent.title} on Amazon Bedrock, profile {self.bedrock.profile}"
         if self.token_file is not None and (self.token_file.exists() or self.token_file.is_symlink()):
             return "token file"
         return f"shared {self.agent.title} login"
 
 
+def sandbox_bedrock(config: Config) -> Optional[SandboxBedrock]:
+    """
+    auth `bedrock`: the agent's profile for the sandbox, in the region the
+    session's agent uses (auth.region, else the profile's, else `region`,
+    else us-east-1, as session.py resolves it). None with `auth: login`.
+    """
+    auth = config.auth
+    if not auth.bedrock or not auth.agent_profile:
+        return None
+    region = auth.region
+    if not region:
+        try:
+            import boto3
+
+            region = boto3.Session(profile_name=auth.agent_profile).region_name
+        except Exception:  # a missing profile fails later, when its credentials are resolved, with its name
+            region = None
+    return SandboxBedrock(auth.agent_profile, region or config.region or "us-east-1", auth.model)
+
+
 def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
     """The sandbox for `analysis.engine` claude or codex (bedrock needs none)."""
+    bedrock = sandbox_bedrock(config)
     if config.analysis.engine == ANALYSIS_ENGINE_CODEX:
-        return Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR, layout.agent_auth(CODEX) / CODEX.login_file)
+        return Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR, layout.agent_auth(CODEX) / CODEX.login_file,
+                       bedrock=bedrock)
     return Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
-                   ANALYZER_TOKEN_FILE)
+                   ANALYZER_TOKEN_FILE, bedrock=bedrock)
 
 
 class AnalysisError(Exception):
@@ -230,6 +275,38 @@ def finish_auth(auth: Auth, login_file: Optional[Path], agent: Agent = CLAUDE_CO
         shutil.rmtree(auth.login_dir, ignore_errors=True)
 
 
+def bedrock_credentials(bedrock: SandboxBedrock, work_dir: Path) -> Path:
+    """
+    auth `bedrock`: `work_dir/analysis-aws/`, mounted read-only at AWS_MOUNT,
+    with an AWS config whose one profile reads the agent profile's temporary
+    credentials from the file next to it, as the session container's does.
+    The caller deletes it after the run.
+
+    Raises:
+        AnalysisError: the profile resolves to no temporary credentials (an
+            expired SSO login, long-term keys).
+    """
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        credentials = profile_credentials(boto3.Session(profile_name=bedrock.profile))
+    except ValueError as e:
+        raise AnalysisError(f"auth.agent_profile {bedrock.profile!r}: {e}") from e
+    except (BotoCoreError, ClientError) as e:
+        raise AnalysisError(f"auth.agent_profile {bedrock.profile!r}: {e} (an SSO profile: run "
+                            f"aws sso login --profile {bedrock.profile})") from e
+    aws_dir = work_dir / "analysis-aws"
+    shutil.rmtree(aws_dir, ignore_errors=True)
+    aws_dir.mkdir(parents=True)
+    restrict(aws_dir)
+    write_credential_file(credentials, aws_dir / "credentials.json")
+    atomic_write(aws_dir / "config", f"[profile {bedrock.profile}]\n"
+                                     f"credential_process = cat {AWS_MOUNT}/credentials.json\n"
+                                     f"region = {bedrock.region}\n", 0o644)
+    return aws_dir
+
+
 def read_token(token_file: Path) -> tuple[str, str]:
     """
     (environment variable name, token) from the token file.
@@ -299,24 +376,30 @@ def wrap_evidence(evidence_text: str, nonce: str, intro: str = SESSION_INTRO) ->
 def docker_run_command(
     image: str, prompt_file: Path, auth: Auth, system_prompt: str, schema: str, debug_dir: Optional[Path] = None,
     name: Optional[str] = None, network: Optional[str] = None, env: Optional[dict[str, str]] = None,
-    model: Optional[str] = None,
+    model: Optional[str] = None, bedrock: Optional[SandboxBedrock] = None, aws_dir: Optional[Path] = None,
 ) -> list[str]:
     """
     The `docker run` invocation. A token is passed through the environment
     (`-e NAME` without a value) so it never appears on a command line; a login
     copy is mounted read-write as the CLI's config directory (a refreshed token
-    must be written back). The container runs as the host user, who owns the
+    must be written back); on Bedrock, `aws_dir` (bedrock_credentials) is
+    mounted read-only and the CLI pointed at it as the session's agent is
+    (agents.bedrock_env). The container runs as the host user, who owns the
     mounted directories. With `debug_dir`, the CLI's debug log lands there:
     the only place an API error is visible when the CLI keeps retrying it
     (a revoked login) until the timeout. `network` and `env` put the run
     behind an egress proxy (egress.analysis); `model` picks a cheaper model
     than the CLI's default (the monitor's quick checks).
     """
+    if bedrock is not None:
+        env = {**(env or {}), **bedrock_env(bedrock.profile, bedrock.region, bedrock.model)}  # names, not secrets
     command = _locked_down_run(name, network, env)
     if auth.env_var:
         command += ["-e", auth.env_var]
-    else:
+    elif auth.login_dir is not None:
         command += bind_mount(auth.login_dir, LOGIN_MOUNT)
+    if aws_dir is not None:
+        command += bind_mount(aws_dir, AWS_MOUNT, readonly=True)
     if debug_dir is not None:
         command += bind_mount(debug_dir, DEBUG_MOUNT)
     return command + [
@@ -362,9 +445,9 @@ def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[
 
 
 def codex_run_command(
-    image: str, prompt_file: Path, login_dir: Path, system_prompt_file: Path, schema_file: Path,
+    image: str, prompt_file: Path, login_dir: Optional[Path], system_prompt_file: Path, schema_file: Path,
     name: Optional[str] = None, network: Optional[str] = None, env: Optional[dict[str, str]] = None,
-    effort: Optional[str] = None,
+    effort: Optional[str] = None, bedrock: Optional[SandboxBedrock] = None, aws_dir: Optional[Path] = None,
 ) -> list[str]:
     """
     The `docker run` invocation for Codex: `codex exec`, reading the prompt on
@@ -372,12 +455,24 @@ def codex_run_command(
     (CODEX_DISABLED_FEATURES, web search off), nothing from a config file,
     no session kept, and the answer held to the schema. Its events come back
     as JSON lines (parse_codex_output). The login copy is mounted read-write
-    as CODEX_HOME: a refreshed token must be written back. `effort` lowers
-    the reasoning effort for the quick checks (the review, the monitor):
-    Codex's model is the account's default, whose name varies by plan.
+    as CODEX_HOME: a refreshed token must be written back. On Bedrock there
+    is no login: `aws_dir` is mounted read-only and Codex's `amazon-bedrock`
+    provider is pointed at its profile, as the session's requirements do
+    (agents.py). `effort` lowers the reasoning effort for the quick checks
+    (the review, the monitor): Codex's model is the account's default, whose
+    name varies by plan.
     """
     command = _locked_down_run(name, network, env)
-    command += bind_mount(login_dir, CODEX_LOGIN_MOUNT)
+    if login_dir is not None:
+        command += bind_mount(login_dir, CODEX_LOGIN_MOUNT)
+    if aws_dir is not None:
+        command += bind_mount(aws_dir, AWS_MOUNT, readonly=True)
+    provider: list[str] = []
+    if bedrock is not None:
+        provider = ["-c", 'model_provider="amazon-bedrock"',
+                    "-c", f"model_providers.amazon-bedrock.aws.profile={toml_string(bedrock.profile)}",
+                    "-c", f"model_providers.amazon-bedrock.aws.region={toml_string(bedrock.region)}",
+                    *(["-c", f"model={toml_string(bedrock.model)}"] if bedrock.model else [])]
     command += [
         *bind_mount(prompt_file, PROMPT_MOUNT, readonly=True),
         *bind_mount(system_prompt_file, SYSTEM_MOUNT, readonly=True),
@@ -391,6 +486,7 @@ def codex_run_command(
         "-c", 'web_search="disabled"',
         "-c", f'model_instructions_file="{SYSTEM_MOUNT}"',
         *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
+        *provider,
     ]
     for feature in CODEX_DISABLED_FEATURES:
         command += ["--disable", feature]
@@ -417,11 +513,17 @@ def last_cli_error(debug_dir: Path) -> Optional[str]:
 
 def is_auth_error(error: Optional[str]) -> bool:
     text = (error or "").lower()
-    return "401" in text or "revoked" in text or "authentication" in text or "not logged in" in text
+    return ("401" in text or "revoked" in text or "authentication" in text or "not logged in" in text
+            # Bedrock: the profile may not invoke the model, or its credentials expired
+            or "accessdenied" in text or "expiredtoken" in text or "security token" in text)
 
 
-def failure_hint(error: Optional[str], agent: Agent = CLAUDE_CODE) -> str:
+def failure_hint(error: Optional[str], agent: Agent = CLAUDE_CODE, bedrock: Optional[SandboxBedrock] = None) -> str:
     """What to do about the analyzer's last API error, when it is recognisable."""
+    if is_auth_error(error) and bedrock is not None:
+        return (f" The agent's profile {bedrock.profile} could not invoke the model on Amazon Bedrock in "
+                f"{bedrock.region}: check its permissions and model access, or sign in again "
+                f"(aws sso login --profile {bedrock.profile}).")
     if is_auth_error(error) and agent is CODEX:
         return " The Codex login the analysis uses was revoked or has expired: sign in to Codex again inside a session."
     if is_auth_error(error):
@@ -459,6 +561,7 @@ def run_analysis(
     model: Optional[str] = None,
     agent: Agent = CLAUDE_CODE,
     effort: Optional[str] = None,
+    bedrock: Optional[SandboxBedrock] = None,
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
@@ -476,14 +579,16 @@ def run_analysis(
         model: Claude's --model (default: the CLI's own).
         agent: CLAUDE_CODE, or CODEX for `analysis.engine: codex`.
         effort: Codex's reasoning effort (default: the model's own).
+        bedrock: auth `bedrock` (Sandbox.bedrock): the CLI signs in with the
+            agent's profile, and the login and the token file are not used.
 
     Raises:
         AnalysisError: authentication, docker or output problems.
     """
     if agent is CODEX:
         return _run_codex(prompt_text, prompt_file, image, login_file, runner, system_prompt_file, schema_file,
-                          validate, timeout, egress, effort)
-    auth = resolve_auth(token_file, login_file, prompt_file.parent)
+                          validate, timeout, egress, effort, bedrock)
+    auth = Auth() if bedrock is not None else resolve_auth(token_file, login_file, prompt_file.parent)
     debug_dir = prompt_file.parent / "analysis-debug"
     shutil.rmtree(debug_dir, ignore_errors=True)
     debug_dir.mkdir(parents=True)
@@ -491,13 +596,16 @@ def run_analysis(
     container = f"cactus-analysis-{make_nonce()}"
     if runner is _run:  # the default runner can stop early and clean up; injected ones keep the plain signature
         runner = functools.partial(_run, abort_if=lambda: auth_failure(debug_dir), container=container)
+    aws_dir = None
     try:
+        aws_dir = bedrock_credentials(bedrock, prompt_file.parent) if bedrock is not None else None
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
         with _network(egress, container, prompt_file.parent) as (network, proxy_env):
             command = docker_run_command(
                 image, prompt_file, auth, system_prompt_file.read_text(encoding="utf-8"),
                 json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
                 debug_dir=debug_dir, name=container, network=network, env=proxy_env, model=model,
+                bedrock=bedrock, aws_dir=aws_dir,
             )
             env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
             result = runner(command, env, timeout)
@@ -505,37 +613,46 @@ def run_analysis(
     finally:
         finish_auth(auth, login_file)
         shutil.rmtree(debug_dir, ignore_errors=True)  # the log quotes the prompt, evidence included
+        if aws_dir is not None:
+            shutil.rmtree(aws_dir, ignore_errors=True)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()[-2000:]
         if last_error:
             detail += f"\nLast error in the CLI log: {last_error}"
-        raise AnalysisError(f"analyzer exited with {result.returncode}: {detail}{failure_hint(last_error)}")
+        # On Bedrock the refusal may be in the output alone (no OAuth retries to log).
+        hint = failure_hint(last_error or (detail if bedrock is not None else None), bedrock=bedrock)
+        raise AnalysisError(f"analyzer exited with {result.returncode}: {detail}{hint}")
     return parse_output(result.stdout, validate or validate_analysis)
 
 
 def _run_codex(
     prompt_text: str, prompt_file: Path, image: str, login_file: Optional[Path], runner: Runner,
     system_prompt_file: Path, schema_file: Path, validate: Optional[Callable[[Any], None]], timeout: int,
-    egress: Optional[dict[str, Any]], effort: Optional[str],
+    egress: Optional[dict[str, Any]], effort: Optional[str], bedrock: Optional[SandboxBedrock] = None,
 ) -> dict[str, Any]:
     """run_analysis with Codex: the same steps, its own command and output."""
-    auth = resolve_auth(None, login_file, prompt_file.parent, CODEX)
+    auth = Auth() if bedrock is not None else resolve_auth(None, login_file, prompt_file.parent, CODEX)
     container = f"cactus-analysis-{make_nonce()}"
     if runner is _run:
         runner = functools.partial(_run, container=container)
+    aws_dir = None
     try:
+        aws_dir = bedrock_credentials(bedrock, prompt_file.parent) if bedrock is not None else None
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
         with _network(egress, container, prompt_file.parent) as (network, proxy_env):
-            assert auth.login_dir is not None  # no token file for Codex
             command = codex_run_command(image, prompt_file, auth.login_dir, system_prompt_file, schema_file,
-                                        name=container, network=network, env=proxy_env, effort=effort)
+                                        name=container, network=network, env=proxy_env, effort=effort,
+                                        bedrock=bedrock, aws_dir=aws_dir)
             result = runner(command, None, timeout)
     finally:
         finish_auth(auth, login_file, CODEX)
-    return parse_codex_output(result, validate or validate_analysis)
+        if aws_dir is not None:
+            shutil.rmtree(aws_dir, ignore_errors=True)
+    return parse_codex_output(result, validate or validate_analysis, bedrock)
 
 
-def parse_codex_output(result: subprocess.CompletedProcess, validate: Optional[Callable[[Any], None]] = None) -> dict[str, Any]:
+def parse_codex_output(result: subprocess.CompletedProcess, validate: Optional[Callable[[Any], None]] = None,
+                       bedrock: Optional[SandboxBedrock] = None) -> dict[str, Any]:
     """
     `codex exec --json` events -> validated analysis object. The answer is the
     last agent message; a failed turn or run says why in its error.
@@ -558,7 +675,7 @@ def parse_codex_output(result: subprocess.CompletedProcess, validate: Optional[C
             error = str(event.get("message"))[:500]
     if not isinstance(answer, str):
         detail = error or (result.stderr or result.stdout or "").strip()[-2000:] or f"exit code {result.returncode}"
-        raise AnalysisError(f"analyzer (Codex) gave no answer: {detail}{failure_hint(detail, CODEX)}")
+        raise AnalysisError(f"analyzer (Codex) gave no answer: {detail}{failure_hint(detail, CODEX, bedrock)}")
     try:
         analysis = json.loads(answer)
     except ValueError as e:

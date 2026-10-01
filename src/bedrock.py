@@ -14,8 +14,10 @@ the evidence wrapped in the same nonce, the answer validated by the same code:
 - the report reads a whole session's evidence, which can outgrow Micro's
   context: Nova Lite (300k tokens), still among the cheapest models on Bedrock.
 
-The engine is the default with `auth: bedrock`, and a choice with `auth:
-login` for anyone who would rather not spend their Claude plan on analyses.
+The engine is a choice, whatever `auth` is (with `auth: bedrock` the default
+engine, the agent's CLI in the sandbox, already runs on Bedrock): for anyone
+who would rather not spend Claude or OpenAI tokens on analyses. Naming
+`analysis.profile` chooses it.
 """
 
 import json

@@ -400,7 +400,8 @@ class Monitor:
             review = run_analysis(prompt, work / "prompt.txt", sandbox.image, sandbox.token_file, sandbox.login_file,
                                   system_prompt_file=self.prompt_file, schema_file=self.schema_file,
                                   validate=validate, timeout=MONITOR_TIMEOUT,
-                                  egress=analysis_policy(config), agent=sandbox.agent, **quick)
+                                  egress=analysis_policy(config), agent=sandbox.agent, bedrock=sandbox.bedrock,
+                                  **quick)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return review, f"codex ({CODEX_EFFORT} effort)" if sandbox.codex else SANDBOX_MODEL

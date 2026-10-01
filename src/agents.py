@@ -48,9 +48,10 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
   ~/.aws and renews them; the profile's own configuration, SSO cache and keys
   stay on the host. Claude Code selects it with AWS_PROFILE in its managed
   settings; Codex uses its built-in `amazon-bedrock` provider (the Bedrock
-  Mantle endpoint, SigV4 with that profile), pinned in requirements.toml. It
+  Mantle endpoint, SigV4 with that profile), pinned in requirements.toml. The
+  analysis sandbox's CLI signs in the same way (analyzer.SandboxBedrock). It
   is a different profile from `analysis.profile`, the host profile the
-  analyses run on with Amazon Nova (bedrock.py), which never reaches the
+  analyses run on with Amazon Nova (bedrock.py), which never reaches a
   container.
 
 Not supported yet (documented, not implemented): Google Vertex AI / Agent

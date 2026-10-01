@@ -1331,6 +1331,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
                 analysis = run_analysis(
                     prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,
                     sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
+                    bedrock=sandbox.bedrock,
                 )
         except AnalysisError as e:
             error = str(e)

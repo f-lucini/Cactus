@@ -498,3 +498,107 @@ class TestCodexSandbox:
         assert (claude.agent, claude.image, claude.context) == (CLAUDE_CODE, "cactus-analyzer", ANALYZER_DIR)
         policy = analysis_policy(Config(egress=EgressConfig(analysis=True), analysis=AnalysisConfig(engine="codex")))
         assert "api.openai.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]
+
+
+class TestOnBedrock:
+    """auth `bedrock`: the sandbox's CLI signs in as the sessions' agents do, with the agent's profile."""
+
+    AUTH = {"mode": "bedrock", "agent_profile": "agent", "region": "eu-west-1", "model": "eu.anthropic.claude-sonnet-4-6"}
+
+    @staticmethod
+    def credentials(monkeypatch):
+        """The agent profile resolves to temporary credentials (no AWS call)."""
+        import boto3
+        from datetime import datetime, timedelta, timezone
+
+        from cactus import analyzer
+        from cactus.credentials import SessionCredentials
+
+        monkeypatch.setattr(boto3, "Session", lambda profile_name=None, **_: profile_name)
+        monkeypatch.setattr(analyzer, "profile_credentials", lambda session: SessionCredentials(
+            "ASIAAGENT00000000001", "agent-secret-0042", "agent-token-0042", datetime.now(timezone.utc) + timedelta(hours=1)))
+
+    def test_the_sign_in_mode_does_not_choose_the_engine(self, tmp_path):
+        from cactus.analyzer import SandboxBedrock, analysis_sandbox
+        from cactus.config import Config, Layout
+
+        config = Config._from_dict({"auth": self.AUTH})
+        assert config.analysis.engine == "claude" and not config.analysis.bedrock  # the agent, as with the login
+        sandbox = analysis_sandbox(config, Layout(tmp_path))
+        assert sandbox.bedrock == SandboxBedrock("agent", "eu-west-1", "eu.anthropic.claude-sonnet-4-6")
+        assert sandbox.description == "Claude Code on Amazon Bedrock, profile agent"
+        codex = analysis_sandbox(Config._from_dict({"agent": "codex", "auth": self.AUTH}), Layout(tmp_path))
+        assert codex.codex and codex.bedrock.profile == "agent"
+        # Nova is the analyses' own choice: named, or by the profile it runs on.
+        assert Config._from_dict({"auth": self.AUTH, "analysis": {"profile": "ai"}}).analysis.bedrock
+        assert Config._from_dict({"analysis": {"profile": "ai"}}).analysis.bedrock
+        assert analysis_sandbox(Config(), Layout(tmp_path)).bedrock is None
+
+    def test_claude_reads_the_profile_mounted_read_only(self, tmp_path):
+        from cactus.analyzer import AWS_MOUNT, SandboxBedrock
+
+        bedrock = SandboxBedrock("agent", "eu-west-1", "m")
+        cmd = docker_run_command("img", tmp_path / "p.txt", Auth(), "SYS", "{}", bedrock=bedrock, aws_dir=tmp_path / "aws")
+        assert bind(tmp_path / "aws", AWS_MOUNT, ro=True) in cmd and LOGIN_MOUNT not in " ".join(cmd)
+        for value in ("CLAUDE_CODE_USE_BEDROCK=1", "AWS_PROFILE=agent", "AWS_REGION=eu-west-1", "ANTHROPIC_MODEL=m"):
+            assert value in cmd
+
+    def test_codex_uses_its_bedrock_provider(self, tmp_path):
+        from cactus.analyzer import AWS_MOUNT, CODEX_LOGIN_MOUNT, SandboxBedrock, codex_run_command
+
+        cmd = codex_run_command("img", tmp_path / "p.txt", None, SYSTEM_PROMPT_FILE, SCHEMA_FILE,
+                                bedrock=SandboxBedrock("agent", "eu-west-1"), aws_dir=tmp_path / "aws")
+        assert bind(tmp_path / "aws", AWS_MOUNT, ro=True) in cmd and CODEX_LOGIN_MOUNT not in " ".join(cmd)
+        assert 'model_provider="amazon-bedrock"' in cmd
+        assert 'model_providers.amazon-bedrock.aws.profile="agent"' in cmd
+        assert 'model_providers.amazon-bedrock.aws.region="eu-west-1"' in cmd
+        assert not any(a.startswith("model=") for a in cmd)  # no model pinned: Codex's default
+
+    def test_run_writes_the_credentials_for_the_run_only(self, tmp_path, monkeypatch):
+        from cactus.analyzer import SandboxBedrock
+
+        self.credentials(monkeypatch)
+        work = tmp_path / "session"
+        work.mkdir()
+        envelope = {"type": "result", "is_error": False, "structured_output": GOOD}
+        seen = {}
+
+        def runner(command, env, timeout):
+            seen["command"], seen["env"] = command, env
+            aws = work / "analysis-aws"
+            seen["config"] = (aws / "config").read_text()
+            seen["credentials"] = json.loads((aws / "credentials.json").read_text())
+            return ok(json.dumps(envelope))
+
+        login = tmp_path / "claude-auth" / ".credentials.json"  # there, but not used on Bedrock
+        login.parent.mkdir()
+        login.write_text('{"claudeAiOauth": {"refreshToken": "r"}}')
+        result = run_analysis("P", work / "p.txt", "img", tmp_path / "no-token", login, runner=runner,
+                              bedrock=SandboxBedrock("agent", "eu-west-1"))
+        assert result == GOOD
+        assert "[profile agent]" in seen["config"] and "region = eu-west-1" in seen["config"]
+        assert "credential_process = cat /home/analyzer/.aws/credentials.json" in seen["config"]
+        assert seen["credentials"]["AccessKeyId"] == "ASIAAGENT00000000001"
+        assert "agent-secret-0042" not in " ".join(seen["command"]) and seen["env"] is None
+        assert not (work / "analysis-aws").exists() and not (work / "analysis-login").exists()
+
+    def test_a_denied_model_says_which_profile(self, tmp_path, monkeypatch):
+        from cactus.analyzer import SandboxBedrock
+
+        self.credentials(monkeypatch)
+        work = tmp_path / "session"
+        work.mkdir()
+        envelope = {"is_error": True, "result": "AccessDeniedException: not authorized to invoke the model"}
+        with pytest.raises(AnalysisError, match="profile agent could not invoke the model on Amazon Bedrock"):
+            run_analysis("P", work / "p.txt", "img", None, runner=FakeRunner([fail(json.dumps(envelope))]),
+                         bedrock=SandboxBedrock("agent", "eu-west-1"))
+        assert not (work / "analysis-aws").exists()
+
+    def test_the_sandbox_reaches_bedrock_only(self):
+        from cactus.config import Config
+        from cactus.egress import analysis_policy
+
+        claude = analysis_policy(Config._from_dict({"auth": self.AUTH, "egress": {"analysis": True}}))
+        assert claude["allow"] == ["bedrock-runtime.eu-west-1.amazonaws.com", "bedrock.eu-west-1.amazonaws.com"]
+        codex = analysis_policy(Config._from_dict({"agent": "codex", "auth": self.AUTH, "egress": {"analysis": True}}))
+        assert codex["allow"] == ["bedrock-mantle.eu-west-1.api.aws"]

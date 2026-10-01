@@ -1976,7 +1976,7 @@ class Session:
             sandbox = analysis_sandbox(self.config, self.layout)
             return run_review(evidence, self.session_dir / f"review-{request.id}", sandbox.image,
                               sandbox.token_file, sandbox.login_file, egress=analysis_policy(self.config),
-                              agent=sandbox.agent), None
+                              agent=sandbox.agent, bedrock=sandbox.bedrock), None
         except (AnalysisError, BedrockError) as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer

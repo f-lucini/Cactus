@@ -57,8 +57,6 @@ auth:
   agent_profile: agent-bedrock            # host profile for the agent, copied into the container
   region: us-east-1                       # optional: default is the agent profile's region
   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
-analysis:
-  profile: ai-platform                    # for the analyses on Nova: stays on your machine
 ```
 
 The old name `claude_profile` still works. Cactus enables nothing in Bedrock, so before the first session:
@@ -77,13 +75,13 @@ Claude Code uses it with no login prompt. Codex uses its `amazon-bedrock` provid
 
 It is not one of the session's AWS profiles: it keeps working after you revoke the session's access, and a `-p none` session gets only it.
 
-**The analyses on Nova.** With `auth: bedrock`, `analysis.engine` defaults to `bedrock`: the analyses run on Amazon Nova from your machine, with `analysis.profile`, which never reaches the container and must differ from `agent_profile` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)). The analysis sandbox's Claude Code never runs on Bedrock.
+**The analyses** sign in the same way: the agent's CLI in the analysis sandbox runs on Bedrock with this profile's temporary credentials. To run them on Amazon Nova instead, set `analysis.profile`, a host profile of their own that must differ from `agent_profile` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 
 Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in the container, LLM gateways.
 
 ## The analysis login
 
-With `auth: login`, the analyses run in a sandbox on your sessions' shared login ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
+The analyses on the agent run in a sandbox signed in as your sessions are: on their shared login with `auth: login`, on the agent's profile with `auth: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 
 For Claude on another account, put the output of `claude setup-token`, or an Anthropic API key, in `~/.cactus/analyzer-token` (mode `0600`). The file wins when it exists. Codex uses only its shared login. To spend no Claude or OpenAI tokens, use `analysis.engine: bedrock`.
 

@@ -17,7 +17,7 @@ from .test_session import make_session, quiet_host, use_aws, workspace  # noqa: 
 
 
 BEDROCK = {"mode": "bedrock", "claude_profile": "claude"}
-# With auth bedrock the analyses run on Nova by default, on a profile of their own.
+# The analyses on Nova, on a profile of their own (naming it chooses Nova).
 NOVA = {"profile": "ai"}
 
 
@@ -34,17 +34,17 @@ class TestConfig:
         assert Config().auth.mode == "login" and not Config().auth.bedrock
         assert Config._from_dict({"auth": "login"}).auth.mode == "login"
 
-    def test_bedrock_needs_both_profiles(self):
+    def test_bedrock_needs_the_agent_profile(self):
         config = Config._from_dict({"auth": {**BEDROCK, "region": "eu-west-1",
                                              "model": "eu.anthropic.claude-sonnet-4-6"}, "analysis": NOVA})
         auth = config.auth
         assert auth.bedrock and auth.agent_profile == "claude"
         assert auth.model == "eu.anthropic.claude-sonnet-4-6"
-        assert config.analysis.bedrock and config.analysis.profile == "ai"  # Nova by default on Bedrock
+        assert config.analysis.bedrock and config.analysis.profile == "ai"  # Nova, because its profile is named
         with pytest.raises(ValueError, match="needs auth.agent_profile"):
             Config._from_dict({"auth": "bedrock"})
-        with pytest.raises(ValueError, match="needs analysis.profile"):
-            Config._from_dict({"auth": BEDROCK})
+        # The sign-in does not choose the engine: the analyses run on the agent, signed in the same way.
+        assert Config._from_dict({"auth": BEDROCK}).analysis.engine == "claude"
 
     @pytest.mark.parametrize("value, match", [
         ({"mode": "vertex"}, "auth.mode"),
@@ -121,7 +121,7 @@ class TestAnalysisEngine:
     @pytest.mark.parametrize("data, match", [
         ({"analysis": {"engine": "bedrock"}}, "needs analysis.profile"),
         ({"analysis": {"engine": "gpt"}}, "analysis.engine must be"),
-        ({"analysis": {"profile": "ai"}}, "engine bedrock only"),
+        ({"analysis": {"engine": "claude", "profile": "ai"}}, "engine bedrock only"),
         ({"analysis": {"engine": "bedrock", "profile": "../x"}}, "analysis.profile must be"),
         ({"auth": BEDROCK, "analysis": {"profile": "claude"}}, "dedicated to the agent"),
         ({"logging_account": {"profile": "log", "bedrock": {"enabled": True}}}, "no longer a setting"),
