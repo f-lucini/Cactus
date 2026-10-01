@@ -1,7 +1,17 @@
-"""Command-line interface."""
+"""
+Command-line interface.
+
+`start` keeps its flags few: the frequent ones have a short form, and related
+settings share one flag of KEY=VALUE items (`--budget tokens=N,aws=USD`,
+`--egress allowlist,allow=HOST`, `--git token=HOST`, `--scan every=MIN`,
+`--with tool=PKG`). Each item is one of the session's own start options (the
+names the record in meta.json and the Web UI use), or any other key of that
+config section, as `--set` would set it.
+"""
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -10,8 +20,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import (
     ANALYSIS_ENGINES,
-    DEFAULT_CONFIG_PATH,
-    DEFAULT_ORGS_DIR,
     DEFAULT_ROLE_NAME,
     EGRESS_MODES,
     NO_AWS_TOKENS,
@@ -26,16 +34,47 @@ from .config import (
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
 from .launcher import EDITORS
-from .session import Session, SessionError, list_sessions, start_options, stop_workspace
+from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
-COMMANDS = ("start", "setup", "stop", "report")
+# In the order of the help: the everyday command first, the one-off setup last.
+# `report` is the earlier name of `scan`, still accepted (and still what a
+# session started before the rename runs on its own afterwards).
+COMMANDS = ("start", "stop", "scan", "setup", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
-    "--config", "-c", "--permission", "-p", "--policy-file", "--role", "-r", "--region", "--ask-access", "-a",
-    "--escalation-guard", "-g", "--extension", "-e", "--tool", "-t", "--org", "--egress", "--agent", "--ide",
-    "--report-after", "--monitor-every", "--set", "-s", "--git-token", "--token-budget", "--aws-budget",
+    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
+    "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
+    "--policy-file", "--region", "--org",
 )
 HELP_OPTIONS = ("--help", "-h")
+TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspace>"
+# command -> (its argument, its line in the help), in the help's order
+COMMAND_HELP = {
+    "start": ("<workspace>", "start a session and open the editor on its container"),
+    "stop": ("<workspace>", "stop the session running on a workspace"),
+    "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
+    "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
+}
+
+# The KEY=VALUE options of `start`: flag -> (its dest, the config section any
+# other key is set in, {key: the start option it stands for}).
+GROUPED_OPTIONS: dict[str, tuple[str, Optional[str], dict[str, str]]] = {
+    "--budget": ("budget", "budget", {"tokens": "token_budget", "aws": "aws_budget"}),
+    "--with": ("with_items", None, {"tool": "tools", "ext": "extensions"}),
+    "--egress": ("egress", "egress", {"allow": "egress_allow", "deny": "egress_deny", "undeny": "egress_undeny",
+                                      "packages": "egress_packages"}),
+    "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",
+                             "host_config": "git_host_config"}),
+    "--scan": ("scan", "analysis", {"after": "report_after", "every": "monitor_every"}),
+}
+LIST_OPTIONS = ("tools", "extensions", "egress_allow", "egress_deny", "egress_undeny", "git_credentials",
+                "git_host_config")
+NUMBER_OPTIONS = {"token_budget": int, "aws_budget": float, "report_after": int, "monitor_every": int}
+# Recorded next to start_options' own, under the names the Web UI's form sends.
+RECORDED_OPTIONS = ("egress_allow", "egress_deny", "egress_undeny", "egress_packages", "git_identity",
+                    "git_host_config", "git_ssh_key")
+ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
+IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
 
 # Shown by `cactus` alone and --help, `setup`, and a session started from the
 # terminal: the moments a person is looking at the screen, not every command.
@@ -51,6 +90,44 @@ BANNER = r"""
       ~~~~~|___|~~~~~
 """
 
+START_EPILOG = f"""\
+permissions:
+  POLICY is readonly, poweruser, viewonly, admin, securityaudit, a managed
+  policy name or an ARN, always within the role's own (cactus setup -p).
+  Without =POLICY, the configuration's (ReadOnlyAccess by default). Repeat -p
+  for several profiles or policies; -p {NO_AWS_TOKENS[0]} starts without any AWS access.
+
+KEY=VALUE options (-b, -w, --egress, --git, --scan):
+  Items separated by commas, or the option repeated. 0 turns a budget or a
+  scan off; -NAME in -w leaves a built-in tool or extension out. Any other
+  key of the section is set as with -s: --egress analysis=false is
+  -s egress.analysis=false. -s sets any configuration key, VALUE in YAML;
+  KEY+=VALUE adds to a list.
+
+examples:
+  cactus ~/proj -p dev=poweruser -p prod
+  cactus ~/proj --agent codex --egress allowlist,allow=example.com
+  cactus ~/proj -b tokens=500000,aws=5 --scan after=5,every=15
+  cactus ~/proj --git 'token=github.com,identity=Ada <ada@example.com>'
+
+cactus <workspace> is short for cactus start <workspace>. Docs: docs/cli.md"""
+
+SETUP_EPILOG = """\
+ceilings:
+  The POLICY after = becomes the role's own managed policy, the most any
+  session in that account can ever do: readonly, poweruser, viewonly, admin,
+  a managed policy name, an ARN, or a JSON file. It is never optional.
+  Who may assume the role (-t), the region and the organization id are read
+  from the deploying profile and shown before anything is deployed.
+
+examples:
+  cactus setup -p my-sandbox=poweruser
+  cactus setup -m org-management -o ou-abcd-dev00000=poweruser \\
+               -o ou-abcd-prod0000=readonly -a org-logging=my-org-trail
+  cactus setup examples/setup/teams.yaml
+
+Running it again applies the changes. Docs: docs/aws-setup.md"""
+
 
 def print_banner(stream=None) -> None:
     """The cactus, in green on a terminal that takes colours (NO_COLOR is respected)."""
@@ -59,11 +136,22 @@ def print_banner(stream=None) -> None:
     print(f"\033[32m{BANNER}\033[0m" if color else BANNER, file=stream)
 
 
+def top_help() -> str:
+    """`cactus` alone, or --help: the commands first, each with its argument, then how to read on."""
+    width = max(len(f"{name} {arg}") for name, (arg, _) in COMMAND_HELP.items()) + 2
+    rows = "\n".join(f"  {f'{name} {arg}':<{width}}{text}" for name, (arg, text) in COMMAND_HELP.items())
+    return (f"usage: {TOP_USAGE}\n\n"
+            "Run a coding agent (Claude Code, Codex) in a devcontainer with temporary, restricted\n"
+            f"AWS credentials.\n\ncommands:\n{rows}\n\n"
+            "cactus <workspace> is short for cactus start <workspace>.\n"
+            "cactus <command> -h lists a command's options. Docs: docs/cli.md")
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] in HELP_OPTIONS:
         print_banner()
-        build_parser().print_help()
+        print(top_help())
         return 0
     args = build_parser().parse_args(normalize_argv(argv))
     try:
@@ -80,287 +168,222 @@ def normalize_argv(argv: list[str]) -> list[str]:
     start options, for a proper "workspace required" error). A token after a value option
     (`-p x`, `-c cfg`) is that option's value, never the workspace.
     """
-    positional = first_positional(argv)
-    if positional is None:
+    index = first_positional(argv)
+    if index is None:
         has_options = any(token not in HELP_OPTIONS for token in argv)
         return ["start", *argv] if has_options else argv
-    return argv if positional in COMMANDS else ["start", *argv]
+    if argv[index] == "report":  # the earlier name of `scan`
+        return [*argv[:index], "scan", *argv[index + 1:]]
+    return argv if argv[index] in COMMANDS else ["start", *argv]
 
 
-def first_positional(argv: list[str]) -> Optional[str]:
-    tokens = iter(argv)
-    for token in tokens:
-        if token == "--":
-            return next(tokens, None)
-        if token in START_VALUE_OPTIONS:
-            next(tokens, None)  # the option's value
+def first_positional(argv: list[str]) -> Optional[int]:
+    """The index of the first positional token, or None."""
+    value_next = False
+    for index, token in enumerate(argv):
+        if value_next:  # the option's value
+            value_next = False
+        elif token == "--":
+            return index + 1 if index + 1 < len(argv) else None
+        elif token in START_VALUE_OPTIONS:
+            value_next = True
         elif not token.startswith("-"):
-            return token
+            return index
     return None
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="cactus",
-        description="Run a coding agent (Claude Code, Codex) in a devcontainer with temporary, restricted AWS "
-                    "credentials.",
-        epilog="cactus [options] <workspace> is shorthand for cactus start [options] <workspace>.",
-        allow_abbrev=False,
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
+class HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """
+    One line per option where the terminal allows: `-p, --permission
+    PROFILE[=POLICY]` instead of argparse's `-p PROFILE[=POLICY], --permission
+    PROFILE[=POLICY]`, aliases left out. The description and the epilog keep
+    their own layout, a short man page's.
+    """
 
-    start = sub.add_parser(
-        "start",
-        allow_abbrev=False,  # --policy must not silently mean --policy-file
-        help="start a session and open the editor in the container",
-        description="Start a session on a workspace directory and open the editor (VS Code, Cursor or Kiro) on "
-                    "the container, with the coding agent (Claude Code, Codex, or both) in it.",
-        epilog=(
-            "Examples: -p dev=poweruser -p prod   (dev with PowerUserAccess, prod with the configured policy);  "
-            "-p 'dev-*=ReadOnlyAccess' -p 'dev-*=AWSLambda_FullAccess'   (two policies for the matching profiles)."
-        ),
+    def __init__(self, prog: str) -> None:
+        super().__init__(prog, max_help_position=38)
+
+    def _format_action_invocation(self, action: argparse.Action) -> str:
+        if not action.option_strings:
+            return super()._format_action_invocation(action)
+        short = [s for s in action.option_strings if not s.startswith("--")][:1]
+        names = ", ".join(short + [s for s in action.option_strings if s.startswith("--")][:1])
+        if action.nargs == 0:
+            return names
+        return f"{names} {self._format_args(action, self._get_default_metavar_for_optional(action))}"
+
+
+def _command(sub: Any, name: str, **kwargs: Any) -> argparse.ArgumentParser:
+    """A subcommand with the house formatter, abbreviations off (--policy must not mean --policy-file)."""
+    return sub.add_parser(name, formatter_class=HelpFormatter, allow_abbrev=False, add_help=False, **kwargs)
+
+
+def _help_option(parser: argparse.ArgumentParser) -> None:
+    """-h last: the options that matter come first."""
+    parser.add_argument("-h", "--help", action="help", help="show this help")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cactus", usage=TOP_USAGE, allow_abbrev=False, add_help=False)
+    parser.format_help = lambda: top_help() + "\n"  # laid out by hand: the commands first
+    sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
+    _help_option(parser)
+
+    start = _command(
+        sub, "start", help=COMMAND_HELP["start"][1],
+        usage="cactus start [options] <workspace>",
+        description="Start a session on <workspace> and open the editor on its container, with the coding\n"
+                    "agent in it. Each option changes the configuration (~/.cactus/cactus.yaml, the Web UI's\n"
+                    "Settings) for this session only.",
+        epilog=START_EPILOG,
     )
-    start.add_argument("workspace", help="workspace directory (asks before creating a missing one)")
-    start.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
-    start.add_argument(
-        "--permission", "-p", action="append", metavar="PROFILE[=POLICY]",
-        help="host AWS profile (name or glob) to include, with the managed policy this session gets there, within "
-             "the role's own (`cactus setup -p` sets that one): "
-             "a short form (readonly, poweruser), a policy name or an ARN. Without =POLICY the profile gets the "
-             "policy from the config (ReadOnlyAccess by default). Repeat for several profiles or policies. "
-             f"-p {'|'.join(NO_AWS_TOKENS)} (alone) starts the session with no AWS access at all, like --no-aws",
-    )
-    start.add_argument(
-        "--no-aws", action="store_true",
-        help="no AWS credentials in this session: no role is assumed and ~/.aws is not mounted into the "
-             "container (same as -p none). The sandbox, the git review and the workspace still work",
-    )
-    start.add_argument(
-        "--policy-file", action="append", metavar="[PROFILE=]PATH",
-        help="inline JSON policy file added to the session policy of the matching profiles (of every profile without PROFILE=)",
-    )
-    start.add_argument(
-        "--role", "-r", action="append", metavar="[PROFILE=]ROLE",
-        help=f"IAM role name to assume in each account (default {DEFAULT_ROLE_NAME}); "
-             "with PROFILE= only for the matching profiles",
-    )
-    start.add_argument("--region", help="AWS region (overrides region)")
-    start.add_argument(
-        "--ask-access", "-a", type=parse_bool, metavar="true|false", default=None,
-        help="tell the agent the session's policies and rules (its managed instructions) and let it ask you for "
-             "extra AWS access with `cactus-perm`; you answer y/a/e/n on this terminal (e edits the statements in "
-             "your editor first). Default true; false mounts neither",
-    )
-    start.add_argument(
-        "--escalation-guard", "-g", choices=SESSION_ESCALATION_LEVELS, metavar="off|low|medium|high", default=None,
-        help="privilege-escalation denies added to this session's inline policy (default from config: off = only the "
-             "always-on sts:AssumeRole* deny); each level is a compact set that leaves room for grants",
-    )
-    start.add_argument(
-        "--egress", choices=EGRESS_MODES, metavar="open|allowlist", default=None,
-        help="outbound network access of the container (default from config: open). allowlist: only through the "
-             "session's proxy, to AWS, the model's API, the editor's servers, package registries and egress.allow",
-    )
-    start.add_argument(
-        "--agent", action="append", metavar="|".join([*sorted(AGENTS), NO_AGENT]), default=None,
-        help="the coding agent in the container (default from config: claude-code, or none with cursor and "
-             "kiro, which bring their own AI; codex is experimental): its extension, its managed instructions and "
-             "its sign-in (auth). Repeat it, or separate names with commas, for both in one session "
-             "(--agent claude-code,codex); none for the editor's own AI only",
-    )
-    start.add_argument(
-        "--ide", choices=sorted(EDITORS), default=None,
-        help="the editor that opens on the container (default from config: vscode; cursor and kiro are "
-             "experimental). VS Code and Cursor attach "
-             "with their Dev Containers extension; Kiro over SSH (Open Remote - SSH, and the Dev Containers CLI "
-             "on this machine)",
-    )
-    start.add_argument(
-        "--report-after", type=int, metavar="MINUTES", default=None,
-        help="run the activity report on its own that many minutes after this session ends (0: off). "
-             "Default from analysis.auto_minutes; it also turns on the checks and the AI review on permission "
-             "requests. The report sends the session's chat and AWS activity to a model",
-    )
-    start.add_argument(
-        "--monitor-every", type=int, metavar="MINUTES", default=None,
-        help="review the session's new AWS activity every that many minutes while it runs (0: off, 5-240), "
-             "alerting only on anomalies. Default from analysis.monitor_minutes",
-    )
-    start.add_argument(
-        "--token-budget", type=int, metavar="TOKENS", default=None,
-        help="the agents' token budget for this session (0: none). Default from budget.agent_tokens; over it "
-             "you are notified, or with budget.enforce the session stops",
-    )
-    start.add_argument(
-        "--aws-budget", type=float, metavar="USD", default=None,
-        help="the AWS spend budget for this session in US dollars, estimated by the live monitor (0: none). "
-             "Default from budget.aws_usd; over it you are notified, or with budget.enforce the session's AWS "
-             "credentials are revoked",
-    )
-    start.add_argument(
-        "--extension", "-e", action="append", metavar="ID",
-        help="extra editor extension (publisher.name) for this session, added to the config's `extensions`; repeatable",
-    )
-    start.add_argument(
-        "--tool", "-t", action="append", metavar="PACKAGE",
-        help="extra Ubuntu package baked into the tools image for this session, added to the config's `tools` "
-             "(a new package set builds a new image once); repeatable",
-    )
-    start.add_argument(
-        "--org", metavar="NAME",
-        help="organization settings file to lay over the config "
-             f"(<orgs_dir>/NAME.yaml, default dir {DEFAULT_ORGS_DIR}); default: the one selected in the UI's Settings",
-    )
-    start.add_argument(
-        "--set", "-s", action="append", metavar="KEY=VALUE", dest="settings",
-        help="any key of the config file for this session, dotted into its section, the value in YAML: "
-             "--set egress.deny+=example.com (+= adds to a list), --set egress.packages=false, "
-             "--set 'git.identity={name: Ada, email: ada@example.com}'. Checked as in the file; repeatable",
-    )
-    start.add_argument(
-        "--git-token", action="append", metavar="HOST|none",
-        help="give this session only the git.credentials token of HOST (repeatable); none: no token",
-    )
-    start.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the policy table or the new directory")
+    start.add_argument("workspace", help="the project directory (asks before creating a missing one)")
+    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[=POLICY]",
+                       help="host AWS profile (name or glob) and its session policy")
+    start.add_argument("-r", "--role", action="append", metavar="[PROFILE=]ROLE",
+                       help=f"IAM role to assume (default {DEFAULT_ROLE_NAME})")
+    start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
+                       help="the agent may ask you for more AWS access (on by default)")
+    start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
+                       help=f"privilege-escalation denies: {', '.join(SESSION_ESCALATION_LEVELS)}")
+    start.add_argument("-b", "--budget", action="append", metavar="KEY=VALUE,...",
+                       help="tokens=N, aws=USD (estimated), enforce=true|false")
+    start.add_argument("-w", "--with", dest="with_items", action="append", metavar="KEY=VALUE,...",
+                       help="tool=PACKAGE (tools image), ext=PUBLISHER.NAME (editor)")
+    start.add_argument("-s", "--set", dest="settings", action="append", metavar="KEY=VALUE",
+                       help="any configuration key, for this session")
+    start.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    start.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm the policies or a new workspace")
+    start.add_argument("--agent", action="append", metavar="NAME[,NAME]", default=None,
+                       help=f"{', '.join(sorted(AGENTS))}, or {NO_AGENT}: the editor's own AI")
+    start.add_argument("--ide", choices=sorted(EDITORS), metavar="NAME", default=None,
+                       help=f"the editor: {', '.join(EDITORS)}")
+    start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
+                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL")
+    start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
+                       help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY")
+    start.add_argument("--scan", action="append", metavar="KEY=VALUE,...",
+                       help="after=MIN (when the session ends), every=MIN (while it runs)")
+    start.add_argument("--policy-file", action="append", metavar="[PROFILE=]PATH",
+                       help="inline JSON policy, for the matching profiles or all")
+    start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
+    start.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
     start.add_argument("--no-ide", action="store_true", help="do not open the editor")
+    _help_option(start)
     start.set_defaults(func=cmd_start)
 
-    setup = sub.add_parser(
-        "setup",
-        allow_abbrev=False,  # --permission must not silently mean --permission-set (-t's earlier name)
-        help="deploy the cactus role (and the Athena table) in one account or across an organization",
-        description="Deploy the IAM role the agent assumes (iam/cactus-agent-role.yaml): as a CloudFormation stack "
-                    "in one account (-p), or as service-managed StackSets on organizational units (-m and -o, run "
-                    "with the management account's profile); optionally the Athena table over the organization "
-                    "trail (-a). Who the role trusts (-t), the region and the organization id are read "
-                    "from the deploying profile, and shown before anything is deployed. A setup file says the same "
-                    "and more (several roles, single accounts of an OU, source identity). Running it again applies "
-                    "the changes.",
-        epilog="Examples: -p my-sandbox=poweruser   (one account);  -m org-management -o ou-abcd-dev00000=poweruser "
-               "-o ou-abcd-prod0000=readonly -a org-logging=my-org-trail   (an organization, with Athena);  "
-               "examples/setup/teams.yaml   (a file). The policy after = is never optional. See docs/aws-setup.md.",
-    )
-    setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the flags below")
-    setup.add_argument(
-        "--permission", "-p", metavar="PROFILE=POLICY",
-        help="deploy the role in this profile's own account. POLICY becomes the role's own managed policy, so it is "
-             "the ceiling of every session in that account: the most one will ever be able to do, whatever policy it "
-             "is started with. A short form (readonly, poweruser, viewonly, admin), a managed policy name, an ARN, or "
-             "a JSON policy file (*.json, created as the role's own managed policy); always spelled out, there is no "
-             "default",
-    )
-    setup.add_argument(
-        "--management", "-m", metavar="PROFILE",
-        help="deploy as StackSets from this profile: the management account, or an account registered as a "
-             "delegated CloudFormation administrator (setup tells the two apart itself). The organizational "
-             "units come from -o",
-    )
-    setup.add_argument(
-        "--ou", "-o", action="append", metavar="OU=POLICY",
-        help="organizational unit (ou-..., or the root r-... for the whole organization) to deploy to, with the "
-             "policy the role gets there; repeatable. OUs sharing a policy share one role, a different one gets "
-             "a role of its own",
-    )
-    setup.add_argument(
-        "--athena", "-a", metavar="[PROFILE=]BUCKET",
-        help="also deploy the Athena table over the organization trail, in the log archive account: PROFILE is its "
-             "host profile, BUCKET the bucket the trail delivers to (the organization id is read from AWS)",
-    )
-    setup.add_argument(
-        "--trust", "-t", "--permission-set", dest="trust", metavar="PERMISSION_SET|ARN",
-        help="who may assume the role: an IAM Identity Center permission set, or an IAM role or user ARN, where * "
-             "matches any characters (arn:aws:iam::*:role/Developers). Default: the deploying profile's permission "
-             "set or, for a profile that is not an Identity Center session, its own role or user",
-    )
-    setup.add_argument(
-        "--role", "-r", metavar="NAME",
-        help=f"name of the IAM role to deploy in AWS (default {DEFAULT_ROLE_NAME}; with several ceilings, each role "
-             "is named after its own). The client config then needs the same `role_name`",
-    )
-    setup.add_argument("--region", help="region for the stacks or the StackSet instances (default: the deploying "
-                                        "profile's own; without one, setup asks)")
-    setup.add_argument(
-        "--org", metavar="NAME",
-        help=f"write the matching client settings to <orgs_dir>/NAME.yaml (default dir {DEFAULT_ORGS_DIR}): NAME is "
-             "a name you choose for the file, to select in the UI's Settings. An existing file is never "
-             "overwritten. With a setup file, it wins over its `client.org`",
-    )
-    setup.add_argument("--profile", help="host profile that deploys (with a setup file: overrides its `profile`)")
-    setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
-    setup.add_argument("--yes", "-y", action="store_true", help="do not ask to confirm the plan")
-    setup.add_argument("--config", "-c", type=Path, help=f"config file, for orgs_dir (default: {DEFAULT_CONFIG_PATH})")
-    setup.set_defaults(func=cmd_setup)
-
-    stop = sub.add_parser("stop", help="stop the session running on a workspace")
-    stop.add_argument("workspace", help="workspace directory")
+    stop = _command(sub, "stop", help=COMMAND_HELP["stop"][1], usage="cactus stop <workspace>")
+    stop.add_argument("workspace", help="the session's workspace directory")
+    _help_option(stop)
     stop.set_defaults(func=cmd_stop)
 
-    report = sub.add_parser("report", help="offline activity analysis of a finished session")
-    report.add_argument("session_id", nargs="?", help="session id (omit to list recent sessions)")
-    report.add_argument("--config", "-c", type=Path, help=f"config file (default: {DEFAULT_CONFIG_PATH})")
-    report.add_argument("--no-analysis", action="store_true", help="collect the evidence only, do not run the sandboxed analysis")
-    report.add_argument("--build", action="store_true", help="rebuild the analyzer image even if it exists")
-    report.add_argument("--level", choices=("critical", "medium", "low"), help="report level (default from config: critical); low also analyses read events")
-    report.add_argument("--org", metavar="NAME", help="organization settings file to use")
-    report.add_argument(
-        "--athena", type=parse_bool, metavar="true|false", default=None,
-        help="query the organizational trail's Athena table in the logging account instead of CloudTrail "
-             "LookupEvents (default from logging_account.athena.enabled)",
+    scan = _command(
+        sub, "scan", help=COMMAND_HELP["scan"][1],
+        usage="cactus scan [options] [<session id>]",
+        description="Collect a finished session's AWS activity (CloudTrail) and chat, check them, and have a\n"
+                    "model analyse them in the sandbox: the session's activity report. Without an id, the\n"
+                    "recent sessions.",
+        epilog="Docs: docs/reports.md",
     )
-    report.add_argument(
-        "--engine", choices=ANALYSIS_ENGINES, default=None,
-        help="where the analysis runs: claude or codex (the sandbox, on that agent's login) or bedrock "
-             "(Amazon Nova on analysis.profile, no Claude or OpenAI tokens); default from analysis.engine, "
-             "else the session's agent",
+    scan.add_argument("session_id", nargs="?", metavar="session id", help="the session (omit to list recent sessions)")
+    scan.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    scan.add_argument("--level", choices=("critical", "medium", "low"), metavar="LEVEL",
+                      help="critical (default), medium, or low: read events too")
+    scan.add_argument("--no-analysis", action="store_true", help="evidence and rule-based findings only, no model")
+    scan.add_argument("--engine", choices=ANALYSIS_ENGINES, metavar="ENGINE", default=None,
+                      help="claude or codex (the sandbox), or bedrock (Amazon Nova on analysis.profile)")
+    scan.add_argument("--athena", type=parse_bool, metavar="true|false", default=None,
+                      help="the organization trail through Athena, not CloudTrail LookupEvents")
+    scan.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
+    scan.add_argument("--no-notify", action="store_true", help="do not raise a notification")
+    scan.add_argument("--build", action="store_true", help="rebuild the analysis image")
+    # Used by the automatic scan (analysis.auto_minutes): wait N seconds first, so CloudTrail can catch up.
+    scan.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
+    _help_option(scan)
+    scan.set_defaults(func=cmd_scan)
+
+    setup = _command(
+        sub, "setup", help=COMMAND_HELP["setup"][1],
+        usage="cactus setup [options] [<file>]",
+        description="Deploy the IAM role the agent assumes (iam/cactus-agent-role.yaml): a CloudFormation\n"
+                    "stack in one account (-p), or StackSets on organizational units (-m and -o), and\n"
+                    "optionally the Athena table over the organization trail (-a). A setup file says the\n"
+                    "same and more (several roles, single accounts of an OU, source identity).",
+        epilog=SETUP_EPILOG,
     )
-    report.add_argument("--no-notify", action="store_true", help="do not raise a UI notification for this run")
-    # Used by the automatic analysis (analysis.auto_minutes): wait N seconds first, so CloudTrail can catch up.
-    report.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
-    report.set_defaults(func=cmd_report)
+    setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the options")
+    setup.add_argument("-p", "--permission", metavar="PROFILE=POLICY",
+                       help="deploy in this profile's account; POLICY is the role's ceiling")
+    setup.add_argument("-m", "--management", metavar="PROFILE",
+                       help="StackSets from the management or delegated admin account")
+    setup.add_argument("-o", "--ou", action="append", metavar="OU=POLICY",
+                       help="organizational unit (ou-..., or the root r-...) and its ceiling")
+    setup.add_argument("-a", "--athena", metavar="[PROFILE=]BUCKET",
+                       help="the Athena table over the trail's bucket (log archive account)")
+    # --permission-set: -t's earlier name, still read
+    setup.add_argument("-t", "--trust", "--permission-set", dest="trust", metavar="PERMISSION_SET|ARN",
+                       help="who may assume the role (* matches in an ARN)")
+    setup.add_argument("-r", "--role", metavar="NAME",
+                       help=f"the role's name (default {DEFAULT_ROLE_NAME}, the config's role_name)")
+    setup.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm the plan")
+    setup.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file, for orgs_dir")
+    setup.add_argument("--region", metavar="REGION", help="the stacks' region (default: the deploying profile's)")
+    setup.add_argument("--org", metavar="NAME",
+                       help="write the client settings to ~/.cactus/orgs/NAME.yaml")
+    setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
+    setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
+    _help_option(setup)
+    setup.set_defaults(func=cmd_setup)
 
     return parser
 
 
 def cmd_start(args: argparse.Namespace) -> int:
     print_banner()
+    grouped, group_settings = grouped_options(args)  # before the workspace: a typo creates no directory
     workspace = resolve_workspace(args.workspace, create=True, assume_yes=args.yes)
     org = selected_org(args)
-    no_aws = wants_no_aws(args.permission or [], args.no_aws)
+    no_aws = wants_no_aws(args.permission or [])
     agents = agent_args(args.agent)
     profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
     role_name, roles = parse_role_args(args.role or [])
     if org:
         print(f"Organization settings: {org}")
-    git_tokens = git_token_args(args.git_token)
+    settings = [*(args.settings or []), *group_settings]
+    recorded = {key: grouped[key] for key in RECORDED_OPTIONS if key in grouped}
     config = Config.load(
         config_path=args.config,
         org=org,
-        settings=args.settings or (),
+        settings=option_settings({**recorded, "settings": settings}),
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
             "role_name": role_name, "roles": roles or None, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
-            "extensions": args.extension or None, "tools": args.tool or None, "egress": args.egress,
-            "analysis": _analysis_overrides(args), "budget": budget_overrides(args.token_budget, args.aws_budget),
+            "extensions": grouped.get("extensions"), "tools": grouped.get("tools"), "egress": grouped.get("egress"),
+            "analysis": analysis_overrides(grouped.get("report_after"), grouped.get("monitor_every")),
+            "budget": budget_overrides(grouped.get("token_budget"), grouped.get("aws_budget")),
             "agent": agents, "ide": args.ide,
         },
     )
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
-    if git_tokens is not None:
-        config.keep_git_tokens(git_tokens)
+    if grouped.get("git_ssh_key") and config.git.ssh_key is None:
+        raise ValueError("--git ssh_key=true: the config sets no git.ssh_key")
+    if "git_credentials" in grouped:
+        config.keep_git_tokens(grouped["git_credentials"])
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
-        extensions=args.extension, tools=args.tool, egress=args.egress, launch_ide=not args.no_ide,
-        config_path=str(args.config) if args.config else None, org=org,
-        report_after=args.report_after, monitor_every=args.monitor_every,
-        token_budget=args.token_budget, aws_budget=args.aws_budget,
+        extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
+        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None, org=org,
+        report_after=grouped.get("report_after"), monitor_every=grouped.get("monitor_every"),
+        token_budget=grouped.get("token_budget"), aws_budget=grouped.get("aws_budget"),
         agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
-        settings=args.settings, git_credentials=git_tokens,
+        settings=settings, git_credentials=grouped.get("git_credentials"),
     )
+    options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
         options=options,
@@ -376,6 +399,80 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def grouped_options(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    """
+    The KEY=VALUE items of -b, -w, --egress, --git and --scan (GROUPED_OPTIONS):
+    the start options they stand for, under the record's names, and the
+    `--set` items of the other keys of each section.
+
+    Raises:
+        ValueError: an item that is not KEY=VALUE, or a value of the wrong kind.
+    """
+    options: dict[str, Any] = {}
+    settings: list[str] = []
+    for flag, (dest, section, keys) in GROUPED_OPTIONS.items():
+        for value in getattr(args, dest, None) or []:
+            for item in filter(None, (part.strip() for part in value.split(","))):
+                match = ITEM_PATTERN.match(item)
+                if match is None:
+                    if flag == "--egress" and item in EGRESS_MODES:
+                        options["egress"] = item
+                        continue
+                    modes = f"{', '.join(EGRESS_MODES)} or " if flag == "--egress" else ""
+                    raise ValueError(f"{flag} {item!r}: expected {modes}KEY=VALUE ({', '.join(keys)})")
+                key, op, raw = match.group(1), match.group(2), match.group(3).strip()
+                if key in keys:
+                    _set_option(options, settings, flag, key, keys[key], raw)
+                elif section:
+                    settings.append(f"{section}.{key}{op}{raw}")
+                else:
+                    raise ValueError(f"{flag} {item!r}: the keys are {', '.join(keys)}")
+    return options, settings
+
+
+def _set_option(options: dict[str, Any], settings: list[str], flag: str, key: str, name: str, raw: str) -> None:
+    """One `KEY=VALUE` item of a grouped option, as the start option `name`."""
+    where = f"{flag} {key}="
+    if name in NUMBER_OPTIONS:
+        try:
+            options[name] = NUMBER_OPTIONS[name](raw)
+        except ValueError:
+            raise ValueError(f"{where}{raw!r}: expected a number") from None
+    elif name in LIST_OPTIONS:
+        if not raw:
+            raise ValueError(f"{where}: the value is empty")
+        values = options.setdefault(name, [])
+        if name != "git_credentials":
+            values.append(raw)
+        elif raw.lower() != "none":  # token=none: no token at all, which is still a choice
+            values.append(raw.lower())
+    elif name == "git_identity":
+        identity = IDENTITY_PATTERN.match(raw)
+        if identity:
+            options[name] = {"name": identity.group(1), "email": identity.group(2)}
+        elif raw in ("host", "none"):
+            options[name] = raw
+        else:
+            raise ValueError(f"{where}{raw!r}: expected host, none, or 'Name <email>'")
+    elif name == "git_ssh_key":  # false leaves the configured key out; anything else is a key file
+        try:
+            options[name] = _bool(raw)
+        except ValueError:
+            settings.append(f"git.ssh_key={raw}")
+    else:  # egress_packages
+        try:
+            options[name] = _bool(raw)
+        except ValueError:
+            raise ValueError(f"{where}{raw!r}: expected true or false") from None
+
+
+def _bool(value: str) -> bool:
+    try:
+        return parse_bool(value)
+    except argparse.ArgumentTypeError as e:
+        raise ValueError(str(e)) from None
+
+
 # `setup` flags that describe a deployment on their own; a setup file says all of it already.
 SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
                       ("-t", "trust"), ("--region", "region"), ("-r", "role"))
@@ -386,23 +483,15 @@ def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
     return [name.strip() for value in values or [] for name in value.split(",") if name.strip()] or None
 
 
-def git_token_args(values: Optional[list[str]]) -> Optional[list[str]]:
-    """--git-token HOST (repeatable, or separated by commas): the hosts; [] for none; None without the flag."""
-    if not values:
-        return None
-    hosts = [h.strip().lower() for value in values for h in value.split(",") if h.strip()]
-    return [h for h in hosts if h != "none"]
-
-
-def _analysis_overrides(args: argparse.Namespace) -> Optional[dict[str, int]]:
-    """`--report-after` and `--monitor-every` as the `analysis:` keys they set; None when neither was given."""
-    given = {key: value for key, value in (("auto_minutes", args.report_after),
-                                           ("monitor_minutes", args.monitor_every)) if value is not None}
+def analysis_overrides(report_after: Optional[int], monitor_every: Optional[int]) -> Optional[dict[str, int]]:
+    """`--scan after=` and `every=` as the `analysis:` keys they set; None when neither was given."""
+    given = {key: value for key, value in (("auto_minutes", report_after),
+                                           ("monitor_minutes", monitor_every)) if value is not None}
     return given or None
 
 
 def budget_overrides(tokens: Optional[float], usd: Optional[float]) -> Optional[dict[str, Any]]:
-    """`--token-budget` and `--aws-budget` as the `budget:` keys they set (0: none for this session); None without."""
+    """`--budget tokens=` and `aws=` as the `budget:` keys they set (0: none for this session); None without."""
     given = {key: (value or None) for key, value in (("agent_tokens", tokens), ("aws_usd", usd)) if value is not None}
     return given or None
 
@@ -473,7 +562,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0 if stop_workspace(str(resolve_workspace(args.workspace))) else 1
 
 
-def cmd_report(args: argparse.Namespace) -> int:
+def cmd_scan(args: argparse.Namespace) -> int:
     from .report import run_report  # boto3 CloudTrail + docker: imported only when needed
 
     layout = Layout()
@@ -482,7 +571,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         if not sessions:
             print("No sessions recorded yet.")
             return 1
-        print("Recent sessions (cactus report <session-id>):")
+        print("Recent sessions (cactus scan <session-id>):")
         for meta in sessions:
             status = "ended " + meta.end_time[:16] if meta.end_time else "running"
             print(f"  {meta.session_id}  {meta.start_time[:16]}  {status}  {', '.join(meta.profiles)}  {meta.workspace_path or ''}")
@@ -516,16 +605,17 @@ def selected_org(args: argparse.Namespace) -> Optional[str]:
     return getattr(args, "org", None) or read_active_org()
 
 
-def wants_no_aws(permissions: list[str], flag: bool) -> bool:
+def wants_no_aws(permissions: list[str], flag: bool = False) -> bool:
     """
-    True when this start asks for no AWS access: `--no-aws`, or `-p none` (see
-    NO_AWS_TOKENS). A no-AWS token cannot be mixed with real profiles - the two
-    ask for opposite things, and silently picking one would be a surprise.
+    True when this start asks for no AWS access: `-p none` (see NO_AWS_TOKENS),
+    or `flag` (the Web UI's `no_aws`). A no-AWS token cannot be mixed with real
+    profiles - the two ask for opposite things, and silently picking one would
+    be a surprise.
     """
     tokens = [v for v in permissions if v.strip().lower() in NO_AWS_TOKENS]
     others = [v for v in permissions if v.strip().lower() not in NO_AWS_TOKENS]
     if (tokens or flag) and others:
-        asked = f"-p {tokens[0]}" if tokens else "--no-aws"
+        asked = f"-p {tokens[0]}" if tokens else "no_aws"
         raise ValueError(f"{asked} means no AWS access at all; it cannot be combined with -p {others[0]}")
     return flag or bool(tokens)
 

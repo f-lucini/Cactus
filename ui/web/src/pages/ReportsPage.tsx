@@ -1,5 +1,5 @@
 /**
- * Reports page: the `cactus report` command per session and the report itself.
+ * Reports page: a scan per session (`cactus scan`) and the report it wrote.
  */
 
 import { useEffect, useState } from 'react';
@@ -62,11 +62,11 @@ export function ReportsPage() {
     setError(null);
     try {
       await api.generateReport(sessionId, level === 'off' ? { noAnalysis: true } : { level });
-      setNotice(`Report generation started for ${sessionId}`);
+      setNotice(`Scan started for ${sessionId}`);
       const data = await api.getReports();
       setReports(data);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to generate report');
+      setError(e instanceof Error ? e.message : 'Failed to start the scan');
     } finally {
       setGenerating(null);
     }
@@ -115,7 +115,7 @@ export function ReportsPage() {
                     disabled={generating === report.session_id}
                     onClick={(e) => { e.stopPropagation(); handleGenerate(report.session_id); }}
                   >
-                    {generating === report.session_id ? '…' : report.has_report ? 'Regenerate' : 'Generate'}
+                    {generating === report.session_id ? '…' : report.has_report ? 'Scan again' : 'Scan'}
                   </Button>
                 </div>
                 <div style={{ ...s.muted, fontSize: 11 }}>
@@ -147,7 +147,7 @@ export function ReportsPage() {
             <div style={s.empty}>
               <p>No report for this session yet.</p>
               <Button kind="primary" style={{ marginTop: 12 }} disabled={generating === selected.session_id} onClick={() => handleGenerate(selected.session_id)}>
-                {generating === selected.session_id ? 'Starting…' : `Generate report (level ${level})`}
+                {generating === selected.session_id ? 'Starting…' : `Scan (level ${level})`}
               </Button>
             </div>
           ) : (

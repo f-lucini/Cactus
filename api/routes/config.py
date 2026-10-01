@@ -441,7 +441,7 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
 # read and written through the routes above with ?org=NAME; these routes list
 # them, delete one, and select the one sessions use when none is named. The
 # selection is kept in ~/.cactus/active-org, which `cactus start` and `cactus
-# report` read too, so the UI and the CLI never disagree about which applies.
+# scan` read too, so the UI and the CLI never disagree about which applies.
 
 
 def _orgs_dir() -> Path:

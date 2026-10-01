@@ -1,10 +1,10 @@
 /**
  * Start a session with the options `cactus start` takes:
  *
- *   workspace, -p PROFILE[=POLICY] (repeatable), --policy-file [PROFILE=]PATH,
- *   --role [PROFILE=]ROLE, --region, --ask-access, --escalation-guard,
- *   --egress, --agent, --ide, --extension, --tool, --report-after, --monitor-every, --token-budget, --aws-budget,
- *   --set KEY=VALUE, --git-token, --no-ide, --yes (create the directory), --config.
+ *   workspace, -p PROFILE[=POLICY] (repeatable, -p none), -r [PROFILE=]ROLE, -a, -g,
+ *   -b tokens=,aws=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide,
+ *   --egress MODE,allow=,deny=,undeny=,packages=, --git token=,identity=,ssh_key=,host_config=,
+ *   --scan after=,every=, --policy-file [PROFILE=]PATH, --region, --no-ide.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
  * CLI's own parsing and the "equivalent command" under Advanced is exact. A
@@ -12,7 +12,8 @@
  *
  * The network and git settings are keys of the config file: they are sent
  * as fields, which the backend turns into the `--set KEY=VALUE` items they
- * stand for (so the file's own checks apply), and the command shows them so.
+ * stand for (so the file's own checks apply), and the command shows them as
+ * the --egress and --git items that do the same.
  * A token is a file on this machine: the form sends its path, never the token.
  */
 
@@ -409,7 +410,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       >
         <label style={{ ...s.row, gap: 8, marginBottom: 8, cursor: 'pointer' }}>
           <input type="checkbox" checked={noAws} onChange={(e) => setNoAws(e.target.checked)} />
-          <span>No AWS access (<code style={s.mono}>--no-aws</code>, same as <code style={s.mono}>-p none</code>)</span>
+          <span>No AWS access (<code style={s.mono}>-p none</code>)</span>
         </label>
         {!noAws && (
           <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={showAdvanced} />
@@ -423,20 +424,20 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
         <div style={{ marginTop: 8, paddingLeft: 12, borderLeft: `2px solid ${colors.border}` }}>
           <Group title="AWS">
             <div style={styles.grid3}>
-              <Field label="IAM role, every profile (--role)">
+              <Field label="IAM role, every profile (-r)">
                 <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
               </Field>
               <Field label="Region (--region)">
                 <input style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />
               </Field>
-              <Field label="Permission requests (--ask-access)">
+              <Field label="Permission requests (-a)">
                 <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
                   <option value="true">On: cactus-perm and the session's instructions</option>
                   <option value="false">Off</option>
                 </select>
               </Field>
             </div>
-            <Field label="Escalation guard (--escalation-guard)">
+            <Field label="Escalation guard (-g)">
               {escalating.length > 0 && !noAws && (
                 <div style={styles.guardWarning}>
                   <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
@@ -463,7 +464,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <Group title="Container">
             <div style={styles.grid2}>
-              <Field label="Extensions (--extension)" hint="Added to the built-in ones and the config's; ✕ on Live Preview leaves it out.">
+              <Field label="Extensions (-w ext=)" hint="Added to the built-in ones and the config's; ✕ on Live Preview leaves it out.">
                 <BuiltInList
                   fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
                   fixedTitle="Installed in every session (built in, or from the config)"
@@ -476,7 +477,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   hint="publisher.name"
                 />
               </Field>
-              <Field label="Tools in the image (--tool)" hint="Ubuntu packages; a new set builds a new image once. ✕ on aws-cli or terraform leaves it out.">
+              <Field label="Tools in the image (-w tool=)" hint="Ubuntu packages; a new set builds a new image once. ✕ on aws-cli or terraform leaves it out.">
                 <BuiltInList
                   fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...addedOnly(config?.tools || [])]}
                   fixedTitle="In every image (built in, or from the config)"
@@ -503,7 +504,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
               </Field>
               {allowlistOn && (
-                <Field label="Package registries (egress.packages)" hint="PyPI, npm and the Terraform registry.">
+                <Field label="Package registries (--egress packages=)" hint="PyPI, npm and the Terraform registry.">
                   <DefaultSelect value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
                     configValue={config?.egress?.packages === false ? 'false' : 'true'}
                     options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
@@ -512,7 +513,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </div>
             {allowlistOn && (
               <div style={styles.grid2}>
-                <Field label="Allowed hosts (egress.allow)" hint="Added to what this session reaches anyway. Hover a built-in host and click ✕ to deny it.">
+                <Field label="Allowed hosts (--egress allow=)" hint="Added to what this session reaches anyway. Hover a built-in host and click ✕ to deny it.">
                   <ListEditor
                     fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
                     takeBack={egressBuiltin}
@@ -528,7 +529,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     hint="a host name or *.domain"
                   />
                 </Field>
-                <Field label="Denied hosts (egress.deny)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (egress.undeny).">
+                <Field label="Denied hosts (--egress deny=)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (undeny=).">
                   <ListEditor
                     fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || []).filter(shownInDeny)])]}
                     fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
@@ -552,7 +553,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <Group title="Git">
             <div style={styles.grid2}>
-              <Field label="Identity (git.identity)" hint="host: user.name and user.email from your git config.">
+              <Field label="Identity (--git identity=)" hint="host: user.name and user.email from your git config.">
                 <DefaultSelect value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
                   configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
                   options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
@@ -563,7 +564,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   </div>
                 )}
               </Field>
-              <Field label="Config carried over (git.host_config)" hint="Added to the config's. Keys that run a command or hand out credentials are refused.">
+              <Field label="Config carried over (--git host_config=)" hint="Added to the config's. Keys that run a command or hand out credentials are refused.">
                 <ListEditor
                   fixed={config?.git?.host_config || []}
                   fixedTitle="From the config"
@@ -575,7 +576,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                 />
               </Field>
             </div>
-            <Field label="Access (git.credentials, git.ssh_key)" hint="Tick which of the config's this session gets (Settings keeps them for every session).">
+            <Field label="Access (--git token=, ssh_key=)" hint="Tick which of the config's this session gets (Settings keeps them for every session).">
               {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (below, or in Settings).</span>}
               {tokenHosts.map((host) => (
                 <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
@@ -595,12 +596,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </Field>
           </Group>
 
-          <Group title="Reports, monitoring and budget">
+          <Group title="Scans and budget">
             <div style={styles.grid2}>
-              <Field label="Report after the session, minutes (--report-after)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
+              <Field label="Scan after the session, minutes (--scan after=)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
                 <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
               </Field>
-              <Field label="Live monitoring every, minutes (--monitor-every)" hint="0: off, or 5-240. Alerts only on anomalies.">
+              <Field label="Live monitoring every, minutes (--scan every=)" hint="0: off, or 5-240. Alerts only on anomalies.">
                 <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />
               </Field>
             </div>
@@ -613,10 +614,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               {chosenAgents.length === 0 && analysisEngine === 'codex' && <> That needs a Codex login from an earlier session.</>}
             </div>
             <div style={styles.grid2}>
-              <Field label="Token budget (--token-budget)" hint={`The agents' tokens for this session; 0: none. ${enforce ? 'Over it the session stops (budget.enforce).' : 'Over it you are alerted.'}`}>
+              <Field label="Token budget (-b tokens=)" hint={`The agents' tokens for this session; 0: none. ${enforce ? 'Over it the session stops (budget.enforce).' : 'Over it you are alerted.'}`}>
                 <input style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
               </Field>
-              <Field label="AWS budget, USD (--aws-budget)" hint={monitorOn
+              <Field label="AWS budget, USD (-b aws=)" hint={monitorOn
                 ? `An approximate estimate by live monitoring; 0: none. ${enforce ? 'Over it the AWS credentials are revoked (budget.enforce).' : 'Over it you are alerted.'}`
                 : 'Estimated by live monitoring, which is off for this session: not checked.'}>
                 <input style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />
@@ -628,7 +629,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           </Group>
 
           <Group title="Command">
-            <Field label="Config file (--config)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
+            <Field label="Config file (-c)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
               <PathInput value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />
             </Field>
             <Field label="Equivalent command">

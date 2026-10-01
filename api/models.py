@@ -98,28 +98,28 @@ class StartSessionRequest(BaseModel):
                           "several in one session (default from config)")
     ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
     escalation_guard: Optional[str] = Field(
-        None, description="--escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
+        None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
     )
     egress: Optional[str] = Field(
         None, description="--egress open|allowlist: outbound network access of the container (default from config)",
     )
-    extensions: list[str] = Field(default_factory=list, description="--extension ID: extra VS Code extensions, added to the config's")
-    tools: list[str] = Field(default_factory=list, description="--tool PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
+    extensions: list[str] = Field(default_factory=list, description="--with ext=ID: extra VS Code extensions, added to the config's")
+    tools: list[str] = Field(default_factory=list, description="--with tool=PACKAGE: extra Ubuntu packages in the tools image, added to the config's")
     # Strict here and below: `true` must not pass as 1 minute, nor "no" as false.
     report_after: Optional[int] = Field(
-        None, strict=True, description="--report-after MINUTES: the activity report that many minutes after the "
+        None, strict=True, description="--scan after=MINUTES: the activity scan that many minutes after the "
                                        "session ends (0: off; default from analysis.auto_minutes)",
     )
     monitor_every: Optional[int] = Field(
-        None, strict=True, description="--monitor-every MINUTES: live monitoring of the session's AWS activity "
+        None, strict=True, description="--scan every=MINUTES: live monitoring of the session's AWS activity "
                                        "(0: off; default from analysis.monitor_minutes)",
     )
     token_budget: Optional[int] = Field(
-        None, strict=True, description="--token-budget TOKENS: the agents' token budget for this session "
+        None, strict=True, description="--budget tokens=N: the agents' token budget for this session "
                                        "(0: none; default from budget.agent_tokens)",
     )
     aws_budget: Optional[float] = Field(
-        None, description="--aws-budget USD: the estimated AWS spend budget for this session, with live "
+        None, description="--budget aws=USD: the estimated AWS spend budget for this session, with live "
                           "monitoring (0: none; default from budget.aws_usd)",
     )
     settings: list[str] = Field(
@@ -128,31 +128,31 @@ class StartSessionRequest(BaseModel):
     )
     # The settings the form edits, each the `--set` it stands for
     # (routes/sessions.py), so the file's own parsers check them.
-    egress_allow: list[str] = Field(default_factory=list, description="egress.allow: extra hosts for this session, added to the config's")
-    egress_deny: list[str] = Field(default_factory=list, description="egress.deny: extra hosts never reachable in this session, added to the config's")
-    egress_undeny: list[str] = Field(default_factory=list, description="egress.undeny: built-in deny entries lifted in this session, added to the config's")
-    egress_packages: Optional[bool] = Field(None, strict=True, description="egress.packages for this session (default from config)")
+    egress_allow: list[str] = Field(default_factory=list, description="--egress allow=HOST (egress.allow): extra hosts for this session, added to the config's")
+    egress_deny: list[str] = Field(default_factory=list, description="--egress deny=HOST (egress.deny): extra hosts never reachable in this session, added to the config's")
+    egress_undeny: list[str] = Field(default_factory=list, description="--egress undeny=HOST (egress.undeny): built-in deny entries lifted in this session, added to the config's")
+    egress_packages: Optional[bool] = Field(None, strict=True, description="--egress packages=BOOL (egress.packages) for this session (default from config)")
     git_identity: Optional[Union[str, dict[str, str]]] = Field(
-        None, description="git.identity for this session: host, none, or {name, email} (default from config)",
+        None, description="--git identity= (git.identity) for this session: host, none, or {name, email} (default from config)",
     )
     git_host_config: list[str] = Field(
-        default_factory=list, description="git.host_config: extra keys of the host's git config, added to the config's",
+        default_factory=list, description="--git host_config=KEY (git.host_config): extra keys of the host's git config, added to the config's",
     )
     git_tokens: list[GitToken] = Field(
         default_factory=list, description="git.credentials: tokens for this session, added to the config's (a file on "
                                           "this machine per host; the token itself is never sent)",
     )
     git_credentials: Optional[list[str]] = Field(
-        None, description="--git-token HOST: the hosts of the config's git.credentials this session gets a token for "
+        None, description="--git token=HOST: the hosts of the config's git.credentials this session gets a token for "
                           "(the git_tokens are always kept); null: all of them, [] none",
     )
     git_ssh_key: Optional[bool] = Field(
-        None, strict=True, description="false: the configured git.ssh_key is not copied into this session (default from config)",
+        None, strict=True, description="--git ssh_key=false: the configured git.ssh_key is not copied into this session (default from config)",
     )
     # Optional: clients send null for "not set" (and the recorded start options
     # leave it out), which must mean false rather than a validation error.
     no_aws: Optional[bool] = Field(
-        None, description="--no-aws (or -p none): no AWS credentials in this session; no role is assumed and ~/.aws "
+        None, description="-p none: no AWS credentials in this session; no role is assumed and ~/.aws "
                           "is not mounted. Cannot be combined with permissions",
     )
     launch_ide: bool = Field(True, description="Open the editor on the container (--no-ide when false)")

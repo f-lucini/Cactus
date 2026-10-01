@@ -16,10 +16,10 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 |---|---|
 | `cactus start <workspace>`, or `cactus <workspace>` | Starts a session: you confirm its roles and policies, the editor opens, and Cactus renews credentials and answers requests until you stop it |
 | `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died |
-| `cactus report [<session id>]` | A session's [activity report](reports.md); without an id, the recent sessions |
+| `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
 | `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table |
 
-One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI.
+One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 
 ## Starting a session
 
@@ -30,38 +30,42 @@ cactus ~/proj -p dev=poweruser -p prod          # dev as power user, prod as con
 cactus ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --policy-file 'dev-*=~/extra.json'
 cactus ~/proj -p none                           # no AWS credentials at all
 cactus ~/proj --egress allowlist                # the container reaches only allowed hosts
-cactus ~/proj --egress allowlist --set egress.deny+=marketplace.visualstudio.com   # one more denied host, this session only
-cactus ~/proj --git-token github.com            # only the github.com token from git.credentials
-cactus ~/proj --report-after 5 --monitor-every 15   # a report after the session, a review every 15 min
-cactus ~/proj --token-budget 500000 --monitor-every 10 --aws-budget 5   # a budget for this session
+cactus ~/proj --egress allowlist,deny=marketplace.visualstudio.com   # one more denied host, this session only
+cactus ~/proj --git token=github.com            # only the github.com token from git.credentials
+cactus ~/proj --scan after=5,every=15           # a scan after the session, a review every 15 min
+cactus ~/proj -b tokens=500000,aws=5 --scan every=10   # a budget for this session
 ```
 
 ### Options
 
+In the order `cactus start -h` lists them: the ones with a short form first.
+
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable |
-| `--no-aws`, or `-p none` | No AWS credentials; with `auth: bedrock`, only the agent's profile. Git and the editor still work |
-| `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
+| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work |
 | `-r`, `--role [PROFILE=]ROLE` | The IAM role to assume (default `CactusAgentRole`): *which* role, not a permission level |
-| `--region REGION` | STS region (default: each profile's) |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
-| `--egress open\|allowlist` | [Network access](egress.md) |
-| `--agent claude-code\|codex\|none` | The [coding agent](agents-and-editors.md) (default from `agent`: Claude Code, none with Cursor and Kiro). Both: `claude-code,codex`. `none`: the editor's own AI |
-| `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
-| `--report-after MINUTES` | A report that long after the session; `0`: off (default `analysis.auto_minutes`) |
-| `--monitor-every MINUTES` | Review activity every 5 to 240 minutes; `0`: off (default `analysis.monitor_minutes`) |
-| `--token-budget TOKENS` | The agents' [token budget](reports.md#session-budget) for this session; `0`: none (default `budget.agent_tokens`) |
-| `--aws-budget USD` | The estimated [AWS spend budget](reports.md#session-budget), with live monitoring; `0`: none (default `budget.aws_usd`) |
-| `-e`, `--extension ID` | An extra editor extension (`publisher.name`), repeatable; `-e=-ms-vscode.live-server` leaves Live Preview out |
-| `-t`, `--tool PACKAGE` | An extra Ubuntu package in the [tools image](container.md), repeatable; `-t=-terraform` or `-t=-aws-cli` leaves that one out |
+| `-b`, `--budget KEY=VALUE,…` | The session's [budget](reports.md#session-budget). `tokens=N`: the agents' tokens (default `budget.agent_tokens`); `aws=USD`: the estimated AWS spend, with live monitoring (default `budget.aws_usd`); `0`: none. `enforce=true`: over a limit the session stops, or loses its AWS credentials, instead of only alerting you |
+| `-w`, `--with KEY=VALUE,…` | `tool=PACKAGE`: an extra Ubuntu package in the [tools image](container.md); `ext=ID`: an extra editor extension (`publisher.name`). `tool=-terraform`, `tool=-aws-cli` or `ext=-ms-vscode.live-server` leaves a built-in one out |
 | `-s`, `--set KEY=VALUE` | Any configuration key, for this session, repeatable. See [below](#changing-a-setting-for-one-session) |
-| `--git-token HOST` | Only these hosts' `git.credentials` tokens (repeatable, or comma-separated); `none`: no token. With the allowlist, a host without its token stays reachable |
-| `--org NAME` | The organization settings (default: the one selected in the Web UI) |
 | `-c`, `--config PATH` | Configuration file (default `~/.cactus/cactus.yaml`) |
 | `-y`, `--yes` | Do not ask to confirm the policies or to create a missing workspace |
+| `--agent claude-code\|codex\|none` | The [coding agent](agents-and-editors.md) (default from `agent`: Claude Code, none with Cursor and Kiro). Both: `claude-code,codex`. `none`: the editor's own AI |
+| `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
+| `--egress MODE,KEY=VALUE,…` | [Network access](egress.md): `open` or `allowlist`; `allow=HOST`, `deny=HOST`, `undeny=HOST` add to `egress.allow`, `deny`, `undeny`; `packages=false` closes the package registries |
+| `--git KEY=VALUE,…` | [Git](git.md) in the container. `token=HOST`: only these hosts' `git.credentials` tokens (`token=none`: none; with the allowlist, a host without its token stays reachable); `identity=host`, `none` or `Name <email>`; `ssh_key=false`: leave `git.ssh_key` out; `host_config=KEY`: one more key of your git config |
+| `--scan KEY=VALUE,…` | `after=MINUTES`: [scan](reports.md) that long after the session (default `analysis.auto_minutes`); `every=MINUTES`: review the activity every 5 to 240 minutes while it runs (default `analysis.monitor_minutes`); `0`: off |
+| `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
+| `--region REGION` | STS region (default: each profile's) |
+| `--org NAME` | The organization settings (default: the one selected in the Web UI) |
 | `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
+
+### KEY=VALUE options
+
+`-b`, `-w`, `--egress`, `--git` and `--scan` group related settings. Separate the items with commas, or repeat the option: `-w tool=jq,tool=ripgrep` is `-w tool=jq -w tool=ripgrep`. Quote an item with spaces: `--git 'identity=Ada Lovelace <ada@example.com>'`.
+
+Any other key is set in the same section of the configuration, as with `-s`: `--egress analysis=false` is `-s egress.analysis=false`, `--scan level=low` is `-s analysis.level=low`.
 
 Before assuming any role, Cactus prints this and waits for `y`:
 
@@ -74,16 +78,17 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 
 ### Changing a setting for one session
 
-`--set KEY=VALUE` sets a [configuration](configuration.md) key for this session, dotted into its section (`egress.packages`). `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada, email: ada@example.com}`). Text YAML cannot read, such as `*.example.com`, is kept as it is. An empty VALUE means the default. It is checked as in the file, where an unknown top-level key is an error. The dedicated flags (`--egress`, `-p`, `--tool`, …) win over it.
+`-s KEY=VALUE` (`--set`) sets a [configuration](configuration.md) key for this session, dotted into its section (`egress.packages`). `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada, email: ada@example.com}`). Text YAML cannot read, such as `*.example.com`, is kept as it is. An empty VALUE means the default. It is checked as in the file, where an unknown top-level key is an error. The dedicated options (`-p`, `--egress`, `-w`, …) win over it.
 
 ```bash
-cactus ~/proj --set 'git.identity={name: Ada, email: ada@example.com}' --set git.ssh_key=   # no SSH key
-cactus ~/proj --set 'egress.undeny+=*.execute-api.*.amazonaws.com'   # your API Gateway endpoint
+cactus ~/proj -s 'policy_validation.critical_actions+=s3:DeleteBucket'
+cactus ~/proj -s 'git.credentials+={host: gitlab.example.com, token_file: ~/.tokens/gitlab}'   # a token for this session
+cactus ~/proj --egress 'undeny=*.execute-api.*.amazonaws.com'   # your API Gateway endpoint
 ```
 
 Before lifting a built-in deny entry, read [AWS names refused by default](egress.md#aws-names-refused-by-default).
 
-### Report options
+### Scan options
 
 | Option | Meaning |
 |---|---|
@@ -128,7 +133,7 @@ An organization file in `~/.cactus/orgs/` is laid over the main configuration. I
 
 ```bash
 cactus start --org acme ~/project
-cactus report <id> --org acme
+cactus scan <id> --org acme
 ```
 
 Without `--org`, the one selected in the Web UI's **Settings** applies.

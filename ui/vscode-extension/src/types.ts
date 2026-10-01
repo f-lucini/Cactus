@@ -83,7 +83,7 @@ export interface SessionDetail {
 export interface StartSessionOptions {
   workspace: string;
   permissions?: string[];   // PROFILE[=POLICY]
-  no_aws?: boolean | null;  // --no-aws (-p none): no AWS credentials at all
+  no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // [PROFILE=]ROLE
   region?: string | null;

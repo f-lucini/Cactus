@@ -1,5 +1,5 @@
 """
-End-to-end without AWS: a `--no-aws` session, and git inside it.
+End-to-end without AWS: a `-p none` session, and git inside it.
 
 Needs Docker and the Dev Containers CLI only - no AWS login, no internet
 beyond the image builds - so it is the scenario to run first on a new

@@ -458,7 +458,7 @@ function ConfigForm({ config, data, org, set }: {
         </div>
         <More title="IAM Access Analyzer checks">
           <div style={{ ...s.hint, marginBottom: 8 }}>
-            Advice shown with a request, never a decision. They run only when reports are on (<span style={s.mono}>analysis.auto_minutes</span> above 0).
+            Advice shown with a request, never a decision. They run only when the scan after a session is on (<span style={s.mono}>analysis.auto_minutes</span> above 0).
             {!config.analysis.auto_minutes && <strong> Currently off.</strong>}
           </div>
           <div style={GRID}>
@@ -618,7 +618,7 @@ function ConfigForm({ config, data, org, set }: {
         </div>
         <Sub title="When">
           <div style={GRID}>
-            <Field label="analysis.auto_minutes" hint="Report that many minutes after a session ends; also turns on the checks on requests. 0 = off.">
+            <Field label="analysis.auto_minutes" hint="Scan that many minutes after a session ends (cactus scan); also turns on the checks on requests. 0 = off.">
               {text(['analysis', 'auto_minutes'], config.analysis.auto_minutes || '0 (off)', { type: 'number' })}
             </Field>
             <Field label="analysis.monitor_minutes" hint="Live review every N minutes (5-240), alerting only on anomalies. 0 = off.">

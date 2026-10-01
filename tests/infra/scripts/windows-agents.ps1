@@ -36,7 +36,7 @@ function Check($agent, $ide, $proc, $marker, $server, $ext) {
   Get-Process Code, Cursor, Kiro -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
   $log = "$HOME\start-$agent-$ide.log"
   $p = Start-Process $cactus -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
-       -ArgumentList 'start', '--no-aws', '--yes', '--agent', $agent, '--ide', $ide, $ws
+       -ArgumentList 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', $ide, $ws
   for ($i = 0; $i -lt 120; $i++) { if (Titles $proc | Select-String -SimpleMatch $marker) { break }; Start-Sleep 5 }
   "window: $(Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1)"
   $c = docker ps -q --filter label=cactus.workspace | Select-Object -First 1

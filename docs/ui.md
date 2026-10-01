@@ -64,7 +64,7 @@ A request raises a notification and a badge, with its reason, statements, warnin
 
 ### Reports
 
-Generate a session's report at a level and read it ([Reports and monitoring](reports.md)).
+**Scan** a session at a level (`cactus scan`; **Scan again** once it has a report) and read its report ([Reports and monitoring](reports.md)).
 
 ### Settings
 
@@ -99,7 +99,7 @@ It calls the API at the `cactus.apiUrl` user setting (default `http://127.0.0.1:
 |---|---|
 | Sessions | Start a session in the open folder (or *Customize…* for the other options), stop it, show its details |
 | Permission Requests | Approve, always, edit or deny, from the list or the notification |
-| Reports | Generate and open reports |
+| Reports | Scan a session (**Scan Session…**) and open its report |
 
 Alerts are VS Code notifications, with **Revoke AWS session** or **Stop session**. Settings are edited in the Web UI, or as a file with **Cactus: Edit Config File**.
 

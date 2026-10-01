@@ -115,13 +115,13 @@ auth: login
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 
 # Extra editor extensions (besides the agent's and Live Preview; -ms-vscode.live-server
-# leaves Live Preview out). CLI: -e ID
+# leaves Live Preview out). CLI: -w ext=ID
 extensions: []
 #   [hashicorp.terraform, ms-python.python]
 
 # Extra Ubuntu packages in the tools image (besides the AWS CLI, Terraform, git and
 # Python; -aws-cli and -terraform leave those out). Each set builds its image once.
-# CLI: -t PACKAGE
+# CLI: -w tool=PACKAGE
 tools: []
 #   [jq, ripgrep, -terraform]
 
@@ -137,7 +137,7 @@ agent_cli: false
 #   open       anything is reachable (Docker's default)
 #   allowlist  HTTPS only, through the session's proxy, to AWS, the model, the
 #              Code, package registries (packages) and the hosts in `allow`
-# CLI: --egress MODE; any key for one session: --set egress.deny+=HOST
+# CLI: --egress MODE,allow=HOST,deny=HOST,undeny=HOST,packages=BOOL (any other key too)
 egress:
   mode: open
   allow: []                 # example.com, or *.example.com for every name below it
@@ -153,6 +153,7 @@ egress:
 #   credentials: a dedicated HTTPS token per host (a file, mode 0600), handed
 #     out only for `remotes` (owner/repo globs). The container can read it:
 #     use a fine-grained, repository-scoped token.
+# CLI: --git token=HOST|none,identity=host|none|'Name <email>',ssh_key=false,host_config=KEY
 git:
   identity: host
   host_config: []           # other keys of your git config to carry over, by name:
@@ -174,9 +175,9 @@ git:
 # Claude or Codex in a locked-down sandbox, signed in as the agent is (its
 # shared login, or Bedrock with auth: bedrock); or, with engine: bedrock,
 # Amazon Nova on analysis.profile instead (no Claude or OpenAI tokens).
-# Both are minutes, and 0 is off. CLI: --report-after N, --monitor-every N
+# Both are minutes, and 0 is off. CLI: --scan after=N,every=N
 analysis:
-  auto_minutes: 0       # a report N min after a session ends (and the checks on requests)
+  auto_minutes: 0       # a scan N min after a session ends (and the checks on requests)
   monitor_minutes: 0    # live review every N minutes (5-240)
   level: critical       # critical, medium, or low (also analyses read events)
   notify: true          # tell the Web UI and VS Code when a finding is dangerous
@@ -190,7 +191,7 @@ analysis:
 # spend is estimated by live monitoring (analysis.monitor_minutes) in the same
 # model call. Over it you are notified and offered to stop the session or
 # revoke its AWS credentials; `enforce: true` does it at once. With ask_access
-# the agent is told its budget. CLI: --token-budget N, --aws-budget USD (0: none)
+# the agent is told its budget. CLI: -b tokens=N,aws=USD,enforce=BOOL (0: none)
 budget:
   agent_tokens: null    # e.g. 2000000
   aws_usd: null         # e.g. 20 (US dollars)

@@ -135,7 +135,7 @@ export type EscalationLevel = SessionEscalationLevel;
 export interface StartSessionOptions {
   workspace: string;
   permissions?: string[];   // PROFILE[=POLICY]
-  no_aws?: boolean | null;  // --no-aws (-p none): no AWS credentials at all
+  no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // [PROFILE=]ROLE
   region?: string | null;
@@ -144,12 +144,12 @@ export interface StartSessionOptions {
   egress?: EgressMode | null; // --egress open|allowlist
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
-  extensions?: string[];    // --extension ID
-  tools?: string[];         // --tool PACKAGE
-  report_after?: number | null;  // --report-after MINUTES (0: off)
-  monitor_every?: number | null; // --monitor-every MINUTES (0: off)
-  token_budget?: number | null;  // --token-budget TOKENS (0: none)
-  aws_budget?: number | null;    // --aws-budget USD (0: none)
+  extensions?: string[];    // -w ext=ID
+  tools?: string[];         // -w tool=PACKAGE
+  report_after?: number | null;  // --scan after=MINUTES (0: off)
+  monitor_every?: number | null; // --scan every=MINUTES (0: off)
+  token_budget?: number | null;  // -b tokens=N (0: none)
+  aws_budget?: number | null;    // -b aws=USD (0: none)
   launch_ide?: boolean;     // --no-ide when false
   create_workspace?: boolean;
   config_path?: string | null;
@@ -157,7 +157,7 @@ export interface StartSessionOptions {
   org?: string | null;
   /** --set KEY=VALUE (or KEY+=VALUE): keys of the config file for this session. */
   settings?: string[];
-  // The settings the form edits, each sent as the --set it stands for (cli.ts shows them so).
+  // The settings the form edits, each sent as the --set it stands for (cli.ts shows them as --egress and --git items).
   /** egress.allow / egress.deny / egress.undeny: entries added to the config's. */
   egress_allow?: string[];
   egress_deny?: string[];
@@ -169,7 +169,7 @@ export interface StartSessionOptions {
   git_host_config?: string[];
   /** git.credentials: tokens for this session, added to the config's. */
   git_tokens?: GitCredential[];
-  /** --git-token: hosts of the config's git.credentials this session gets a token for (null: all, []: none). */
+  /** --git token=HOST: hosts of the config's git.credentials this session gets a token for (null: all, []: none). */
   git_credentials?: string[] | null;
   /** false: the configured git.ssh_key is not copied into this session. */
   git_ssh_key?: boolean | null;

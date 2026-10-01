@@ -34,7 +34,7 @@ check() {
   agent=$1 ide=$2 marker=$3 server=$4 ext=$5
   echo "== $agent in $ide"
   pkill -f '/usr/share/code/code' ; pkill -f '/usr/share/cursor/cursor'; pkill -f '/usr/share/kiro/kiro'; sleep 3
-  PYTHONUNBUFFERED=1 nohup cactus start --no-aws --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
+  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   for i in $(seq 1 120); do wmctrl -l | grep -q "$marker" && break; sleep 5; done
   echo "window: $(wmctrl -l | grep "$marker" | cut -d' ' -f5- | head -1)"
   C=$(docker ps -q --filter label=cactus.workspace | head -1)

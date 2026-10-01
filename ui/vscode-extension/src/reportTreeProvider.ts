@@ -44,7 +44,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
         'No reports available',
         vscode.TreeItemCollapsibleState.None
       );
-      item.description = 'Complete a session to generate a report';
+      item.description = 'Finish a session, then scan it';
       return [item];
     }
 
@@ -72,7 +72,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
         item.contextValue = 'noReport';
         item.command = {
           command: 'cactus.generateReport',
-          title: 'Generate Report',
+          title: 'Scan Session',
           arguments: [report.session_id],
         };
       }
@@ -100,7 +100,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
         md.appendMarkdown(` (${new Date(report.report_generated_at).toLocaleString()})`);
       }
     } else {
-      md.appendMarkdown(`⏳ No report yet - click to generate`);
+      md.appendMarkdown(`⏳ No report yet: click to scan the session`);
     }
     return md;
   }

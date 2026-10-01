@@ -35,7 +35,7 @@ extensions:
   - ms-python.python
 ```
 
-For one session: `cactus ~/proj -e ms-python.python`. The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
+For one session: `cactus ~/proj -w ext=ms-python.python`. The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
 
 ## Ubuntu packages
 
@@ -43,7 +43,7 @@ For one session: `cactus ~/proj -e ms-python.python`. The id is the Marketplace'
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-For one session: `cactus ~/proj -t jq -t ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Container**, or *Advanced* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
+For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Container**, or *Advanced* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
 
 ## Leaving out a built-in one
 
@@ -54,7 +54,7 @@ extensions: [-ms-vscode.live-server]
 tools: [-terraform, jq]          # an image without Terraform, with jq
 ```
 
-For one session: `cactus ~/proj -e=-ms-vscode.live-server -t=-terraform` (with `=`, since the value starts with `-`). In the Web UI, hover the built-in chip and click ✕; ↺ gives it back. The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)); git and Python stay, because the session's git access and IAM Policy Autopilot need them.
+For one session: `cactus ~/proj -w ext=-ms-vscode.live-server,tool=-terraform`. In the Web UI, hover the built-in chip and click ✕; ↺ gives it back. The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)); git and Python stay, because the session's git access and IAM Policy Autopilot need them.
 
 ## Other tools
 

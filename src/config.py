@@ -37,9 +37,9 @@ ANALYZER_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 # 0 is off, off by default. Both send session data to a model, so each is a
 # deliberate choice, not something that happens because the tool was installed.
 #
-# `analysis.auto_minutes`: run `cactus report` on its own that many minutes
+# `analysis.auto_minutes`: run `cactus scan` on its own that many minutes
 # after the session ends (5 is enough for CloudTrail in practice). Or run
-# `cactus report <id>` by hand, which needs no setting at all.
+# `cactus scan <id>` by hand, which needs no setting at all.
 DEFAULT_ANALYSIS_AUTO_MINUTES = 0
 # What the UI's switch, and an older file's `auto: true`, turn on.
 SUGGESTED_ANALYSIS_MINUTES = 5
@@ -282,7 +282,7 @@ class PoliciesConfig:
 class AnalysisConfig:
     """`analysis:` section (Improve I2: the sandboxed report; Optional O1/O3)."""
 
-    # O1: run `cactus report` on its own that many minutes after the session
+    # O1: run `cactus scan` on its own that many minutes after the session
     # ends; 0 (the default) is off, like `monitor_minutes` below.
     auto_minutes: int = DEFAULT_ANALYSIS_AUTO_MINUTES
     # O3: critical (default) | medium | low. `low` also pulls read events.
@@ -298,7 +298,7 @@ class AnalysisConfig:
     engine: str = ANALYSIS_ENGINE_CLAUDE
     # The engine the file names, if any. claude or codex is a preference among
     # the session's own agents, and the choice for a session with none
-    # (sandbox_engine_for); bedrock is kept whatever the agents. `cactus report --engine` forces one (engine_forced).
+    # (sandbox_engine_for); bedrock is kept whatever the agents. `cactus scan --engine` forces one (engine_forced).
     engine_preference: Optional[str] = None
     engine_forced: bool = False
     profile: Optional[str] = None
@@ -649,7 +649,7 @@ class Config:
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
         Give this session only the tokens of `git.credentials` for `hosts`
-        (`--git-token`; none for an empty list).
+        (`--git token=HOST`; none for an empty list).
 
         Which tokens the session gets, not which hosts it reaches: with the
         allowlist a host left without its token stays reachable (public
@@ -661,7 +661,7 @@ class Config:
         chosen = {h.lower() for h in hosts}
         unknown = sorted(chosen - set(self.git.hosts))
         if unknown:
-            raise ValueError(f"--git-token: the config has no token for {', '.join(unknown)} "
+            raise ValueError(f"--git token=: the config has no token for {', '.join(unknown)} "
                              f"(git.credentials: {', '.join(self.git.hosts) or 'none'})")
         kept = [h.split(":", 1)[0] for h in self.git.hosts if h not in chosen]
         self.egress.allow = list(dict.fromkeys(self.egress.allow + kept))
@@ -719,8 +719,8 @@ class Config:
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key in ("analysis", "budget") and isinstance(value, dict) and isinstance(data.get(key), dict):
-                # --report-after / --monitor-every, --token-budget / --aws-budget set their own
-                # key; the file keeps the rest.
+                # --scan after= / every=, -b tokens= / aws= set their own key; the file
+                # keeps the rest.
                 value = {**data[key], **value}
             if key in ("extensions", "tools") and isinstance(value, list):
                 existing = data.get(key) or []
@@ -1767,7 +1767,7 @@ class Layout:
         sessions/<session-id>/git/             git config and tokens for the container (git:), mounted read-only
         sessions/<session-id>/egress/          egress proxy allowlist and log (egress: allowlist), proxy only
         sessions/<session-id>/permission-requests.jsonl   log of every request and answer, host only
-        sessions/<session-id>/evidence.json    report input (cactus report), host only
+        sessions/<session-id>/evidence.json    report input (cactus scan), host only
         sessions/<session-id>/report.md        analysis result, host only
         sessions/<session-id>/journal/         the chat as the host recorded it (journal.py), host only
         sessions/<session-id>/budget.json      the session's use of its budget (budget.py), host only

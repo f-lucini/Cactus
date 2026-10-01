@@ -60,7 +60,7 @@
       },
       {
         "command": "cactus.generateReport",
-        "title": "Generate Report…",
+        "title": "Scan Session…",
         "icon": "$(file-add)",
         "category": "Cactus"
       },

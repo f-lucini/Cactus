@@ -11,7 +11,7 @@ AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
 `sts:AssumeRole` attempt from inside the container). No resource is created
 or modified. Permission requests are enabled, but every request is denied
 (the session has no terminal), so the policy never widens.
-`cactus report` is not exercised here: it needs CloudTrail delivery
+`cactus scan` is not exercised here: it needs CloudTrail delivery
 time and a model.
 
     CACTUS_E2E=1 pytest tests/e2e/test_devcontainer_e2e.py -v -s

@@ -1,5 +1,5 @@
 # Analysis sandbox for `analysis.engine: codex`: the Codex CLI and nothing
-# else. Built locally by `cactus report`; see src/analyzer.py for how it is run
+# else. Built locally by `cactus scan`; see src/analyzer.py for how it is run
 # (read-only root, tmpfs home, no capabilities, only the prompt, the system
 # prompt and the schema mounted, every Codex tool turned off).
 # Pinned to the Codex version the list of disabled tools was checked against

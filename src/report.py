@@ -1,5 +1,5 @@
 """
-Offline activity analysis (Improve I2): `cactus report <session-id>`.
+Offline activity analysis (Improve I2): `cactus scan <session-id>`.
 
     meta.json ─┬─ chat (the host's journal; else the agent's home) ┐
                └─ CloudTrail LookupEvents per AccessKeyId ────────┼─▶ evidence.json ─▶ sandbox ─▶ report.md
@@ -1204,7 +1204,7 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
 
 
 def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = True, rebuild_image: bool = False) -> int:
-    """The `report` command. Returns the process exit code."""
+    """The `scan` command. Returns the process exit code."""
     if not re.fullmatch(r"cactus-[0-9a-f]{16}", session_id):
         raise SessionError(f"{session_id!r} is not a session id (cactus-<16 hex>)")
     session_dir = layout.session_dir(session_id)

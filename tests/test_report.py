@@ -486,7 +486,7 @@ class TestRunReport:
         # The file's claude is only a preference: the session had no Claude Code.
         run_report(m.session_id, Config._from_dict({"analysis": {"engine": "claude"}}), layout)
         assert seen["image"] == "cactus-analyzer-codex"
-        # `cactus report --engine claude` forces it.
+        # `cactus scan --engine claude` forces it.
         forced = Config()
         forced.analysis.engine_forced = True
         run_report(m.session_id, forced, layout)

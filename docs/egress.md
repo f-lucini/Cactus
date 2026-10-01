@@ -52,7 +52,7 @@ egress:
 
 An entry is a host name, or `*.domain` for every name below it. **Deny wins over allow**, for built-in hosts too.
 
-For one session, `--set` changes any key (`+=` adds to a list; see [Command line](cli.md#options)): `--set egress.allow+=registry.example.com`, `--set egress.deny+=marketplace.visualstudio.com` or `--set egress.packages=false`.
+For one session, `--egress` takes them as items, added to the file's lists ([Command line](cli.md#options)): `--egress allowlist,allow=registry.example.com`, `--egress deny=marketplace.visualstudio.com` or `--egress packages=false`.
 
 In the Web UI (**Settings → Network and git**, or the start form), hover a built-in host and click ✕ to deny it, or a built-in deny entry to lift it. It is then struck through; ↺ gives it back.
 
@@ -73,7 +73,7 @@ The APIs themselves have other names (`ec2.<region>.amazonaws.com`, `elasticload
 egress: {mode: allowlist, undeny: ["*.execute-api.*.amazonaws.com"]}
 ```
 
-For one session: `cactus start --set 'egress.undeny+=*.execute-api.*.amazonaws.com' ~/proj`. **Anyone can own such an endpoint, so data can leave through it**: lift only what you need, preferably for one session.
+For one session: `cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj`. **Anyone can own such an endpoint, so data can leave through it**: lift only what you need, preferably for one session.
 
 ## Refused connections
 

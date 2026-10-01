@@ -10,34 +10,44 @@ export function shellQuote(value: string): string {
   return /^[A-Za-z0-9_./:=@,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/** The options in the order `cactus start -h` lists them; the KEY=VALUE ones as src/cli.py reads them. */
 export function cliCommand(options: Partial<StartSessionOptions>, createWorkspace = false): string {
   const parts = ['cactus start'];
-  if (options.config_path) parts.push('-c', shellQuote(options.config_path));
-  if (options.org) parts.push('--org', shellQuote(options.org));
-  if (options.no_aws) parts.push('--no-aws');
+  const group = (flag: string, items: string[]) => {
+    const given = items.filter(Boolean);
+    if (given.length) parts.push(flag, shellQuote(given.join(',')));
+  };
+  if (options.no_aws) parts.push('-p', 'none');
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
-  for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
-  for (const r of options.roles || []) parts.push('--role', shellQuote(r));
-  if (options.region) parts.push('--region', options.region);
-  if (options.ask_access != null) parts.push('--ask-access', String(options.ask_access));
-  if (options.escalation_guard) parts.push('--escalation-guard', options.escalation_guard);
-  if (options.egress) parts.push('--egress', options.egress);
+  for (const r of options.roles || []) parts.push('-r', shellQuote(r));
+  if (options.ask_access != null) parts.push('-a', String(options.ask_access));
+  if (options.escalation_guard) parts.push('-g', options.escalation_guard);
+  group('-b', [item('tokens', options.token_budget), item('aws', options.aws_budget)]);
+  group('-w', [...prefixed('tool', options.tools), ...prefixed('ext', options.extensions)]);
+  for (const s of settingItems(options)) parts.push('-s', shellQuote(s));
+  if (options.config_path) parts.push('-c', shellQuote(options.config_path));
+  if (createWorkspace) parts.push('-y');
   const agents = agentList(options.agent);
   if (agents.length) parts.push('--agent', agents.join(','));
   if (options.ide) parts.push('--ide', options.ide);
-  for (const e of options.extensions || []) parts.push('--extension', shellQuote(e));
-  for (const t of options.tools || []) parts.push('--tool', shellQuote(t));
-  if (options.report_after != null) parts.push('--report-after', String(options.report_after));
-  if (options.monitor_every != null) parts.push('--monitor-every', String(options.monitor_every));
-  if (options.token_budget != null) parts.push('--token-budget', String(options.token_budget));
-  if (options.aws_budget != null) parts.push('--aws-budget', String(options.aws_budget));
-  for (const item of settingItems(options)) parts.push('--set', shellQuote(item));
-  const tokens = gitTokenHosts(options);
-  if (tokens) parts.push(...(tokens.length ? tokens.flatMap((h) => ['--git-token', h]) : ['--git-token', 'none']));
+  group('--egress', [options.egress || '', ...prefixed('allow', options.egress_allow), ...prefixed('deny', options.egress_deny),
+                     ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages)]);
+  group('--git', gitItems(options));
+  group('--scan', [item('after', options.report_after), item('every', options.monitor_every)]);
+  for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
+  if (options.region) parts.push('--region', options.region);
+  if (options.org) parts.push('--org', shellQuote(options.org));
   if (options.launch_ide === false) parts.push('--no-ide');
-  if (createWorkspace) parts.push('--yes');
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');
+}
+
+function item(key: string, value: unknown): string {
+  return value == null ? '' : `${key}=${value}`;
+}
+
+function prefixed(key: string, values?: string[]): string[] {
+  return (values || []).map((v) => `${key}=${v}`);
 }
 
 // Display names; the server's config route has the full records (defaults.agents, defaults.ides).
@@ -58,27 +68,23 @@ export function agentList(agent: string | string[] | null | undefined): string[]
   return (Array.isArray(agent) ? agent : agent.split(',')).map((a) => a.trim()).filter(Boolean);
 }
 
-/**
- * The `--set` items of a start: its own, then the ones the form's settings
- * stand for, as the backend applies them (api/routes/sessions.py).
- */
+/** The `-s` items: the start's own, and the session's own git tokens (a list of mappings, too much for --git). */
 function settingItems(options: Partial<StartSessionOptions>): string[] {
   const items = [...(options.settings || [])];
-  const lists: [string, string[] | undefined][] = [
-    ['egress.allow', options.egress_allow], ['egress.deny', options.egress_deny],
-    ['egress.undeny', options.egress_undeny], ['git.host_config', options.git_host_config],
-  ];
-  for (const [key, values] of lists) for (const v of values || []) items.push(`${key}+=${v}`);
-  if (options.egress_packages != null) items.push(`egress.packages=${options.egress_packages}`);
-  const identity = options.git_identity;
-  if (identity) items.push(`git.identity=${typeof identity === 'string' ? identity : JSON.stringify(identity)}`);
-  for (const token of options.git_tokens || []) items.push(`git.credentials+=${JSON.stringify(token)}`);
-  if (options.git_ssh_key === false) items.push('git.ssh_key=');
+  if (options.git_tokens?.length) items.push(`git.credentials+=${JSON.stringify(options.git_tokens)}`);
   return items;
 }
 
-/** The --git-token hosts: the config's tokens chosen, and the session's own, which the backend always keeps. */
-function gitTokenHosts(options: Partial<StartSessionOptions>): string[] | null {
-  if (!options.git_credentials) return null;
-  return [...new Set([...options.git_credentials, ...(options.git_tokens || []).map((t) => t.host)])];
+/** `--git` items: the tokens chosen (the session's own always kept, as the backend does), identity, SSH key, host config. */
+function gitItems(options: Partial<StartSessionOptions>): string[] {
+  const items: string[] = [];
+  if (options.git_credentials) {
+    const hosts = [...new Set([...options.git_credentials, ...(options.git_tokens || []).map((t) => t.host)])];
+    items.push(...(hosts.length ? prefixed('token', hosts) : ['token=none']));
+  }
+  const identity = options.git_identity;
+  if (identity) items.push(`identity=${typeof identity === 'string' ? identity : `${identity.name} <${identity.email}>`}`);
+  if (options.git_ssh_key === false) items.push('ssh_key=false');
+  items.push(...prefixed('host_config', options.git_host_config));
+  return items;
 }

@@ -6,7 +6,6 @@ STS calls, Docker teardown and thread joins behind them never block the
 event loop that serves the WebSocket and every other request.
 """
 
-import json
 import re
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from typing import Any, Optional
 
-from cactus.cli import budget_overrides, resolve_workspace, wants_no_aws
+from cactus.cli import analysis_overrides, budget_overrides, resolve_workspace, wants_no_aws
 from cactus.config import (
     Config,
     apply_cli_policies,
@@ -22,7 +21,7 @@ from cactus.config import (
     parse_role_args,
     read_active_org,
 )
-from cactus.session import SessionError, SessionMetadata, start_options
+from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
 from ..models import (
     ErrorResponse,
@@ -99,7 +98,7 @@ def _start(request: StartSessionRequest) -> dict:
                 "region": request.region, "ask_access": request.ask_access,
                 "escalation_guard": request.escalation_guard, "egress": request.egress,
                 "extensions": request.extensions or None, "tools": request.tools or None,
-                "analysis": _analysis_overrides(request), "agent": request.agent, "ide": request.ide,
+                "analysis": analysis_overrides(request.report_after, request.monitor_every), "agent": request.agent, "ide": request.ide,
                 "budget": budget_overrides(request.token_budget, request.aws_budget),
             },
         )
@@ -142,34 +141,9 @@ def _start(request: StartSessionRequest) -> dict:
         )
 
 
-def _analysis_overrides(request: StartSessionRequest) -> Optional[dict[str, int]]:
-    """`report_after` and `monitor_every` as the `analysis:` keys they set, like the CLI's flags."""
-    given = {key: value for key, value in (("auto_minutes", request.report_after),
-                                           ("monitor_minutes", request.monitor_every)) if value is not None}
-    return given or None
-
-
 def session_settings(request: StartSessionRequest) -> list[str]:
-    """
-    The start's `--set` items: its own, then the ones the form's fields stand
-    for (extra egress hosts, the git identity, tokens for this session), so
-    the config file's parsers check them and a refused value gets the file's
-    message. The values are JSON, which is YAML.
-    """
-    items = list(request.settings)
-    for key, values in (("egress.allow", request.egress_allow), ("egress.deny", request.egress_deny),
-                        ("egress.undeny", request.egress_undeny), ("git.host_config", request.git_host_config)):
-        if values:
-            items.append(f"{key}+={json.dumps(values)}")
-    if request.egress_packages is not None:
-        items.append(f"egress.packages={json.dumps(request.egress_packages)}")
-    if request.git_identity is not None:
-        items.append(f"git.identity={json.dumps(request.git_identity)}")
-    if request.git_tokens:
-        items.append(f"git.credentials+={json.dumps([t.model_dump(exclude_none=True) for t in request.git_tokens])}")
-    if request.git_ssh_key is False:
-        items.append("git.ssh_key=")
-    return items
+    """The start's `--set` items: its own, then the ones the form's fields stand for (session.option_settings)."""
+    return option_settings(request.model_dump())
 
 
 def recorded_settings(request: StartSessionRequest) -> dict[str, Any]:
@@ -187,7 +161,7 @@ def recorded_settings(request: StartSessionRequest) -> dict[str, Any]:
 
 
 def keep_git_tokens(config: Config, request: StartSessionRequest) -> None:
-    """`git_credentials` (--git-token): which of the config's tokens the session gets, its own always included."""
+    """`git_credentials` (--git token=HOST): which of the config's tokens the session gets, its own always included."""
     if request.git_ssh_key and config.git.ssh_key is None:
         raise ValueError("git_ssh_key: the config sets no git.ssh_key (add it in Settings)")
     if request.git_credentials is not None:

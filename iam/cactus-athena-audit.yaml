@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: |
-  Athena view over an existing organizational CloudTrail, for `cactus report`.
+  Athena view over an existing organizational CloudTrail, for `cactus scan`.
 
   Deploy it ONCE, in the account the organization trail delivers to (the log
   archive account). It creates a Glue database, an external table over the
@@ -8,7 +8,7 @@ Description: |
   bucket. The trail itself and its bucket are NOT created here: they belong to
   the landing zone and this stack only reads them.
 
-  With it in place, `cactus report` runs one query for every account and region
+  With it in place, `cactus scan` runs one query for every account and region
   the session touched, instead of calling CloudTrail LookupEvents per account -
   and it can look further back than LookupEvents' 90 days.
 
@@ -223,7 +223,7 @@ Resources:
             - {Name: sharedeventid, Type: string}
             - {Name: vpcendpointid, Type: string}
 
-  # Attach this to whoever runs `cactus report` in this account. It is a managed
+  # Attach this to whoever runs `cactus scan` in this account. It is a managed
   # policy rather than a role, because the reader is an existing identity (an
   # SSO permission set, or the profile named by logging_account.profile).
   ReaderPolicy:

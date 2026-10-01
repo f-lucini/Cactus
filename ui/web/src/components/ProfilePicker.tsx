@@ -218,7 +218,7 @@ export function ProfilePicker({
               {showAdvanced && (
                 <div style={styles.entryAdvanced}>
                   <div>
-                    <label style={s.label}>IAM role (--role {e.name}=…)</label>
+                    <label style={s.label}>IAM role (-r {e.name}=…)</label>
                     <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
                   </div>
                   <div>

@@ -29,6 +29,8 @@ git:
 #   email: jane@example.com
 ```
 
+For one session: `--git identity=none`, or `--git 'identity=Jane Doe <jane@example.com>'` (quoted).
+
 ## Pushing and private repositories
 
 Give the session a **dedicated token** per git host, and the repositories it may use:
@@ -57,8 +59,8 @@ Git uses the token over HTTPS, for the listed repositories only (SSH remotes on 
 ### Tokens for one session
 
 - Web UI start form, **Advanced → Git**: tick the config's tokens this session gets. **Tokens for this session** adds more (host, token file, owner/repo globs); the form sends the file's path, never the token.
-- `--git-token HOST` (repeatable) keeps only those of the config's tokens; `--git-token none`, none.
-- `--set 'git.credentials+={host: gitlab.example.com, token_file: ~/.cactus/git/gitlab.token}'` adds one; `--set git.ssh_key=` leaves the SSH key out ([Command line](cli.md#options)).
+- `--git token=HOST` (repeatable, or `token=a.com,token=b.com`) keeps only those of the config's tokens; `--git token=none`, none.
+- `--set 'git.credentials+={host: gitlab.example.com, token_file: ~/.cactus/git/gitlab.token}'` adds one; `--git ssh_key=false` leaves the SSH key out ([Command line](cli.md#options)).
 
 ## SSH keys
 
@@ -79,7 +81,7 @@ The Dev Containers extension (VS Code's and Cursor's) would bring your git acces
 - answers to git prompts from your signed-in account (`GIT_ASKPASS`), so a push uses the session's token or fails;
 - gpg-agent and X11 forwarding.
 
-One path stays open by design: an **extension you add** (`--extension`, `extensions`) can ask your editor for an account you are signed in to. The editor asks you once (**Accounts → Manage Trusted Extensions** takes it back). Cactus names these extensions at start: add only ones you would trust with that account.
+One path stays open by design: an **extension you add** (`-w ext=`, `extensions`) can ask your editor for an account you are signed in to. The editor asks you once (**Accounts → Manage Trusted Extensions** takes it back). Cactus names these extensions at start: add only ones you would trust with that account.
 
 ## Settings from your own git config
 
@@ -89,6 +91,8 @@ Only `user.name` and `user.email` are copied (with `identity: host`). Name other
 git:
   host_config: [pull.rebase, core.autocrlf, fetch.prune, rebase.autostash]
 ```
+
+For one session: `--git host_config=pull.rebase` (repeatable) adds one.
 
 Each is read from your global git config at start (unset ones are skipped); the session's own settings come after. Keys that run a command or redirect credentials are refused: `credential.*`, `core.sshCommand`, `core.pager`, `alias.*`, `include.path`, `url.*.insteadOf`, `filter.*`, `diff.*`, `merge.*`, `gpg.*` and the rest the [git review](#protecting-your-machines-git) flags. For access, use `credentials` or `ssh_key`.
 

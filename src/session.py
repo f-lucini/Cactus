@@ -263,6 +263,31 @@ def start_options(
     return record
 
 
+def option_settings(options: dict[str, Any]) -> list[str]:
+    """
+    The `--set` items of a start: its own (`settings`), then the ones the
+    egress and git options stand for (`--egress allow=...`, `--git
+    identity=...`, the Web UI's fields of the same names), so the config
+    file's parsers check them and a refused value gets the file's message.
+    The values are JSON, which is YAML.
+    """
+    items = list(options.get("settings") or [])
+    for key, field in (("egress.allow", "egress_allow"), ("egress.deny", "egress_deny"),
+                       ("egress.undeny", "egress_undeny"), ("git.host_config", "git_host_config")):
+        if options.get(field):
+            items.append(f"{key}+={json.dumps(list(options[field]))}")
+    if options.get("egress_packages") is not None:
+        items.append(f"egress.packages={json.dumps(options['egress_packages'])}")
+    if options.get("git_identity") is not None:
+        items.append(f"git.identity={json.dumps(options['git_identity'])}")
+    if options.get("git_tokens"):
+        tokens = [{k: v for k, v in token.items() if v is not None} for token in options["git_tokens"]]
+        items.append(f"git.credentials+={json.dumps(tokens)}")
+    if options.get("git_ssh_key") is False:
+        items.append("git.ssh_key=")
+    return items
+
+
 def username_from_arn(caller_arn: str) -> str:
     """
     Last path element of the caller ARN, verbatim.
@@ -696,7 +721,7 @@ class Session:
         image, the network, the capability drops, the read-only .devcontainer,
         the journal, the git review at stop - is unchanged.
         """
-        print("Profiles: none (--no-aws): this session gets no AWS credentials")
+        print("Profiles: none (-p none): this session gets no AWS credentials")
         self._prepare_git()
         self._build_image()
         self._prepare_network()
@@ -891,7 +916,7 @@ class Session:
             else:
                 # No report runs by default: the command, and how long CloudTrail
                 # usually needs before it has anything to say. Nothing more.
-                print(f"Activity report: cactus report {self.session_id} (in ~5 min)")
+                print(f"Activity report: cactus scan {self.session_id} (in ~5 min)")
         elif self.config.no_aws:
             # No credentials on purpose: the record is kept (the git review and
             # "start again" need it), but there is no AWS activity to analyse.
@@ -1364,7 +1389,7 @@ class Session:
                 print("Budget: budget.aws_usd does not apply, this session has no AWS access.")
             else:
                 print("Budget: budget.aws_usd is not checked in this session: the AWS spend is estimated by live "
-                      "monitoring, which is off (analysis.monitor_minutes, --monitor-every).")
+                      "monitoring, which is off (analysis.monitor_minutes, --scan every=).")
         if parts:
             then = ("the session stops (tokens) or loses its AWS credentials (AWS)" if budget.enforce
                     else "you are alerted and decide")
@@ -2017,7 +2042,7 @@ class Session:
 
     def _schedule_auto_report(self) -> None:
         """
-        Optional O1: run `cactus report` on its own after the session ends.
+        Optional O1: run `cactus scan` on its own after the session ends.
 
         A detached background process sleeps `analysis.auto_minutes` (to let
         CloudTrail catch up) and then produces the report, so the foreground
@@ -2026,7 +2051,7 @@ class Session:
         """
         delay = self.config.analysis.auto_minutes
         log_path = self.session_dir / "auto-report.log"
-        cmd = [sys.executable, "-m", "cactus", "report", self.session_id, "--after", str(delay * 60)]
+        cmd = [sys.executable, "-m", "cactus", "scan", self.session_id, "--after", str(delay * 60)]
         if self.config_path is not None:
             cmd += ["--config", str(self.config_path)]
         if self.config.org:  # the detached run must see the same organization settings
@@ -2042,7 +2067,7 @@ class Session:
             )
         except OSError as e:
             print(f"Could not start the automatic analysis ({e}); run it yourself: "
-                  f"cactus report {self.session_id}")
+                  f"cactus scan {self.session_id}")
             return
         finally:
             if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
@@ -2246,7 +2271,7 @@ def permission_summary(meta: SessionMetadata) -> list[str]:
 
 
 def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:
-    """Most recent sessions first, for `cactus report` without an id."""
+    """Most recent sessions first, for `cactus scan` without an id."""
     if not layout.sessions.is_dir():
         return []
     found = []

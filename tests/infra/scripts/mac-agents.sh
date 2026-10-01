@@ -24,7 +24,7 @@ check() {
   agent=$1 ide=$2 cli=$3 marker=$4 server=$5 ext=$6
   echo "== $agent in $ide"
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
-  PYTHONUNBUFFERED=1 nohup cactus start --no-aws --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
+  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   for i in $(seq 1 120); do "$cli" --status 2>/dev/null | grep -q "$marker" && break; sleep 5; done
   echo "attached: $("$cli" --status 2>/dev/null | grep -o "\[$marker[^]]*\]" | head -1)"
   C=$(docker ps -q --filter label=cactus.workspace)

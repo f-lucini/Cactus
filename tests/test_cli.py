@@ -28,11 +28,16 @@ class TestArgv:
 
     def test_a_value_named_like_a_command_is_not_the_command(self):
         assert normalize_argv(["--set", "report", "~/proj"]) == ["start", "--set", "report", "~/proj"]
-        assert normalize_argv(["--git-token", "stop", "~/proj"]) == ["start", "--git-token", "stop", "~/proj"]
+        assert normalize_argv(["--git", "stop", "~/proj"]) == ["start", "--git", "stop", "~/proj"]
+        assert normalize_argv(["--scan", "report", "~/proj"]) == ["start", "--scan", "report", "~/proj"]
 
     def test_value_options_do_not_hide_an_explicit_command(self):
         assert normalize_argv(["-p", "dev", "stop", "~/p"]) == ["-p", "dev", "stop", "~/p"]
-        assert normalize_argv(["-c", "cfg", "report"]) == ["-c", "cfg", "report"]
+        assert normalize_argv(["-c", "cfg", "scan"]) == ["-c", "cfg", "scan"]
+
+    def test_report_is_the_earlier_name_of_scan(self):
+        assert normalize_argv(["report", "cactus-abc"]) == ["scan", "cactus-abc"]
+        assert normalize_argv(["-c", "cfg", "report"]) == ["-c", "cfg", "scan"]
 
     def test_only_start_options_imply_start(self):
         assert normalize_argv(["-a", "false"]) == ["start", "-a", "false"]
@@ -40,7 +45,7 @@ class TestArgv:
             build_parser().parse_args(normalize_argv(["-a", "false"]))
 
     def test_explicit_commands_untouched(self):
-        for argv in (["start", "x"], ["setup"], ["stop", "x"], ["--help"], ["-h"], [], ["start", "-a", "false", "x"]):
+        for argv in (["start", "x"], ["setup"], ["stop", "x"], ["scan"], ["--help"], ["-h"], [], ["start", "-a", "false", "x"]):
             assert normalize_argv(argv) == argv
 
     def test_start_options(self):
@@ -48,7 +53,7 @@ class TestArgv:
             ["start", "ws", "-c", "cfg.yaml", "-p", "prof", "-p", "dev-*=poweruser", "-r", "Role", "-r", "prod-*=Other",
              "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--no-ide", "--egress", "allowlist"]
         )
-        assert args.egress == "allowlist"
+        assert args.egress == ["allowlist"]  # KEY=VALUE items, read by grouped_options
         assert (str(args.config), args.permission, args.role, args.region, args.no_ide) == (
             "cfg.yaml", ["prof", "dev-*=poweruser"], ["Role", "prod-*=Other"], "eu-west-1", True,
         )
@@ -58,7 +63,9 @@ class TestArgv:
         for argv in (["start", "ws", "--task", "t"], ["start", "ws", "--policy", "X"], ["start", "ws", "--profile", "p"],
                      ["start", "ws", "--sandbox-context"], ["start", "ws", "--permission-requests"],
                      ["start", "ws", "--cactus-perm", "true"], ["start", "ws", "--claude-cli"],
-                     ["start", "ws", "--egress", "closed"]):
+                     ["start", "ws", "--no-aws"], ["start", "ws", "--token-budget", "5"],
+                     ["start", "ws", "--git-token", "github.com"], ["start", "ws", "-e", "x.y"], ["start", "ws", "-t", "jq"],
+                     ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"]):
             with pytest.raises(SystemExit):
                 build_parser().parse_args(argv)
 
@@ -66,14 +73,29 @@ class TestArgv:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "--help"])
         out = " ".join(capsys.readouterr().out.split())  # argparse wraps lines
-        assert "-p PROFILE[=POLICY]" in out
+        assert "-p, --permission PROFILE[=POLICY]" in out
         assert "-p dev=poweruser -p prod" in out
         assert "permission level" not in out
 
-    def test_report_options(self):
-        args = build_parser().parse_args(["report", "cactus-abc", "--no-analysis", "--build"])
+    def test_scan_options(self):
+        args = build_parser().parse_args(["scan", "cactus-abc", "--no-analysis", "--build"])
         assert (args.session_id, args.no_analysis, args.build) == ("cactus-abc", True, True)
-        assert build_parser().parse_args(["report"]).session_id is None
+        assert build_parser().parse_args(["scan"]).session_id is None
+
+    def test_help_lists_the_commands_in_order(self, capsys):
+        assert main(["--help"]) == 0
+        out = capsys.readouterr().out
+        assert out.index("start <workspace>") < out.index("stop <workspace>") < out.index("scan [<session id>]") \
+            < out.index("setup [<file>]")
+        assert "report" not in out.split("commands:")[1]
+
+    def test_start_help_lists_the_short_options_first(self, capsys):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["start", "-h"])
+        out = capsys.readouterr().out
+        options = out.split("options:")[1].split("\n\n")[0]
+        assert options.index("-y, --yes") < options.index("--agent")
+        assert "-p, --permission PROFILE[=POLICY]" in options  # once, not after each spelling
 
 
 class TestNoAws:
@@ -138,7 +160,7 @@ class TestNoAws:
         monkeypatch.setattr(cli, "Session", FakeSession)
         cfg = tmp_path / "c.yaml"
         cfg.write_text("budget: {agent_tokens: 9000, enforce: true}\n")
-        assert main(["start", str(tmp_path), "-c", str(cfg), "--aws-budget", "2.5", "--token-budget", "0",
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-b", "aws=2.5", "--budget", "tokens=0",
                      "--no-ide", "-y"]) == 0
         assert (seen["budget"].agent_tokens, seen["budget"].aws_usd, seen["budget"].enforce) == (None, 2.5, True)
         assert seen["options"]["aws_budget"] == 2.5 and seen["options"]["token_budget"] == 0
@@ -354,11 +376,11 @@ class TestCommands:
         cfg = tmp_path / "c.yaml"
         cfg.write_text("escalation_guard: low\ntools: [jq]\nextensions: [ms-python.python]\n")
 
-        assert normalize_argv(["-g", "medium", "-e", "x.y", "-t", "jq", str(tmp_path)]) == \
-            ["start", "-g", "medium", "-e", "x.y", "-t", "jq", str(tmp_path)]
+        assert normalize_argv(["-g", "medium", "-w", "ext=x.y,tool=jq", str(tmp_path)]) == \
+            ["start", "-g", "medium", "-w", "ext=x.y,tool=jq", str(tmp_path)]
         main(["start", str(tmp_path), "-c", str(cfg)])
         assert configs[-1].escalation_guard.session_level == "low"
-        main(["start", str(tmp_path), "-c", str(cfg), "--escalation-guard", "off", "-e", "hashicorp.terraform", "-t", "ripgrep"])
+        main(["start", str(tmp_path), "-c", str(cfg), "--escalation-guard", "off", "-w", "ext=hashicorp.terraform", "--with", "tool=ripgrep"])
         assert configs[-1].escalation_guard.session_level == "off"
         assert configs[-1].extensions == ["ms-python.python", "hashicorp.terraform"]  # added to the file's
         assert configs[-1].tools == ["jq", "ripgrep"]
@@ -370,7 +392,7 @@ class TestCommands:
         assert agent_args(build_parser().parse_args(["start", "ws"]).agent) is None
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "ws", "-g", "extreme"])
-        assert main(["start", str(tmp_path), "-t", "Not a package"]) == 1
+        assert main(["start", str(tmp_path), "-w", "tool=Not a package"]) == 1
         assert "not a valid package name" in capsys.readouterr().err
 
     def test_set_and_git_token_reach_the_config_and_the_record(self, monkeypatch, tmp_path, capsys):
@@ -392,18 +414,72 @@ class TestCommands:
                        f"    - {{host: github.com, token_file: {tmp_path / 'gh.token'}}}\n"
                        f"    - {{host: gitlab.example.com, token_file: {tmp_path / 'gl.token'}}}\n")
         main(["start", str(tmp_path), "-c", str(cfg), "--set", "egress.deny+=pypi.org", "-s", "egress.packages=false",
-              "--git-token", "GitHub.com"])
+              "--git", "token=GitHub.com"])
         config, options = seen[-1]
         assert config.egress.deny == ["pypi.org"] and config.egress.packages is False
         assert config.git.hosts == ["github.com"] and "gitlab.example.com" in config.egress.allow
         assert options["settings"] == ["egress.deny+=pypi.org", "egress.packages=false"]
         assert options["git_credentials"] == ["github.com"]
-        main(["start", str(tmp_path), "-c", str(cfg), "--git-token", "none"])
+        main(["start", str(tmp_path), "-c", str(cfg), "--git", "token=none"])
         assert seen[-1][0].git.credentials == [] and seen[-1][1]["git_credentials"] == []
-        assert main(["start", str(tmp_path), "-c", str(cfg), "--git-token", "bitbucket.org"]) == 1
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--git", "token=bitbucket.org"]) == 1
         assert "no token for bitbucket.org" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-c", str(cfg), "--set", "egress.deny+=https://x/"]) == 1
         assert "is not a host name" in capsys.readouterr().err
+
+    def test_grouped_options_reach_the_config_and_the_record(self, monkeypatch, tmp_path):
+        """--egress, --git and --scan items: the Web UI's option names in the record, other keys as --set."""
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, **kwargs):
+                seen.append((config, kwargs["options"]))
+
+            def start(self):
+                raise SessionError("stop here")
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        key = tmp_path / "id_ed25519"
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"egress: {{allow: [a.example.com]}}\ngit:\n  ssh_key: {key}\n")
+        main(["start", str(tmp_path), "-c", str(cfg),
+              "--egress", "allowlist,allow=b.example.com,packages=false", "--egress", "analysis=false",
+              "--git", "identity=Ada Lovelace <ada@example.com>,ssh_key=false,host_config=pull.rebase",
+              "--scan", "after=5,every=15,level=low", "-b", "enforce=true"])
+        config, options = seen[-1]
+        assert (config.egress.mode, config.egress.allow, config.egress.packages, config.egress.analysis) == (
+            "allowlist", ["a.example.com", "b.example.com"], False, False)
+        assert (config.git.name, config.git.email, config.git.ssh_key, config.git.host_config) == (
+            "Ada Lovelace", "ada@example.com", None, ["pull.rebase"])
+        assert (config.analysis.auto_minutes, config.analysis.monitor_minutes, config.analysis.level) == (5, 15, "low")
+        assert config.budget.enforce is True
+        assert {k: options[k] for k in ("egress", "egress_allow", "egress_packages", "git_identity", "git_ssh_key",
+                                        "git_host_config", "report_after", "monitor_every", "settings")} == {
+            "egress": "allowlist", "egress_allow": ["b.example.com"], "egress_packages": False,
+            "git_identity": {"name": "Ada Lovelace", "email": "ada@example.com"}, "git_ssh_key": False,
+            "git_host_config": ["pull.rebase"], "report_after": 5, "monitor_every": 15,
+            "settings": ["budget.enforce=true", "egress.analysis=false", "analysis.level=low"],
+        }
+
+    @pytest.mark.parametrize("argv, message", [
+        (["--egress", "closed"], "expected open, allowlist or KEY=VALUE"),
+        (["-b", "tokens=many"], "expected a number"),
+        (["--git", "identity=Ada"], "'Name <email>'"),
+        (["-w", "image=x"], "the keys are tool, ext"),
+        (["--egress", "packages=maybe"], "expected true or false"),
+        (["--git", "token="], "the value is empty"),
+        (["--scan", "every=3"], "analysis.monitor_minutes"),
+    ])
+    def test_grouped_options_refuse_bad_items_before_creating_the_workspace(self, monkeypatch, tmp_path, capsys,
+                                                                             argv, message):
+        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
+        monkeypatch.setattr(builtins, "input", lambda _prompt: "y")
+        assert main(["start", str(tmp_path / "new"), *argv]) == 1
+        assert message in capsys.readouterr().err
+        assert message == "analysis.monitor_minutes" or not (tmp_path / "new").exists()
 
     def test_ask_access_needs_true_or_false(self):
         for argv in (["start", "ws", "--ask-access"], ["start", "ws", "--ask-access", "maybe"]):
@@ -489,19 +565,19 @@ class TestCommands:
         monkeypatch.setattr(cli, "stop_workspace", lambda ws: False)
         assert main(["stop", str(tmp_path)]) == 1
 
-    def test_report_without_id_lists_sessions(self, monkeypatch, tmp_path, capsys):
+    def test_scan_without_id_lists_sessions(self, monkeypatch, tmp_path, capsys):
         from cactus.session import SessionMetadata, save_metadata
 
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-        assert main(["report"]) == 1
+        assert main(["scan"]) == 1
         assert "No sessions" in capsys.readouterr().out
 
         session_dir = tmp_path / ".cactus" / "sessions" / "cactus-abc"
         save_metadata(SessionMetadata("cactus-abc", "2024-01-01T00:00:00+00:00", profiles=["default"]), session_dir)
-        assert main(["report"]) == 0
-        assert "cactus-abc" in capsys.readouterr().out
+        assert main(["report"]) == 0  # the earlier name
+        assert "cactus scan <session-id>" in capsys.readouterr().out
 
-    def test_report_dispatches(self, monkeypatch, tmp_path):
+    def test_scan_dispatches(self, monkeypatch, tmp_path):
         seen = []
         monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
         cfg = tmp_path / "c.yaml"
@@ -510,7 +586,7 @@ class TestCommands:
             "cactus.report.run_report",
             lambda sid, config, layout, analyze, rebuild_image: seen.append((sid, analyze, rebuild_image)) or 0,
         )
-        assert main(["report", "cactus-abc", "-c", str(cfg), "--no-analysis"]) == 0
+        assert main(["scan", "cactus-abc", "-c", str(cfg), "--no-analysis"]) == 0
         assert seen == [("cactus-abc", False, False)]
 
 

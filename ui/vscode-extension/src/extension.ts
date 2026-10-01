@@ -3,7 +3,7 @@
  *
  * Sessions (start with the CLI's options, stop, details), permission
  * requests (approve / always / edit / deny, with native notifications) and
- * reports (generate with a level, view) live in the sidebar; the settings
+ * reports (scan with a level, view) live in the sidebar; the settings
  * page is the Web UI's, one click away, and the config file opens in the editor.
  */
 
@@ -420,7 +420,7 @@ export async function activate(context: vscode.ExtensionContext) {
         { label: 'medium', value: 'medium' as ReportLevel },
         { label: 'low', description: 'read events too', value: 'low' as ReportLevel },
       ],
-      { title: `Report level for ${sessionId} (--level)` }
+      { title: `Scan ${sessionId}: report level (cactus scan --level)` }
     );
     if (!level) {
       return;
@@ -437,9 +437,9 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     try {
       await api.generateReport(sessionId, { level: level.value, noAnalysis: analysis.value });
-      vscode.window.showInformationMessage(`Report generation started for ${sessionId}: the CloudTrail lookup and the analysis take a few minutes. The Reports view refreshes on its own.`);
+      vscode.window.showInformationMessage(`Scan of ${sessionId} started: the CloudTrail lookup and the analysis take a few minutes. The Reports view refreshes on its own.`);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to generate report: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      vscode.window.showErrorMessage(`Failed to start the scan: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   });
 

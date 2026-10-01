@@ -165,7 +165,7 @@ def environments():
         p.edge(idc, role, "", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;", [(160, 348), (160, 375), (cx, 375)])
     p.box(group("group_account", "#CD2264"), 780, 250, 220, 360, "Log archive")
     s3 = p.icon("s3", 930, 300, f"S3 bucket{BR}CloudTrail logs")
-    athena = p.icon("athena", 930, 460, f"Athena{BR}cactus report")
+    athena = p.icon("athena", 930, 460, f"Athena{BR}cactus scan")
     p.edge(trail, s3, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
     p.edge(athena, s3, "reads", "exitX=1;exitY=0.5;entryX=1;entryY=0.5;", [(985, 488), (985, 328)])
     return p

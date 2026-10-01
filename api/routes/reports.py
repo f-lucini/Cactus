@@ -120,8 +120,8 @@ def get_report(session_id: str, include_evidence: bool = False) -> ReportContent
     "/{session_id}",
     response_model=dict,
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Generate report for a session",
-    description="Starts report generation in the background. "
+    summary="Scan a session (cactus scan): write its activity report",
+    description="Starts the scan in the background. "
                 "This may take several minutes due to CloudTrail lookup.",
     responses={
         404: {"model": ErrorResponse, "description": "Session not found"},
@@ -200,7 +200,7 @@ def _generate_report_task(
         from cactus.session import load_metadata
 
         # The configuration the session ran with (its organization's logging
-        # account and Athena table), as `cactus report` and the automatic report
+        # account and Athena table), as `cactus scan` and the automatic scan
         # use; else the organization selected now.
         meta = load_metadata(_get_layout().session_dir(session_id))
         options = (meta.start_options if meta else None) or {}

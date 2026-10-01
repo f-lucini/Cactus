@@ -1,7 +1,7 @@
 """
 CloudTrail through Athena, in the organization's log archive account.
 
-`cactus report` normally calls CloudTrail LookupEvents once per member account
+`cactus scan` normally calls CloudTrail LookupEvents once per member account
 and region. That is fine for one session, but it only reaches back 90 days, it
 cannot filter on anything but its five indexed attributes, and it costs one
 round trip per access key per region. With `logging_account.athena.enabled` the

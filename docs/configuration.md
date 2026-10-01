@@ -53,8 +53,8 @@ See [Permission requests](permission-requests.md).
 | `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | `claude-code`, `codex`, both (`[claude-code, codex]`, the first is the primary), or `none`: the [editor's own AI](agents-and-editors.md#the-editors-own-ai). CLI: `--agent` |
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent (old name `claude_profile`). See [Agent sign-in](sign-in.md) |
-| `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview in VS Code; `-ms-vscode.live-server` leaves Live Preview out ([how](container.md#leaving-out-a-built-in-one)). CLI: `-e` |
-| `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md); `-aws-cli`, `-terraform` leave those out. CLI: `-t` |
+| `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview in VS Code; `-ms-vscode.live-server` leaves Live Preview out ([how](container.md#leaving-out-a-built-in-one)). CLI: `-w ext=` |
+| `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md); `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image (old name `claude_cli`) |
 
 ## 5. Network and git
@@ -64,34 +64,34 @@ See [Network access](egress.md) and [Git security](git.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress` |
-| `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com` |
-| `egress.deny` | `[]` | Hosts never reachable, even if a built-in group or `allow` covers them |
-| `egress.undeny` | `[]` | [Built-in deny entries](egress.md#aws-names-refused-by-default) to lift, written as listed there; anything else is an error. Read the warning there first |
-| `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry |
+| `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com`. CLI: `--egress allow=` |
+| `egress.deny` | `[]` | Hosts never reachable, even if a built-in group or `allow` covers them. CLI: `--egress deny=` |
+| `egress.undeny` | `[]` | [Built-in deny entries](egress.md#aws-names-refused-by-default) to lift, written as listed there; anything else is an error. Read the warning there first. CLI: `--egress undeny=` |
+| `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API |
-| `git.identity` | `host` | `host`, `none`, or `{name, email}` |
-| `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git-token` |
-| `git.ssh_key` | none | A private key for SSH remotes; anything in the container can read it. See [SSH keys](git.md#ssh-keys) |
-| `git.host_config` | `[]` | Keys of your global git config to [carry over](git.md#settings-from-your-own-git-config) (`pull.rebase`, `core.autocrlf`); keys that run commands or give credentials are refused |
+| `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
+| `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
+| `git.ssh_key` | none | A private key for SSH remotes; anything in the container can read it. See [SSH keys](git.md#ssh-keys). CLI: `--git ssh_key=false` |
+| `git.host_config` | `[]` | Keys of your global git config to [carry over](git.md#settings-from-your-own-git-config) (`pull.rebase`, `core.autocrlf`); keys that run commands or give credentials are refused. CLI: `--git host_config=` |
 
 ## 6. Reports and monitoring
 
 | Key | Default | Meaning |
 |---|---|---|
-| `analysis.auto_minutes` | `0` (off) | A [report](reports.md) that long after each session (time for CloudTrail), and the checks on requests. CLI: `--report-after` |
-| `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus report --level` |
+| `analysis.auto_minutes` | `0` (off) | A [report](reports.md) that long after each session (time for CloudTrail), and the checks on requests. CLI: `--scan after=` |
+| `analysis.level` | `critical` | `critical`, `medium` or `low` (also read events). CLI: `cactus scan --level` |
 | `analysis.notify` | `true` | Notify the Web UI and VS Code of findings |
-| `analysis.monitor_minutes` | `0` (off) | Live monitoring every 5 to 240 minutes. CLI: `--monitor-every` |
-| `analysis.engine` | the session's agents; `bedrock` when `analysis.profile` is set | Where analyses run (below). CLI: `cactus report --engine` |
+| `analysis.monitor_minutes` | `0` (off) | Live monitoring every 5 to 240 minutes. CLI: `--scan every=` |
+| `analysis.engine` | the session's agents; `bedrock` when `analysis.profile` is set | Where analyses run (below). CLI: `cactus scan --engine` |
 | `analysis.profile` | none | `bedrock`: the host profile Nova runs on (required, and setting it chooses Nova), never copied into a container |
 | `analysis.region` | `region`, then the profile's | `bedrock`: Nova's region |
-| `budget.agent_tokens` | none | The agents' [token budget](reports.md#session-budget) per session. CLI: `--token-budget` |
-| `budget.aws_usd` | none | The estimated AWS spend per session, in US dollars; needs `analysis.monitor_minutes`. CLI: `--aws-budget` |
+| `budget.agent_tokens` | none | The agents' [token budget](reports.md#session-budget) per session. CLI: `-b tokens=` |
+| `budget.aws_usd` | none | The estimated AWS spend per session, in US dollars; needs `analysis.monitor_minutes`. CLI: `-b aws=` |
 | `budget.pricing_profile` | the session's profiles | A host profile that may call `pricing:GetProducts`, for the [resource prices](reports.md#costly-commitments-and-the-aws-budget) |
-| `budget.enforce` | `false` | Over the budget, stop the session (tokens) or revoke its AWS credentials (AWS); `false`: notify and offer |
+| `budget.enforce` | `false` | Over the budget, stop the session (tokens) or revoke its AWS credentials (AWS); `false`: notify and offer. CLI: `-b enforce=` |
 | `logging_account.profile` | none | Host profile of the organization's log archive account |
 | `logging_account.region` | the profile's | Its region |
-| `logging_account.athena.enabled` | `false` | Query the organization trail with Athena. CLI: `cactus report --athena` |
+| `logging_account.athena.enabled` | `false` | Query the organization trail with Athena. CLI: `cactus scan --athena` |
 | `logging_account.athena.database`, `.table`, `.workgroup` | `cactus_cloudtrail_db`, `cloudtrail_logs`, `cactus-audit` | Written by `cactus setup` |
 | `logging_account.athena.output_location` | the workgroup's | An `s3://` URI for the results |
 | `logging_account.athena.timeout_seconds` | `300` | Query timeout, 10 to 3,600 |

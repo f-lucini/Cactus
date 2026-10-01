@@ -120,13 +120,13 @@ Kiro's log: *Output → Remote - SSH*.
 
 Which login an analysis needs: [Which model runs the analyses](reports.md#which-model-runs-the-analyses).
 
-**A report shows 0 write events**: CloudTrail delivers events in about 5 minutes (up to 15): run the report again later. Your profile needs `cloudtrail:LookupEvents` (failures show as warnings).
+**A report shows 0 write events**: CloudTrail delivers events in about 5 minutes (up to 15): scan the session again later (`cactus scan <session id>`). Your profile needs `cloudtrail:LookupEvents` (failures show as warnings).
 
 **"Analysis failed: no Claude login to run the analysis with"**: Sign in to Claude Code once in a session, create `~/.cactus/analyzer-token`, or use Amazon Nova (`analysis.engine: bedrock`).
 
 **"Analysis failed: no Codex login to run the analysis with"**: Sign in to Codex once in a session, or choose another `analysis.engine`.
 
-**"Analysis failed … OAuth access token has been revoked"**: Sign in again in a session, or use `~/.cactus/analyzer-token`, then generate the report again.
+**"Analysis failed … OAuth access token has been revoked"**: Sign in again in a session, or use `~/.cactus/analyzer-token`, then scan the session again.
 
 **"Analysis failed: docker build failed"**: The analysis image needs `node:22-bookworm-slim` and the Claude Code package from npm. See the error with `docker build -t cactus-analyzer src/sandbox/`.
 

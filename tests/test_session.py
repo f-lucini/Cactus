@@ -281,7 +281,7 @@ class TestLifecycle:
         # analysis.auto_minutes is OFF by default: nothing is sent to a model unless
         # the user asked for it, and the line at the end is the command, nothing else.
         out = capsys.readouterr().out
-        assert f"Activity report: cactus report {session.session_id} (in ~5 min)" in out
+        assert f"Activity report: cactus scan {session.session_id} (in ~5 min)" in out
         assert quiet_host.auto_report_cmds == []
         stubber.assert_no_pending_responses()
 

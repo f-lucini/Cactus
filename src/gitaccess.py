@@ -27,7 +27,7 @@ git extension can answer a credential prompt in a container terminal from the
 account signed in on the host (GIT_ASKPASS and the GitHub account). The
 devcontainer sets `git.terminalAuthentication` and `github.gitAuthentication`
 to false, and GIT_TERMINAL_PROMPT=0, so a push either uses this session's own
-token or fails. An extension the user adds (`-e`) can still ask for the host's
+token or fails. An extension the user adds (`-w ext=`) can still ask for the host's
 GitHub session on its own.
 
 The helper's remote check keeps an honest agent and a careless command on the

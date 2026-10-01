@@ -88,7 +88,7 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
 
 On each platform, with a workspace such as `~/ws/demo` (a git repository):
 
-1. `cactus start --no-aws --yes ~/ws/demo`: VS Code opens attached to the container (the window title has "Dev Container").
+1. `cactus start -p none --yes ~/ws/demo`: VS Code opens attached to the container (the window title has "Dev Container").
 2. `cactus stop ~/ws/demo`: the window closes by itself, the container is gone.
 3. `cactus-ui --create-shortcut`, then open the shortcut: the server starts and the browser opens signed in (the address loses its `#/?login=` part).
 4. From the Web UI, start a session, stop it with `cactus stop`, start it again: VS Code attaches each time.

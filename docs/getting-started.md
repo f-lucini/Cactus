@@ -137,8 +137,8 @@ cactus stop ~/my-project
 Cactus deletes the credentials and removes the container. It keeps the session record. Wait about 5 minutes (up to 15) for CloudTrail to catch up, then:
 
 ```bash
-cactus report                  # lists recent sessions
-# cactus report <session id>   # the activity report of one of them
+cactus scan                    # lists recent sessions
+# cactus scan <session id>     # the activity report of one of them
 ```
 
 The report compares what you asked the agent with what CloudTrail shows it did, and flags anything risky or unasked for ([Reports and monitoring](reports.md)).

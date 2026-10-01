@@ -4,9 +4,9 @@ The activity report compares what you asked the agent with what CloudTrail (the 
 
 **Topics**
 
-- [Running a report](#running-a-report)
+- [Scanning a session](#scanning-a-session)
 - [What a report contains](#what-a-report-contains)
-- [Automatic reports and live monitoring](#automatic-reports-and-live-monitoring)
+- [Automatic scans and live monitoring](#automatic-scans-and-live-monitoring)
 - [Live monitoring](#live-monitoring)
 - [Session budget](#session-budget)
 - [Notifications](#notifications)
@@ -16,15 +16,15 @@ The activity report compares what you asked the agent with what CloudTrail (the 
 - [The chat journal](#the-chat-journal)
 - [How it works](#how-it-works)
 
-## Running a report
+## Scanning a session
 
-CloudTrail takes about 5 minutes (up to 15) to deliver events, so run the report a little after the session ends, here or in the Web UI's **Reports** page:
+A scan collects a session's activity and writes its report. CloudTrail takes about 5 minutes (up to 15) to deliver events, so scan a little after the session ends, here or with **Scan** in the Web UI's **Reports** page:
 
 ```bash
-cactus report                              # the recent sessions
-cactus report <session id>                 # the report, with the model's analysis
-cactus report <session id> --no-analysis   # the evidence and the deterministic findings only; no model
-cactus report <session id> --level low     # also read events: slower, costlier
+cactus scan                              # the recent sessions
+cactus scan <session id>                 # the report, with the model's analysis
+cactus scan <session id> --no-analysis   # the evidence and the deterministic findings only; no model
+cactus scan <session id> --level low     # also read events: slower, costlier
 ```
 
 | Level (`analysis.level`, `--level`) | Reports |
@@ -33,7 +33,7 @@ cactus report <session id> --level low     # also read events: slower, costlier
 | `medium` | Also medium and high findings, and discrepancies with limited impact |
 | `low` | Also read events: over-broad or unrelated reads |
 
-CloudTrail is read with your profiles (`cloudtrail:LookupEvents`). The first report builds the analysis sandbox image.
+CloudTrail is read with your profiles (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 
 ## What a report contains
 
@@ -47,17 +47,17 @@ Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (
 
 Session data can carry instructions meant for the reviewing model, so the model gets it as marked-off data with no tools, and reports such instructions instead of following them. A clean analysis is still not proof: read the deterministic findings too.
 
-## Automatic reports and live monitoring
+## Automatic scans and live monitoring
 
 Both are a number of minutes; `0`, the default, is off:
 
 ```yaml
 analysis:
-  auto_minutes: 5        # a report that many minutes after each session ends
+  auto_minutes: 5        # a scan that many minutes after each session ends
   monitor_minutes: 15    # review a running session every N minutes (5 to 240)
 ```
 
-Per session: `--report-after 5` and `--monitor-every 15` (`0` turns either off), or **Reports and monitoring** in the Web UI. The automatic report logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
+Per session: `--scan after=5,every=15` (`0` turns either off), or the start form's *Advanced → Scans and budget* in the Web UI. The automatic scan logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
 
 ## Live monitoring
 
@@ -93,7 +93,7 @@ analysis:
   monitor_minutes: 10     # the AWS budget is estimated by live monitoring
 ```
 
-For one session: `--token-budget 500000` and `--aws-budget 5` (`0` sets none), or the start form's *Advanced → Reports, monitoring and budget*; `--set budget.enforce=true` turns enforcement on. A session's details in the Web UI show what it has used so far.
+For one session: `-b tokens=500000,aws=5` (`0` sets none), or the start form's *Advanced → Scans and budget*; `-b enforce=true` turns enforcement on. A session's details in the Web UI show what it has used so far.
 
 **Tokens** are counted on your machine every minute, from the [journal](#the-chat-journal), with no model call: the input, the prompt-cache writes and the output of every model call of the session's agents, subagents included. Cache reads (the conversation read again at each turn, billed at a tenth of the input price) are shown, not counted. The editor's own AI (Cursor's, Kiro's) records no usage, and the analyses' own calls are not counted.
 
@@ -185,7 +185,7 @@ If your machine has not recorded a prompt or tool call within 20 seconds, it is 
 
 ### A transcript changed after the fact
 
-If a transcript shrinks, is rewritten or deleted, the journal records the change and the lines removed. Agents compact their history for ordinary reasons, so a change is not a finding by itself: the analysis judges what was removed, and reports a bypass attempt only if what was hidden is destructive, risky or unasked for. Live monitoring reviews at once when a transcript changes. With the analysis off, `evidence.json` (`cactus report --no-analysis`) still lists the changes.
+If a transcript shrinks, is rewritten or deleted, the journal records the change and the lines removed. Agents compact their history for ordinary reasons, so a change is not a finding by itself: the analysis judges what was removed, and reports a bypass attempt only if what was hidden is destructive, risky or unasked for. Live monitoring reviews at once when a transcript changes. With the analysis off, `evidence.json` (`cactus scan --no-analysis`) still lists the changes.
 
 ## How it works
 

@@ -543,7 +543,7 @@ class TestOriginAndHost:
         assert r.status_code == 422
 
     def test_start_session_without_aws(self, client, monkeypatch, tmp_path):
-        """`no_aws` (the UI's checkbox, `--no-aws` / `-p none` on the CLI) beats the config file's profiles."""
+        """`no_aws` (the UI's checkbox, `-p none` on the CLI) beats the config file's profiles."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -574,7 +574,7 @@ class TestOriginAndHost:
         assert seen["config"].profiles == ["from-file"] and "no_aws" not in seen["options"]
 
     def test_start_session_takes_the_analysis_flags(self, client, monkeypatch, tmp_path):
-        """--report-after / --monitor-every set their `analysis:` key, the file keeps the rest."""
+        """--scan after= / every= set their `analysis:` key, the file keeps the rest."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -606,7 +606,7 @@ class TestOriginAndHost:
             assert client.post("/api/sessions", json={**base, "report_after": bad}).status_code == 422
 
     def test_start_session_takes_the_budget(self, client, monkeypatch, tmp_path):
-        """--token-budget / --aws-budget set their `budget:` key (0: none), the file keeps enforce; Start again replays them."""
+        """-b tokens= / aws= set their `budget:` key (0: none), the file keeps enforce; Start again replays them."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
