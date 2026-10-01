@@ -139,7 +139,7 @@ Each session has its own name in CloudTrail (`claude-<session id>`) and its own 
 
 The report also names who started the session, from what AWS recorded:
 
-1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it) and the role's trust policy allowing it, which `cactus setup` does by default.
+1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set, or in your IAM role's or user's policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it) and the role's trust policy allowing it, which `cactus setup` does by default.
 2. Without it, the **`AssumeRole` event** that issued the session's keys: CloudTrail records who called it, with no extra permission. The report finds it by the session's keys.
 
 A conflict with Cactus's own record is flagged. To refuse any session without the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)). Live monitoring reviews what a session does, not who started it.

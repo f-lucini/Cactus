@@ -109,7 +109,7 @@ See [Network access](egress.md) and [Git security](git.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only); a shared folder shares them |
+| `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine; sends no session data |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain; for testing only |
 

@@ -100,7 +100,7 @@ Kiro's log: *Output → Remote - SSH*.
 
 **`cactus-perm: /run/cactus/requests is not writable`**: The session has `ask_access: false`: start it again with requests on.
 
-**"the credentials issued before … could not be revoked"**: Your permission set lacks `iam:PutRolePolicy` on the Cactus role ([Permissions](aws-setup.md#prerequisites-and-permissions)). The change applies to new credentials. The old ones stay valid until they expire.
+**"the credentials issued before … could not be revoked"**: Your permission set (or IAM role or user) lacks `iam:PutRolePolicy` on the Cactus role ([Prerequisites and permissions](aws-setup.md#prerequisites-and-permissions)). The change applies to new credentials. The old ones stay valid until they expire.
 
 ## Network and git
 
@@ -120,7 +120,7 @@ Kiro's log: *Output → Remote - SSH*.
 
 Which login an analysis needs: [Which model runs the analyses](reports.md#which-model-runs-the-analyses).
 
-**A report shows 0 write events**: CloudTrail usually delivers within about 5 minutes: run the report again later. Your profile needs `cloudtrail:LookupEvents` (failures show as warnings).
+**A report shows 0 write events**: CloudTrail delivers events in about 5 minutes (up to 15): run the report again later. Your profile needs `cloudtrail:LookupEvents` (failures show as warnings).
 
 **"Analysis failed: no Claude login to run the analysis with"**: Sign in to Claude Code once in a session, create `~/.cactus/analyzer-token`, or use Amazon Nova (`analysis.engine: bedrock`).
 
@@ -140,9 +140,9 @@ Which login an analysis needs: [Which model runs the analyses](reports.md#which-
 
 **The server does not answer**: `cactus-ui --status`, then the log in `~/.cactus/api.log`, then `cactus-ui --stop; cactus-ui`.
 
-**Port already in use**: `cactus-ui --port 9000`.
+**Port already in use**: `cactus-ui --port 9000` (and `--ui-port` if you fixed the Web UI's).
 
-**The desktop shortcut does nothing (WSL, Windows)**: Activate the virtual environment it was created from and run `cactus-ui --create-shortcut`. If the server still does not start, see the end of `~/.cactus/api.log` (on WSL, also the shortcut's minimized console window).
+**The desktop shortcut does nothing (WSL, Windows)**: Run `cactus-ui --create-shortcut` again (from the virtual environment Cactus is installed in). If the server still does not start, see the end of `~/.cactus/api.log` (on WSL, also the shortcut's minimized console window).
 
 **The browser does not open (WSL)**: Install `wslu` (`sudo apt install wslu`), or open the address `cactus-ui --url` prints.
 

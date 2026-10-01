@@ -39,7 +39,7 @@ Tested on: WSL 2 with Ubuntu, Docker Engine inside WSL, VS Code on Windows.
 - Enable systemd: `[boot]` and `systemd=true` in `/etc/wsl.conf`, then `wsl --shutdown` from PowerShell.
 - Install Docker Engine inside WSL (`sudo apt-get install docker.io`, and add yourself to the `docker` group), or use Docker Desktop.
 - Keep projects on the WSL file system, not under `/mnt/c`.
-- Run `aws sso login` and `cactus` from the WSL shell. An editor installed after WSL started is on the `PATH` only in a new WSL terminal.
+- Sign in to AWS (`aws sso login`, with IAM Identity Center) and run `cactus` from the WSL shell. An editor installed after WSL started is on the `PATH` only in a new WSL terminal.
 - Agent logins made on Windows also work in WSL ([Agent sign-in](sign-in.md)).
 
 ### Natively from PowerShell
@@ -54,7 +54,7 @@ Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), 
   ```
 
 - Put the Docker CLI on your `PATH`, since Cactus and VS Code call `docker`: the static `docker.exe` from [download.docker.com](https://download.docker.com/win/static/stable/x86_64/) is enough. `docker version` must show a client and a server. Where licensed, Docker Desktop replaces both.
-- Install Cactus in a virtual environment ([Getting started, step 1](getting-started.md#step-1-install-cactus)). Run `aws sso login` and `cactus` from PowerShell. `~` in this guide is `C:\Users\<you>`, so the configuration is in `C:\Users\<you>\.cactus`.
+- Install Cactus in a virtual environment ([Getting started, step 1](getting-started.md#step-1-install-cactus)). Sign in to AWS and run `cactus` from PowerShell. `~` in this guide is `C:\Users\<you>`, so the configuration is in `C:\Users\<you>\.cactus`.
 - For git, use `git.credentials`, not `git.ssh_key` ([Known differences](container-engines.md#known-differences)).
 
 ## macOS
