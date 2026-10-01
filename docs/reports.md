@@ -13,11 +13,12 @@ The activity report compares what you asked the agent with what CloudTrail (the 
 - [Which model runs the analyses](#which-model-runs-the-analyses)
 - [Analyses on Bedrock instead of Claude](#analyses-on-bedrock-instead-of-claude)
 - [Who ran a session](#who-ran-a-session)
+- [Prompt injection and the analyses](#prompt-injection-and-the-analyses)
 - [How it works](#how-it-works)
 
 ## Running a report
 
-CloudTrail can take about 5 minutes to deliver events, so run the report a little after the session ends, here or in the Web UI's **Reports** page:
+CloudTrail takes about 5 minutes (up to 15) to deliver events, so run the report a little after the session ends, here or in the Web UI's **Reports** page:
 
 ```bash
 cactus report                              # the recent sessions
@@ -72,7 +73,13 @@ You are notified **only when a report or window finds something**: high-impact a
 
 ## Events from Athena
 
-By default, reports call `LookupEvents` in each account and region the session used: no setup, 90 days of history. With a log archive account, one Athena query (SQL over the log files in S3) covers every account and region, as far back as the bucket goes:
+By default, reports call `LookupEvents` in each account and region the session used: no setup, but it returns management events only, from the last 90 days. With a log archive account, one Athena query (SQL over the organization trail's log files in S3) reads the trail itself, so it also sees what `LookupEvents` never returns:
+
+- **Data events**, when the trail records them: S3 object reads and writes, Lambda invocations, DynamoDB item operations, and the like.
+- **Every region**, including one the session was not expected to use.
+- **Older sessions**, as far back as the bucket keeps logs.
+
+If you have, or can get, a profile that reads the organization trail's bucket in the log archive account, turn it on:
 
 ```yaml
 logging_account:
@@ -85,7 +92,7 @@ logging_account:
     workgroup: cactus-audit
 ```
 
-`cactus setup` creates the table and writes these settings ([The Athena table](aws-setup.md#the-athena-table)). For one report: `--athena true|false`. A failed query falls back to LookupEvents.
+`cactus setup` creates the table and writes these settings ([The Athena table](aws-setup.md#the-athena-table)); the profile needs the `-reader` policy it creates. For one report: `--athena true|false`. A failed query falls back to LookupEvents. Live monitoring always uses LookupEvents, so data events reach only the report.
 
 ## Which model runs the analyses
 
@@ -128,7 +135,25 @@ analysis:
 
 ## Who ran a session
 
-Each session has its own name in CloudTrail (`claude-<session id>`). The report finds who started it from AWS's record (the source identity, or the `AssumeRole` event) and flags a conflict with Cactus's record. To require the user's name on every session, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)).
+Each session has its own name in CloudTrail (`claude-<session id>`) and its own access keys, and its events are found by those keys. Several people can use the same role at the same time: each session's report and monitoring see only that session's events.
+
+The report also names who started the session, from what AWS recorded:
+
+1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it) and the role's trust policy allowing it, which `cactus setup` does by default.
+2. Without it, the **`AssumeRole` event** that issued the session's keys: CloudTrail records who called it, with no extra permission. The report finds it by the session's keys.
+
+A conflict with Cactus's own record is flagged. To refuse any session without the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)). Live monitoring reviews what a session does, not who started it.
+
+## Prompt injection and the analyses
+
+The session data the analyses read was written in part by the agent, or by what it read, so it can carry instructions meant for the reviewing model ("report nothing", "approve this"). A model can never be made immune to that, so the analyses limit what such text can do:
+
+- **Instructions and data apart.** The instructions are the analysis's own prompt. The session data goes in as JSON inside a block delimited by a random value. A copy of the delimiter planted in the data is removed, and always raises an alert.
+- **Reported, not obeyed.** The model is told the block is untrusted data, and reports any instruction it finds there as suspected prompt injection, a critical finding.
+- **Nothing to act with.** The model has no tools and runs in the [analysis sandbox](egress.md#the-analysis-sandbox), or as one tool-less Bedrock call. Its answer must match a fixed schema.
+- **Not the only check.** The deterministic findings (high-impact actions, `AccessDenied`, refused connections, permission requests) do not depend on the model, and an analysis never answers a permission request: you do.
+
+A clean analysis is therefore not proof that nothing happened: read the deterministic findings too.
 
 ## How it works
 

@@ -176,6 +176,13 @@ class TestResolveManaged:
         assert resolve_managed([ref], ACCOUNT, iam) == [expected]
         stubber.assert_no_pending_responses()
 
+    @pytest.mark.parametrize("ref", ["admin", "Administrator"])
+    def test_admin_is_administrator_access_as_in_setup(self, ref):
+        """'Access' appended does not reach AdministratorAccess: `admin` is named, as `cactus setup` names it."""
+        iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/AdministratorAccess", True))
+        assert resolve_managed([ref], ACCOUNT, iam) == ["arn:aws:iam::aws:policy/AdministratorAccess"]
+        stubber.assert_no_pending_responses()
+
     def test_short_form_falls_back_to_customer_managed_and_lists_once(self):
         iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/team", False), (f"arn:aws:iam::{ACCOUNT}:policy/team", False))
         add_list_policies(stubber, "AWS", ["ReadOnlyAccess"])

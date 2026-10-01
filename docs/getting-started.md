@@ -135,7 +135,7 @@ Press `Ctrl+C` in the terminal that runs Cactus, or run this from any other term
 cactus stop ~/my-project
 ```
 
-Cactus deletes the credentials and removes the container. It keeps the session record. Wait a few minutes for CloudTrail to catch up, then:
+Cactus deletes the credentials and removes the container. It keeps the session record. Wait about 5 minutes (up to 15) for CloudTrail to catch up, then:
 
 ```bash
 cactus report                  # lists recent sessions

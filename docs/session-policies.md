@@ -50,7 +50,7 @@ policies:
 
 - An **ARN** is used as is.
 - A **name** is an AWS managed policy, paths included (`job-function/ViewOnlyAccess`), else a customer managed policy in that account.
-- A **short form** ignores case and punctuation and adds `Access` when needed: `readonly`, `poweruser`, `viewonly` (`job-function/ViewOnlyAccess`). If several policies fit, Cactus names them and stops.
+- A **short form** ignores case and punctuation and adds `Access` when needed: `readonly`, `poweruser`, `viewonly` (`job-function/ViewOnlyAccess`), and `admin` for `AdministratorAccess`. If several policies fit, Cactus names them and stops.
 
 Name lookups need `iam:GetPolicy` and `iam:ListPolicies` on your own profile.
 

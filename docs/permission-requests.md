@@ -81,9 +81,9 @@ In the Web UI, **Permissions → Granted to running sessions** lists each sessio
 | **Remove all additional permissions** | The same for every grant: only the starting policies remain |
 | **Revoke AWS session** | Credential files and git tokens are deleted and renewal stops: AWS commands fail, the container and editor keep running |
 
-The agent can also give one back in its next request (`"remove": ["<id>"]`).
+The agent can also give back one of its own grants in its next request (`"remove": ["<id>"]`), which you approve like any request. It can name only grants, by their request id: the session policies and the [escalation guard](session-policies.md#escalation-guard)'s denies are decided on your machine and are not grants.
 
-Each action also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for them to the role, with your credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns that old credentials stay valid until they expire. The deny takes a few seconds to apply.
+Each action also **revokes the credentials issued before it**, which would otherwise stay valid for up to an hour: Cactus adds a deny for them to the role, with your credentials. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([Prerequisites and permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns that old credentials stay valid until they expire. The deny takes a few seconds to apply.
 
 In a terminal session, [live monitoring](reports.md#live-monitoring) alerts offer to revoke, and `cactus stop` always ends it.
 

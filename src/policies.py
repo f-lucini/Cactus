@@ -146,6 +146,7 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any])
     arns: list[str] = []
     catalog: Optional[PolicyCatalog] = None
     for ref in refs:
+        ref = SHORT_FORM_ALIASES.get(normalize_policy_name(ref), ref)
         if ref.startswith("arn:"):
             arns.append(ref)
             continue
@@ -163,6 +164,10 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any])
     if len(arns) > MAX_MANAGED_POLICIES:
         raise PolicyError(f"at most {MAX_MANAGED_POLICIES} managed policies per session, got {len(arns)}")
     return arns
+
+
+# Short forms that "Access" appended does not reach, as `cactus setup` reads them.
+SHORT_FORM_ALIASES = {"admin": "AdministratorAccess", "administrator": "AdministratorAccess"}
 
 
 def normalize_policy_name(name: str) -> str:
