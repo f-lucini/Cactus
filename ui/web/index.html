@@ -65,9 +65,38 @@
         background-color: var(--c-bg);
         color: var(--c-text);
         line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      ::selection {
+        background: var(--c-primary-bg);
       }
       a:hover {
         opacity: 0.85;
+      }
+      a:focus-visible, button:focus-visible {
+        outline: 2px solid var(--c-primary);
+        outline-offset: 2px;
+      }
+      /* The sidebar's pages and the documentation's index: a hover the active entry does not need. */
+      .app-nav a:not([aria-current]):hover, .docs-nav a:not([aria-current]):hover {
+        background-color: var(--c-surface-raised);
+        opacity: 1;
+      }
+      .docs-filter:focus-within {
+        border-color: var(--c-primary) !important;
+      }
+      .docs-filter input:focus {
+        outline: none;
+        border-color: transparent !important;
+      }
+      /* Documentation: the "On this page" column goes first, then the index moves above the page. */
+      @media (max-width: 1240px) {
+        .docs-grid { grid-template-columns: 200px minmax(0, 1fr) !important; }
+        .docs-rail { display: none !important; }
+      }
+      @media (max-width: 900px) {
+        .docs-grid { grid-template-columns: minmax(0, 1fr) !important; }
+        .docs-nav { position: static !important; max-height: 220px !important; }
       }
       button:not(:disabled):hover {
         filter: brightness(1.08);

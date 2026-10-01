@@ -88,7 +88,7 @@ export function addedOnly(list: string[]): string[] {
 export const LEAVE_OUT_TITLE = 'leaves it out (a -<id> entry)';
 export const LEFT_OUT_TITLE = 'Left out by a -<id> entry';
 
-/** Shown wherever an AWS budget is set: the figure is easy to over-trust (docs/budget.md#limits). */
+/** Shown wherever an AWS budget is set: the figure is easy to over-trust (docs/reports.md#what-the-aws-estimate-does-not-see). */
 export const AWS_ESTIMATE_WARNING = 'Approximate: estimated from list prices, from the session\'s own management events '
   + 'in CloudTrail (its profiles\' regions and us-east-1). It misses data events (S3 objects, Lambda invocations, '
   + 'DynamoDB items…), usage billed without a call (data transfer, storage over time, requests), resources other '

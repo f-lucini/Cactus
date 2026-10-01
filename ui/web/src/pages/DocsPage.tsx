@@ -1,14 +1,18 @@
 /**
  * Documentation page: the repository's own Markdown (README and docs/*.md),
- * served by the API and rendered here, with the index grouped by section and
- * links to the previous and next page. Routes: #/docs/<page>#<anchor>.
+ * served by the API and rendered here. Three columns: the index grouped by
+ * section (with a filter), the page, and its headings ("On this page", in
+ * place of the page's own **Topics** list, which GitHub readers keep). The
+ * first page opens with a hero made from its title and first paragraph.
+ * Routes: #/docs/<page>#<anchor>.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import type { DocPage, DocSummary } from '../types';
 import { colors, s } from '../ui';
-import { Markdown, type LinkResolver } from '../components/Markdown';
+import { InlineMarkdown, Markdown, slugify, type LinkResolver } from '../components/Markdown';
+import { Logo } from '../components/Logo';
 
 function joinRepoPath(base: string, relative: string): string {
   const out: string[] = base ? base.split('/') : [];
@@ -47,6 +51,78 @@ function docRoute(): [string, string] {
   return [name, anchor];
 }
 
+type Heading = { id: string; label: string };
+type Hero = { title: string; subtitle: string; lead: string };
+type Layout = { markdown: string; headings: Heading[]; hero: Hero | null };
+
+/** Heading text without its Markdown: `code`, **bold** and [links](…). */
+function plain(text: string): string {
+  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[`*]/g, '');
+}
+
+/**
+ * What the page shows around the Markdown: its `##` headings for the side
+ * column (the **Topics** list they replace is left out) and, on the first
+ * page, the title and first paragraph as a hero, a bold first sentence
+ * becoming its subtitle.
+ */
+function layout(markdown: string, first: boolean): Layout {
+  let lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const topics = lines.findIndex((l) => l.trim() === '**Topics**');
+  if (topics >= 0) {
+    let end = topics + 1;
+    while (end < lines.length && (!lines[end].trim() || /^\s*([-*+]|\d+[.)])\s/.test(lines[end]))) end++;
+    lines = [...lines.slice(0, topics), ...lines.slice(end)];
+  }
+  const headings: Heading[] = [];
+  let fenced = false;
+  for (const l of lines) {
+    if (/^\s*```/.test(l)) fenced = !fenced;
+    else if (!fenced && l.startsWith('## ')) headings.push({ id: slugify(l.slice(3).trim()), label: plain(l.slice(3).trim()) });
+  }
+  let hero: Hero | null = null;
+  if (first && lines[0]?.startsWith('# ')) {
+    let i = 1;
+    while (i < lines.length && !lines[i].trim()) i++;
+    const para: string[] = [];
+    while (i < lines.length && lines[i].trim()) para.push(lines[i++].trim());
+    const text = para.join(' ');
+    const bold = /^\*\*([^*]+)\*\*\s*/.exec(text);
+    hero = {
+      title: lines[0].slice(2).trim(),
+      subtitle: bold ? bold[1].replace(/[.:]$/, '') : '',
+      lead: bold ? text.slice(bold[0].length) : text,
+    };
+    lines = lines.slice(i);
+  }
+  return { markdown: lines.join('\n'), headings, hero };
+}
+
+/** The heading the reader is at: the last one above the top of the window. */
+function useCurrentHeading(headings: Heading[]): string {
+  const [current, setCurrent] = useState('');
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      let found = headings[0]?.id || '';
+      for (const h of headings) {
+        const el = document.getElementById(h.id);
+        if (el && el.getBoundingClientRect().top < 120) found = h.id;
+      }
+      setCurrent(found);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [headings]);
+  return current;
+}
+
 export function DocsPage() {
   const [pages, setPages] = useState<DocSummary[]>([]);
   const [page, setPage] = useState<DocPage | null>(null);
@@ -55,6 +131,7 @@ export function DocsPage() {
   const [pageLoading, setPageLoading] = useState(false);
   const [currentName, setCurrentName] = useState('');
   const [anchor, setAnchor] = useState(() => docRoute()[1]);
+  const [filter, setFilter] = useState('');
 
   // A reply that arrives after the page was left must not touch state.
   const mountedRef = useRef(true);
@@ -107,69 +184,158 @@ export function DocsPage() {
     else window.scrollTo({ top: 0 });
   }, [page, anchor]);
 
+  const shown = useMemo(() => (page ? layout(page.markdown, !page.previous) : null), [page]);
+  const current = useCurrentHeading(shown?.headings || []);
+
   const resolver: LinkResolver = (href) => page ? makeResolver(page)(href) : { href, external: false };
 
   if (loading) return <div style={s.empty}>Loading documentation…</div>;
   if (error && pages.length === 0) return <div style={s.error}>{error}</div>;
   if (pages.length === 0) return <div style={s.empty}>No documentation pages found.</div>;
 
+  const query = filter.trim().toLowerCase();
+  const index = sections(pages)
+    .map(([section, items]) => [section, items.filter((p) => !query || p.title.toLowerCase().includes(query) || section.toLowerCase().includes(query))] as const)
+    .filter(([, items]) => items.length > 0);
+  const file = page ? [page.base, page.path.split(/[\\/]/).pop()].filter(Boolean).join('/') : '';
+
   return (
-    <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16, gap: 12 }}>
-        <h2 style={s.h2}>Documentation</h2>
-        {page && <span style={{ ...s.muted, ...s.mono, minWidth: 0, overflowWrap: 'anywhere' }}>{page.path}</span>}
-      </div>
-      {error && <div style={s.error}>{error}</div>}
-      {/* minmax(0, 1fr): a plain 1fr grows to its widest code block or table and
-          pushes the page past the window; this way those scroll inside the page. */}
-      <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
-        <nav style={{ ...s.card, padding: 8, position: 'sticky', top: 16 }}>
-          {sections(pages).map(([section, items]) => (
-            <div key={section} style={{ marginBottom: 6 }}>
-              <div style={{ ...s.muted, fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.4, padding: '8px 10px 4px' }}>
-                {section}
-              </div>
-              {items.map((p) => (
+    <div className="docs-grid" style={styles.grid}>
+      <nav className="docs-nav" style={styles.nav} aria-label="Documentation pages">
+        <div className="docs-filter" style={styles.filterBox}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={colors.faint} strokeWidth={2} strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
+          </svg>
+          <input
+            type="search"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filter pages"
+            aria-label="Filter pages"
+            style={styles.filterInput}
+          />
+        </div>
+        {index.map(([section, items]) => (
+          <div key={section} style={{ marginBottom: 16 }}>
+            <div style={styles.sectionLabel}>{section}</div>
+            {items.map((p) => {
+              const active = p.name === currentName;
+              return (
                 <a
                   key={p.name}
                   href={`#/docs/${p.name}`}
+                  aria-current={active ? 'page' : undefined}
                   style={{
-                    display: 'block',
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    fontSize: 13,
-                    textDecoration: 'none',
-                    color: p.name === currentName ? colors.primary : p.available ? colors.text : colors.faint,
-                    backgroundColor: p.name === currentName ? colors.primaryBg : 'transparent',
-                    fontWeight: p.name === currentName ? 600 : 500,
+                    ...styles.navItem,
+                    color: active ? colors.primary : p.available ? colors.text : colors.faint,
+                    borderLeftColor: active ? colors.primary : colors.border,
+                    backgroundColor: active ? colors.primaryBg : undefined, // unset, so the hover in index.html shows
+                    fontWeight: active ? 600 : 450,
                   }}
                 >
                   {p.title}
                 </a>
-              ))}
+              );
+            })}
+          </div>
+        ))}
+        {index.length === 0 && <div style={{ ...s.muted, padding: '4px 10px' }}>No page matches.</div>}
+      </nav>
+
+      <article style={styles.article}>
+        {error && <div style={s.error}>{error}</div>}
+        {pageLoading && !page ? (
+          <div style={s.empty}>Loading page…</div>
+        ) : page && shown ? (
+          <div style={{ opacity: pageLoading ? 0.5 : 1, transition: 'opacity 0.15s' }}>
+            {shown.hero ? (
+              <section style={styles.hero}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                  <Logo size={64} />
+                  <div>
+                    <h1 id={slugify(shown.hero.title)} style={styles.heroTitle}>{shown.hero.title}</h1>
+                    {shown.hero.subtitle && <div style={styles.heroSubtitle}>{shown.hero.subtitle}</div>}
+                  </div>
+                </div>
+                <p style={styles.heroLead}><InlineMarkdown text={shown.hero.lead} resolver={resolver} /></p>
+                {page.next && (
+                  <div>
+                    <a href={`#/docs/${page.next}`} style={styles.heroButton}>{titleOf(pages, page.next)} →</a>
+                  </div>
+                )}
+              </section>
+            ) : (
+              <div style={styles.eyebrow}>{page.section}</div>
+            )}
+            <Markdown
+              doc
+              text={shown.markdown}
+              resolver={resolver}
+              imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
+            />
+            <div style={styles.pager}>
+              {page.previous ? (
+                <a href={`#/docs/${page.previous}`} style={styles.pagerCard}>
+                  <span style={styles.pagerLabel}>Previous</span>
+                  <span style={styles.pagerTitle}>← {titleOf(pages, page.previous)}</span>
+                </a>
+              ) : <span />}
+              {page.next ? (
+                <a href={`#/docs/${page.next}`} style={{ ...styles.pagerCard, alignItems: 'flex-end', textAlign: 'right' }}>
+                  <span style={styles.pagerLabel}>Next</span>
+                  <span style={styles.pagerTitle}>{titleOf(pages, page.next)} →</span>
+                </a>
+              ) : <span />}
             </div>
-          ))}
-        </nav>
-        <div style={{ ...s.card, minHeight: 400, minWidth: 0, padding: '20px 24px' }}>
-          {pageLoading ? (
-            <div style={s.empty}>Loading page…</div>
-          ) : page ? (
-            <>
-              <Markdown
-                text={page.markdown}
-                resolver={resolver}
-                imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
-              />
-              <div style={{ ...s.row, justifyContent: 'space-between', marginTop: 32, paddingTop: 16, borderTop: `1px solid ${colors.border}` }}>
-                {page.previous ? <a href={`#/docs/${page.previous}`} style={{ color: colors.primary }}>← {titleOf(pages, page.previous)}</a> : <span />}
-                {page.next ? <a href={`#/docs/${page.next}`} style={{ color: colors.primary }}>{titleOf(pages, page.next)} →</a> : <span />}
-              </div>
-            </>
-          ) : (
-            <div style={s.empty}>Select a page from the menu</div>
-          )}
-        </div>
-      </div>
+          </div>
+        ) : (
+          <div style={s.empty}>Select a page from the menu</div>
+        )}
+      </article>
+
+      <aside className="docs-rail" style={styles.rail} aria-label="On this page">
+        {shown && shown.headings.length > 0 && (
+          <>
+            <div style={styles.sectionLabel}>On this page</div>
+            {shown.headings.map((h) => (
+              <a
+                key={h.id}
+                href={`#/docs/${page!.name}#${h.id}`}
+                style={{ ...styles.railItem, color: h.id === current ? colors.primary : colors.muted, fontWeight: h.id === current ? 600 : 400 }}
+              >
+                {h.label}
+              </a>
+            ))}
+          </>
+        )}
+        {file && <div style={styles.railFile}>{file}</div>}
+      </aside>
     </div>
   );
 }
+
+const styles: Record<string, CSSProperties> = {
+  // minmax(0, 1fr): a plain 1fr grows to its widest code block or table and
+  // pushes the page past the window; this way those scroll inside the page.
+  // The narrow-window layouts are in index.html (.docs-grid, .docs-nav, .docs-rail).
+  grid: { display: 'grid', gridTemplateColumns: '210px minmax(0, 1fr) 180px', gap: 32, alignItems: 'start' },
+  nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', fontSize: 13, paddingBottom: 16 },
+  filterBox: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', marginBottom: 18, border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.surface },
+  filterInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '8px 0', fontFamily: 'inherit' },
+  sectionLabel: { fontSize: 10.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', color: colors.faint, padding: '0 10px 6px' },
+  navItem: { display: 'block', padding: '6px 10px', borderLeft: '2px solid', textDecoration: 'none', lineHeight: 1.35 },
+  article: { minWidth: 0, maxWidth: 760, paddingBottom: 48 },
+  eyebrow: { fontSize: 12, color: colors.faint, letterSpacing: 0.3, marginBottom: 8 },
+  hero: { display: 'flex', flexDirection: 'column', gap: 18, padding: '32px 32px 28px', marginBottom: 28, border: `1px solid ${colors.border}`, borderRadius: 16, backgroundColor: colors.surface },
+  heroTitle: { fontSize: 42, lineHeight: 1, fontWeight: 750, letterSpacing: -0.5, margin: 0, scrollMarginTop: 16 },
+  heroSubtitle: { fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: colors.muted, marginTop: 8 },
+  heroLead: { fontSize: 18, lineHeight: 1.6, color: colors.text, margin: 0 },
+  heroButton: { display: 'inline-block', padding: '10px 18px', borderRadius: 8, backgroundColor: colors.primary, color: colors.onPrimary, fontWeight: 650, fontSize: 14, textDecoration: 'none' },
+  pager: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginTop: 40, paddingTop: 20, borderTop: `1px solid ${colors.border}` },
+  pagerCard: { display: 'flex', flexDirection: 'column', gap: 2, padding: '12px 16px', border: `1px solid ${colors.border}`, borderRadius: 10, textDecoration: 'none', color: colors.text, backgroundColor: colors.surface },
+  pagerLabel: { fontSize: 11.5, color: colors.faint },
+  pagerTitle: { fontSize: 14.5, fontWeight: 600 },
+  rail: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12.5 },
+  railItem: { display: 'block', padding: '4px 10px', textDecoration: 'none', lineHeight: 1.4 },
+  railFile: { ...s.mono, fontSize: 11, color: colors.faint, margin: '12px 10px 0', paddingTop: 12, borderTop: `1px solid ${colors.border}`, overflowWrap: 'anywhere' },
+};

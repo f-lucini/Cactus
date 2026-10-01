@@ -3,9 +3,16 @@
  * the documentation pages. Headings (with GitHub-style ids, so `#anchor`
  * links work), paragraphs, fenced code, tables, nested bullet and numbered
  * lists, block quotes, rules; bold, italic, code spans and links inline.
+ *
+ * With `doc`, the documentation's look on top of that: a lead paragraph under
+ * the title, numbered `Step N:` headings, code blocks with a copy button,
+ * block quotes as callouts (amber when they start with **Warning** or
+ * **Approximate**), images as framed figures, and a list after an
+ * `<!-- cards -->` comment as a grid of cards. The comment is invisible on
+ * GitHub, where the same list reads as a plain list.
  */
 
-import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
 import { colors, s } from '../ui';
 
 export function slugify(text: string): string {
@@ -86,9 +93,15 @@ function inline(text: string): ReactNode[] {
   return out;
 }
 
+/** One line of inline Markdown (bold, code, links), for text a page lays out itself. */
+export function InlineMarkdown({ text, resolver }: { text: string; resolver?: LinkResolver }) {
+  resolveLink = resolver || defaultResolver;
+  return <>{inline(text)}</>;
+}
+
 type ListItem = { text: string; indent: number; ordered: boolean; number: number };
 
-function renderList(items: ListItem[], key: number): ReactNode {
+function renderList(items: ListItem[], key: number, doc: boolean): ReactNode {
   // Group by indentation: an item deeper than the previous one starts a sublist.
   const base = items[0].indent;
   const nodes: ReactNode[] = [];
@@ -99,14 +112,16 @@ function renderList(items: ListItem[], key: number): ReactNode {
     let j = i + 1;
     while (j < items.length && items[j].indent > base) children.push(items[j++]);
     nodes.push(
-      <li key={i} style={{ marginBottom: 3 }}>
+      <li key={i} style={{ marginBottom: doc ? 5 : 3 }}>
         {inline(item.text)}
-        {children.length > 0 && renderList(children, i)}
+        {children.length > 0 && renderList(children, i, doc)}
       </li>
     );
     i = j;
   }
-  const style = { marginLeft: 22, marginBottom: base === 0 ? 10 : 2, fontSize: 14, lineHeight: 1.55 };
+  const style = doc
+    ? { marginLeft: 22, marginBottom: base === 0 ? 14 : 2, fontSize: 15, lineHeight: 1.65 }
+    : { marginLeft: 22, marginBottom: base === 0 ? 10 : 2, fontSize: 14, lineHeight: 1.55 };
   // A code block between two items splits the list in two; `start` keeps the
   // second half numbered from where the first left off.
   return items[0].ordered
@@ -114,31 +129,119 @@ function renderList(items: ListItem[], key: number): ReactNode {
     : <ul key={key} style={style}>{nodes}</ul>;
 }
 
+// Line icons for the cards, by the emoji the Markdown puts first (GitHub shows
+// the emoji). Another emoji is shown as it is.
+const CARD_ICONS: Record<string, ReactNode> = {
+  '🧱': <><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /><path d="M12 13v8" /></>,
+  '🔐': <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+  '🪪': <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="12" r="2.5" /><path d="M14 10h4M14 14h4" /></>,
+  '🙋': <><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M10 9.5a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2V13" /><path d="M12 16h.01" /></>,
+  '🔍': <><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></>,
+  '💰': <><circle cx="12" cy="12" r="9" /><path d="M12 7v10" /><path d="M15 9.5c0-1.2-1.3-2-3-2s-3 .8-3 2 1.3 1.8 3 2.3 3 1 3 2.3-1.3 2.2-3 2.2-3-.8-3-2" /></>,
+};
+
+function LineIcon({ children, color = colors.primary, size = 20 }: { children: ReactNode; color?: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+      {children}
+    </svg>
+  );
+}
+
+const EMOJI = /^(\p{Extended_Pictographic})️?\s*/u;
+
+/**
+ * `- 🧱 **Title**: text` (a feature) or `- [Title](link): text` (where to go),
+ * as equal cards in a grid: feature cards three across, link cards two.
+ */
+function renderCards(items: ListItem[], key: number): ReactNode {
+  const cards = items.filter((item) => item.indent === items[0].indent).map((item) => {
+    let text = item.text;
+    const emoji = EMOJI.exec(text);
+    if (emoji) text = text.slice(emoji[0].length);
+    const bold = /^\*\*(.+?)\*\*:?\s*(.*)$/.exec(text);
+    const link = /^(\[[^\]]+\]\([^)\s]+\)):?\s*(.*)$/.exec(text);
+    const [title, body] = bold ? [inline(bold[1]), bold[2]] : link ? [inline(link[1]), link[2]] : [null, text];
+    return { icon: emoji?.[1], title, body: body.replace(/^./, (c) => c.toUpperCase()), link: !bold && !!link };
+  });
+  const links = cards.every((c) => c.link);
+  return (
+    <div key={key} style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${links ? 250 : 190}px, 1fr))`, gap: 12, margin: '4px 0 18px' }}>
+      {cards.map((c, i) => (
+        <div key={i} style={{ ...styles.card, ...(links ? { gap: 4, padding: '14px 16px' } : {}) }}>
+          {c.icon && (
+            <div style={styles.cardIcon}>
+              {CARD_ICONS[c.icon] ? <LineIcon>{CARD_ICONS[c.icon]}</LineIcon> : <span style={{ fontSize: 18 }}>{c.icon}</span>}
+            </div>
+          )}
+          {c.title && <div style={{ fontSize: links ? 14.5 : 15, fontWeight: 650 }}>{c.title}{links && <span style={{ color: colors.primary }}> →</span>}</div>}
+          <div style={{ fontSize: 13.5, lineHeight: 1.55, color: colors.muted }}>{inline(c.body)}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A fenced block in the documentation: its language and a copy button above it. */
+function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => undefined);
+  };
+  return (
+    <div style={styles.codeBox}>
+      <div style={styles.codeHeader}>
+        <span style={{ ...s.mono, fontSize: 11.5, color: colors.faint }}>{lang || 'text'}</span>
+        <button type="button" onClick={copy} style={styles.copyButton} aria-label="Copy the code">{copied ? 'Copied' : 'Copy'}</button>
+      </div>
+      <pre style={{ ...s.pre, whiteSpace: 'pre', border: 'none', borderRadius: 0, margin: 0, padding: '12px 16px', fontSize: 12.5, lineHeight: 1.65, backgroundColor: 'transparent' }}>{code}</pre>
+    </div>
+  );
+}
+
 const LIST_LINE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const FENCE = /^\s*```/;
+const COMMENT = /^\s*<!--\s*(.*?)\s*-->\s*$/;
+const WARNING_CALLOUT = /^\*\*(Warning|Approximate|Caution|Important)\b/i;
 
 /** Where an image is served from; null leaves only its alt text. */
 export type ImageResolver = (src: string) => string | null;
 
 const IMAGE_LINE = /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
 
-export function Markdown({ text, resolver, imageResolver }: { text: string; resolver?: LinkResolver; imageResolver?: ImageResolver }) {
+export function Markdown({ text, resolver, imageResolver, doc = false }: { text: string; resolver?: LinkResolver; imageResolver?: ImageResolver; doc?: boolean }) {
   resolveLink = resolver || defaultResolver;
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
+  let cards = false;   // an `<!-- cards -->` comment was the last block
+  let lead = false;    // the next paragraph is the one under the page title
   while (i < lines.length) {
     const line = lines[i];
+    const comment = COMMENT.exec(line);
+    if (comment) {
+      cards = doc && comment[1] === 'cards';
+      i++;
+      continue;
+    }
     // A fence may be indented, inside a list item; the block is then rendered
     // on its own, with that indentation removed.
     if (FENCE.test(line)) {
       const pad = line.length - line.trimStart().length;
+      const lang = line.trim().slice(3).trim();
       const code: string[] = [];
       i++;
       while (i < lines.length && !FENCE.test(lines[i])) code.push(lines[i++].slice(pad));
       i++;
-      blocks.push(<pre key={key++} style={{ ...s.pre, whiteSpace: 'pre', marginBottom: 12 }}>{code.join('\n')}</pre>);
+      blocks.push(doc
+        ? <CodeBlock key={key++} code={code.join('\n')} lang={lang} />
+        : <pre key={key++} style={{ ...s.pre, whiteSpace: 'pre', marginBottom: 12 }}>{code.join('\n')}</pre>);
+      lead = false;
       continue;
     }
     if (line.startsWith('|')) {
@@ -149,20 +252,21 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
         i++;
       }
       blocks.push(
-        <div key={key++} style={{ overflowX: 'auto', marginBottom: 12 }}>
+        <div key={key++} style={{ overflowX: 'auto', marginBottom: doc ? 16 : 12, ...(doc ? styles.tableBox : {}) }}>
           {/* Words whole (no break-word from the page): a table too wide scrolls in its box instead. */}
           <table style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%', wordBreak: 'normal' }}>
             <thead>
-              <tr>{rows[0]?.map((c, j) => <th key={j} style={styles.th}>{inline(c)}</th>)}</tr>
+              <tr>{rows[0]?.map((c, j) => <th key={j} style={doc ? styles.docTh : styles.th}>{inline(c)}</th>)}</tr>
             </thead>
             <tbody>
               {rows.slice(1).map((r, ri) => (
-                <tr key={ri}>{r.map((c, j) => <td key={j} style={styles.td}>{inline(c)}</td>)}</tr>
+                <tr key={ri}>{r.map((c, j) => <td key={j} style={doc ? { ...styles.docTd, ...(ri === rows.length - 2 ? { borderBottom: 'none' } : {}) } : styles.td}>{inline(c)}</td>)}</tr>
               ))}
             </tbody>
           </table>
         </div>
       );
+      lead = false;
       continue;
     }
     const listMatch = LIST_LINE.exec(line);
@@ -180,17 +284,39 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
           i++;
         } else break;
       }
-      blocks.push(renderList(items, key++));
+      blocks.push(cards ? renderCards(items, key++) : renderList(items, key++, doc));
+      cards = lead = false;
       continue;
     }
     if (line.startsWith('>')) {
       const quote: string[] = [];
       while (i < lines.length && lines[i].startsWith('>')) quote.push(lines[i++].replace(/^>\s?/, ''));
-      blocks.push(
-        <blockquote key={key++} style={styles.quote}>
-          <Markdown text={quote.join('\n')} resolver={resolver} />
-        </blockquote>
-      );
+      const inner = quote.join('\n');
+      if (doc) {
+        const warning = WARNING_CALLOUT.test(inner.trim());
+        const tint = warning ? colors.warning : colors.primary;
+        blocks.push(
+          <div key={key++} style={{ ...styles.callout, backgroundColor: warning ? colors.warningBg : colors.primaryBg }}>
+            <div style={{ marginTop: 2 }}>
+              <LineIcon color={tint} size={18}>
+                {warning
+                  ? <><path d="M12 3l10 18H2L12 3z" /><path d="M12 10v5" /><path d="M12 18h.01" /></>
+                  : <><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 8h.01" /></>}
+              </LineIcon>
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <Markdown text={inner} resolver={resolver} doc />
+            </div>
+          </div>
+        );
+      } else {
+        blocks.push(
+          <blockquote key={key++} style={styles.quote}>
+            <Markdown text={inner} resolver={resolver} />
+          </blockquote>
+        );
+      }
+      lead = false;
       continue;
     }
     if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
@@ -201,37 +327,70 @@ export function Markdown({ text, resolver, imageResolver }: { text: string; reso
     const heading = /^(#{1,6}) (.*)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      const size = [26, 21, 17, 15, 14, 13][level - 1];
       const title = heading[2].replace(/\s#+$/, '');
-      blocks.push(
-        <div key={key++} id={slugify(title)} style={{ fontSize: size, fontWeight: 600, marginTop: level === 1 ? 0 : level === 2 ? 26 : 18, marginBottom: 8, scrollMarginTop: 16, lineHeight: 1.3 }}>
+      blocks.push(doc ? docHeading(level, title, key++) : (
+        <div key={key++} id={slugify(title)} style={{ fontSize: [26, 21, 17, 15, 14, 13][level - 1], fontWeight: 600, marginTop: level === 1 ? 0 : level === 2 ? 26 : 18, marginBottom: 8, scrollMarginTop: 16, lineHeight: 1.3 }}>
           {inline(title)}
         </div>
-      );
+      ));
+      lead = doc && level === 1;
       i++;
       continue;
     }
     const image = IMAGE_LINE.exec(line);
     if (image) {
       const src = imageResolver ? imageResolver(image[2]) : null;
-      blocks.push(src
-        ? <img key={key++} src={src} alt={image[1]} style={{ display: 'block', maxWidth: '100%', margin: '8px 0 14px', borderRadius: 8, background: '#fff' }} />
-        : <p key={key++} style={{ ...s.muted, marginBottom: 10 }}>[{image[1]}]</p>);
+      blocks.push(!src
+        ? <p key={key++} style={{ ...s.muted, marginBottom: 10 }}>[{image[1]}]</p>
+        : doc
+          ? (
+            <figure key={key++} style={{ margin: '8px 0 22px' }}>
+              <div style={styles.figureFrame}>
+                <img src={src} alt={image[1]} style={{ display: 'block', width: '100%', height: 'auto' }} />
+              </div>
+              {image[1] && <figcaption style={{ ...s.muted, fontSize: 12.5, textAlign: 'center', marginTop: 8 }}>{image[1]}</figcaption>}
+            </figure>
+          )
+          : <img key={key++} src={src} alt={image[1]} style={{ display: 'block', maxWidth: '100%', margin: '8px 0 14px', borderRadius: 8, background: '#fff' }} />);
       i++;
       continue;
     }
     if (line.trim()) {
       // A paragraph runs until a blank line or the start of another block.
       const para: string[] = [];
-      while (i < lines.length && lines[i].trim() && !/^(\||>|#{1,6} )/.test(lines[i]) && !FENCE.test(lines[i]) && !LIST_LINE.test(lines[i]) && !/^(-{3,}|\*{3,})\s*$/.test(lines[i])) {
+      while (i < lines.length && lines[i].trim() && !/^(\||>|#{1,6} )/.test(lines[i]) && !FENCE.test(lines[i]) && !LIST_LINE.test(lines[i]) && !/^(-{3,}|\*{3,})\s*$/.test(lines[i]) && !COMMENT.test(lines[i])) {
         para.push(lines[i++]);
       }
-      blocks.push(<p key={key++} style={{ marginBottom: 10, fontSize: 14, lineHeight: 1.6 }}>{para.map((p, j) => <Fragment key={j}>{j > 0 && ' '}{inline(p)}</Fragment>)}</p>);
+      const style: CSSProperties = !doc
+        ? { marginBottom: 10, fontSize: 14, lineHeight: 1.6 }
+        : lead
+          ? { marginBottom: 18, fontSize: 17, lineHeight: 1.6, color: colors.muted }
+          : { marginBottom: 14, fontSize: 15, lineHeight: 1.7 };
+      blocks.push(<p key={key++} style={style}>{para.map((p, j) => <Fragment key={j}>{j > 0 && ' '}{inline(p)}</Fragment>)}</p>);
+      lead = false;
       continue;
     }
     i++;
   }
   return <div style={{ wordBreak: 'break-word' }}>{blocks}</div>;
+}
+
+/** A documentation heading: the id GitHub gives it, and a number badge for `Step N: …`. */
+function docHeading(level: number, title: string, key: number): ReactNode {
+  const id = slugify(title);
+  const step = level === 2 ? /^Step (\d+):\s*(.*)$/.exec(title) : null;
+  const base: CSSProperties = { scrollMarginTop: 16, lineHeight: 1.25, fontWeight: level === 1 ? 750 : 650 };
+  if (level === 1) return <h1 key={key} id={id} style={{ ...base, fontSize: 34, letterSpacing: -0.3, margin: '0 0 12px' }}>{inline(title)}</h1>;
+  if (level === 2) {
+    return (
+      <h2 key={key} id={id} style={{ ...base, fontSize: 22, margin: '36px 0 14px', paddingBottom: 10, borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', gap: 12 }}>
+        {step && <span style={styles.stepBadge} aria-hidden="true">{step[1]}</span>}
+        <span>{inline(step ? step[2] : title)}</span>
+      </h2>
+    );
+  }
+  const size = [17, 15, 14, 13][level - 3];
+  return <div key={key} id={id} role="heading" aria-level={level} style={{ ...base, fontSize: size, margin: '24px 0 10px' }}>{inline(title)}</div>;
 }
 
 const styles: Record<string, CSSProperties> = {
@@ -240,4 +399,15 @@ const styles: Record<string, CSSProperties> = {
   th: { textAlign: 'left', borderBottom: `2px solid ${colors.border}`, padding: '5px 8px', whiteSpace: 'nowrap' },
   td: { borderBottom: `1px solid ${colors.border}`, padding: '5px 8px', verticalAlign: 'top' },
   quote: { borderLeft: `3px solid ${colors.primary}`, backgroundColor: colors.primaryBg, padding: '8px 12px', borderRadius: 6, margin: '0 0 12px' },
+  tableBox: { border: `1px solid ${colors.border}`, borderRadius: 10 },
+  docTh: { textAlign: 'left', backgroundColor: colors.surfaceRaised, borderBottom: `1px solid ${colors.border}`, padding: '9px 12px', whiteSpace: 'nowrap', fontSize: 12.5, fontWeight: 650, color: colors.muted },
+  docTd: { borderBottom: `1px solid ${colors.border}`, padding: '9px 12px', verticalAlign: 'top', lineHeight: 1.55 },
+  callout: { display: 'flex', gap: 12, padding: '12px 16px 0', borderRadius: 10, margin: '4px 0 16px', border: `1px solid ${colors.border}` },
+  card: { display: 'flex', flexDirection: 'column', gap: 10, padding: 18, border: `1px solid ${colors.border}`, borderRadius: 12, backgroundColor: colors.surface, minWidth: 0 },
+  cardIcon: { width: 38, height: 38, borderRadius: 10, backgroundColor: colors.primaryBg, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  codeBox: { border: `1px solid ${colors.border}`, borderRadius: 10, backgroundColor: colors.bg, margin: '4px 0 16px', overflow: 'hidden' },
+  codeHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '5px 8px 5px 14px', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.surface },
+  copyButton: { fontSize: 11.5, padding: '3px 10px', borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.surfaceRaised, color: colors.muted, cursor: 'pointer', fontFamily: 'inherit' },
+  figureFrame: { padding: 14, borderRadius: 14, backgroundColor: '#ffffff', border: `1px solid ${colors.border}` },
+  stepBadge: { width: 30, height: 30, borderRadius: 15, flexShrink: 0, backgroundColor: colors.primary, color: colors.onPrimary, fontSize: 14, fontWeight: 750, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
 };
