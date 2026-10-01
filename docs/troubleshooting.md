@@ -134,7 +134,7 @@ Which login an analysis needs: [Which model runs the analyses](reports.md#which-
 
 ## Web UI
 
-**`cactus-ui: command not found`**, or **`No module named 'cactus'` in `~/.cactus/api.log`**: In that virtual environment, run `pip install -e '.[ui]'` again from the repository root.
+**`cactus-ui: command not found`**, or **`No module named 'cactus'` in `~/.cactus/api.log`**: Run `venv/bin/pip install -e '.[ui]'` (on Windows `venv\Scripts\pip`) again from the repository root, and check that `cactus-ui` is linked onto your `PATH` ([Install Cactus](getting-started.md#step-1-install-cactus)).
 
 **The browser shows JSON with `"web_ui": "not built"`**, or **"This Web UI build is older than the Cactus server"** (options described here are missing): `cd ui/web && npm install && npm run build`, then reload the page. Reinstall the VS Code extension too ([Updating](ui.md#updating)).
 

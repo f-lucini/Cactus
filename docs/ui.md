@@ -14,10 +14,9 @@ The Web UI and the VS Code extension run the same code as the `cactus` command: 
 
 ## Installing
 
-You need Cactus's [prerequisites](getting-started.md#prerequisites) and Node.js with npm (Node 20 or later for the extension). From the repository root:
+You need Cactus [installed](getting-started.md#step-1-install-cactus), which also installs the server and `cactus-ui`, and Node.js with npm (Node 20 or later for the extension). Build the page once, from the repository root:
 
 ```bash
-pip install -e '.[ui]'                    # even if Cactus is installed: it registers `cactus-ui`
 (cd ui/web && npm install && npm run build)
 ```
 
@@ -109,7 +108,7 @@ Alerts are VS Code notifications, with **Revoke AWS session** or **Stop session*
 After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources:
 
 ```bash
-pip install -e '.[ui]'
+venv/bin/pip install -e '.[ui]'                         # on Windows: venv\Scripts\pip
 (cd ui/web && npm install && npm run build)             # then reload the page
 (cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
 cactus-ui --stop && cactus-ui                           # if the page asks for a server restart
