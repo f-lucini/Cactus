@@ -50,7 +50,7 @@ export function PathPicker({
           load(typed);
         }}
       >
-        <input style={{ ...s.input, ...s.mono }} value={typed} onChange={(e) => setTyped(e.target.value)} />
+        <input style={{ ...s.input, ...s.mono }} value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Path" />
         <Button small onClick={() => load(typed)}>Go</Button>
         <Button small onClick={() => listing?.parent && load(listing.parent)} disabled={!listing?.parent}>Up</Button>
       </form>
@@ -86,6 +86,7 @@ export function PathPicker({
 
 /** A text input with a Browse button that opens the picker. */
 export function PathInput({
+  id,
   value,
   onChange,
   mode,
@@ -93,6 +94,8 @@ export function PathInput({
   title,
   list,
 }: {
+  /** The id its label points at. */
+  id?: string;
   value: string;
   onChange: (v: string) => void;
   mode: 'dir' | 'file';
@@ -105,6 +108,7 @@ export function PathInput({
   return (
     <div style={s.row}>
       <input
+        id={id}
         style={{ ...s.input, ...s.mono }}
         value={value}
         onChange={(e) => onChange(e.target.value)}

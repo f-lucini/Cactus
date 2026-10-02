@@ -12,13 +12,16 @@ from .conftest import CONNECTED, SIGNED_OUT, http
 pytestmark = pytest.mark.ui
 
 
-def test_plain_address_is_signed_out(page, server, expect, watch):
-    # Without the token the page's websocket is refused: expected here.
-    watch.allow(r"/api/ws", r"WebSocket")
+def test_plain_address_is_signed_out(page, server, expect):
+    # Signed out, the page opens no websocket: the server would refuse it at
+    # every retry, each a console error (which the page fixture fails on).
+    sockets: list[str] = []
+    page.on("websocket", lambda ws: sockets.append(ws.url))
     page.goto(server.ui_url + "/")
     expect(page.get_by_text(SIGNED_OUT)).to_be_visible()
     expect(page.get_by_role("link", name="Sessions")).to_have_count(0)
     assert page.evaluate("localStorage.getItem('cactus.apiToken')") is None
+    assert not sockets, sockets
 
 
 def test_launcher_address_signs_in_and_leaves_no_code(page, server, expect):
@@ -57,9 +60,12 @@ def test_login_code_works_once(server):
 
 
 def test_forged_code_leaves_the_page_signed_out(page, server, expect, watch):
-    watch.allow(r"/api/auth/exchange", r"/api/ws", r"WebSocket")
+    watch.allow(r"/api/auth/exchange")
+    sockets: list[str] = []
+    page.on("websocket", lambda ws: sockets.append(ws.url))
     page.goto(f"{server.ui_url}/#/?login={int(time.time())}.{'0' * 32}.{'0' * 64}")
     expect(page.get_by_text(SIGNED_OUT)).to_be_visible()
+    assert not sockets, sockets
     assert "login=" not in page.url, page.url
 
 

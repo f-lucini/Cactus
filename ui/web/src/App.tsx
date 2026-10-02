@@ -127,7 +127,9 @@ export function App() {
     }
   }, [showNotification]);
 
-  const { isConnected } = useWebSocket({ onEvent: handleEvent });
+  // Only once the health check says this page is signed in: the server refuses
+  // a socket without its token, and a signed-out page would retry forever.
+  const { isConnected } = useWebSocket({ onEvent: handleEvent, enabled: serverStatus === 'online' });
 
   // Request notification permission on first interaction
   useEffect(() => {

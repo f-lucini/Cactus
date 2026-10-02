@@ -21,19 +21,23 @@ export function GitCredentialsEditor({ value, onChange }: { value: GitCredential
   };
   return (
     <div>
+      {/* No column headings: each input says what it holds, and for which token. */}
       {value.map((c, i) => (
         <div key={`${c.host}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
-          <input style={{ ...s.input, ...s.mono }} value={c.host} readOnly />
-          <input style={{ ...s.input, ...s.mono }} value={c.token_file} readOnly />
-          <input style={{ ...s.input, ...s.mono }} value={(c.remotes || ['*']).join(', ')}
+          <input style={{ ...s.input, ...s.mono }} value={c.host} readOnly aria-label={`Token ${i + 1}: host`} />
+          <input style={{ ...s.input, ...s.mono }} value={c.token_file} readOnly aria-label={`Token ${i + 1}: token file`} />
+          <input style={{ ...s.input, ...s.mono }} value={(c.remotes || ['*']).join(', ')} aria-label={`Token ${i + 1}: repositories`}
             onChange={(e) => onChange(value.map((x, j) => j === i ? { ...x, remotes: remotes(e.target.value) } : x))} />
-          <Button small kind="danger" onClick={() => onChange(value.filter((_, j) => j !== i))}>✕</Button>
+          <Button small kind="danger" aria-label={`Remove token ${i + 1} (${c.host})`} onClick={() => onChange(value.filter((_, j) => j !== i))}>✕</Button>
         </div>
       ))}
       <div style={s.row}>
-        <input style={{ ...s.input, ...s.mono }} value={draft.host} placeholder="github.com" onChange={(e) => setDraft({ ...draft, host: e.target.value })} />
-        <input style={{ ...s.input, ...s.mono }} value={draft.token_file} placeholder="~/.cactus/git/github.token" onChange={(e) => setDraft({ ...draft, token_file: e.target.value })} />
-        <input style={{ ...s.input, ...s.mono }} value={draft.remotes} placeholder="acme/*, acme/tools" onChange={(e) => setDraft({ ...draft, remotes: e.target.value })}
+        <input style={{ ...s.input, ...s.mono }} value={draft.host} placeholder="github.com" aria-label="New token: host"
+          onChange={(e) => setDraft({ ...draft, host: e.target.value })} />
+        <input style={{ ...s.input, ...s.mono }} value={draft.token_file} placeholder="~/.cactus/git/github.token" aria-label="New token: token file"
+          onChange={(e) => setDraft({ ...draft, token_file: e.target.value })} />
+        <input style={{ ...s.input, ...s.mono }} value={draft.remotes} placeholder="acme/*, acme/tools" aria-label="New token: repositories (owner/repo globs)"
+          onChange={(e) => setDraft({ ...draft, remotes: e.target.value })}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
         <Button small onClick={commit} disabled={!draft.host.trim() || !draft.token_file.trim()}>Add</Button>
       </div>

@@ -122,6 +122,7 @@ function AssistantPanel({ model, onClose }: { model: string; onClose: () => void
 
       <div style={{ padding: 10, borderTop: `1px solid ${colors.border}` }}>
         <textarea
+          aria-label="Your question"
           style={{ ...s.input, minHeight: 56, resize: 'vertical' }}
           value={question}
           placeholder="How do I…? (Enter to send, Shift+Enter for a new line)"

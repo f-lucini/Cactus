@@ -8,7 +8,7 @@ import re
 import pytest
 import yaml
 
-from .conftest import CONNECTED, field
+from .conftest import CONNECTED
 
 pytestmark = pytest.mark.ui
 
@@ -32,7 +32,7 @@ def test_assistant_button_follows_its_setting(page, server, sign_in, expect, kee
     expect(panel).to_have_count(0)
 
     # Off in Settings: gone as soon as the settings are saved, and after a reload.
-    setting = field(page, "assistant").locator("select")
+    setting = page.get_by_label("assistant", exact=True)
     save = page.get_by_role("button", name="Save", exact=True)
     setting.select_option("false")
     save.click()

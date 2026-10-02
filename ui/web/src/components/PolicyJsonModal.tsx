@@ -4,18 +4,18 @@
  * takes, so the equivalent command stays exact and re-runnable.
  */
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import * as api from '../api';
 import { Button, Modal, s } from '../ui';
 import { PathInput } from './PathPicker';
 
 /** A --policy-file input: the path, Browse…, and a `{ }` button to paste a policy instead. */
-export function InlinePolicyInput({ value, onChange, title }: { value: string; onChange: (v: string) => void; title: string }) {
+export function InlinePolicyInput({ id, value, onChange, title }: { id?: string; value: string; onChange: (v: string) => void; title: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div style={{ ...s.row }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <PathInput value={value} onChange={onChange} mode="file" placeholder="/path/to/policy.json" title={title} />
+        <PathInput id={id} value={value} onChange={onChange} mode="file" placeholder="/path/to/policy.json" title={title} />
       </div>
       <Button small onClick={() => setOpen(true)} title="Paste a policy document instead of choosing a file" style={{ ...s.mono, fontWeight: 700 }}>
         {'{ }'}
@@ -46,6 +46,7 @@ const TEMPLATE = `{
 }`;
 
 export function PolicyJsonModal({ title, onSaved, onClose }: { title: string; onSaved: (path: string) => void; onClose: () => void }) {
+  const nameId = useId();
   const [name, setName] = useState('');
   const [content, setContent] = useState(TEMPLATE);
   const [error, setError] = useState<string | null>(null);
@@ -67,10 +68,11 @@ export function PolicyJsonModal({ title, onSaved, onClose }: { title: string; on
   return (
     <Modal title={title} onClose={onClose} width={640}>
       <div style={{ ...s.row, marginBottom: 8 }}>
-        <label style={{ ...s.label, marginBottom: 0, whiteSpace: 'nowrap' }}>File name</label>
-        <input style={{ ...s.input, ...s.mono }} placeholder="my-policy (optional; a hash of the content otherwise)" value={name} onChange={(e) => setName(e.target.value)} />
+        <label htmlFor={nameId} style={{ ...s.label, marginBottom: 0, whiteSpace: 'nowrap' }}>File name</label>
+        <input id={nameId} style={{ ...s.input, ...s.mono }} placeholder="my-policy (optional; a hash of the content otherwise)" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
       <textarea
+        aria-label="Policy document (JSON)"
         style={{ ...s.input, ...s.mono, minHeight: 280, resize: 'vertical' }}
         value={content}
         spellCheck={false}

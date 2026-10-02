@@ -50,7 +50,7 @@ def test_finished_session_on_disk_is_listed(page, sign_in, expect, finished_sess
 
 def test_form_checks_the_workspace(session_form, server, expect, watch, tmp_path):
     page = session_form
-    workspace = field(page, "Workspace directory").locator("input")
+    workspace = page.get_by_label("Workspace directory", exact=True)
     start = page.get_by_role("button", name="Start session")
     expect(start).to_be_disabled()
 
@@ -70,7 +70,7 @@ def test_form_checks_the_workspace(session_form, server, expect, watch, tmp_path
     missing = tmp_path / "new-project"
     workspace.fill(str(missing))
     start.click()
-    confirm = page.get_by_test_id("modal").filter(has_text="Create the workspace directory?")
+    confirm = page.get_by_role("dialog", name="Create the workspace directory?")
     expect(confirm).to_be_visible()
     expect(confirm.get_by_text(str(missing.resolve()), exact=True)).to_be_visible()
     confirm.get_by_role("button", name="Cancel").click()
@@ -92,8 +92,16 @@ def test_path_picker_browses_the_host(session_form, server, expect):
     projects = server.home / "projects"
     (projects / "alpha").mkdir(parents=True)
     try:
-        field(page, "Workspace directory").get_by_role("button", name="Browse…").click()
-        picker = page.get_by_test_id("modal").filter(has_text="Choose the workspace")
+        browse = field(page, "Workspace directory").get_by_role("button", name="Browse…")
+        picker = page.get_by_role("dialog", name="Choose the workspace")
+        # Escape closes it, and the keyboard is back on the button that opened it.
+        browse.click()
+        expect(picker).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(picker).to_have_count(0)
+        expect(browse).to_be_focused()
+
+        browse.click()
         # It opens on the server's home directory, without its hidden entries.
         expect(picker.get_by_text("projects", exact=True)).to_be_visible()
         expect(picker.get_by_text(".cactus", exact=True)).to_have_count(0)
@@ -107,7 +115,7 @@ def test_path_picker_browses_the_host(session_form, server, expect):
         picker.get_by_text("alpha", exact=True).click()
         picker.get_by_role("button", name="Select this directory").click()
         expect(picker).to_have_count(0)
-        expect(field(page, "Workspace directory").locator("input")).to_have_value(str((projects / "alpha").resolve()))
+        expect(page.get_by_label("Workspace directory", exact=True)).to_have_value(str((projects / "alpha").resolve()))
     finally:
         shutil.rmtree(projects, ignore_errors=True)
 
@@ -167,7 +175,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     server.config_file.unlink(missing_ok=True)
     sign_in(page)
     open_session_form(page, expect)
-    editor = field(page, "Editor (--ide)").locator("select")
+    editor = page.get_by_label("Editor (--ide)", exact=True)
     expect(editor.locator("option")).to_have_count(len(EDITORS))
     expect(editor.locator("option:checked")).to_have_text("VS Code (config default)")
     assert "VS Code" not in option_labels(editor)
@@ -176,7 +184,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(command).to_contain_text("--ide cursor")
     editor.select_option(label="VS Code (config default)")
     expect(command).not_to_contain_text("--ide")
-    expect(field(page, "Network (--egress)").locator("option:checked")).to_have_text("Open (config default)")
+    expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
 
     # The config names other defaults: the same lists, its choices marked instead.
     write_config(server, {"ide": "cursor",
@@ -200,7 +208,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
 def test_escalation_slider_in_the_form(session_form, expect):
     page = session_form
     command = open_advanced(page)
-    guard = field(page, "Escalation guard (-g)")
+    guard = page.get_by_role("group", name="Escalation guard (-g)", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
     expect(slider).to_have_value("0")
     expect(guard.get_by_text("(config default)")).to_be_visible()
@@ -224,12 +232,12 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"
     keep_files(saved)
     command = open_advanced(page)
-    inline = field(page, "Inline policy file for every profile (--policy-file PATH)")
-    inline.get_by_title("Paste a policy document instead of choosing a file").click()
-    modal = page.get_by_test_id("modal").filter(has_text="Inline policy for every profile")
-    document = modal.locator("textarea")
+    label = "Inline policy file for every profile (--policy-file PATH)"
+    field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
+    modal = page.get_by_role("dialog", name="Inline policy for every profile")
+    document = modal.get_by_role("textbox", name="Policy document (JSON)")
     expect(document).to_have_value(re.compile(r'"s3:ListBucket"'))  # the template
-    modal.get_by_placeholder(re.compile(r"^my-policy")).fill("ui-test-policy")
+    modal.get_by_label("File name", exact=True).fill("ui-test-policy")
     save = modal.get_by_role("button", name="Save and use")
 
     # Checked on the server before anything is written.
@@ -247,7 +255,7 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     document.fill(json.dumps(policy, indent=2))
     save.click()
     expect(modal).to_have_count(0)
-    expect(inline.get_by_placeholder("/path/to/policy.json")).to_have_value(str(saved))
+    expect(page.get_by_label(label, exact=True)).to_have_value(str(saved))
     assert json.loads(saved.read_text(encoding="utf-8")) == policy
     expect(command).to_contain_text("--policy-file")
     expect(command).to_contain_text("ui-test-policy.json")

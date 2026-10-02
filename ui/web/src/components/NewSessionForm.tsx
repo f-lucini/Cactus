@@ -345,24 +345,28 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       </div>
 
       <Field label="Workspace directory" hint="The project folder opened in the container. A directory that does not exist yet is created after you confirm.">
-        <PathInput value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
-        <datalist id="recent-workspaces">
-          {recent.map((w) => (
-            <option key={w} value={w} />
-          ))}
-        </datalist>
+        {(id) => <>
+          <PathInput id={id} value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
+          <datalist id="recent-workspaces">
+            {recent.map((w) => (
+              <option key={w} value={w} />
+            ))}
+          </datalist>
+        </>}
       </Field>
 
       {orgs && orgs.orgs.length > 0 && (
         <Field label="Configuration (--org)" hint="The organization's settings are laid over the main config (profiles, role, logging account…). Change which one is preselected in Settings.">
-          <select style={s.input} value={org ?? ''} onChange={(e) => setOrg(e.target.value)}>
-            <option value="">Main config only</option>
-            {orgs.orgs.map((o) => (
-              <option key={o.name} value={o.name} disabled={!o.valid}>
-                {o.name}{o.name === orgs.active ? ' (selected in Settings)' : ''}{o.valid ? '' : ' · invalid'}
-              </option>
-            ))}
-          </select>
+          {(id) => (
+            <select id={id} style={s.input} value={org ?? ''} onChange={(e) => setOrg(e.target.value)}>
+              <option value="">Main config only</option>
+              {orgs.orgs.map((o) => (
+                <option key={o.name} value={o.name} disabled={!o.valid}>
+                  {o.name}{o.name === orgs.active ? ' (selected in Settings)' : ''}{o.valid ? '' : ' · invalid'}
+                </option>
+              ))}
+            </select>
+          )}
         </Field>
       )}
 
@@ -391,8 +395,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} and the ${chosenIde.command || chosenIde.value} command on this machine, and the Dev Containers CLI.`
             : `${chosenIde?.label || 'The editor'} attaches with its Dev Containers extension; the ${chosenIde?.command || 'code'} command must be on this machine's PATH.`}
         >
-          <DefaultSelect value={ide} onChange={setIde} configValue={config?.ide || 'vscode'}
-            options={(config?.defaults.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
+          {(id) => (
+            <DefaultSelect id={id} value={ide} onChange={setIde} configValue={config?.ide || 'vscode'}
+              options={(config?.defaults.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
+          )}
         </Field>
       </div>
 
@@ -425,16 +431,18 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <Group title="AWS">
             <div style={styles.grid3}>
               <Field label="IAM role, every profile (-r)">
-                <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
+                {(id) => <input id={id} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />}
               </Field>
               <Field label="Region (--region)">
-                <input style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />
+                {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
               </Field>
               <Field label="Permission requests (-a)">
-                <select style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
-                  <option value="true">On: cactus-perm and the session's instructions</option>
-                  <option value="false">Off</option>
-                </select>
+                {(id) => (
+                  <select id={id} style={s.input} value={askAccess} onChange={(e) => setAskAccess(e.target.value as 'true' | 'false')}>
+                    <option value="true">On: cactus-perm and the session's instructions</option>
+                    <option value="false">Off</option>
+                  </select>
+                )}
               </Field>
             </div>
             <Field label="Escalation guard (-g)">
@@ -458,14 +466,15 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
               />
             </Field>
             <Field label="Inline policy file for every profile (--policy-file PATH)">
-              <InlinePolicyInput value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />
+              {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
             </Field>
           </Group>
 
           <Group title="Container">
             <div style={styles.grid2}>
               <Field label="Extensions (-w ext=)" hint="Added to the built-in ones and the config's; ✕ on Live Preview leaves it out.">
-                <BuiltInList
+                {(id) => <BuiltInList
+                  id={id}
                   fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
                   fixedTitle="Installed in every session (built in, or from the config)"
                   removable={(config?.defaults.removable_extensions || []).filter((x) => !leftOut(config?.extensions || []).includes(x))}
@@ -475,10 +484,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   placeholder="publisher.name, e.g. ms-python.python"
                   pattern={EXTENSION_ID}
                   hint="publisher.name"
-                />
+                />}
               </Field>
               <Field label="Tools in the image (-w tool=)" hint="Ubuntu packages; a new set builds a new image once. ✕ on aws-cli or terraform leaves it out.">
-                <BuiltInList
+                {(id) => <BuiltInList
+                  id={id}
                   fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...addedOnly(config?.tools || [])]}
                   fixedTitle="In every image (built in, or from the config)"
                   removable={(config?.defaults.removable_tools || []).filter((x) => !leftOut(config?.tools || []).includes(x))}
@@ -488,7 +498,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   placeholder="package name, e.g. jq ripgrep"
                   pattern={PACKAGE_NAME}
                   hint="an Ubuntu package name"
-                />
+                />}
               </Field>
             </div>
             <label style={{ ...s.row, gap: 8, marginBottom: 12, cursor: 'pointer' }}>
@@ -500,21 +510,26 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <Group title="Network">
             <div style={styles.grid3}>
               <Field label="Network (--egress)" hint={allowlistOn ? 'HTTPS only, to the hosts below.' : 'Open: nothing is refused.'}>
-                <DefaultSelect value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
-                  options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
+                {(id) => (
+                  <DefaultSelect id={id} value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
+                    options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
+                )}
               </Field>
               {allowlistOn && (
                 <Field label="Package registries (--egress packages=)" hint="PyPI, npm and the Terraform registry.">
-                  <DefaultSelect value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
-                    configValue={config?.egress?.packages === false ? 'false' : 'true'}
-                    options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
+                  {(id) => (
+                    <DefaultSelect id={id} value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
+                      configValue={config?.egress?.packages === false ? 'false' : 'true'}
+                      options={[{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }]} />
+                  )}
                 </Field>
               )}
             </div>
             {allowlistOn && (
               <div style={styles.grid2}>
                 <Field label="Allowed hosts (--egress allow=)" hint="Added to what this session reaches anyway. Hover a built-in host and click ✕ to deny it.">
-                  <ListEditor
+                  {(id) => <ListEditor
+                    id={id}
                     fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
                     takeBack={egressBuiltin}
                     struck={(h) => deniedBy(h, [...(config?.egress?.deny || []), ...egressDeny])}
@@ -527,10 +542,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     placeholder="registry.example.com or *.example.com"
                     pattern={EGRESS_HOST}
                     hint="a host name or *.domain"
-                  />
+                  />}
                 </Field>
                 <Field label="Denied hosts (--egress deny=)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (undeny=).">
-                  <ListEditor
+                  {(id) => <ListEditor
+                    id={id}
                     fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || []).filter(shownInDeny)])]}
                     fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
                     takeBack={builtinDenied}
@@ -545,7 +561,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                     placeholder="marketplace.visualstudio.com"
                     pattern={EGRESS_HOST}
                     hint="a host name or *.domain"
-                  />
+                  />}
                 </Field>
               </div>
             )}
@@ -554,18 +570,21 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <Group title="Git">
             <div style={styles.grid2}>
               <Field label="Identity (--git identity=)" hint="host: user.name and user.email from your git config.">
-                <DefaultSelect value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
-                  configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
-                  options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
-                {gitIdentity === 'set' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
-                    <input style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
-                    <input style={{ ...s.input, ...s.mono }} placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
-                  </div>
-                )}
+                {(id) => <>
+                  <DefaultSelect id={id} value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
+                    configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
+                    options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
+                  {gitIdentity === 'set' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
+                      <input style={s.input} aria-label="Git user name" placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
+                      <input style={{ ...s.input, ...s.mono }} aria-label="Git user email" placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
+                    </div>
+                  )}
+                </>}
               </Field>
               <Field label="Config carried over (--git host_config=)" hint="Added to the config's. Keys that run a command or hand out credentials are refused.">
-                <ListEditor
+                {(id) => <ListEditor
+                  id={id}
                   fixed={config?.git?.host_config || []}
                   fixedTitle="From the config"
                   value={gitHostConfig}
@@ -573,7 +592,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
                   placeholder="pull.rebase"
                   pattern={GIT_CONFIG_KEY}
                   hint="a git config key, section.name"
-                />
+                />}
               </Field>
             </div>
             <Field label="Access (--git token=, ssh_key=)" hint="Tick which of the config's this session gets (Settings keeps them for every session).">
@@ -599,10 +618,10 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <Group title="Scans and budget">
             <div style={styles.grid2}>
               <Field label="Scan after the session, minutes (--scan after=)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
-                <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />}
               </Field>
               <Field label="Live monitoring every, minutes (--scan every=)" hint="0: off, or 5-240. Alerts only on anomalies.">
-                <input style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />}
               </Field>
             </div>
             <div style={{ ...styles.note, marginBottom: 12 }}>
@@ -615,12 +634,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             </div>
             <div style={styles.grid2}>
               <Field label="Token budget (-b tokens=)" hint={`The agents' tokens for this session; 0: none. ${enforce ? 'Over it the session stops (budget.enforce).' : 'Over it you are alerted.'}`}>
-                <input style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />}
               </Field>
               <Field label="AWS budget, USD (-b aws=)" hint={monitorOn
                 ? `An approximate estimate by live monitoring; 0: none. ${enforce ? 'Over it the AWS credentials are revoked (budget.enforce).' : 'Over it you are alerted.'}`
                 : 'Estimated by live monitoring, which is off for this session: not checked.'}>
-                <input style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />}
               </Field>
             </div>
             {monitorOn && (minutes(awsBudget) ?? config?.budget?.aws_usd ?? 0) > 0 && (
@@ -630,7 +649,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
           <Group title="Command">
             <Field label="Config file (-c)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
-              <PathInput value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />
+              {(id) => <PathInput id={id} value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />}
             </Field>
             <Field label="Equivalent command">
               <pre style={s.pre}>{cliPreview}</pre>

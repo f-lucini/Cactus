@@ -16,8 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from .conftest import (docker_cleanup, field, open_advanced, open_session_form, pick_profile, read_json, serve,
-                       wait_for)
+from .conftest import docker_cleanup, open_advanced, open_session_form, pick_profile, read_json, serve, wait_for
 
 pytestmark = pytest.mark.ui
 
@@ -81,12 +80,12 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
     try:
         open_session_form(page, expect)
         if server.api("GET", "/config/orgs")[1]["orgs"]:
-            field(page, "Configuration (--org)").locator("select").select_option(label="Main config only")
-        field(page, "Workspace directory").locator("input").fill(str(workspace))
+            page.get_by_label("Configuration (--org)", exact=True).select_option(label="Main config only")
+        page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
         pick_profile(page, profile)
         command = open_advanced(page)
         page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()
-        field(page, "Config file (-c)").get_by_placeholder("(default)").fill(str(config))
+        page.get_by_label("Config file (-c)", exact=True).fill(str(config))
         expect(command).to_contain_text(f"-p {profile}")
         page.get_by_role("button", name="Start session").click()
 
@@ -116,7 +115,7 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
 
         # An edit that is not JSON is refused in the page; nothing is sent.
         card.get_by_role("button", name="Edit before approving (e)").click()
-        card.locator("textarea").fill("[not json")
+        card.get_by_role("textbox", name="Statements (JSON)").fill("[not json")
         card.get_by_role("button", name="Approve edited (this session)").click()
         expect(card.get_by_text(re.compile(r"^Not valid JSON"))).to_be_visible()
         assert read_json(responses / "req-101.json") is None

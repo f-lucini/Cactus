@@ -293,8 +293,9 @@ class BrowserWatch:
 def field(page, label: str):
     """
     The form or settings field whose <label> reads `label`, as its whole block
-    (label, control, hint): the labels have no `for`, so get_by_label cannot
-    find their control.
+    (label, controls, hint), for what is next to its control (a Browse…
+    button). The control itself is get_by_label(label, exact=True); a field
+    of several controls is get_by_role("group", name=label).
     """
     assert '"' not in label
     return page.locator(f'xpath=//label[normalize-space(.)="{label}"]/..')
@@ -314,7 +315,7 @@ def open_advanced(page):
     folded = page.get_by_role("button", name=re.compile(r"^▸ Advanced$"))
     if folded.count():
         folded.click()
-    return field(page, "Equivalent command").locator("pre")
+    return page.get_by_role("group", name="Equivalent command", exact=True).locator("pre")
 
 
 def pick_profile(page, name: str) -> None:

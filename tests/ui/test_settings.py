@@ -8,8 +8,6 @@ import re
 import pytest
 import yaml
 
-from .conftest import field
-
 pytestmark = pytest.mark.ui
 
 
@@ -31,7 +29,7 @@ def test_form_edit_is_saved_to_the_file_and_reverted(settings, server, expect):
     expect(page.get_by_text(str(server.config_file), exact=True)).to_be_visible()
     save = page.get_by_role("button", name="Save", exact=True)
     expect(save).to_be_disabled()
-    role = field(page, "role_name").locator("input")
+    role = page.get_by_label("role_name", exact=True)
     expect(role).to_have_attribute("placeholder", "CactusAgentRole")  # the default that applies
 
     role.fill("UiTestRole")
@@ -40,10 +38,10 @@ def test_form_edit_is_saved_to_the_file_and_reverted(settings, server, expect):
     assert saved_config(server) == {"role_name": "UiTestRole"}
     assert server.api("GET", "/config")[1]["role_name"] == "UiTestRole"
     page.reload()
-    expect(field(page, "role_name").locator("input")).to_have_value("UiTestRole")
+    expect(role).to_have_value("UiTestRole")
 
     # Emptied, the key leaves the file and the default applies again.
-    field(page, "role_name").locator("input").fill("")
+    role.fill("")
     save.click()
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     assert saved_config(server) == {}
@@ -56,7 +54,7 @@ def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watc
     server.config_file.write_bytes(b"# kept as typed\nrole_name: UiRawRole\n")
     page.get_by_role("button", name="Reload").click()
     page.get_by_role("button", name="Raw YAML").click()
-    raw = page.locator("textarea")
+    raw = page.get_by_role("textbox", name="Raw YAML", exact=True)
     expect(raw).to_have_value("# kept as typed\nrole_name: UiRawRole\n")
     save = page.get_by_role("button", name="Save", exact=True)
 
@@ -75,12 +73,12 @@ def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watc
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     assert server.config_file.read_text(encoding="utf-8") == "# still kept\nrole_name: UiRawTwo\n"
     page.get_by_role("button", name="Form").click()
-    expect(field(page, "role_name").locator("input")).to_have_value("UiRawTwo")
+    expect(page.get_by_label("role_name", exact=True)).to_have_value("UiRawTwo")
 
 
 def test_escalation_slider_saves_the_level(settings, server, expect):
     page = settings
-    guard = field(page, "escalation_guard")
+    guard = page.get_by_role("group", name="escalation_guard", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
     save = page.get_by_role("button", name="Save", exact=True)
     expect(slider).to_have_value("0")

@@ -10,9 +10,15 @@ import type { WSEvent } from './types';
 
 export interface UseWebSocketOptions {
   onEvent?: (event: WSEvent) => void;
+  /**
+   * Connect only while true (default). The shell passes whether it is signed
+   * in: a page without a valid token would be refused at every retry, and
+   * flipping to true (a token accepted) connects at once.
+   */
+  enabled?: boolean;
 }
 
-export function useWebSocket({ onEvent }: UseWebSocketOptions = {}) {
+export function useWebSocket({ onEvent, enabled = true }: UseWebSocketOptions = {}) {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -41,13 +47,18 @@ export function useWebSocket({ onEvent }: UseWebSocketOptions = {}) {
       const ws = token ? new WebSocket(wsUrl, ['cactus', `cactus.token.${token}`]) : new WebSocket(wsUrl);
       wsRef.current = ws;
 
+      // A socket closed by the cleanup below reports its close later, maybe
+      // after a new one opened (enabled again, StrictMode's second mount):
+      // its events must not touch the new one or schedule another.
       ws.onopen = () => {
+        if (wsRef.current !== ws) return;
         console.log('[WebSocket] Connected');
         setIsConnected(true);
         reconnectAttemptRef.current = 0; // Reset reconnect attempts on successful connection
       };
 
       ws.onclose = (event) => {
+        if (wsRef.current !== ws) return;
         console.log('[WebSocket] Disconnected', event.code, event.reason);
         setIsConnected(false);
         wsRef.current = null;
@@ -83,7 +94,9 @@ export function useWebSocket({ onEvent }: UseWebSocketOptions = {}) {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     closedRef.current = false;
+    reconnectAttemptRef.current = 0;
     connect();
 
     return () => {
@@ -93,8 +106,9 @@ export function useWebSocket({ onEvent }: UseWebSocketOptions = {}) {
       }
       wsRef.current?.close();
       wsRef.current = null;
+      setIsConnected(false);
     };
-  }, [connect]);
+  }, [connect, enabled]);
 
   const subscribe = useCallback((sessionId: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {

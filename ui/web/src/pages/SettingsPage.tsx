@@ -12,7 +12,7 @@
  * the built-in default). The raw tab edits the YAML text, comments included.
  */
 
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
 import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
@@ -261,8 +261,8 @@ export function SettingsPage() {
           <div style={{ ...s.row, marginTop: 12, alignItems: 'flex-end' }}>
             <div style={{ flex: 1 }}>
               <Field label="Name of the organization" hint={`Letters, digits, '.', '_' or '-'. It becomes <name>.yaml in ${orgs?.orgs_dir ?? '~/.cactus/orgs'}.`}>
-                <input style={{ ...s.input, ...s.mono }} value={newName} placeholder="acme" autoFocus
-                  onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void create(); }} />
+                {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={newName} placeholder="acme" autoFocus
+                  onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void create(); }} />}
               </Field>
             </div>
             <div style={{ marginBottom: 14 }}><Button kind="primary" onClick={create} disabled={!newName.trim()}>Create</Button></div>
@@ -288,6 +288,7 @@ export function SettingsPage() {
       ) : tab === 'raw' ? (
         <div style={s.card}>
           <textarea
+            aria-label="Raw YAML"
             style={{ ...s.input, ...s.mono, minHeight: 480, resize: 'vertical' }}
             value={raw}
             spellCheck={false}
@@ -310,6 +311,7 @@ function ConfigForm({ config, data, org, set }: {
 }) {
   const d = config.defaults;
   const la = config.logging_account;
+  const rulesId = useId(); // each rule's match label points at `${rulesId}${index}`
   const policies = asRecord(data.policies);
   const defaultSpec = 'default' in policies ? (policies.default === null ? null : spec(policies.default)) : config.policies.default;
   const rules: PolicyRule[] = (Array.isArray(policies.rules) ? (policies.rules as unknown[]) : []).map((r) => {
@@ -363,11 +365,15 @@ function ConfigForm({ config, data, org, set }: {
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
 
-  /** A text field: the file's value, or the value that applies as the placeholder. */
-  const text = (path: string[], placeholder: unknown, props: { mono?: boolean; type?: string } = {}) => {
+  /**
+   * A text field: the file's value, or the value that applies as the placeholder.
+   * It and `bool` are a Field's children: given the id its label points at.
+   */
+  const text = (path: string[], placeholder: unknown, props: { mono?: boolean; type?: string } = {}) => (id: string) => {
     const value = getPath(data, path);
     return (
       <input
+        id={id}
         type={props.type || 'text'}
         style={{ ...s.input, ...(props.mono ? s.mono : {}) }}
         value={value == null ? '' : String(value)}
@@ -376,8 +382,8 @@ function ConfigForm({ config, data, org, set }: {
       />
     );
   };
-  const bool = (path: string[], effective: boolean) => (
-    <BoolSelect value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
+  const bool = (path: string[], effective: boolean) => (id: string) => (
+    <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
 
   return (
@@ -394,7 +400,7 @@ function ConfigForm({ config, data, org, set }: {
       <Section n={1}>
         <div style={GRID}>
           <Field label="profiles" hint="Host profiles (names or globs), one per line. An empty list in the file means no AWS.">
-            <textarea style={{ ...s.input, ...s.mono, minHeight: 80 }} value={asList(data.profiles).join('\n')} placeholder={config.profiles.join('\n')} onChange={(e) => set(['profiles'], parseList(e.target.value))} />
+            {(id) => <textarea id={id} style={{ ...s.input, ...s.mono, minHeight: 80 }} value={asList(data.profiles).join('\n')} placeholder={config.profiles.join('\n')} onChange={(e) => set(['profiles'], parseList(e.target.value))} />}
           </Field>
           <Field label="role_name" hint="The role assumed in every account: the ceiling of every session.">{text(['role_name'], config.role_name)}</Field>
         </div>
@@ -406,7 +412,8 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="region" hint="For the STS calls; empty = each profile's.">{text(['region'], config.region || 'from profile')}</Field>
           </div>
           <Field label="roles" hint="Profile glob → role name, first match wins, for accounts whose role has another name.">
-            <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyPlaceholder="net-*" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
+            <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
+              valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
           </Field>
         </More>
       </Section>
@@ -428,8 +435,8 @@ function ConfigForm({ config, data, org, set }: {
                 <strong style={{ fontSize: 13 }}>Rule {i + 1}</strong>
                 <Button small kind="danger" onClick={() => setRules(rules.filter((_, j) => j !== i))}>Remove</Button>
               </div>
-              <label style={s.label}>match (profile globs, comma separated)</label>
-              <input style={{ ...s.input, marginBottom: 8 }} value={rule.match.join(', ')} placeholder="dev-*, sandbox" onChange={(e) => setRules(rules.map((r, j) => (j === i ? { ...r, match: parseList(e.target.value) } : r)))} />
+              <label htmlFor={`${rulesId}${i}`} style={s.label}>match (profile globs, comma separated)</label>
+              <input id={`${rulesId}${i}`} style={{ ...s.input, marginBottom: 8 }} value={rule.match.join(', ')} placeholder="dev-*, sandbox" onChange={(e) => setRules(rules.map((r, j) => (j === i ? { ...r, match: parseList(e.target.value) } : r)))} />
               <SpecEditor value={rule} onChange={(v) => setRules(rules.map((r, j) => (j === i ? { ...r, ...v } : r)))} />
             </div>
           ))}
@@ -473,7 +480,8 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
           </div>
           <Field label="policy_validation.critical_actions" hint="service:Action, no wildcards, at most 100.">
-            <ListEditor
+            {(id) => <ListEditor
+              id={id}
               fixed={[]}
               value={asList(getPath(data, ['policy_validation', 'critical_actions']))}
               onChange={(v) => set(['policy_validation', 'critical_actions'], v)}
@@ -481,7 +489,7 @@ function ConfigForm({ config, data, org, set }: {
               emptyLabel={`not set here: ${config.policy_validation.critical_actions.length} built-in actions apply`}
               pattern={IAM_ACTION}
               hint="service:Action"
-            />
+            />}
           </Field>
         </More>
       </Section>
@@ -499,14 +507,18 @@ function ConfigForm({ config, data, org, set }: {
             </div>
           </Field>
           <Field label="ide" hint="Its command (code, cursor, kiro) must be on the PATH.">
-            <DefaultSelect value={String(data.ide ?? '')} onChange={(v) => set(['ide'], v || undefined)} configValue={d.ide} defaultTag="default"
-              options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
+            {(id) => (
+              <DefaultSelect id={id} value={String(data.ide ?? '')} onChange={(v) => set(['ide'], v || undefined)} configValue={d.ide} defaultTag="default"
+                options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
+            )}
           </Field>
           <Field label="auth.mode" hint="login: the agent's own sign-in. bedrock: Amazon Bedrock through a profile you prepared.">
-            <select style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
-              onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
-              {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
-            </select>
+            {(id) => (
+              <select id={id} style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
+                onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
+                {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            )}
           </Field>
         </div>
         {bedrockMode && (
@@ -526,14 +538,14 @@ function ConfigForm({ config, data, org, set }: {
         )}
         <div style={GRID}>
           <Field label="extensions" hint="Installed in every container (publisher.name). Hover Live Preview and click ✕ to leave it out.">
-            <BuiltInList fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor above"
+            {(id) => <BuiltInList id={id} fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor above"
               removable={d.removable_extensions || []} list={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
-              placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />
+              placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />}
           </Field>
           <Field label="tools" hint="Ubuntu packages in the tools image; a new set builds a new image once. Hover aws-cli or terraform and click ✕ to leave it out.">
-            <BuiltInList fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
+            {(id) => <BuiltInList id={id} fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
               list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
-              placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />
+              placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
           </Field>
         </div>
         <More>
@@ -549,9 +561,11 @@ function ConfigForm({ config, data, org, set }: {
         <Sub title="Network">
           <div style={GRID}>
             <Field label="egress.mode" hint="open: anything is reachable. allowlist: HTTPS to the hosts below only, through the session's proxy.">
-              <select style={s.input} value={egressMode} onChange={(e) => setEgress('mode', e.target.value)}>
-                {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              {(id) => (
+                <select id={id} style={s.input} value={egressMode} onChange={(e) => setEgress('mode', e.target.value)}>
+                  {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              )}
             </Field>
             <Field label="egress.packages" hint="PyPI, npm and the Terraform registry.">
               {bool(['egress', 'packages'], config.egress.packages)}
@@ -562,33 +576,35 @@ function ConfigForm({ config, data, org, set }: {
           </div>
           <More title={egressMode === 'allowlist' ? 'Allowlist hosts' : 'Allowlist hosts (for sessions started with allowlist)'} open={egressMode === 'allowlist'}>
             <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com; only these may resolve to private addresses. Hover a built-in host and click ✕ to deny it.">
-              <ListEditor fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor above"
+              {(id) => <ListEditor id={id} fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor above"
                 takeBack={egressBuiltin} struck={(h) => deniedBy(h, egressDeny)}
                 onTakeBack={(h) => setEgress('deny', [...egressDeny, h])}
                 restorable={() => true} onRestore={(h) => setEgress('deny', egressDeny.filter((x) => !deniedBy(h, [x])))}
                 value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => setEgress('allow', v)}
-                placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
+                placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />}
             </Field>
             <Field label="egress.deny" hint="Checked first, so it wins over allow. Built in: endpoints anyone can own under amazonaws.com (the AWS APIs stay reachable); ✕ lifts one (egress.undeny).">
-              <ListEditor fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny.filter(shownInDeny)}
+              {(id) => <ListEditor id={id} fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny.filter(shownInDeny)}
                 onChange={(v) => setEgress('deny', [...new Set([...egressDeny.filter((h) => !shownInDeny(h)), ...v])])}
                 takeBack={d.egress_builtin.denied} takeBackTitle={LIFT_TITLE} struckTitle={LIFTED_TITLE}
                 struck={(e) => egressUndeny.includes(e)} onTakeBack={(e) => setEgress('undeny', [...egressUndeny, e])}
                 restorable={() => true} onRestore={(e) => setEgress('undeny', egressUndeny.filter((x) => x !== e))}
-                placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />
+                placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />}
             </Field>
           </More>
         </Sub>
         <Sub title="Git">
           <div style={GRID}>
             <Field label="git.identity" hint="host: user.name and user.email from your git config.">
-              <select style={s.input} value={gitIdentity(data.git, config.git.identity)}
-                onChange={(e) => set(['git', 'identity'], e.target.value === 'set'
-                  ? { name: config.git.name || '', email: config.git.email || '' } : e.target.value)}>
-                <option value="host">host</option>
-                <option value="none">none</option>
-                <option value="set">set</option>
-              </select>
+              {(id) => (
+                <select id={id} style={s.input} value={gitIdentity(data.git, config.git.identity)}
+                  onChange={(e) => set(['git', 'identity'], e.target.value === 'set'
+                    ? { name: config.git.name || '', email: config.git.email || '' } : e.target.value)}>
+                  <option value="host">host</option>
+                  <option value="none">none</option>
+                  <option value="set">set</option>
+                </select>
+              )}
             </Field>
             {gitIdentity(data.git, config.git.identity) === 'set' && <>
               <Field label="git.identity.name">{text(['git', 'identity', 'name'], config.git.name || '')}</Field>
@@ -601,9 +617,9 @@ function ConfigForm({ config, data, org, set }: {
           </Field>
           <More>
             <Field label="git.host_config" hint="Keys of your global git config to carry over. Keys that run a command or hand out credentials are refused.">
-              <ListEditor fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host"
+              {(id) => <ListEditor id={id} fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host"
                 value={asList(getPath(data, ['git', 'host_config']))} onChange={(v) => set(['git', 'host_config'], v)}
-                placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />
+                placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />}
             </Field>
             <Field label="git.ssh_key" hint="A deploy key for SSH-only remotes, readable in the container; tokens are preferred.">
               {text(['git', 'ssh_key'], config.git.ssh_key || 'none', { mono: true })}
@@ -625,9 +641,11 @@ function ConfigForm({ config, data, org, set }: {
               {text(['analysis', 'monitor_minutes'], config.analysis.monitor_minutes || '0 (off)', { type: 'number' })}
             </Field>
             <Field label="analysis.level" hint="low also reads read events: slower, costlier.">
-              <select style={s.input} value={String(getPath(data, ['analysis', 'level']) ?? config.analysis.level)} onChange={(e) => set(['analysis', 'level'], e.target.value)}>
-                {d.analysis_levels.map((l: ReportLevel) => <option key={l} value={l}>{l}</option>)}
-              </select>
+              {(id) => (
+                <select id={id} style={s.input} value={String(getPath(data, ['analysis', 'level']) ?? config.analysis.level)} onChange={(e) => set(['analysis', 'level'], e.target.value)}>
+                  {d.analysis_levels.map((l: ReportLevel) => <option key={l} value={l}>{l}</option>)}
+                </select>
+              )}
             </Field>
             <Field label="analysis.notify" hint="Notify when a finding is dangerous.">
               {bool(['analysis', 'notify'], config.analysis.notify)}
@@ -659,9 +677,11 @@ function ConfigForm({ config, data, org, set }: {
         <Sub title="Model">
           <div style={GRID}>
             <Field label="analysis.engine" hint={ENGINE_HINT}>
-              <DefaultSelect value={String(getPath(data, ['analysis', 'engine']) ?? '')} onChange={(v) => set(['analysis', 'engine'], v || undefined)}
-                configValue={null} configLabel={engineDefault} defaultTag="default"
-                options={d.analysis_engines.map((m: AnalysisEngine) => ({ value: m, label: ENGINE_LABELS[m] }))} />
+              {(id) => (
+                <DefaultSelect id={id} value={String(getPath(data, ['analysis', 'engine']) ?? '')} onChange={(v) => set(['analysis', 'engine'], v || undefined)}
+                  configValue={null} configLabel={engineDefault} defaultTag="default"
+                  options={d.analysis_engines.map((m: AnalysisEngine) => ({ value: m, label: ENGINE_LABELS[m] }))} />
+              )}
             </Field>
             {analysisEngine === 'bedrock' && <>
               <Field label="analysis.profile" hint="Host profile with bedrock:InvokeModel; never reaches a container.">
@@ -676,11 +696,13 @@ function ConfigForm({ config, data, org, set }: {
         <Sub title="CloudTrail events">
           <div style={GRID}>
             <Field label="Source" hint="For every engine. Athena queries the organization trail in the log archive account once, instead of LookupEvents in each account. Usually set in an organization's file; cactus setup writes it.">
-              <select style={s.input} value={athenaOn ? 'athena' : 'lookup'}
-                onChange={(e) => set(['logging_account', 'athena', 'enabled'], e.target.value === 'athena' ? true : (la.athena.enabled ? false : undefined))}>
-                <option value="lookup">LookupEvents in each account, with your profiles</option>
-                <option value="athena">Athena on the organization trail</option>
-              </select>
+              {(id) => (
+                <select id={id} style={s.input} value={athenaOn ? 'athena' : 'lookup'}
+                  onChange={(e) => set(['logging_account', 'athena', 'enabled'], e.target.value === 'athena' ? true : (la.athena.enabled ? false : undefined))}>
+                  <option value="lookup">LookupEvents in each account, with your profiles</option>
+                  <option value="athena">Athena on the organization trail</option>
+                </select>
+              )}
             </Field>
             {athenaOn && <>
               <Field label="logging_account.profile" hint="Host profile of the log archive account.">{text(['logging_account', 'profile'], la.profile || 'required', { mono: true })}</Field>
@@ -795,9 +817,9 @@ function gitIdentity(git: unknown, effective: string): string {
  * true / false, nothing else: a key the file does not set shows the value that
  * applies (the main config's for an organization, else the built-in default).
  */
-function BoolSelect({ value, effective, onChange }: { value: boolean | undefined; effective: boolean; onChange: (v: boolean) => void }) {
+function BoolSelect({ id, value, effective, onChange }: { id: string; value: boolean | undefined; effective: boolean; onChange: (v: boolean) => void }) {
   return (
-    <select style={s.input} value={String(value ?? effective)} onChange={(e) => onChange(e.target.value === 'true')}>
+    <select id={id} style={s.input} value={String(value ?? effective)} onChange={(e) => onChange(e.target.value === 'true')}>
       <option value="true">true</option>
       <option value="false">false</option>
     </select>
@@ -805,21 +827,30 @@ function BoolSelect({ value, effective, onChange }: { value: boolean | undefined
 }
 
 function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec; placeholderManaged?: string; onChange: (v: PolicySpec) => void }) {
+  const id = useId();
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
       <div>
-        <label style={s.label}>managed (one per line)</label>
-        <textarea style={{ ...s.input, ...s.mono, minHeight: 60 }} value={value.managed.join('\n')} placeholder={placeholderManaged || 'ReadOnlyAccess'} onChange={(e) => onChange({ ...value, managed: parseList(e.target.value) })} />
+        <label htmlFor={`${id}managed`} style={s.label}>managed (one per line)</label>
+        <textarea id={`${id}managed`} style={{ ...s.input, ...s.mono, minHeight: 60 }} value={value.managed.join('\n')} placeholder={placeholderManaged || 'ReadOnlyAccess'} onChange={(e) => onChange({ ...value, managed: parseList(e.target.value) })} />
       </div>
       <div>
-        <label style={s.label}>inline (JSON policy file)</label>
-        <InlinePolicyInput value={value.inline || ''} onChange={(v) => onChange({ ...value, inline: v || null })} title="Inline policy file" />
+        <label htmlFor={`${id}inline`} style={s.label}>inline (JSON policy file)</label>
+        <InlinePolicyInput id={`${id}inline`} value={value.inline || ''} onChange={(v) => onChange({ ...value, inline: v || null })} title="Inline policy file" />
       </div>
     </div>
   );
 }
 
-function KeyValueEditor({ value, keyPlaceholder, valuePlaceholder, onChange }: { value: Record<string, string>; keyPlaceholder: string; valuePlaceholder: string; onChange: (v: Record<string, string>) => void }) {
+/** Pairs as rows of two inputs, with no column headings: each input says what it holds. */
+function KeyValueEditor({ value, keyLabel, keyPlaceholder, valueLabel, valuePlaceholder, onChange }: {
+  value: Record<string, string>;
+  keyLabel: string;
+  keyPlaceholder: string;
+  valueLabel: string;
+  valuePlaceholder: string;
+  onChange: (v: Record<string, string>) => void;
+}) {
   const entries = Object.entries(value);
   const [draft, setDraft] = useState<[string, string]>(['', '']);
   const commit = () => {
@@ -831,14 +862,15 @@ function KeyValueEditor({ value, keyPlaceholder, valuePlaceholder, onChange }: {
     <div>
       {entries.map(([k, v]) => (
         <div key={k} style={{ ...s.row, marginBottom: 6 }}>
-          <input style={{ ...s.input, ...s.mono }} value={k} readOnly />
-          <input style={s.input} value={v} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />
-          <Button small kind="danger" onClick={() => { const next = { ...value }; delete next[k]; onChange(next); }}>✕</Button>
+          <input style={{ ...s.input, ...s.mono }} value={k} readOnly aria-label={keyLabel} />
+          <input style={s.input} value={v} aria-label={`${valueLabel} for ${k}`} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />
+          <Button small kind="danger" aria-label={`Remove ${k}`} onClick={() => { const next = { ...value }; delete next[k]; onChange(next); }}>✕</Button>
         </div>
       ))}
       <div style={s.row}>
-        <input style={{ ...s.input, ...s.mono }} value={draft[0]} placeholder={keyPlaceholder} onChange={(e) => setDraft([e.target.value, draft[1]])} />
-        <input style={s.input} value={draft[1]} placeholder={valuePlaceholder} onChange={(e) => setDraft([draft[0], e.target.value])} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
+        <input style={{ ...s.input, ...s.mono }} value={draft[0]} placeholder={keyPlaceholder} aria-label={`New ${keyLabel.toLowerCase()}`}
+          onChange={(e) => setDraft([e.target.value, draft[1]])} />
+        <input style={s.input} value={draft[1]} placeholder={valuePlaceholder} aria-label={`New ${valueLabel.toLowerCase()}`} onChange={(e) => setDraft([draft[0], e.target.value])} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
         <Button small onClick={commit} disabled={!draft[0].trim() || !draft[1].trim()}>Add</Button>
       </div>
     </div>

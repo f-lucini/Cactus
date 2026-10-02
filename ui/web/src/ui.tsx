@@ -2,7 +2,7 @@
  * Shared styles and small building blocks for the pages.
  */
 
-import React from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 
 /**
  * Palette as CSS variables: the light and dark values live in index.html
@@ -190,11 +190,25 @@ export function Button({
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/**
+ * A label, its control and a hint. The label must name the control for
+ * screen readers and for `getByLabel`: given a function, the field passes it
+ * the id to put on its one control, and the label points at it; given
+ * anything else (several controls, an editor of a list), the children are a
+ * group the label names, and each control inside names itself.
+ */
+export function Field({ label, hint, children }: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode | ((id: string) => React.ReactNode);
+}) {
+  const id = useId();
+  const labelId = `${id}label`;
+  const single = typeof children === 'function';
   return (
     <div style={s.field}>
-      <label style={s.label}>{label}</label>
-      {children}
+      <label id={labelId} htmlFor={single ? id : undefined} style={s.label}>{label}</label>
+      {single ? children(id) : <div role="group" aria-labelledby={labelId}>{children}</div>}
       {hint && <div style={s.hint}>{hint}</div>}
     </div>
   );
@@ -207,7 +221,9 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
  * of the options (a custom policy) gets an entry of its own. Options with a
  * `group` are shown under it, in the order given.
  */
-export function DefaultSelect({ value, onChange, options, configValue, configLabel, defaultTag = 'config default', style, title, disabled }: {
+export function DefaultSelect({ id, value, onChange, options, configValue, configLabel, defaultTag = 'config default', style, title, disabled }: {
+  /** The id a Field's label points at. */
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string; group?: string }[];
@@ -229,19 +245,52 @@ export function DefaultSelect({ value, onChange, options, configValue, configLab
   }
   const render = (o: { value: string; label: string }) => <option key={o.value || '(config)'} value={o.value}>{o.label}</option>;
   return (
-    <select style={style ?? s.input} value={value} onChange={(e) => onChange(e.target.value)} title={title} disabled={disabled}>
+    <select id={id} style={style ?? s.input} value={value} onChange={(e) => onChange(e.target.value)} title={title} disabled={disabled}>
       {!known && <option value="">{configLabel ?? configValue ?? 'default'} ({defaultTag})</option>}
       {runs.map((r, i) => (r.group ? <optgroup key={`${r.group}-${i}`} label={r.group}>{r.items.map(render)}</optgroup> : r.items.map(render)))}
     </select>
   );
 }
 
+// The modals open now, the innermost last: a form in a modal opens others (its
+// confirmation, the file picker), and Escape closes only the innermost.
+const openModals: object[] = [];
+
 export function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
+  const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  // The latest handler, read when Escape is pressed: callers pass a new one at every render.
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    const me = {};
+    openModals.push(me);
+    // Focus goes into the dialog, so the keyboard and screen readers are in it,
+    // and back to what had it (the button that opened it) when it closes.
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      // A control that handles Escape itself (the profile list) prevents the default.
+      if (e.key === 'Escape' && !e.defaultPrevented && openModals[openModals.length - 1] === me) {
+        e.preventDefault();
+        close.current();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      openModals.splice(openModals.indexOf(me), 1);
+      previous?.focus();
+    };
+  }, []);
+
   return (
     <div style={s.modalOverlay} onClick={onClose}>
-      <div data-testid="modal" style={{ ...s.modal, width: width ?? s.modal.width }} onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="modal"
+        style={{ ...s.modal, width: width ?? s.modal.width, outline: 'none' }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexShrink: 0 }}>
-          <h3 style={{ ...s.h3, margin: 0 }}>{title}</h3>
+          <h3 id={titleId} style={{ ...s.h3, margin: 0 }}>{title}</h3>
           <Button kind="link" onClick={onClose} aria-label="Close">✕</Button>
         </div>
         <div style={{ overflowY: 'auto', flex: 1 }}>

@@ -20,6 +20,7 @@ import { addedOnly, LEAVE_OUT_TITLE, leftOut, LEFT_OUT_TITLE } from '../defaults
 import { Button, colors, s } from '../ui';
 
 export function ListEditor({
+  id,
   fixed,
   fixedTitle,
   value,
@@ -36,6 +37,8 @@ export function ListEditor({
   restorable,
   onRestore,
 }: {
+  /** The id of the input that adds entries: the field's label names it. */
+  id?: string;
   fixed: string[];
   fixedTitle?: string;
   /** The fixed entries that can be taken back through the deny list (the built-in ones, not the config's own). */
@@ -116,6 +119,7 @@ export function ListEditor({
       </div>
       <div style={{ ...s.row, marginTop: 6 }}>
         <input
+          id={id}
           style={{ ...s.input, ...s.mono }}
           placeholder={placeholder}
           value={draft}
@@ -140,7 +144,8 @@ export function ListEditor({
  * and the entries the list adds. `leftOutElsewhere`: left out by the config
  * under a session's own list, struck without ↺.
  */
-export function BuiltInList({ fixed, fixedTitle, removable, list, onChange, leftOutElsewhere = [], placeholder, pattern, hint }: {
+export function BuiltInList({ id, fixed, fixedTitle, removable, list, onChange, leftOutElsewhere = [], placeholder, pattern, hint }: {
+  id?: string;
   fixed: string[];
   fixedTitle: string;
   removable: string[];
@@ -153,7 +158,7 @@ export function BuiltInList({ fixed, fixedTitle, removable, list, onChange, left
 }) {
   const gone = leftOut(list);
   return (
-    <ListEditor fixed={fixed} fixedTitle={fixedTitle}
+    <ListEditor id={id} fixed={fixed} fixedTitle={fixedTitle}
       takeBack={removable} takeBackTitle={LEAVE_OUT_TITLE} onTakeBack={(x) => onChange([...list, `-${x}`])}
       struck={(x) => gone.includes(x) || leftOutElsewhere.includes(x)} struckTitle={LEFT_OUT_TITLE}
       restorable={(x) => gone.includes(x)} onRestore={(x) => onChange(list.filter((v) => v !== `-${x}`))}

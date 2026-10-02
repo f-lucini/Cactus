@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from .conftest import docker_cleanup, field, isolated_home, open_advanced, open_session_form, serve, wait_for
+from .conftest import docker_cleanup, isolated_home, open_advanced, open_session_form, serve, wait_for
 
 pytestmark = [pytest.mark.ui, pytest.mark.e2e]
 
@@ -38,7 +38,7 @@ def test_session_started_and_stopped_from_the_ui(page, live_server, sign_in, exp
     session_id = ws_hash = None
     try:
         open_session_form(page, expect)
-        field(page, "Workspace directory").locator("input").fill(str(workspace))
+        page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
         page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
         command = open_advanced(page)
         page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()

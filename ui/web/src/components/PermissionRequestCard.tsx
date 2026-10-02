@@ -118,6 +118,7 @@ export function PermissionRequestCard({
       </div>}
       {request.statements.length === 0 ? null : editing ? (
         <textarea
+          aria-label="Statements (JSON)"
           style={{ ...s.input, ...s.mono, minHeight: 160, resize: 'vertical' }}
           value={text}
           onChange={(e) => setText(e.target.value)}

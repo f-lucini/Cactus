@@ -79,8 +79,8 @@ export function ReportsPage() {
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
         <h2 style={s.h2}>Reports</h2>
         <div style={s.row}>
-          <label style={s.muted}>Level</label>
-          <select style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
+          <label htmlFor="report-level" style={s.muted}>Level</label>
+          <select id="report-level" style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
             {LEVELS.map((l) => (
               <option key={l.value} value={l.value}>{l.label}</option>
             ))}

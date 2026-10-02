@@ -9,7 +9,7 @@
  * and a remove button, whatever the search says now.
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { AwsProfile, ConfigResponse, PolicyOption, PolicySpec } from '../types';
 import { Button, DefaultSelect, colors, s } from '../ui';
 import { InlinePolicyInput } from './PolicyJsonModal';
@@ -74,6 +74,8 @@ export function ProfilePicker({
   config: ConfigResponse | null;
   showAdvanced: boolean;
 }) {
+  // The labels of each profile's role and inline policy point at ids made from it.
+  const baseId = useId();
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -124,12 +126,17 @@ export function ProfilePicker({
           <SearchIcon />
           <input
             style={styles.barInput}
+            aria-label="Search the host profiles, or type a glob"
             placeholder={hostProfiles.length ? `Search ${hostProfiles.length} host profiles, or type a glob such as dev-*` : 'Type a profile name or a glob such as dev-*'}
             value={query}
             onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
             onFocus={() => setOpen(true)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setOpen(false);
+              // Escape closes the list, and only the list when the form is in a modal.
+              if (e.key === 'Escape' && open) {
+                e.preventDefault();
+                setOpen(false);
+              }
               if (e.key !== 'Enter') return;
               e.preventDefault();
               if (canAddPattern && (isGlob || matching.length === 0)) addPattern();
@@ -205,6 +212,7 @@ export function ProfilePicker({
                   {e.policy === CUSTOM && (
                     <input
                       style={{ ...s.input, ...s.mono, marginTop: 6 }}
+                      aria-label={`Custom policies for ${e.name}`}
                       placeholder="ReadOnlyAccess, arn:aws:iam::123456789012:policy/Mine"
                       value={e.custom}
                       onChange={(ev) => update(e.name, { custom: ev.target.value })}
@@ -218,12 +226,12 @@ export function ProfilePicker({
               {showAdvanced && (
                 <div style={styles.entryAdvanced}>
                   <div>
-                    <label style={s.label}>IAM role (-r {e.name}=…)</label>
-                    <input style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
+                    <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-r {e.name}=…)</label>
+                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
                   </div>
                   <div>
-                    <label style={s.label}>Inline policy (--policy-file {e.name}=PATH)</label>
-                    <InlinePolicyInput value={e.inlineFile} onChange={(v) => update(e.name, { inlineFile: v })} title={`Inline policy for ${e.name}`} />
+                    <label htmlFor={`${baseId}${e.name}-inline`} style={s.label}>Inline policy (--policy-file {e.name}=PATH)</label>
+                    <InlinePolicyInput id={`${baseId}${e.name}-inline`} value={e.inlineFile} onChange={(v) => update(e.name, { inlineFile: v })} title={`Inline policy for ${e.name}`} />
                   </div>
                 </div>
               )}
