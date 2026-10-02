@@ -161,6 +161,29 @@ class TestQueue:
         assert all(r["read"] for r in read_notifications(path))
         assert mark_read(path) == 0  # nothing left to change
 
+    def test_two_alerts_of_a_session_in_the_same_millisecond_are_dismissed_apart(self, tmp_path, monkeypatch):
+        import cactus.notify as notify_module
+
+        monkeypatch.setattr(notify_module.time, "time", lambda: 1_700_000_000.0)
+        path = tmp_path / "notifications.jsonl"
+        alert = Notification("cactus-1", "high", "Budget", kind="budget")
+        publish(alert, path)
+        publish(Notification("cactus-1", "high", "Monitor", kind="monitor"), path)
+        ids = [r["id"] for r in read_notifications(path)]
+        assert len(set(ids)) == 2
+        assert alert.to_dict()["id"] == alert.to_dict()["id"] == ids[1]  # the UI's copy names the file's
+
+        assert mark_read(path, [ids[1]]) == 1
+        assert [r["read"] for r in read_notifications(path)] == [False, True]
+
+    def test_an_older_file_is_still_read_and_dismissed(self, tmp_path):
+        path = tmp_path / "notifications.jsonl"
+        path.write_text('{"id": "cactus-1-1700000000000", "session_id": "cactus-1", "read": false}\n',
+                        encoding="utf-8")
+        publish(Notification("cactus-1", "high", "New"), path)
+        assert mark_read(path, ["cactus-1-1700000000000"]) == 1
+        assert [r["read"] for r in read_notifications(path)] == [False, True]
+
 
 class TestNotifyIfNeeded:
     def test_nothing_is_written_for_a_clean_session(self, tmp_path):

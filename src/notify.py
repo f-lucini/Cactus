@@ -18,6 +18,7 @@ deterministic findings and the analysis object the report already produced.
 
 import json
 import os
+import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -57,10 +58,19 @@ class Notification:
     # What the UI offers to do about it, for a budget alert: "stop" (the
     # session), "revoke" (its AWS credentials).
     actions: list[str] = field(default_factory=list)
+    # What dismissing it names. Unique: the time alone is not (two alerts of
+    # one session in the same millisecond, and dismissing one dismissed both).
+    # Set once, so the copy in the file and the one broadcast to the UI agree.
+    # Readers treat it as an opaque string; older files have no suffix.
+    id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            self.id = f"{self.session_id}-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "id": f"{self.session_id}-{int(time.time() * 1000)}",
+            "id": self.id,
             "session_id": self.session_id,
             "severity": self.severity,
             "title": self.title,
