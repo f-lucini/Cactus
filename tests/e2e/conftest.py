@@ -10,7 +10,8 @@ internet, or a real model.
 Markers (pyproject.toml): `aws` needs `aws sso login` on CACTUS_E2E_PROFILE
 (default `default`) and the cactus role there; `network` needs the internet
 beyond the image builds; `model` sends a small synthetic prompt to the model
-and runs only with CACTUS_E2E_MODEL=1; `wsl`, `macos` and `linux` run only on
+and runs only with CACTUS_E2E_MODEL=1; `slow` waits many minutes (CloudTrail
+delivery) and runs only with CACTUS_E2E_SLOW=1; `wsl`, `macos` and `linux` run only on
 that platform (linux means native Linux, not WSL). Everything else a scenario
 needs is skipped with a reason, never failed.
 
@@ -62,6 +63,10 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason=f"runs on {marker} only (this is {PLATFORM})"))
         if "model" in item.keywords and os.environ.get("CACTUS_E2E_MODEL") != "1":
             item.add_marker(pytest.mark.skip(reason="sends a prompt to the model: set CACTUS_E2E_MODEL=1"))
+        if "aws_write" in item.keywords and os.environ.get("CACTUS_E2E_AWS_WRITE") != "1":
+            item.add_marker(pytest.mark.skip(reason="changes IAM in the e2e account: set CACTUS_E2E_AWS_WRITE=1"))
+        if "slow" in item.keywords and os.environ.get("CACTUS_E2E_SLOW") != "1":
+            item.add_marker(pytest.mark.skip(reason="waits many minutes on CloudTrail: set CACTUS_E2E_SLOW=1"))
 
 
 def run(cmd: list[str], timeout: int = 60, check: bool = True, **kwargs) -> subprocess.CompletedProcess:
