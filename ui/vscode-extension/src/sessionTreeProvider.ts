@@ -4,6 +4,7 @@
 
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
+import { workspaceName } from './paths';
 import type { SessionSummary } from './types';
 
 export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeItem> {
@@ -50,9 +51,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<SessionTreeI
     }
 
     return this.sessions.map((session) => {
-      const workspaceName = session.workspace?.split('/').pop() || 'Unknown';
       const item = new SessionTreeItem(
-        workspaceName,
+        workspaceName(session.workspace) || 'Unknown',
         vscode.TreeItemCollapsibleState.None
       );
 

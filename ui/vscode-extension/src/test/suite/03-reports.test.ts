@@ -1,14 +1,16 @@
 /**
  * The Reports view over two finished sessions written into ~/.cactus as the
- * server keeps them (meta.json, report.md): one scanned, one not. Viewing
- * opens the report; a scan the server refuses is reported to the user.
+ * server keeps them (meta.json, report.md): one scanned, one not, each named
+ * after its workspace folder. Viewing opens the report; a scan the server
+ * refuses is reported to the user.
  */
 
 import * as assert from 'assert';
 import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
+import { workspaceName } from '../../paths';
 import { cactusBase, hostJoin, removeHostPath, writeHostFile } from '../host';
-import { activated, ui, waitFor } from './helpers';
+import { activated, labelOf, ui, waitFor } from './helpers';
 
 const MARKER = `fixture-${randomBytes(4).toString('hex')}`;
 
@@ -62,6 +64,19 @@ describe('Reports view', function () {
     assert.strictEqual(done.command?.command, 'cactus.viewReport');
     assert.strictEqual(todo.contextValue, 'noReport');
     assert.strictEqual(todo.command?.command, 'cactus.generateReport');
+  });
+
+  it('names each row after its workspace folder, with the server\'s separators (native Windows: backslashes)', async function () {
+    const api = await activated();
+    const items = await api.reportProvider.getChildren();
+    for (const id of [scanned, unscanned]) {
+      assert.strictEqual(labelOf(items.find((i) => i.report?.session_id === id) as vscode.TreeItem), `cactus-ext-report-${id}`);
+    }
+    // The one helper every view uses, on either kind of path whatever the platform here.
+    assert.strictEqual(workspaceName('C:\\Users\\me\\project'), 'project');
+    assert.strictEqual(workspaceName('\\\\wsl.localhost\\Ubuntu\\home\\me\\project\\'), 'project');
+    assert.strictEqual(workspaceName('/home/me/project/'), 'project');
+    assert.strictEqual(workspaceName(undefined), '');
   });
 
   it('opens a report as Markdown', async function () {

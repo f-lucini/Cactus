@@ -1,5 +1,10 @@
 /**
  * WebSocket client for real-time events.
+ *
+ * It never subscribes to a session: the server (api/websocket.py) then sends
+ * a connection only the events of the sessions it subscribed to, and the
+ * extension must hear about every session, those started in the Web UI or a
+ * terminal included (their permission requests above all).
  */
 
 import * as vscode from 'vscode';
@@ -15,25 +20,24 @@ export class WebSocketClient {
   private disposed = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private handlers: EventHandler[] = [];
-  private subscriptions = new Set<string>();
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 20;
   private baseReconnectInterval = 1000;
   private maxReconnectInterval = 30000;
   private outputChannel: vscode.OutputChannel | null = null;
 
-  constructor(private readonly getToken: () => Promise<string | undefined>, private readonly getBaseUrl: () => string) {
+  /**
+   * `getToken(baseUrl)` hands out the token only once the server on that
+   * address has proved it holds it; `getBaseUrl` is the API client's address,
+   * checked there: one place decides where the token may go.
+   */
+  constructor(private readonly getToken: (baseUrl: string) => Promise<string | undefined>, private readonly getBaseUrl: () => string) {
     this.outputChannel = vscode.window.createOutputChannel('Cactus WebSocket');
   }
 
   private log(message: string): void {
     const timestamp = new Date().toISOString();
     this.outputChannel?.appendLine(`[${timestamp}] ${message}`);
-  }
-
-  private getWsUrl(): string {
-    // The API client's address, checked there: one place decides where the token may go.
-    return this.getBaseUrl().replace(/^http/, 'ws') + '/api/ws';
   }
 
   private getReconnectDelay(): number {
@@ -52,17 +56,22 @@ export class WebSocketClient {
       return;
     }
 
-    const wsUrl = this.getWsUrl();
+    // One address for the proof and the socket: the setting may change while the proof is awaited.
+    const baseUrl = this.getBaseUrl();
+    const wsUrl = baseUrl.replace(/^http/, 'ws') + '/api/ws';
     this.log(`Connecting to ${wsUrl}`);
     let token: string | undefined;
     this.connecting = true;
     try {
-      token = await this.getToken();
+      token = await this.getToken(baseUrl);
     } finally {
       this.connecting = false;
     }
     if (this.disposed) {
       return;
+    }
+    if (this.getBaseUrl() !== baseUrl) {
+      return this.connect();  // the address changed meanwhile (its reconnect() found this one in progress)
     }
 
     try {
@@ -72,11 +81,6 @@ export class WebSocketClient {
       socket.on('open', () => {
         this.log('Connected');
         this.reconnectAttempts = 0;
-        // Re-subscribe to all sessions
-        this.subscriptions.forEach((sessionId) => {
-          this.log(`Re-subscribing to session ${sessionId}`);
-          socket.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
-        });
       });
 
       socket.on('message', (data) => {
@@ -144,22 +148,6 @@ export class WebSocketClient {
     this.ws?.close();
     this.ws = null;
     this.outputChannel?.dispose();
-  }
-
-  subscribe(sessionId: string): void {
-    this.subscriptions.add(sessionId);
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.log(`Subscribing to session ${sessionId}`);
-      this.ws.send(JSON.stringify({ type: 'subscribe', session_id: sessionId }));
-    }
-  }
-
-  unsubscribe(sessionId: string): void {
-    this.subscriptions.delete(sessionId);
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.log(`Unsubscribing from session ${sessionId}`);
-      this.ws.send(JSON.stringify({ type: 'unsubscribe', session_id: sessionId }));
-    }
   }
 
   onEvent(handler: EventHandler): vscode.Disposable {

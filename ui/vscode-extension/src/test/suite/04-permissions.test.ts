@@ -4,8 +4,9 @@
  * `cactus-perm request` run in its container as the agent would, the request
  * in the Permissions view with a notification, approved and denied from the
  * view, the container reading the answers with `cactus-perm wait`, and the
- * grant taken back. A request can only be prepared against a profile's
- * session policy, so without AWS there is nothing to show: skipped.
+ * grant taken back (that one changes IAM: only with CACTUS_E2E_AWS_WRITE=1).
+ * A request can only be prepared against a profile's session policy, so
+ * without AWS there is nothing to show: skipped.
  */
 
 import * as assert from 'assert';
@@ -57,7 +58,8 @@ describe('Permission requests (AWS)', function () {
 
   before(async function () {
     if (!host.awsProfile) {
-      console.log('    skipped: set CACTUS_E2E_PROFILE to an AWS profile with the cactus role (aws sso login first)');
+      // Any credentials the profile resolves to will do (SSO, keys, an instance role): `aws sts get-caller-identity --profile` must work.
+      console.log('    skipped: set CACTUS_E2E_PROFILE to an AWS profile with the cactus role');
       this.skip();
     }
     const reason = await dockerUnavailable();
@@ -113,6 +115,11 @@ describe('Permission requests (AWS)', function () {
   });
 
   it('takes the grant back after the confirmation', async function () {
+    if (!host.awsWrite) {
+      // Taking a grant back writes the revocation Deny (an inline policy) on the cactus role.
+      console.log('    skipped: changes IAM in the account (an inline policy on the cactus role): set CACTUS_E2E_AWS_WRITE=1');
+      this.skip();
+    }
     const api = await activated();
     const grant = (await api.permissionProvider.getChildren(await grantedRow())).find((g) => g.grant?.id === approvedId);
     assert.ok(grant, `no grant #${approvedId} to take back`);

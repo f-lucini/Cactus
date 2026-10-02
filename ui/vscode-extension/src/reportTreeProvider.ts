@@ -4,6 +4,7 @@
 
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
+import { workspaceName } from './paths';
 import type { ReportSummary } from './types';
 
 export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeItem> {
@@ -49,9 +50,8 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
     }
 
     return this.reports.map((report) => {
-      const workspaceName = report.workspace?.split('/').pop() || 'Unknown';
       const item = new ReportTreeItem(
-        workspaceName,
+        workspaceName(report.workspace) || 'Unknown',
         vscode.TreeItemCollapsibleState.None
       );
 

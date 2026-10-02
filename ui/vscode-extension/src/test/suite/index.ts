@@ -8,6 +8,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+// mocha 12 is an ES module, loaded here with require(): the extension host's
+// Node must be 20.19 or 22.12 and later (VS Code 1.101 on, Electron 35).
 import Mocha from 'mocha';
 import { ui } from './helpers';
 

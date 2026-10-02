@@ -21,9 +21,12 @@
  * - CACTUS_EXT_ARTIFACTS: a directory for the JUnit XML report and the
  *   server's log.
  * - CACTUS_EXT_VSCODE: the VS Code version to download (default stable),
- *   cached in .vscode-test/.
+ *   cached in .vscode-test/; 1.101 at least (mocha 12, see suite/index.ts).
  * - CACTUS_E2E_PROFILE (and CACTUS_E2E_ROLE): an AWS profile with the cactus
- *   role, for the permission-request tests; skipped without it.
+ *   role, for the permission-request tests; skipped without it. Its
+ *   credentials may come from anywhere (SSO, keys, the instance role).
+ * - CACTUS_E2E_AWS_WRITE=1: also the test that changes IAM (taking a grant
+ *   back puts an inline policy on the cactus role).
  *
  * The sessions use the real ~/.cactus, as tests/e2e do: nothing but HOME
  * moves it, and that would move ~/.aws, ~/.docker and the agents' logins too.

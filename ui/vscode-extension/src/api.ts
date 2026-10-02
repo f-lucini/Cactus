@@ -26,7 +26,9 @@ export const API_REVISION = 8;
 const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 
 export class ApiClient {
-  private token: string | undefined;
+  // The token and the address of the server that proved it holds it: the proof
+  // is worth nothing for another address (cactus.apiUrl changed).
+  private proven: { baseUrl: string; token: string } | undefined;
   // The server's clock minus this one's, from the last health check (login codes are checked on the server's).
   private clockOffset = 0;
   // Called with the server's API revision at every health check that holds one.
@@ -38,28 +40,32 @@ export class ApiClient {
   }
 
   /**
-   * The API token, read again when the server refused the one held (a new
-   * token file). Handed out only after the server on baseUrl has proved it
-   * holds the same token: something else may answer on the port while the
-   * server is down, and must not be sent it.
+   * The API token for the server on `baseUrl`, read again when the server
+   * refused the one held (a new token file). Handed out only after that
+   * server has proved it holds the same token: something else may answer on
+   * the port while the server is down, and must not be sent it. A token
+   * proved by the server on another address (the setting changed since) is
+   * dropped and the new one checked first.
    */
-  async getToken(refresh = false): Promise<string | undefined> {
-    if (refresh || !this.token) {
+  async getToken(refresh = false, baseUrl: string = this.baseUrl): Promise<string | undefined> {
+    if (refresh || this.proven?.baseUrl !== baseUrl) {
+      this.proven = undefined;
       const challenge = newChallenge();
       let server: ServerInfo;
       try {
-        server = (await (await fetch(`${this.baseUrl}/api/health?challenge=${challenge}`)).json()) as ServerInfo;
+        server = (await (await fetch(`${baseUrl}/api/health?challenge=${challenge}`)).json()) as ServerInfo;
       } catch {
         return undefined;
       }
       const token = await readToken(server);
-      this.token = token && serverProofHolds(token, challenge, server.proof) ? token : undefined;
+      this.proven = token && serverProofHolds(token, challenge, server.proof) ? { baseUrl, token } : undefined;
       this.clockOffset = typeof server.time === 'number' && Number.isFinite(server.time) ? server.time * 1000 - Date.now() : 0;
       if (typeof server.api_revision === 'number') {
         this.onRevision?.(server.api_revision);
       }
     }
-    return this.token;
+    // Checked again on the way out: a concurrent check of another address may have replaced it meanwhile.
+    return this.proven?.baseUrl === baseUrl ? this.proven.token : undefined;
   }
 
   /** Now on the server's clock, as of the last health check. */
@@ -78,8 +84,10 @@ export class ApiClient {
   }
 
   private async fetch<T>(path: string, options: RequestInit = {}, retried = false): Promise<T> {
-    const url = `${this.baseUrl}/api${path}`;
-    const token = path === '/health' ? undefined : await this.getToken(retried);
+    // One address for the proof and the request: the setting may change while the proof is awaited.
+    const baseUrl = this.baseUrl;
+    const url = `${baseUrl}/api${path}`;
+    const token = path === '/health' ? undefined : await this.getToken(retried, baseUrl);
 
     const response = await fetch(url, {
       ...options,

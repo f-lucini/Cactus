@@ -27,3 +27,12 @@ export function toServerPath(fsPath: string, serverPlatform: string | undefined,
   }
   return fsPath;
 }
+
+/**
+ * The folder name a view shows for a workspace path, '' when there is none.
+ * Both separators: the server's paths are Windows ones (`C:\a\b`) when it
+ * runs on native Windows, POSIX ones otherwise, whatever this VS Code runs on.
+ */
+export function workspaceName(workspace: string | null | undefined): string {
+  return workspace?.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+}

@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import { ApiClient } from './api';
 import type { GrantInfo, PermissionRequestInfo, SessionDetail, SessionSummary } from './types';
 import { describeStatement } from './permissions';
+import { workspaceName } from './paths';
 
 export interface PermissionItem {
   sessionId: string;
@@ -96,7 +97,7 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
   }
 
   private sessionItem(d: SessionDetail): PermissionTreeItem {
-    const name = d.workspace?.split(/[\\/]/).pop() || d.session_id;
+    const name = workspaceName(d.workspace) || d.session_id;
     const item = new PermissionTreeItem(`Granted · ${name}`, vscode.TreeItemCollapsibleState.Expanded);
     item.session = d;
     item.sessionId = d.session_id;

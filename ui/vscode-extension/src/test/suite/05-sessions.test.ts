@@ -1,15 +1,16 @@
 /**
  * The Sessions view against real sessions (Docker and the Dev Containers
  * CLI, no AWS): a `-p none` session started through the API as the Web UI
- * does, with its container up, announced over the WebSocket, shown running,
- * stopped from the view, its container gone; then started again with the
- * extension's own commands, after which the extension must still hear about
- * sessions started elsewhere. (The empty view: 01, on a machine with no
- * sessions yet.) After the permission tests: a start from the extension
- * subscribes its WebSocket to that session.
+ * does, with its container up, announced over the WebSocket, shown running
+ * under its workspace folder's name (the server's path has backslashes on
+ * native Windows), stopped from the view, its container gone; then started
+ * again with the extension's own commands, after which the extension must
+ * still hear about sessions started elsewhere. (The empty view: 01, on a
+ * machine with no sessions yet.) After the permission tests.
  */
 
 import * as assert from 'assert';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import type { SessionTreeItem } from '../../sessionTreeProvider';
 import {
@@ -63,7 +64,9 @@ describe('Sessions view: a real -p none session', function () {
   it('shows a session started through the API as running, announced over the WebSocket, its container up', async function () {
     const session = await startedElsewhere(workspace, sessions);
     await ui.waitForMessage(new RegExp(`^Session ${session.sessionId} started$`), 'info');
-    await row(session.sessionId, 'runningSession');
+    const item = await row(session.sessionId, 'runningSession');
+    // path.basename on Windows takes both separators: the server's path may be a WSL one.
+    assert.strictEqual(labelOf(item), path.basename(workspace), 'the row is not named after the workspace folder');
     const container = await devcontainerUp(session);
     assert.ok(await containerExists(container));
   });
@@ -77,6 +80,7 @@ describe('Sessions view: a real -p none session', function () {
     assert.strictEqual(labelOf(items[0]), 'No pending requests');
     const granted = items.find((i) => i.sessionId === session.sessionId);
     assert.ok(granted, `no "Granted" row for ${session.sessionId}: ${items.map(labelOf).join(', ')}`);
+    assert.strictEqual(labelOf(granted), `Granted · ${path.basename(workspace)}`);
     assert.strictEqual(granted.contextValue, 'grantedSessionClosed');  // nothing to revoke
     assert.strictEqual(granted.description, 'nothing granted');
     assert.deepStrictEqual((await api.permissionProvider.getChildren(granted)).map(labelOf),
@@ -151,8 +155,9 @@ describe('Sessions view: a real -p none session', function () {
   });
 
   it('still hears about sessions started elsewhere (the Web UI) after starting some itself', async function () {
-    // The starts above subscribed the extension's WebSocket to their sessions;
-    // the server then sends it only those sessions' events.
+    // A WebSocket that subscribes to a session hears only the sessions it
+    // subscribed to (api/websocket.py): the extension's must never subscribe,
+    // or the permission requests of the Web UI's sessions go unnoticed.
     const session = await startedElsewhere(workspace, sessions);
     await ui.waitForMessage(new RegExp(`^Session ${session.sessionId} started$`), 'info', 30_000);
     await stopped(session.sessionId);

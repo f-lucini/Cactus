@@ -13,7 +13,7 @@
 
 import * as vscode from 'vscode';
 import { ApiClient } from './api';
-import { toServerPath } from './paths';
+import { toServerPath, workspaceName } from './paths';
 import type { ConfigInfo, StartSessionOptions } from './types';
 
 type PolicyChoice = { label: string; description?: string; value: string | null | 'custom' | 'each' };
@@ -231,7 +231,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   workspaceItems.push({ label: '$(folder-opened) Choose a folder…', description: 'file dialog' });
   workspaceItems.push({ label: '$(edit) Type a path…', description: 'an absolute path; a missing directory is created' });
   for (const ws of recent.filter((w) => w !== currentFolder)) {
-    workspaceItems.push({ label: `$(history) ${ws.split(/[\\/]/).pop()}`, description: ws });
+    workspaceItems.push({ label: `$(history) ${workspaceName(ws) || ws}`, description: ws });
   }
   const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/7): workspace', placeHolder: 'Workspace directory' });
   if (!wsPick) {

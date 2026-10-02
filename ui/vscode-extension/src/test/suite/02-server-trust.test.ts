@@ -1,8 +1,10 @@
 /**
  * What the extension does with a server it cannot simply trust, played by a
  * proxy in front of the real one: one that cannot prove it holds the token
- * gets none and the user is told, and one on another API revision brings up
- * the update notice (extension and server come from one checkout).
+ * gets none and the user is told, a new cactus.apiUrl is checked before the
+ * token goes there (REST and WebSocket alike), and one on another API
+ * revision brings up the update notice (extension and server come from one
+ * checkout).
  */
 
 import * as assert from 'assert';
@@ -40,14 +42,10 @@ describe('Servers the extension must not simply trust', function () {
   it('sends no token to a server that cannot prove it holds it, and shows why nothing loads', async function () {
     const api = await activated();
     proxy.mode = { proof: false };
-    await useApiUrl(proxyUrl);
-    // A reconnect checks the server again; until then the client may still use
-    // the token the real server proved it held (see the report on cactus.apiUrl).
-    const checks = proxy.healthChecks();
-    await vscode.commands.executeCommand('cactus.reconnectWebSocket');
-    await waitFor('the extension to check the proxy', () => proxy.healthChecks() > checks);
-    await sleep(1000);  // a refresh that took the old token before the check lands first
+    // From the moment the setting changes, with no reconnect: the token the real
+    // server proved it held is no proof for another address.
     const from = proxy.seen.length;
+    await useApiUrl(proxyUrl);
 
     const items = await api.sessionProvider.getChildren();
     assert.strictEqual(labelOf(items[0]), 'Error loading sessions');
@@ -60,8 +58,28 @@ describe('Servers the extension must not simply trust', function () {
     await ui.waitForMessage(/No Cactus server proved itself at/, 'error');
     assert.strictEqual(ui.opened.length, opened, 'the Web UI was opened without a proven server');
 
+    // The WebSocket moved to the new address on its own, without the token either.
+    await waitFor('the WebSocket to try the new address', () => proxy.seen.slice(from).some((s) => s.path.startsWith('/api/ws')));
     const sent = proxy.seen.slice(from).filter((s) => s.authorized).map((s) => s.path);
     assert.deepStrictEqual(sent, [], 'requests that carried the token to a server without proof');
+  });
+
+  it('checks a new address before it sends the token there, the WebSocket included', async function () {
+    const api = await activated();
+    proxy.mode = { proof: true };
+    const from = proxy.seen.length;
+    await useApiUrl(proxyUrl);
+
+    const items = await api.sessionProvider.getChildren();
+    assert.notStrictEqual(labelOf(items[0]), 'Error loading sessions', String(items[0]?.description));
+    // The proxy drops the WebSocket handshake: the client keeps trying it, with the token now.
+    await waitFor('the WebSocket to try the new address with the token', () =>
+      proxy.seen.slice(from).some((s) => s.path.startsWith('/api/ws') && s.authorized));
+    const seen = proxy.seen.slice(from);
+    const firstCheck = seen.findIndex((s) => s.path.startsWith('/api/health'));
+    const firstToken = seen.findIndex((s) => s.authorized);
+    assert.ok(firstCheck >= 0 && firstCheck < firstToken,
+      `the token went to the new address before it was checked: ${seen.map((s) => `${s.path}${s.authorized ? ' (token)' : ''}`).join(', ')}`);
   });
 
   it('asks to update the extension when the server is newer', async function () {

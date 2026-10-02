@@ -10,6 +10,7 @@
 import * as vscode from 'vscode';
 import { API_REVISION, ApiClient } from './api';
 import { mintLoginCode, withLoginCode } from './auth';
+import { workspaceName } from './paths';
 import { WebSocketClient } from './websocket';
 import { SessionTreeProvider, SessionTreeItem, describeAgents, describePermissions } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
@@ -65,7 +66,7 @@ export async function activate(context: vscode.ExtensionContext) {
     void warnOnRevision(revision);
   };
   // Read the token file on every (re)connect: a new token then needs no reload.
-  const ws = new WebSocketClient(() => api.getToken(true), () => api.baseUrl);
+  const ws = new WebSocketClient((baseUrl) => api.getToken(true, baseUrl), () => api.baseUrl);
 
   // Tree providers
   const sessionProvider = new SessionTreeProvider(api);
@@ -161,6 +162,16 @@ export async function activate(context: vscode.ExtensionContext) {
   ws.connect();
   context.subscriptions.push(new vscode.Disposable(() => ws.disconnect()));
 
+  // Another server address: the socket moves there at once rather than at its
+  // next drop, and the views reload. The token goes there only once that
+  // server has proved it holds it (ApiClient.getToken).
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('cactus.apiUrl')) {
+      ws.reconnect();
+      void refreshAll();
+    }
+  }));
+
   register('cactus.refresh', refreshAll);
 
   // --- granted permissions (Permissions view, below the pending requests) ---
@@ -232,7 +243,6 @@ export async function activate(context: vscode.ExtensionContext) {
     try {
       const result = await api.startSession(options);
       vscode.window.showInformationMessage(`Session ${result.session_id} starting: ${describeOptions(options)}`);
-      ws.subscribe(result.session_id);
       await refreshAll();
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to start session: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -244,7 +254,7 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!sessionId) {
       const running = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'running' || s.status === 'starting');
       const pick = await vscode.window.showQuickPick(
-        running.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        running.map((s) => ({ label: workspaceName(s.workspace) || s.session_id, description: s.session_id })),
         { placeHolder: 'Session to stop' }
       );
       sessionId = pick?.description;
@@ -270,7 +280,7 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!sessionId) {
       const stopped = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'stopped');
       const pick = await vscode.window.showQuickPick(
-        stopped.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        stopped.map((s) => ({ label: workspaceName(s.workspace) || s.session_id, description: s.session_id })),
         { placeHolder: 'Session to restart' }
       );
       sessionId = pick?.description;
@@ -281,7 +291,6 @@ export async function activate(context: vscode.ExtensionContext) {
     try {
       const result = await api.restartSession(sessionId);
       vscode.window.showInformationMessage(`Session ${result.session_id} starting (restarted from ${sessionId})`);
-      ws.subscribe(result.session_id);
       await refreshAll();
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to restart session: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -293,7 +302,7 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!sessionId) {
       const stopped = (await api.getSessions().catch(() => [])).filter((s) => s.status === 'stopped');
       const pick = await vscode.window.showQuickPick(
-        stopped.map((s) => ({ label: s.workspace?.split(/[\\/]/).pop() || s.session_id, description: s.session_id })),
+        stopped.map((s) => ({ label: workspaceName(s.workspace) || s.session_id, description: s.session_id })),
         { placeHolder: 'Session to edit and restart' }
       );
       sessionId = pick?.description;
@@ -313,7 +322,6 @@ export async function activate(context: vscode.ExtensionContext) {
       }
       const result = await api.startSession(options);
       vscode.window.showInformationMessage(`Session ${result.session_id} starting: ${describeOptions(options)}`);
-      ws.subscribe(result.session_id);
       await refreshAll();
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to start session: ${error instanceof Error ? error.message : 'Unknown error'}`);

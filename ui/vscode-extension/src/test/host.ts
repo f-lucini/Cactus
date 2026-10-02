@@ -24,6 +24,8 @@ export const host = {
   artifacts: process.env.CACTUS_EXT_ARTIFACTS || '',
   awsProfile: process.env.CACTUS_E2E_PROFILE || '',
   awsRole: process.env.CACTUS_E2E_ROLE || '',
+  // Tests that change IAM in the account (taking a grant back puts an inline Deny on the role): opt-in, as in tests/e2e.
+  awsWrite: process.env.CACTUS_E2E_AWS_WRITE === '1',
 };
 
 export const apiUrl = `http://127.0.0.1:${host.port}`;
