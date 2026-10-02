@@ -3,7 +3,9 @@
 Wrap a PowerShell script so it runs as the local user `tester`, in their
 interactive (autologon) session, through a scheduled task; prints its output.
     as-tester.py job.ps1 [--elevated] > wrapped.ps1 ; run.sh <id> windows wrapped.ps1
-The user `tester` and its autologon come from windows-setup.ps1.
+The user `tester` and its autologon come from windows-setup.ps1. The task's
+result is the job's $LASTEXITCODE: a job reports a failure with
+`$global:LASTEXITCODE = 1` as its last statement.
 """
 import base64, sys, uuid
 
@@ -20,7 +22,7 @@ $arg = "-NoProfile -ExecutionPolicy Bypass -Command `"& {{ . '$job' }} *>&1 | Ou
 # conhost --headless: no console window on tester's desktop to cover the apps under test.
 $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $arg"
 $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\\tester" -LogonType Interactive -RunLevel {"Highest" if elevated else "Limited"}
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 4) -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName "cactus-job-{job}" -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName "cactus-job-{job}"
 Start-Sleep 3

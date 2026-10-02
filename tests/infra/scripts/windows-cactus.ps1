@@ -1,9 +1,81 @@
-# A win-job.sh job: install the working tree as tester, run the unit tests and the e2e
-# scenarios that need no AWS login.
-Set-Location $HOME; Remove-Item -Recurse -Force cactus -ErrorAction SilentlyContinue; New-Item -ItemType Directory cactus | Out-Null
+# A win-job.sh job: the whole test suite on native Windows as tester (unit, e2e, Web UI,
+# extension), the PowerShell twin of test-suite.sh. $CODE_URL and $RESULTS_URL come from
+# win-job.sh; with $CREDS_URL the `aws` scenarios run on the profile cactus-e2e. $SUITES picks
+# suites (default: all). Results (JUnit XML, coverage, logs, screenshots) go up as results.tgz.
+function Defined($name) { (Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue) }
+$out = "$HOME\results"
+Set-Location $HOME
+Remove-Item -Recurse -Force cactus, $out -ErrorAction SilentlyContinue
+New-Item -ItemType Directory cactus, $out | Out-Null
 Invoke-WebRequest -UseBasicParsing $CODE_URL -OutFile cactus.tgz; tar -xzf cactus.tgz -C cactus; Set-Location cactus
 if (-not (Test-Path $HOME\venv)) { python -m venv $HOME\venv }
-& $HOME\venv\Scripts\python.exe -m pip install -q -e ".[dev,ui]" 2>&1 | Out-Null
-& $HOME\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider 2>&1 | Select-Object -Last 1
-$env:CACTUS_E2E = '1'
-& $HOME\venv\Scripts\python.exe -m pytest tests/e2e -m "not aws" -q -rs -p no:cacheprovider 2>&1 | Select-Object -Last 6
+$py = "$HOME\venv\Scripts\python.exe"
+$env:Path = "$HOME\venv\Scripts;$env:Path"
+& $py -m pip install -q -e ".[dev,ui]" "coverage>=7.10" playwright *> "$out\install.log"
+& $py -m playwright install chromium *>> "$out\install.log"
+
+# Host code measured in pytest and in the cactus processes it starts (coverage's subprocess patch).
+@"
+[run]
+source = cactus, api
+branch = true
+parallel = true
+patch = subprocess
+"@ | Set-Content -Encoding ascii "$out\.coveragerc"
+$env:COVERAGE_RCFILE = "$out\.coveragerc"; $env:COVERAGE_FILE = "$out\.coverage"
+
+$markers = 'not aws'
+if (Defined CREDS_URL) {
+  # Short-lived credentials of the profile the user named for the AWS scenarios, in a profile of
+  # their own. They expire on their own.
+  New-Item -ItemType Directory -Force "$HOME\.aws" | Out-Null
+  Invoke-WebRequest -UseBasicParsing $CREDS_URL -OutFile "$HOME\.aws\credentials"
+  $region = if (Defined CACTUS_E2E_REGION) { $CACTUS_E2E_REGION } else { 'eu-west-1' }
+  "[profile cactus-e2e]`nregion = $region" | Set-Content -Encoding ascii "$HOME\.aws\config"
+  $env:CACTUS_E2E_PROFILE = 'cactus-e2e'
+  $env:CACTUS_E2E_BEDROCK_PROFILE = 'cactus-e2e'   # the scan's analysis on Bedrock, with --model
+  $markers = 'e2e or not e2e'
+}
+foreach ($name in 'CACTUS_E2E_ROLE', 'CACTUS_E2E_MODEL', 'CACTUS_E2E_AWS_WRITE', 'CACTUS_E2E_SLOW') {
+  if (Defined $name) { Set-Item "env:$name" (Defined $name) }
+}
+$suites = if (Defined SUITES) { $SUITES -split ' ' } else { 'unit', 'e2e', 'ui', 'ext' }
+
+$failed = 0
+function Suite([string]$name, [scriptblock]$block) {
+  "== $name"
+  $start = Get-Date
+  & $block *> "$out\$name.log"
+  $code = $LASTEXITCODE
+  if ($code -ne 0) { $script:failed++ }
+  "${name}: exit $code ($([int]((Get-Date) - $start).TotalSeconds)s)" | Tee-Object -Append -FilePath "$out\summary.txt"
+  Get-Content "$out\$name.log" -Tail 3
+}
+foreach ($s in $suites) {
+  switch ($s) {
+    'unit' { Suite unit { & $py -m coverage run -m pytest -q -p no:cacheprovider --junitxml="$out\unit.xml" } }
+    'e2e' {
+      $env:CACTUS_E2E = '1'
+      Suite e2e { & $py -m coverage run -m pytest tests/e2e -m $markers -q -rs -p no:cacheprovider --junitxml="$out\e2e.xml" }
+    }
+    'ui' {
+      # The Web UI is built from the checkout (dist/ is not committed), as a user's install builds it.
+      Suite ui-build { Push-Location ui\web; npm ci --no-audit --no-fund; if ($LASTEXITCODE -eq 0) { npm run build }; Pop-Location }
+      $env:CACTUS_E2E = '1'; $env:CACTUS_UI_TESTS = '1'; $env:CACTUS_UI_ARTIFACTS = "$out\ui"
+      Suite ui { & $py -m coverage run -m pytest tests/ui -q -rs -p no:cacheprovider --junitxml="$out\ui.xml" }
+    }
+    'ext' {
+      $env:CACTUS_EXT_TESTS = '1'; $env:CACTUS_PYTHON = $py; $env:CACTUS_EXT_ARTIFACTS = "$out\ext"
+      Suite ext { Push-Location ui\vscode-extension; npm ci --no-audit --no-fund; if ($LASTEXITCODE -eq 0) { npm test }; Pop-Location }
+    }
+  }
+}
+
+& $py -m coverage combine -q *> $null
+& $py -m coverage report --skip-empty *> "$out\coverage.txt"; Get-Content "$out\coverage.txt" -Tail 1
+& $py -m coverage xml -q -o "$out\coverage.xml" *> $null
+"$([Environment]::OSVersion.VersionString); $(& $py --version); $(docker version --format 'docker {{.Client.Version}} / {{.Server.Version}}' 2>&1)" | Set-Content "$out\platform.txt"
+tar -czf "$HOME\results.tgz" -C $out .
+Invoke-WebRequest -UseBasicParsing -Method Put -InFile "$HOME\results.tgz" -Uri $RESULTS_URL | Out-Null
+'results uploaded'
+$global:LASTEXITCODE = [int]($failed -gt 0)

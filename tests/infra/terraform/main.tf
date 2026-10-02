@@ -1,10 +1,13 @@
-# Optional test machines for cactus on native Ubuntu, macOS and Windows.
-# Never applied without the user asking for it: see ../README.md.
+# Optional test machines for cactus on native Ubuntu, Windows (native and WSL)
+# and macOS. Never applied without the user asking for it: see ../README.md.
 #
-# Reached only through SSM (Run Command) over VPC interface endpoints: no SSH,
-# no RDP, no inbound rule anywhere. Instances sit in a private subnet and go
-# out through a NAT gateway (package installs). SSM uses the account's
-# Default Host Management Configuration: no instance profile, no IAM created.
+# Reached only through SSM Run Command: no SSH, no RDP, no inbound rule
+# anywhere. Instances sit in a public subnet with a public IPv4 address and
+# reach SSM, S3 and the package mirrors directly: no NAT gateway and no
+# interface endpoints, which were most of the fixed hourly cost. With no
+# inbound rule, the public address only serves outbound traffic. SSM uses the
+# account's Default Host Management Configuration: no instance profile, no IAM
+# created. Ubuntu and Windows run on Spot by default.
 
 provider "aws" {
   region  = var.region
@@ -19,9 +22,9 @@ variable "profile" {
   type        = string
 }
 variable "use_spot" {
-  description = "Ubuntu and Windows on Spot (cheaper, may be interrupted); the Mac host cannot be Spot"
+  description = "Ubuntu and Windows on Spot (much cheaper, may be interrupted: the run then starts over); the Mac host cannot be Spot"
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "region" {
@@ -38,11 +41,17 @@ variable "enable_ubuntu" {
   default = false
 }
 variable "enable_windows" {
-  type    = bool
-  default = false
+  description = "Native Windows: cactus from PowerShell, Podman on WSL 2"
+  type        = bool
+  default     = false
+}
+variable "enable_wsl" {
+  description = "Windows with cactus inside a WSL 2 Ubuntu (Docker Engine in WSL, the editor on Windows): its own machine, so it runs alongside native Windows"
+  type        = bool
+  default     = false
 }
 variable "enable_mac" {
-  description = "COST WARNING: a macOS instance needs an EC2 Mac dedicated host, billed for at least 24 hours from its allocation (about 17 $ in eu-west-1, September 2026) even if the instance is destroyed earlier. Off by default: turn it on only with the user's agreement on that cost."
+  description = "COST WARNING: a macOS instance needs an EC2 Mac dedicated host, billed for at least 24 hours from its allocation (about 17 $ in eu-west-1, September 2026) even if the instance is destroyed earlier. Off by default: turn it on only with the user's agreement on that cost (Scaleway is cheaper: ../README.md)."
   type        = bool
   default     = false
 }
@@ -51,9 +60,14 @@ variable "mac_host_id" {
   type        = string
   default     = ""
 }
-variable "windows_instance_type" {
+variable "ubuntu_instance_type" {
   type    = string
   default = "m8i.large"
+}
+variable "windows_instance_type" {
+  description = "Windows and WSL machines: nested virtualization (WSL 2) is offered only on 8th-generation Intel types (c8i, m8i, r8i). xlarge: WSL 2's virtual machine, the container builds and the editors need its 16 GiB"
+  type        = string
+  default     = "m8i.xlarge"
 }
 variable "mac_instance_type" {
   type    = string
@@ -74,27 +88,11 @@ resource "aws_internet_gateway" "this" {
 }
 
 resource "aws_subnet" "public" {
-  vpc_id            = aws_vpc.this.id
-  cidr_block        = "10.250.0.0/24"
-  availability_zone = var.az
-  tags              = { Name = "cactus-platform-tests-public" }
-}
-
-resource "aws_subnet" "private" {
-  vpc_id            = aws_vpc.this.id
-  cidr_block        = "10.250.1.0/24"
-  availability_zone = var.az
-  tags              = { Name = "cactus-platform-tests-private" }
-}
-
-resource "aws_eip" "nat" {
-  domain = "vpc"
-}
-
-resource "aws_nat_gateway" "this" {
-  allocation_id = aws_eip.nat.id
-  subnet_id     = aws_subnet.public.id
-  depends_on    = [aws_internet_gateway.this]
+  vpc_id                  = aws_vpc.this.id
+  cidr_block              = "10.250.0.0/24"
+  availability_zone       = var.az
+  map_public_ip_on_launch = true
+  tags                    = { Name = "cactus-platform-tests-public" }
 }
 
 resource "aws_route_table" "public" {
@@ -110,25 +108,12 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-resource "aws_route_table" "private" {
-  vpc_id = aws_vpc.this.id
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.this.id
-  }
-}
-
-resource "aws_route_table_association" "private" {
-  subnet_id      = aws_subnet.private.id
-  route_table_id = aws_route_table.private.id
-}
-
 # The default security group of the VPC: no rules at all.
 resource "aws_default_security_group" "this" {
   vpc_id = aws_vpc.this.id
 }
 
-# Instances: nothing in; out only HTTPS/HTTP (packages, the endpoints).
+# Instances: nothing in; out only HTTPS/HTTP (SSM, S3, packages).
 resource "aws_security_group" "instances" {
   name        = "cactus-platform-tests-instances"
   description = "Test instances: no ingress"
@@ -149,40 +134,7 @@ resource "aws_security_group" "instances" {
   }
 }
 
-# Endpoints: HTTPS in, only from the instances' group.
-resource "aws_security_group" "endpoints" {
-  name        = "cactus-platform-tests-endpoints"
-  description = "SSM interface endpoints: HTTPS from the test instances only"
-  vpc_id      = aws_vpc.this.id
-  ingress {
-    description     = "HTTPS from the test instances"
-    from_port       = 443
-    to_port         = 443
-    protocol        = "tcp"
-    security_groups = [aws_security_group.instances.id]
-  }
-}
-
-resource "aws_vpc_endpoint" "interface" {
-  for_each            = toset(["ssm", "ssmmessages", "ec2messages"])
-  vpc_id              = aws_vpc.this.id
-  service_name        = "com.amazonaws.${var.region}.${each.key}"
-  vpc_endpoint_type   = "Interface"
-  subnet_ids          = [aws_subnet.private.id]
-  security_group_ids  = [aws_security_group.endpoints.id]
-  private_dns_enabled = true
-  tags                = { Name = "cactus-platform-tests-${each.key}" }
-}
-
-resource "aws_vpc_endpoint" "s3" {
-  vpc_id            = aws_vpc.this.id
-  service_name      = "com.amazonaws.${var.region}.s3"
-  vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.private.id]
-  tags              = { Name = "cactus-platform-tests-s3" }
-}
-
-# --- artifacts bucket (code tarball in, long command outputs out) --------------
+# --- artifacts bucket (code tarball in, results and logs out) -------------------
 
 resource "random_id" "bucket" {
   byte_length = 4
@@ -233,17 +185,18 @@ data "aws_ami" "macos" {
 }
 
 locals {
-  common = {
-    subnet_id              = aws_subnet.private.id
-    vpc_security_group_ids = [aws_security_group.instances.id]
-  }
+  # Windows and WSL machines are the same image and type; only their jobs differ.
+  windows = merge(
+    var.enable_windows ? { windows = "cactus-test-windows" } : {},
+    var.enable_wsl ? { wsl = "cactus-test-wsl" } : {},
+  )
 }
 
 resource "aws_instance" "ubuntu" {
   count         = var.enable_ubuntu ? 1 : 0
   ami           = data.aws_ssm_parameter.ubuntu.value
-  instance_type = "m8i.large"
-  subnet_id     = local.common.subnet_id
+  instance_type = var.ubuntu_instance_type
+  subnet_id     = aws_subnet.public.id
   dynamic "instance_market_options" {
     for_each = var.use_spot ? [1] : []
     content {
@@ -254,7 +207,7 @@ resource "aws_instance" "ubuntu" {
       }
     }
   }
-  vpc_security_group_ids = local.common.vpc_security_group_ids
+  vpc_security_group_ids = [aws_security_group.instances.id]
   metadata_options {
     http_tokens = "required"
   }
@@ -264,14 +217,14 @@ resource "aws_instance" "ubuntu" {
     encrypted   = true
   }
   tags       = { Name = "cactus-test-ubuntu" }
-  depends_on = [aws_vpc_endpoint.interface, aws_nat_gateway.this]
+  depends_on = [aws_route_table_association.public]
 }
 
 resource "aws_instance" "windows" {
-  count         = var.enable_windows ? 1 : 0
+  for_each      = local.windows
   ami           = data.aws_ssm_parameter.windows.value
   instance_type = var.windows_instance_type
-  subnet_id     = local.common.subnet_id
+  subnet_id     = aws_subnet.public.id
   dynamic "instance_market_options" {
     for_each = var.use_spot ? [1] : []
     content {
@@ -282,8 +235,8 @@ resource "aws_instance" "windows" {
       }
     }
   }
-  vpc_security_group_ids = local.common.vpc_security_group_ids
-  # WSL2 (under the container engine) needs a hypervisor: nested virtualization.
+  vpc_security_group_ids = [aws_security_group.instances.id]
+  # WSL 2 (under Podman, or the WSL Ubuntu itself) needs a hypervisor: nested virtualization.
   cpu_options {
     nested_virtualization = "enabled"
   }
@@ -295,8 +248,8 @@ resource "aws_instance" "windows" {
     volume_type = "gp3"
     encrypted   = true
   }
-  tags       = { Name = "cactus-test-windows" }
-  depends_on = [aws_vpc_endpoint.interface, aws_nat_gateway.this]
+  tags       = { Name = each.value }
+  depends_on = [aws_route_table_association.public]
 }
 
 # Warns at every plan and apply with enable_mac on: the cost of a Mac host is not
@@ -320,8 +273,8 @@ resource "aws_instance" "mac" {
   ami                    = data.aws_ami.macos.id
   instance_type          = var.mac_instance_type
   host_id                = var.mac_host_id != "" ? var.mac_host_id : aws_ec2_host.mac[0].id
-  subnet_id              = local.common.subnet_id
-  vpc_security_group_ids = local.common.vpc_security_group_ids
+  subnet_id              = aws_subnet.public.id
+  vpc_security_group_ids = [aws_security_group.instances.id]
   metadata_options {
     http_tokens = "required"
   }
@@ -331,7 +284,7 @@ resource "aws_instance" "mac" {
     encrypted   = true
   }
   tags       = { Name = "cactus-test-mac" }
-  depends_on = [aws_vpc_endpoint.interface, aws_nat_gateway.this]
+  depends_on = [aws_route_table_association.public]
 }
 
 output "bucket" {
@@ -341,7 +294,10 @@ output "ubuntu_id" {
   value = one(aws_instance.ubuntu[*].id)
 }
 output "windows_id" {
-  value = one(aws_instance.windows[*].id)
+  value = try(aws_instance.windows["windows"].id, null)
+}
+output "wsl_id" {
+  value = try(aws_instance.windows["wsl"].id, null)
 }
 output "mac_id" {
   value = one(aws_instance.mac[*].id)

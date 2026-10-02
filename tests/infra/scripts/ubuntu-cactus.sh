@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# A linux-job.sh job ($CODE_URL defined): install the working tree as `ubuntu`
-# and run the unit tests and the e2e scenarios that need no AWS login.
+# A linux-job.sh job (env.sh's job_vars defined: $CODE_URL, $RESULTS_URL, maybe $CREDS_URL...):
+# unpack the working tree as `ubuntu` and run test-suite.sh there (unit, e2e, Web UI, extension).
 set -e
-sudo -u ubuntu -H bash -lc "
+sudo -u ubuntu -H env CODE_URL="$CODE_URL" RESULTS_URL="$RESULTS_URL" CREDS_URL="${CREDS_URL:-}" \
+  CACTUS_E2E_ROLE="${CACTUS_E2E_ROLE:-}" CACTUS_E2E_REGION="${CACTUS_E2E_REGION:-}" \
+  CACTUS_E2E_MODEL="${CACTUS_E2E_MODEL:-}" CACTUS_E2E_AWS_WRITE="${CACTUS_E2E_AWS_WRITE:-}" \
+  CACTUS_E2E_SLOW="${CACTUS_E2E_SLOW:-}" SUITES="${SUITES:-}" bash -l <<'JOB'
 set -e
-rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL '$CODE_URL' | tar -xz
-[ -d ~/venv ] || python3 -m venv ~/venv
-. ~/venv/bin/activate && pip install -q -e '.[dev,ui]'
-python -m pytest -q 2>&1 | tail -1
-CACTUS_E2E=1 python -m pytest tests/e2e -m 'not aws' -q -rs 2>&1 | tail -6
-"
+rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL "$CODE_URL" | tar -xz
+# Unset what was not given, so the suites see their defaults.
+for v in CACTUS_E2E_ROLE CACTUS_E2E_REGION CACTUS_E2E_MODEL CACTUS_E2E_AWS_WRITE CACTUS_E2E_SLOW SUITES; do
+  [ -n "${!v}" ] || unset "$v"
+done
+bash tests/infra/scripts/test-suite.sh
+JOB

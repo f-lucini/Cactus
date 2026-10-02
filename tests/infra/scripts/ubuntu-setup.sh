@@ -21,4 +21,6 @@ npm install -g @devcontainers/cli >/dev/null 2>&1
 curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscli.zip
 unzip -q -o /tmp/awscli.zip -d /tmp && /tmp/aws/install --update >/dev/null
 sudo -u ubuntu -H code --install-extension ms-vscode-remote.remote-containers >/dev/null 2>&1
+# Chromium's libraries for the Web UI tests (the browser itself is installed per user by test-suite.sh).
+npx -y playwright install-deps chromium >/dev/null 2>&1
 lsb_release -ds; docker --version; node --version; devcontainer --version; code --version | head -1

@@ -70,10 +70,15 @@ Thumbs.db
 
 # Node
 node_modules/
+# VS Code downloaded by the extension's integration tests
+.vscode-test/
 
 # Project specific
 .cactus/
 *.local.yaml
+
+# Results of the platform test runs (tests/infra): logs name the account and its resources
+tests/infra/out/
 
 # Dev container used to develop cactus itself (generated locally)
 /.devcontainer/

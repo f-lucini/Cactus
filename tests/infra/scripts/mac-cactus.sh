@@ -1,19 +1,22 @@
-# A mac-job.sh job: install the working tree as ec2-user, run the unit tests and the e2e scenarios
-# that need no AWS login, then the desktop checks 1-2 (VS Code attaches; it closes at stop).
-# colima shares only the home directory with the containers: pytest's temporary directories go there.
+# A mac-job.sh job (EC2 Mac) or scaleway-mac.sh job (Scaleway Mac mini): unpack the working tree
+# and run test-suite.sh (unit, e2e, Web UI, extension), then the desktop checks 1-2 (VS Code
+# attaches; it closes at stop), with a PASS or FAIL line.
 rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL "$CODE_URL" | tar -xz
 [ -d ~/venv ] || python3.13 -m venv ~/venv
-. ~/venv/bin/activate && pip install -q -e '.[dev,ui]'
-python -m pytest -q -p no:cacheprovider 2>&1 | tail -1
-CACTUS_E2E=1 python -m pytest tests/e2e -m 'not aws' -q -rs -p no:cacheprovider --basetemp ~/e2e-tmp 2>&1 | tail -6
+bash tests/infra/scripts/test-suite.sh; suites=$?
+. ~/venv/bin/activate
 mkdir -p ~/ws/demo && cd ~/ws/demo && { [ -d .git ] || { git init -q; echo demo > README.md; git add .; git -c user.name=t -c user.email=t@t commit -qm init; }; }
 cd ~; pkill -f "Visual Studio Code.app/Contents/MacOS/Code"; sleep 3
 PYTHONUNBUFFERED=1 nohup cactus start -p none --yes ~/ws/demo > ~/start.log 2>&1 &
 for i in $(seq 1 120); do code --status 2>/dev/null | grep -q "Dev Container" && break; sleep 5; done
 C=$(docker ps -q --filter label=cactus.workspace)
 for i in $(seq 1 60); do docker exec -u vscode "$C" sh -c 'grep -q session-window ~/.vscode-server/data/logs/*/exthost*/remoteexthost.log' 2>/dev/null && break; sleep 5; done
-echo "1. attached: $(code --status 2>/dev/null | grep -o '\[Dev Container[^]]*\]')"
+attached=$(code --status 2>/dev/null | grep -o '\[Dev Container[^]]*\]')
+echo "1. attached: $attached"
 cactus stop ~/ws/demo | tail -1
 for i in $(seq 1 30); do code --status 2>/dev/null | grep -q "Dev Container" || break; sleep 1; done
 sleep 5
-echo "2. window gone after ${i}s: $(code --status 2>/dev/null | grep -c 'Dev Container') left; containers left: $(docker ps -aq --filter label=cactus.workspace | wc -l | tr -d ' ')"
+left=$(code --status 2>/dev/null | grep -c 'Dev Container'); containers=$(docker ps -aq --filter label=cactus.workspace | wc -l | tr -d ' ')
+echo "2. window gone after ${i}s: $left left; containers left: $containers"
+if [ -n "$attached" ] && [ "$left" -eq 0 ] && [ "$containers" -eq 0 ]; then echo "PASS desktop 1-2"; else echo "FAIL desktop 1-2"; suites=1; fi
+exit $suites
