@@ -1,5 +1,7 @@
 .vscode/**
+.vscode-test/**
 src/**
+dist/test/**
 tsconfig.json
 **/*.map
 node_modules/@types/**

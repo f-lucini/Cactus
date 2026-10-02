@@ -1,0 +1,100 @@
+/**
+ * `npm test`: the extension's integration tests, in a real VS Code against
+ * the real Cactus API server. They download VS Code, launch it and start
+ * sessions, so they run only on a test machine that asks for them:
+ *
+ *     CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$PWD/../../venv/bin/python xvfb-run -a npm test   # Linux (macOS: no xvfb-run)
+ *     $env:CACTUS_EXT_TESTS='1'; $env:CACTUS_PYTHON="$PWD\..\..\venv\Scripts\python.exe"; npm test   # Windows
+ *
+ * Without CACTUS_EXT_TESTS=1 nothing is launched and the run passes.
+ *
+ * - CACTUS_PYTHON: the Python where `pip install -e '.[ui]'` was run in the
+ *   checkout (default python3, python on Windows). This runner starts the
+ *   server with it (`cactus-ui --no-browser`, through `-m api.launcher`) and
+ *   stops it at the end; a server already running on the port is used and
+ *   left running.
+ * - CACTUS_EXT_PORT: the API port (default 8420); the extension is pointed at
+ *   it with the cactus.apiUrl user setting of a fresh profile.
+ * - CACTUS_WSL_DISTRO (Windows): the server, Docker and the files are in that
+ *   WSL distro (CACTUS_PYTHON is then a path in it): the setup where the
+ *   extension reads the token through \\wsl.localhost.
+ * - CACTUS_EXT_ARTIFACTS: a directory for the JUnit XML report and the
+ *   server's log.
+ * - CACTUS_EXT_VSCODE: the VS Code version to download (default stable),
+ *   cached in .vscode-test/.
+ * - CACTUS_E2E_PROFILE (and CACTUS_E2E_ROLE): an AWS profile with the cactus
+ *   role, for the permission-request tests; skipped without it.
+ *
+ * The sessions use the real ~/.cactus, as tests/e2e do: nothing but HOME
+ * moves it, and that would move ~/.aws, ~/.docker and the agents' logins too.
+ * The tests remove the sessions and records they create; a server start
+ * rotates the API token, as every start does.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { runTests } from '@vscode/test-electron';
+import { apiUrl, cactusBase, host, hostJoin, readHostFile, serverRunning, startServer, stopServer } from './host';
+
+async function main(): Promise<number> {
+  if (process.env.CACTUS_EXT_TESTS !== '1') {
+    console.log('Skipping the VS Code extension integration tests: they download and launch VS Code and start '
+      + 'the Cactus server. Set CACTUS_EXT_TESTS=1 to run them, on a test machine (see src/test/runTest.ts).');
+    return 0;
+  }
+  const extensionRoot = path.resolve(__dirname, '..', '..');
+  const cache = path.join(extensionRoot, '.vscode-test');
+  // A fresh profile every run: only this extension, and its settings only.
+  const userData = path.join(cache, 'cactus-user-data');
+  fs.rmSync(userData, { recursive: true, force: true });
+  fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+  fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
+    'cactus.apiUrl': apiUrl,
+    'workbench.startupEditor': 'none',
+    'telemetry.telemetryLevel': 'off',
+    'update.mode': 'none',
+    'extensions.autoUpdate': false,
+  }, null, 2));
+
+  const reused = await serverRunning();
+  if (reused) {
+    console.log(`Using the Cactus server already running on ${apiUrl}; it is left running.`);
+  } else {
+    console.log(`Starting the Cactus server on ${apiUrl} with ${host.python}${host.distro ? ` in ${host.distro}` : ''}`);
+    await startServer();
+  }
+  try {
+    await runTests({
+      version: process.env.CACTUS_EXT_VSCODE || 'stable',
+      extensionDevelopmentPath: extensionRoot,
+      extensionTestsPath: path.join(__dirname, 'suite', 'index'),
+      launchArgs: [`--user-data-dir=${userData}`, `--extensions-dir=${path.join(cache, 'cactus-extensions')}`],
+    });
+    return 0;
+  } catch (error) {
+    console.error(`The integration tests failed: ${error}`);
+    return 1;
+  } finally {
+    await saveServerLog().catch((error) => console.error(`Could not save the server's log: ${error}`));
+    if (!reused) {
+      await stopServer();
+    }
+  }
+}
+
+async function saveServerLog(): Promise<void> {
+  if (!host.artifacts) {
+    return;
+  }
+  fs.mkdirSync(host.artifacts, { recursive: true });
+  // The last server's: each start rewrites it (the restart test's, after a full run).
+  const log = await readHostFile(hostJoin(await cactusBase(), 'api.log'));
+  if (log !== undefined) {
+    fs.writeFileSync(path.join(host.artifacts, 'cactus-api.log'), log);
+  }
+}
+
+main().then((code) => process.exit(code), (error) => {
+  console.error(error);
+  process.exit(1);
+});

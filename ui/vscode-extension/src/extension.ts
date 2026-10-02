@@ -534,6 +534,12 @@ export async function activate(context: vscode.ExtensionContext) {
   }
 
   outputChannel.appendLine('Cactus extension activated');
+
+  // The integration tests (src/test) read the views as the user sees them. Only
+  // under an extension test run: exports are open to every other extension.
+  return context.extensionMode === vscode.ExtensionMode.Test
+    ? { sessionProvider, permissionProvider, reportProvider, ws }
+    : undefined;
 }
 
 /**

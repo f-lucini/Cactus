@@ -339,13 +339,17 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package"
+    "package": "vsce package",
+    "test": "node -e \"require('fs').rmSync('dist/test', { recursive: true, force: true })\" && tsc -p ./ && node ./dist/test/runTest.js"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.10",
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.85.0",
     "@types/ws": "^8.5.13",
+    "@vscode/test-electron": "^2.5.2",
     "@vscode/vsce": "^3.6.0",
+    "mocha": "^10.8.2",
     "typescript": "^5.6.3"
   },
   "dependencies": {
