@@ -51,7 +51,7 @@ export function PermissionRequestCard({
   };
 
   return (
-    <div style={{ border: `2px solid ${colors.warning}`, borderRadius: 8, backgroundColor: colors.warningBg, padding: 14, marginBottom: 12 }}>
+    <div data-testid="permission-request" style={{ border: `2px solid ${colors.warning}`, borderRadius: 8, backgroundColor: colors.warningBg, padding: 14, marginBottom: 12 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 8 }}>
         <strong>Request #{request.id}</strong>
         <span style={s.muted}>profile {request.profile} · {new Date(request.received_at).toLocaleTimeString()}</span>

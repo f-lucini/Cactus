@@ -262,6 +262,7 @@ function SessionCard({
   const isActive = session.status === 'running' || session.status === 'starting';
   return (
     <div
+      data-testid="session-card"
       onClick={onSelect}
       style={{ ...s.card, cursor: 'pointer', borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primaryBg : colors.surface, marginBottom: 8 }}
     >

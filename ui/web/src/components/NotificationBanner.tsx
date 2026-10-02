@@ -84,7 +84,7 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
   const accent = SEVERITY_COLOR[worst.severity] ?? colors.primary;
 
   return (
-    <div style={{ ...s.card, borderLeft: `4px solid ${accent}`, marginBottom: 16 }}>
+    <div data-testid="notification-banner" style={{ ...s.card, borderLeft: `4px solid ${accent}`, marginBottom: 16 }}>
       <div style={{ ...s.row, justifyContent: 'space-between' }}>
         <div style={{ minWidth: 0 }}>
           <strong style={{ color: accent }}>

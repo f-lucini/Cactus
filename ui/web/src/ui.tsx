@@ -239,7 +239,7 @@ export function DefaultSelect({ value, onChange, options, configValue, configLab
 export function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
   return (
     <div style={s.modalOverlay} onClick={onClose}>
-      <div style={{ ...s.modal, width: width ?? s.modal.width }} onClick={(e) => e.stopPropagation()}>
+      <div data-testid="modal" style={{ ...s.modal, width: width ?? s.modal.width }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexShrink: 0 }}>
           <h3 style={{ ...s.h3, margin: 0 }}>{title}</h3>
           <Button kind="link" onClick={onClose} aria-label="Close">✕</Button>
