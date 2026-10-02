@@ -52,7 +52,7 @@ class UiServer:
         return self.launcher("--no-browser", "--no-auto-shortcut")
 
     def stop(self) -> subprocess.CompletedProcess:
-        # The launcher gives the server a minute to stop its sessions, then ends it by force.
+        # The launcher gives the server 90 s to stop its sessions (launcher.STOP_TIMEOUT), then ends it by force.
         return self.launcher("--stop", timeout=240)
 
     def request(self, method: str, path: str, body: Any = None, token: Optional[str] = None,

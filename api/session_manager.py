@@ -56,6 +56,15 @@ from .models import (
 )
 
 
+# How long a stopping server waits for the sessions it runs to tear down (each
+# removes its container and network, closes its editor window, copies its chat
+# one last time). They stop in parallel, so this is per session, not a share
+# of it. It must fit inside what `cactus-ui --stop` waits before ending the
+# server by force (launcher.STOP_TIMEOUT): a thread cut off mid-teardown
+# leaves its container behind.
+STOP_ALL_TIMEOUT = 45.0
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -666,8 +675,17 @@ class SessionManager:
 
         return True
 
-    def stop_all(self, timeout: float = 30) -> None:
-        """Tear down every live session (server shutdown)."""
+    def stop_all(self, timeout: float = STOP_ALL_TIMEOUT) -> list[str]:
+        """
+        Tear down every live session (server shutdown), all at once: each is
+        asked to stop before any is waited for, and stops in its own thread,
+        so every session gets the whole `timeout`, however many there are.
+
+        Returns:
+            The sessions still tearing down when the time ran out. Their
+            threads die with the server; the next server start ends them
+            (clean_up_orphans).
+        """
         with self._lock:
             live = [
                 m for m in self._sessions.values()
@@ -682,6 +700,11 @@ class SessionManager:
         for managed in live:
             if managed.thread:
                 managed.thread.join(timeout=max(0.0, deadline - time.time()))
+        left = [m.session_id for m in live if m.thread and m.thread.is_alive()]
+        if left:
+            print(f"Sessions still stopping after {timeout:.0f} s: {', '.join(left)}. What they left is cleaned "
+                  f"up when this server starts again, or by `cactus stop <workspace>`.")
+        return left
 
     def respond_to_permission(
         self,

@@ -1,6 +1,7 @@
 """The UI backend: launcher, browser-side guards, and the session manager over a real Session."""
 
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -179,7 +180,7 @@ class TestLauncher:
             answers["challenge"] = challenge
             return io.BytesIO(json.dumps({"proof": answers["proof"](challenge)}).encode())
 
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        monkeypatch.setattr(launcher, "_loopback_open", urlopen)
         token = auth.load_token()
         answers["proof"] = lambda c: auth.server_proof(token, c)
         assert launcher.verified_token(8420) == token and len(answers["challenge"]) == 32
@@ -191,6 +192,49 @@ class TestLauncher:
         monkeypatch.setattr(launcher, "_api", lambda *a: called.append(a))
         assert launcher._request_shutdown(8420) is False and called == []  # never sent the token
         assert launcher.signed_in_url(8420) is None
+
+    def test_loopback_calls_ignore_the_proxy(self, monkeypatch):
+        """`--url` and `--stop` with HTTP_PROXY set and 127.0.0.1 not in NO_PROXY: straight to the server."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        token, seen = auth.load_token(), []
+
+        class Server(BaseHTTPRequestHandler):
+            def answer(self, body):
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                seen.append(("GET", self.path))
+                if self.path.startswith("/api/health?challenge="):
+                    self.answer({"proof": auth.server_proof(token, self.path.split("=", 1)[1])})
+                else:
+                    self.answer({"url": "http://127.0.0.1:4321"})
+
+            def do_POST(self):
+                seen.append(("POST", self.path, self.headers.get("Authorization")))
+                self.answer({"status": "stopping"})
+
+            def log_message(self, *args):
+                pass
+
+        for name in ("NO_PROXY", "no_proxy", "REQUEST_METHOD"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, "http://127.0.0.1:1")  # nothing listens there
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            port = server.server_address[1]
+            assert launcher.signed_in_url(port).startswith("http://127.0.0.1:4321/#/?login=")
+            assert launcher._request_shutdown(port) is True
+            assert seen[-1] == ("POST", "/api/shutdown", f"Bearer {token}")
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
@@ -1313,6 +1357,51 @@ class TestSessionManager:
         for s in (sid, sid2):
             assert manager.get_session(s).status == SessionStatus.STOPPED
             assert not layout.active_file(self.session(manager, s).ws_hash).exists()
+
+
+class TestShutdownBudget:
+    """The server's shutdown: each session gets the whole wait, and all of it fits in what --stop waits."""
+
+    @staticmethod
+    def fake(manager, sid, teardown):
+        """A running session whose teardown takes `teardown` (an Event: until it is set) once asked to stop."""
+        managed = ManagedSession(session_id=sid, workspace=f"/w/{sid}", status=SessionStatus.RUNNING)
+
+        def run():
+            managed._stop_event.wait()
+            teardown.wait(5) if isinstance(teardown, threading.Event) else time.sleep(teardown)
+        managed.thread = threading.Thread(target=run, daemon=True)
+        managed.thread.start()
+        manager._sessions[sid] = managed
+        return managed
+
+    def test_sessions_stop_in_parallel_each_with_the_whole_timeout(self, layout):
+        manager = SessionManager(layout=layout)
+        for i in range(4):
+            self.fake(manager, f"cactus-{i}", 0.3)
+        started = time.time()
+        assert manager.stop_all(timeout=1.0) == []
+        assert time.time() - started < 1.0  # one after the other, 4 x 0.3 s would not fit
+
+    def test_a_session_still_stopping_is_named_not_waited_for(self, layout, capsys):
+        manager = SessionManager(layout=layout)
+        release = threading.Event()
+        self.fake(manager, "cactus-quick", 0)
+        self.fake(manager, "cactus-stuck", release)
+        try:
+            started = time.time()
+            assert manager.stop_all(timeout=0.3) == ["cactus-stuck"]
+            assert time.time() - started < 2
+            assert "cactus-stuck" in capsys.readouterr().out
+        finally:
+            release.set()
+
+    def test_cactus_ui_stop_waits_for_the_whole_shutdown(self):
+        """Ended by force any earlier, a session cut off mid-teardown leaves its container behind."""
+        from api import main
+
+        assert SessionManager.stop_all.__defaults__ == (sm_module.STOP_ALL_TIMEOUT,)
+        assert launcher.STOP_TIMEOUT >= main.CONNECTIONS_GRACE + sm_module.STOP_ALL_TIMEOUT + 15
 
 
 class TestRecentSessions:

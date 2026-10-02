@@ -140,6 +140,8 @@ Which login an analysis needs: [Which model runs the analyses](reports.md#which-
 
 **The server does not answer**: `cactus-ui --status`, then the log in `~/.cactus/api.log`, then `cactus-ui --stop; cactus-ui`.
 
+**A container is still running after `cactus-ui --stop`**: A session that did not finish stopping within 45 seconds is named in `~/.cactus/api.log` ("Sessions still stopping"). Start the server again, which ends it, or run `cactus stop <workspace>`.
+
 **Port already in use**: `cactus-ui --port 9000` (and `--ui-port` if you fixed the Web UI's).
 
 **The desktop shortcut does nothing (WSL, Windows)**: Run `cactus-ui --create-shortcut` again (from the virtual environment Cactus is installed in). If the server still does not start, see the end of `~/.cactus/api.log` (on WSL, also the shortcut's minimized console window).

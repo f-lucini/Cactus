@@ -147,6 +147,18 @@ def open_browser(url: str) -> bool:
         return False
 
 
+def _loopback_open(request, timeout: float = 5):
+    """
+    urlopen for the server on this machine, never through a proxy. urlopen
+    honours HTTP_PROXY: with a proxy set and 127.0.0.1 missing from NO_PROXY,
+    the call would go to the proxy, whose own loopback is not this one, and
+    fail (`--url`, `--stop`, which then ends the server by force).
+    """
+    import urllib.request
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
+
+
 def verified_token(port: int) -> Optional[str]:
     """
     The API token, once the server on `port` has proved it holds it (a random
@@ -157,12 +169,11 @@ def verified_token(port: int) -> Optional[str]:
     import hmac
     import json
     import secrets
-    import urllib.request
     from .auth import load_token, server_proof
 
     token, challenge = load_token(), secrets.token_hex(16)
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health?challenge={challenge}", timeout=5) as r:
+        with _loopback_open(f"http://127.0.0.1:{port}/api/health?challenge={challenge}") as r:
             proof = json.loads(r.read().decode("utf-8")).get("proof")
     except (OSError, ValueError, AttributeError):
         return None
@@ -180,7 +191,7 @@ def _api(port: int, method: str, path: str, token: str) -> Optional[dict]:
                                      data=b"" if method == "POST" else None,
                                      headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _loopback_open(request) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
     except (OSError, ValueError):
         return None
@@ -273,9 +284,13 @@ def start_server_background(port: int, ui_port: int = 0) -> int:
     return pid
 
 
-# How long a stopping server gets to stop the sessions it runs (each removes a
-# container and its network) before it is ended by force.
-STOP_TIMEOUT = 60.0
+# How long a stopping server gets before it is ended by force: its open
+# connections (main.CONNECTIONS_GRACE, 10 s), then the sessions it runs, which
+# stop in parallel (session_manager.STOP_ALL_TIMEOUT, 45 s; each removes a
+# container and its network), and room for the rest. Ended earlier, a session
+# cut off mid-teardown leaves its container behind. Not imported from there:
+# they load the whole server, and `cactus-ui --url` must stay quick.
+STOP_TIMEOUT = 90.0
 
 
 def stop_server(port: int = DEFAULT_PORT) -> bool:

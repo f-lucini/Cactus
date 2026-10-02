@@ -270,6 +270,13 @@ async def serve_spa(path: str):
     return JSONResponse(NOT_BUILT, status_code=404)
 
 
+# At shutdown, how long uvicorn waits for open connections and requests (a
+# WebSocket that does not close, a long call) before cancelling them: without
+# a bound it could wait forever, and the sessions' teardown that follows
+# (lifespan) would be cut off by `cactus-ui --stop` (launcher.STOP_TIMEOUT).
+CONNECTIONS_GRACE = 10
+
+
 def run(host: str = "127.0.0.1", port: int = 8420, ui_port: int = 0) -> None:
     """
     Serve the API on `port` and the Web UI on `ui_port`, 0 being a free port
@@ -290,7 +297,7 @@ def run(host: str = "127.0.0.1", port: int = 8420, ui_port: int = 0) -> None:
         sock.bind((host, wanted))
         sockets.append(sock)
     PORTS.update(api=port, ui=sockets[1].getsockname()[1])
-    server = uvicorn.Server(uvicorn.Config(app, log_level="info"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_graceful_shutdown=CONNECTIONS_GRACE))
     server.run(sockets=sockets)
 
 
