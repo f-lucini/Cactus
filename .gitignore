@@ -80,5 +80,15 @@ node_modules/
 # Results of the platform test runs (tests/infra): logs name the account and its resources
 tests/infra/out/
 
+# Keys of the test runs: they live in your home (scaleway-mac.sh refuses a path in a repository),
+# never here. A second net under that check and tests/test_no_secrets.py.
+cactus-scaleway
+cactus-scaleway.pub
+cactus-tests.yaml
+**/scw/*.yaml
+*.pem
+*.key
+.env.*
+
 # Dev container used to develop cactus itself (generated locally)
 /.devcontainer/

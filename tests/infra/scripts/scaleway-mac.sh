@@ -29,6 +29,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 conf=${SCW_CONFIG_PATH:-$HOME/.config/scw/cactus-tests.yaml}
 ssh_key=${CACTUS_SCW_SSH_KEY:-$HOME/.ssh/cactus-scaleway}
 
+# Never a key inside a git repository, this one or any other: a `git add -A` would take it.
+# (.gitignore names the files too, and tests/test_no_secrets.py fails on a key in the tree.)
+for f in "$conf" "$ssh_key"; do
+  d=$(dirname "$f")
+  while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+  if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null); then
+    echo "refusing $f: it is inside the git repository $top. Keep the keys in your home (the defaults)." >&2
+    exit 1
+  fi
+done
+
 if [ "${1:-}" = keys ]; then
   mkdir -p "$(dirname "$conf")"
   read -rp  'Scaleway access key (SCW...): ' access

@@ -110,7 +110,7 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
   - the API key in a Scaleway CLI config file of its own, 0600 (`scaleway-mac.sh keys` writes it), or in Scaleway's standard `SCW_*` variables;
   - the SSH key in `~/.ssh/cactus-scaleway`.
 
-  The key's narrow scope and its expiry are what make a plain file acceptable. The secret never goes on a command line: it is written with `printf`, a builtin, and sent to curl as a header on stdin.
+  The key's narrow scope and its expiry are what make a plain file acceptable. The script refuses a key path inside any git repository, `.gitignore` names the key files, and `tests/test_no_secrets.py` scans the tree for real-looking keys. A fixture's fake key must look fake to pass: `EXAMPLE`, `TEST` or six zeros in an id, a few characters in a private key's body. The secret never goes on a command line: it is written with `printf`, a builtin, and sent to curl as a header on stdin.
 - A Mac mini cannot be deleted before 24 hours. The script flags it for automatic deletion at creation (`schedule_deletion`), so nothing needs remembering.
 - The setup gives the Mac's user passwordless sudo and autologin. The Mac is disposable, and the editors and the extension host need a desktop session.
 - **Not yet through a real run**: the API field names come from Scaleway's API reference of October 2026. Check them if a call is refused.

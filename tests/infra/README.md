@@ -201,6 +201,11 @@ They never reach a test machine:
 
 The secret never appears on a command line, so other users of the machine cannot see it in the process list.
 
+**Never in a git repository.** `scaleway-mac.sh` refuses a key path inside one (`SCW_CONFIG_PATH` or `CACTUS_SCW_SSH_KEY` pointing into a checkout), so a `git add -A` can never take a key. Two more nets back that up:
+
+- `.gitignore` names the key files;
+- the unit test `tests/test_no_secrets.py` fails if a real-looking Scaleway key, AWS key or private key appears in any file git tracks or would add.
+
 What limits the damage if the key leaks is the key itself:
 
 - **Scope**: only `AppleSiliconFullAccess`, only in the project `cactus-tests`. A leaked key can order and delete Mac minis there, and do nothing else.
