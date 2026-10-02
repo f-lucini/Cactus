@@ -7,6 +7,8 @@ For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where
 - [Setting up](#setting-up)
 - [Unit tests](#unit-tests)
 - [End-to-end tests](#end-to-end-tests)
+- [Web UI and extension tests](#web-ui-and-extension-tests)
+- [Platform test runs](#platform-test-runs)
 - [Working on the Web UI and the extension](#working-on-the-web-ui-and-the-extension)
 - [Adding an agent, an editor or a platform](#adding-an-agent-an-editor-or-a-platform)
 
@@ -61,8 +63,16 @@ pytest tests/e2e -m "not aws" -v -s
 | `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`), driven by a scripted model in the container (`mock_models.py`: no account, no tokens). Each prompt and tool call reaches the host's journal before it runs. A rewritten or truncated transcript is caught. Nothing runs while the session process is paused (POSIX). Codex uses the container as its sandbox. With Kiro installed, Cactus starts Kiro's container, and sshd answers over `docker exec` with nothing listening and no forwarding back | Docker, Dev Containers CLI; Kiro and the internet for the last test (`network`) |
 | `test_sandbox_tools_e2e.py` | The analysis sandbox's Claude CLI, signed in on Bedrock, offers the model no tool but the one that returns its answer; no model call | Docker |
 | `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login (and a Codex login for the Codex sandbox), `CACTUS_E2E_MODEL=1` |
+| `test_budget_e2e.py` | The real Claude Code CLI on a scripted model passes a 10-token budget. Without `enforce`: one alert, and the session runs on. With `enforce`: the session stops itself and leaves nothing behind | Docker, Dev Containers CLI |
+| `test_cli_flags_e2e.py` | One `-p none` session with every start flag (`--agent` both, `-w tool=`/`ext=` added and left out, `--egress allow=`/`deny=`/`packages=false`, `--git token=`/`identity=`/`host_config=`), each effect checked in the container | + internet for the proxy's answers (`network`) |
+| `test_lifecycle_e2e.py` | `cactus stop` after the session process was killed cleans up everything. The git review at stop reports hooks and config planted during the session | Docker, Dev Containers CLI |
+| `test_ui_server_e2e.py` | `cactus-ui` as a real process: health, token, 401s, a session started through the API comes up, `--stop` ends the server and its session. The desktop shortcut on each platform | + the `ui` extra |
+| `test_api_permissions_e2e.py` | A session started through the Web UI API, with permission requests answered there for real: deny, approve (new credentials, the call now allowed), edit before approving, always (saved for the workspace, back after a restart). The probes are EC2 `--dry-run` calls. With `aws_write`: taking a grant back makes AWS refuse the old credentials | `aws` |
+| `test_permission_checks_aws_e2e.py` | IAM Access Analyzer's real findings on a broad request. An approved escalation action still refused by the guard's explicit deny. With `aws_write`: credentials taken back, refused by AWS | `aws` |
+| `test_multi_profile_aws_e2e.py` | Two profiles in one session: both delivered, each the session role, `default_profile` honoured, a grant widens only its profile | `aws` |
+| `test_scan_e2e.py` | `cactus scan` finds the session's calls in CloudTrail (waits up to 20 minutes for delivery). With `model`: the analysis on Bedrock (`CACTUS_E2E_BEDROCK_PROFILE`) | `aws`, `slow` |
 
-`CACTUS_E2E_PROFILE` sets the profile (default `default`), `CACTUS_E2E_ROLE` the role (default: the one your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`). AWS calls are only `sts:GetCallerIdentity` and `sts:AssumeRole` with `ReadOnlyAccess`: nothing is created. The markers `wsl`, `macos` and `linux` select platform-specific tests, and native Windows runs the platform-neutral ones. Run the whole set on each platform you ship to.
+`CACTUS_E2E_PROFILE` sets the profile (default `default`), `CACTUS_E2E_ROLE` the role (default: the one your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`). AWS calls are `sts:GetCallerIdentity` and `sts:AssumeRole`, EC2 calls with `--dry-run`, IAM calls that are refused or read, and IAM Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (the latter billed per call): nothing is created. With `CACTUS_E2E_AWS_WRITE=1` (marker `aws_write`), the tests that take credentials back also put an inline policy on the cactus role, and remove it afterwards. `CACTUS_E2E_SLOW=1` (marker `slow`) runs the tests that wait for CloudTrail. The markers `wsl`, `macos` and `linux` select platform-specific tests, and native Windows runs the platform-neutral ones. The tests use the real `~/.cactus`, and remove what they create. Run the whole set on each platform you ship to.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
@@ -77,7 +87,48 @@ On macOS, colima shares only your home directory with containers, but pytest's t
 
 On Podman, the confinement checks read capabilities as the kernel sees them ([Known differences](platforms.md#known-differences)).
 
-For a platform you do not have, [`tests/infra/`](../tests/infra/README.md) creates throwaway EC2 machines (Ubuntu, Windows, macOS), reached through SSM only. It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac host is billed 24 hours at least.
+## Web UI and extension tests
+
+**The Web UI** (`tests/ui/`): the real server and Playwright's Chromium. The tests cover:
+
+- sign-in, and the API refusing what it must refuse;
+- every page;
+- the session form against the config's defaults;
+- Settings saved to the file;
+- the documentation;
+- notifications, reports, permissions;
+- a real `-p none` session started and stopped from the form.
+
+The server runs with a temporary home and made-up AWS profiles. On a failure, screenshots and the console go to `CACTUS_UI_ARTIFACTS`.
+
+```bash
+pip install playwright && python -m playwright install --with-deps chromium
+(cd ui/web && npm ci && npm run build)
+CACTUS_UI_TESTS=1 pytest tests/ui -m "not aws" -v -rs
+```
+
+**The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server. The tests cover:
+
+- activation and the commands;
+- a server that cannot prove it holds the token, which gets nothing;
+- version notices;
+- reports;
+- permissions (with `CACTUS_E2E_PROFILE`);
+- a real session started, stopped and started again;
+- reconnecting after a server restart.
+
+```bash
+cd ui/vscode-extension && npm ci
+CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/ext xvfb-run -a npm test
+```
+
+On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles.
+
+## Platform test runs
+
+These suites, the end-to-end set and the desktop checks (every agent in every editor) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, native Windows, Windows from WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
+
+It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac (EC2, or the cheaper Scaleway) is billed 24 hours at least.
 
 ## Working on the Web UI and the extension
 
