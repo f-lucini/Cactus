@@ -51,6 +51,17 @@ wsl.exe -d $distro -u root -- bash /mnt/c/tests/wsl-setup.sh
 wsl.exe --terminate $distro
 wsl.exe -d $distro -- bash -lc 'systemctl is-active docker; docker version --format "docker {{.Server.Version}}"; id -nG; lsb_release -ds; node --version; devcontainer --version'
 
+# The instance role's credentials for WSL (the AWS scenarios' profile, see test-suite.sh): the
+# instance metadata answers IMDSv2 one hop away only, and WSL is one hop behind Windows, as a
+# container is behind the host. Windows reads them and hands them over as credential_process.
+@'
+$h = @{ 'X-aws-ec2-metadata-token' = (Invoke-RestMethod -Method Put -Uri http://169.254.169.254/latest/api/token -Headers @{ 'X-aws-ec2-metadata-token-ttl-seconds' = '300' }) }
+$base = 'http://169.254.169.254/latest/meta-data/iam/security-credentials/'
+$c = Invoke-RestMethod -Uri ($base + (Invoke-RestMethod -Uri $base -Headers $h)) -Headers $h
+$expires = if ($c.Expiration -is [datetime]) { $c.Expiration.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $c.Expiration }
+@{ Version = 1; AccessKeyId = $c.AccessKeyId; SecretAccessKey = $c.SecretAccessKey; SessionToken = $c.Token; Expiration = $expires } | ConvertTo-Json -Compress
+'@ | Set-Content -Encoding ascii C:\tests\imds-credentials.ps1
+
 code --install-extension ms-vscode-remote.remote-wsl 2>&1 | Select-Object -Last 1
 code --install-extension ms-vscode-remote.remote-containers 2>&1 | Select-Object -Last 1
 New-Item -ItemType Directory -Force "$env:APPDATA\Code\User" | Out-Null

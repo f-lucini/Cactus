@@ -5,6 +5,8 @@
 # results still go through the run's S3 bucket, so `terraform apply` must have run, even with no
 # AWS instance enabled).
 #
+#   scaleway-mac.sh keys            once: asks for the API key (not echoed) and saves it, creates
+#                                   the SSH key if missing and prints its public half for the console
 #   scaleway-mac.sh create [type]   order a Mac mini (default M2-M), flagged for deletion as soon as
 #                                   its 24 hours end, and wait until it is ready
 #   scaleway-mac.sh setup           passwordless sudo, autologin into the desktop, no sleep, reboot,
@@ -14,38 +16,68 @@
 #   scaleway-mac.sh info            id, status, address, user, when it can be deleted (no password)
 #   scaleway-mac.sh delete          delete now if its 24 hours are over (it is flagged anyway)
 #
-# The Scaleway API key and the SSH key come from SSM Parameter Store (SecureString) in the test
-# account, read with CACTUS_TEST_PROFILE: /cactus-tests/scaleway ({"access_key", "secret_key",
-# "project_id", "zone"}) and /cactus-tests/scaleway-ssh-key (the private key whose public half is
-# in the Scaleway project). They stay in memory or in a private temporary directory removed at exit.
-source "$(dirname "$0")/env.sh"
+# The keys live on the machine that runs this script, never on a test machine, the way Scaleway's
+# own tools keep them:
+#   - the API key in a Scaleway CLI config file of its own, ~/.config/scw/cactus-tests.yaml
+#     (SCW_CONFIG_PATH to move it), readable by you only (0600); or, instead, Scaleway's standard
+#     variables SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID, SCW_DEFAULT_ZONE;
+#   - the SSH key in ~/.ssh/cactus-scaleway (CACTUS_SCW_SSH_KEY to move it), 0600 like any SSH key.
+# The same on Linux, macOS and WSL. What limits a leak is the key itself: AppleSiliconFullAccess
+# on one project only, with an expiry.
+set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+conf=${SCW_CONFIG_PATH:-$HOME/.config/scw/cactus-tests.yaml}
+ssh_key=${CACTUS_SCW_SSH_KEY:-$HOME/.ssh/cactus-scaleway}
+
+if [ "${1:-}" = keys ]; then
+  mkdir -p "$(dirname "$conf")"
+  read -rp  'Scaleway access key (SCW...): ' access
+  read -rsp 'Scaleway secret key (not shown): ' secret; echo
+  read -rp  'Scaleway project ID: ' project
+  read -rp  'Zone [fr-par-1]: ' zone
+  # printf is a builtin: the secret never appears on a command line, nor in the shell history.
+  (umask 077; printf 'access_key: %s\nsecret_key: %s\ndefault_project_id: %s\ndefault_zone: %s\n' \
+     "$access" "$secret" "$project" "${zone:-fr-par-1}" > "$conf")
+  echo "saved $conf (readable by you only)"
+  if [ ! -f "$ssh_key" ]; then
+    mkdir -p "$(dirname "$ssh_key")"
+    ssh-keygen -q -t ed25519 -N '' -C cactus-tests -f "$ssh_key"
+  fi
+  echo "Public SSH key, to add in the Scaleway console (Project cactus-tests > SSH keys):"
+  cat "$ssh_key.pub"
+  exit 0
+fi
+
+source "$here/env.sh"
 state="$INFRA/out/scaleway-mac.id"
 mkdir -p "$INFRA/out"
-tmp=$(mktemp -d); chmod 700 "$tmp"; trap 'rm -rf "$tmp"' EXIT
 
-secret=$(aws ssm get-parameter --name /cactus-tests/scaleway --with-decryption --query Parameter.Value --output text)
-# Through the environment, not argv: a command line is visible to every user of this machine.
-field() { JSON=$1 python3 -c 'import json,os,sys; print(json.loads(os.environ["JSON"]).get(sys.argv[1]) or sys.argv[2])' "$2" "${3:-}"; }
-project=$(field "$secret" project_id)
-zone=$(field "$secret" zone fr-par-1)
+# A value from Scaleway's standard variable, else from the config file (flat `key: value` lines,
+# as `scw init` writes them).
+setting() {
+  local var=$1 key=$2 default=${3:-} value
+  value=${!var:-}
+  [ -n "$value" ] || value=$(sed -n "s/^$key: *//p" "$conf" 2>/dev/null | head -1)
+  printf '%s' "${value:-$default}"
+}
+[ -n "${SCW_SECRET_KEY:-}" ] || [ -r "$conf" ] || { echo "no Scaleway key: run '$0 keys' first" >&2; exit 1; }
+[ -f "$ssh_key" ] || { echo "no SSH key $ssh_key: run '$0 keys' first" >&2; exit 1; }
+project=$(setting SCW_DEFAULT_PROJECT_ID default_project_id)
+zone=$(setting SCW_DEFAULT_ZONE default_zone fr-par-1)
 api="https://api.scaleway.com/apple-silicon/v1alpha1/zones/$zone"
 
 scw() {  # scw <METHOD> <path> [json]: the token goes in a header read from stdin, never on a command line
   local method=$1 path=$2 body=${3:-}
-  field "$secret" secret_key | sed 's/^/X-Auth-Token: /' |
+  printf 'X-Auth-Token: %s\n' "$(setting SCW_SECRET_KEY secret_key)" |
     curl -fsS -X "$method" -H @- -H 'Content-Type: application/json' ${body:+--data "$body"} "$api$path"
 }
 server() { scw GET "/servers/$(cat "$state")"; }
 get() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
-ssh_key() {
-  [ -s "$tmp/key" ] || { aws ssm get-parameter --name /cactus-tests/scaleway-ssh-key --with-decryption \
-                           --query Parameter.Value --output text > "$tmp/key"; chmod 600 "$tmp/key"; }
-}
 remote() {  # remote <command>: over SSH as the Mac's user (stdin passed through)
-  local s; s=$(server); ssh_key
-  ssh -i "$tmp/key" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$INFRA/out/scaleway_known_hosts" \
-      -o ServerAliveInterval=30 "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" "$@"
+  local s; s=$(server)
+  ssh -i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+      -o UserKnownHostsFile="$INFRA/out/scaleway_known_hosts" -o ServerAliveInterval=30 \
+      "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" "$@"
 }
 wait_ready() {
   local i st
@@ -87,10 +119,10 @@ os.write(fd, bytes(b ^ key[i % len(key)] for i, b in enumerate(pw))); os.close(f
   job)
     # As mac-job.sh: the job runs in the user's desktop session (launchctl asuser), so the editors
     # and the extension host can open windows; its output stays in ~/jobs and its tail is printed.
-    job=$2; name=job-$(date +%s)
+    job=$2; name=job-$(date +%s); tmp=$(mktemp)
     { job_vars sh "${RESULTS_NAME:-$(basename "$job" .sh)-scaleway}" | sed 's/^/export /'
-      echo 'eval "$(/opt/homebrew/bin/brew shellenv)"'; cat "$job"; } > "$tmp/$name.sh"
-    remote "mkdir -p ~/jobs && cat > ~/jobs/$name.sh" < "$tmp/$name.sh"
+      echo 'eval "$(/opt/homebrew/bin/brew shellenv)"'; cat "$job"; } > "$tmp"
+    remote "mkdir -p ~/jobs && cat > ~/jobs/$name.sh" < "$tmp"; rm -f "$tmp"
     remote "sudo launchctl asuser \$(id -u) sudo -u \$(id -un) -i /bin/bash ~/jobs/$name.sh > ~/jobs/$name.log 2>&1; rc=\$?
             rm -f ~/jobs/$name.sh; tail -c 20000 ~/jobs/$name.log; echo \"job rc: \$rc\"; exit \$rc" ;;
   info)
@@ -99,5 +131,5 @@ os.write(fd, bytes(b ^ key[i % len(key)] for i, b in enumerate(pw))); os.close(f
     scw DELETE "/servers/$(cat "$state")" && rm -f "$state" && echo deleted \
       || echo "not deleted (before its 24 hours?): it is flagged and Scaleway deletes it at deletable_at" ;;
   *)
-    sed -n '2,/^$/p' "$0"; exit 2 ;;
+    sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac

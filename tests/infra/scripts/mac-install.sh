@@ -4,7 +4,7 @@ set -x
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 grep -q 'brew shellenv' ~/.zprofile 2>/dev/null || echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
 brew update --quiet >/dev/null 2>&1
-brew install colima docker python@3.13 node 2>&1 | tail -2
+brew install colima docker python@3.13 node awscli 2>&1 | tail -2   # awscli: results up with the instance role
 brew install --cask visual-studio-code 2>&1 | tail -1
 xattr -dr com.apple.quarantine "/Applications/Visual Studio Code.app"
 npm install -g @devcontainers/cli >/dev/null 2>&1

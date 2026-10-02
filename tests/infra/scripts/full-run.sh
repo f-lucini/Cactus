@@ -4,18 +4,20 @@
 # everything. Run it only after the user agreed on the profile, the platforms and the cost
 # (../README.md); `--estimate` prints the current prices and stops.
 #
-#   full-run.sh [--platforms ubuntu,windows,wsl] [--aws-profile P --aws-role R] [--model]
-#               [--aws-write] [--slow] [--suites "unit e2e ui ext"] [--no-desktop] [--keep] [--estimate]
+#   full-run.sh [--platforms ubuntu,windows,wsl] [--aws [--aws-write] [--slow] [--model]]
+#               [--suites "unit e2e ui ext"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
 #
 #   --platforms     any of ubuntu, windows, wsl, scaleway, mac. Default: ubuntu,windows,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
 #                   while they last); mac = an EC2 Mac dedicated host (24 hours at least, dearer)
-#   --aws-profile   the profile whose temporary credentials the `aws` scenarios use on the
-#                   machines (aws-creds.sh); without it those scenarios are left out
-#   --aws-role      the cactus role in that account (CACTUS_E2E_ROLE)
+#   --aws           also the `aws` scenarios: a test cactus role is deployed in the machines'
+#                   account, trusted by their instance role only (terraform/iam.tf); no user
+#                   credentials reach the machines. Not on Scaleway (no instance role there)
+#   --aws-write     with --aws: also the scenarios that change IAM (an inline policy on that role)
+#   --slow          with --aws: also the scenarios that wait for CloudTrail (`cactus scan`)
 #   --model         also the scenarios that send a few tokens to a model (CACTUS_E2E_MODEL=1)
-#   --aws-write     also the scenarios that change IAM (revoke: an inline policy on the role)
-#   --slow          also the scenarios that wait for CloudTrail (`cactus scan`, up to 20 minutes)
+#   --var name=value  passed to Terraform: the network (enable_nat=true, existing_subnet_id=...,
+#                   existing_subnet_public_ip=...), instance types, region, az
 #   --keep          leave the machines up at the end (destroy later: ../README.md, Cleanup)
 #
 # Results: tests/infra/out/<run>/ with one folder per platform (JUnit XML, coverage, logs,
@@ -26,12 +28,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 INFRA=$(cd "$here/.." && pwd)
 export AWS_PROFILE=$CACTUS_TEST_PROFILE
 
-platforms=ubuntu,windows,wsl; keep=0; estimate=0; desktop=1
+platforms=ubuntu,windows,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=()
 while [ $# -gt 0 ]; do
   case $1 in
     --platforms) platforms=$2; shift ;;
-    --aws-profile) export CACTUS_TEST_AWS_PROFILE=$2; shift ;;
-    --aws-role) export CACTUS_E2E_ROLE=$2; shift ;;
+    --aws) aws=1 ;;
+    --var) extra+=(-var "$2"); shift ;;
     --model) export CACTUS_E2E_MODEL=1 ;;
     --aws-write) export CACTUS_E2E_AWS_WRITE=1 ;;
     --slow) export CACTUS_E2E_SLOW=1 ;;
@@ -45,6 +47,10 @@ while [ $# -gt 0 ]; do
 done
 has() { case ",$platforms," in *",$1,"*) return 0 ;; esac; return 1; }
 region=$(sed -n 's/^ *default *= *"\(..-[a-z]*-[0-9]\)".*/\1/p' "$INFRA/terraform/main.tf" | head -1)
+for v in "${extra[@]}"; do case $v in region=*) region=${v#region=} ;; esac; done
+if [ $aws = 0 ] && [ -n "${CACTUS_E2E_AWS_WRITE:-}${CACTUS_E2E_SLOW:-}" ]; then
+  echo "--aws-write and --slow need --aws" >&2; exit 2
+fi
 
 if [ $estimate = 1 ]; then
   # Spot prices move: the last few per type, and what the platforms chosen cost per hour.
@@ -57,6 +63,7 @@ if [ $estimate = 1 ]; then
     done
   done
   echo "Plus about 0.005 \$/h per public IPv4 address and the EBS volumes while they exist."
+  case " ${extra[*]} " in *enable_nat=true*) echo "enable_nat: plus the NAT gateway, about 0.05 \$/h and its traffic." ;; esac
   echo "A full run (setup + suites + desktop checks) takes about 2-3 hours on Windows, 1-1.5 on Ubuntu."
   has mac && echo "mac: an EC2 Mac dedicated host is billed 24 hours at least (see ../README.md)."
   has scaleway && echo "scaleway: a Mac mini is billed 24 hours at least (see ../README.md, macOS on Scaleway)."
@@ -67,6 +74,9 @@ flags=(-var "profile=$CACTUS_TEST_PROFILE")
 for p in ubuntu windows wsl mac; do
   if has $p; then flags+=(-var "enable_$p=true"); else flags+=(-var "enable_$p=false"); fi
 done
+flags+=(-var "aws_scenarios=$([ $aws = 1 ] && echo true || echo false)")
+flags+=(-var "aws_write=$([ -n "${CACTUS_E2E_AWS_WRITE:-}" ] && echo true || echo false)")
+flags+=("${extra[@]}")
 run=$(date +%Y%m%d-%H%M%S)
 OUT="$INFRA/out/$run"; mkdir -p "$OUT"
 echo "run $run: platforms $platforms; logs and results in $OUT"
@@ -85,9 +95,11 @@ trap destroy EXIT
 source "$here/env.sh"; set +e   # env.sh's errexit would end the run at the first failed check
 id_of() { terraform -chdir="$INFRA/terraform" output -raw "${1}_id"; }
 
-if [ -n "${CACTUS_TEST_AWS_PROFILE:-}" ]; then
-  export CREDS_URL; CREDS_URL=$("$here/aws-creds.sh") || exit 1
-  export CACTUS_E2E_REGION; CACTUS_E2E_REGION=$(aws configure get region --profile "$CACTUS_TEST_AWS_PROFILE" || echo "$AWS_REGION")
+if [ $aws = 1 ]; then
+  # The machines' instance role is the scenarios' host profile; the role they assume is the
+  # test cactus role Terraform deployed in the same account.
+  export CACTUS_E2E_AWS=1 CACTUS_E2E_REGION=$AWS_REGION
+  export CACTUS_E2E_ROLE; CACTUS_E2E_ROLE=$(terraform -chdir="$INFRA/terraform" output -raw agent_role_name)
 fi
 
 # Online in SSM and answering a command; after a reboot the old status lingers for a while.
@@ -170,7 +182,8 @@ run_scaleway() {
   if [ ! -e "$INFRA/out/scaleway-mac.setup" ]; then
     step setup "$here/scaleway-mac.sh" setup && date > "$INFRA/out/scaleway-mac.setup" || return 1
   fi
-  RESULTS_NAME=scaleway step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
+  # No instance role on Scaleway: the AWS scenarios are left out there.
+  CACTUS_E2E_AWS= RESULTS_NAME=scaleway step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
   [ $desktop = 1 ] && { RESULTS_NAME=scaleway-desktop step desktop "$here/scaleway-mac.sh" job "$here/mac-agents.sh" || rc=1; }
   step info "$here/scaleway-mac.sh" info
   return $rc

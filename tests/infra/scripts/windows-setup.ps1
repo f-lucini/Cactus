@@ -62,12 +62,14 @@ $downloads = @{
   'vscode.exe' = 'https://update.code.visualstudio.com/latest/win32-x64/stable'
   'podman.msi' = 'https://github.com/podman-container-tools/podman/releases/download/v6.1.2/podman-installer-windows-amd64.msi'
   'docker.zip' = 'https://download.docker.com/win/static/stable/x86_64/docker-29.8.1.zip'
+  'awscli.msi' = 'https://awscli.amazonaws.com/AWSCLIV2.msi'   # the e2e suite checks the host profile with it
 }
 foreach ($k in $downloads.Keys) { Invoke-WebRequest -UseBasicParsing $downloads[$k] -OutFile "C:\setup\$k" }
 foreach ($k in $downloads.Keys) { if ($k -match '\.(exe|msi)$') { Test-Signature "C:\setup\$k" } }
 Start-Process C:\setup\python.exe -Wait -ArgumentList '/quiet','InstallAllUsers=1','PrependPath=1','Include_test=0'
 Start-Process C:\setup\git.exe -Wait -ArgumentList '/VERYSILENT','/NORESTART','/NOCANCEL','/SP-','/SUPPRESSMSGBOXES'
 Start-Process msiexec.exe -Wait -ArgumentList '/i','C:\setup\node.msi','/qn'
+Start-Process msiexec.exe -Wait -ArgumentList '/i','C:\setup\awscli.msi','/qn'
 Start-Process C:\setup\vscode.exe -Wait -ArgumentList '/VERYSILENT','/NORESTART','/MERGETASKS=!runcode,addtopath'
 Expand-Archive C:\setup\docker.zip -DestinationPath 'C:\Program Files' -Force
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','Machine') + ';C:\Program Files\docker', 'Machine')

@@ -1,0 +1,116 @@
+# Tests: what to know before changing or running them
+
+Working notes for whoever touches the tests or the test machines: the traps found so far, and why things are the way they are. Not part of the user guide (`docs/`), which covers the commands: [docs/development.md](../docs/development.md) for the suites, [infra/README.md](infra/README.md) for the machines.
+
+**Topics**
+
+- [The suites](#the-suites)
+- [Running them](#running-them)
+- [Terraform](#terraform)
+- [AWS on the test machines](#aws-on-the-test-machines)
+- [Platforms](#platforms)
+- [Results](#results)
+- [Scaleway](#scaleway)
+
+## The suites
+
+| Suite | Where | Gate | Needs |
+|---|---|---|---|
+| Unit | `tests/*.py` | none | nothing. AWS is stubbed (`Stubber`), Docker faked (`tests/conftest.py`), the AI review stubbed |
+| End-to-end | `tests/e2e/` | `CACTUS_E2E=1` | Docker, the Dev Containers CLI; per marker, more |
+| Web UI | `tests/ui/` | `CACTUS_UI_TESTS=1` | Playwright's Chromium, `ui/web/dist` built; Docker for the live session |
+| Extension | `ui/vscode-extension/src/test/` | `CACTUS_EXT_TESTS=1` (`npm test`) | a display (Xvfb on Linux); VS Code is downloaded into `.vscode-test/` |
+| Desktop checks | `tests/infra/scripts/*-agents.*` | run by `full-run.sh` | a desktop session, the editors installed |
+
+The end-to-end markers:
+
+- `aws`: a host profile and a cactus role. On the machines, `--aws` provides both.
+- `aws_write`: changes IAM; needs `CACTUS_E2E_AWS_WRITE=1`.
+- `slow`: waits for CloudTrail; needs `CACTUS_E2E_SLOW=1`.
+- `model`: needs `CACTUS_E2E_MODEL=1`.
+- `network`: needs the internet.
+- `wsl`, `macos`, `linux`: run on that platform only.
+
+Each gate is decided in `tests/e2e/conftest.py`, `pytest_collection_modifyitems`, with a reason in the skip. A new opt-in goes there too, never as a silent `if` inside a test.
+
+Without AWS, the platform tests are nearly everything:
+
+- about 1400 unit tests;
+- 89 of the 137 end-to-end and Web UI tests;
+- 21 of the 25 extension tests;
+- all the desktop checks.
+
+The AWS scenarios check behaviour that does not change between platforms (STS, IAM, Access Analyzer), except the credential delivery into the container, which the default AWS e2e module covers.
+
+## Running them
+
+- **Never on a developer's machine**, apart from the unit tests, `tsc` and `npm run build`. Endpoint protection on corporate laptops reacts to headless browsers, and the e2e suites build images and start containers.
+- **The real `~/.cactus`.** The e2e and extension tests use it, as the product does, and remove the session and workspace records they create. Moving `HOME` would also move `~/.aws`, `~/.docker` (colima's context) and the agents' logins. The Web UI tests are the exception: their server runs with a temporary `HOME` and made-up profiles. The test that needs AWS starts a second server on the real home.
+- **One Cactus server per home.** The tests that start `cactus-ui` skip when one is already running, because a second server rotates the token of the first. Run the UI and extension suites one after the other, as `test-suite.sh` does.
+- **The first session builds the images**: the tools image, and the agents' image with `agent_cli`. Allow 10-20 minutes the first time on a machine.
+- **The Web UI is built from the checkout.** `ui/web/dist` is not committed, so `test-suite.sh` runs `npm ci && npm run build` before the UI suite.
+- **Fixed order in the AWS API modules.** The tests of a module share one session and build on each other (approve, then take back, then restart). A failure early in a module makes the later ones fail: read the first failure.
+
+## Terraform
+
+- **Local state**, in `tests/infra/terraform/terraform.tfstate`, git-ignored: it names the account and the resources. Lost state: everything carries the tag `Project=cactus-platform-tests` ([Cleanup](infra/README.md#cleanup)).
+- **Pass every flag on every `plan` and `apply`.** An `enable_*` left out defaults to false, and Terraform destroys that machine. `full-run.sh` always passes all of them. By hand, write them in a `terraform.tfvars`, which is git-ignored like the state.
+- **Spot instances are one-time.** An interruption terminates the machine. `full-run.sh` notices, and that platform fails. Nothing resumes: run again.
+- **Nested virtualization** (WSL 2, Podman) exists only on 8th-generation Intel types (c8i, m8i, r8i) and is set with `cpu_options`. On another type, WSL 2 fails to start with no clear error.
+- **Windows needs `m8i.xlarge`**: WSL 2's virtual machine, the image builds and three editors do not fit in 8 GiB.
+- **The instance profile is new at every apply.** EC2 may refuse it for a few seconds after its creation ("Invalid IAM Instance Profile"). The AWS provider retries; if an apply still fails on it, apply again.
+- **A trust policy change takes about 2 minutes** to apply in IAM. Until then, AssumeRole on the new test role may be refused. The machines' setup lasts longer than that, so `full-run.sh` does not wait. A quick manual run right after `apply` may hit it.
+- **The test role is the product's template** (`iam/cactus-agent-role.yaml`), deployed as a CloudFormation stack. A template change is therefore tested by the next `--aws` run. Never fork it into Terraform.
+  - Its trust names the account root and checks `aws:PrincipalArn` with `ArnLike`, so it keeps matching the instance role when that role is recreated.
+  - `sts:SetSourceIdentity` must stay in a statement of its own. `sts:RoleSessionName` is not in the request context when AWS authorises it, so a statement conditioned on that key silently grants nothing (measured on a real account).
+- **An `aws_write` run leaves an inline policy** (`CactusRevokedSessions`) on the test role if its test fails before cleanup. CloudFormation cannot then delete the role. Delete the inline policy (`aws iam delete-role-policy --role-name cactus-platform-tests-agent --policy-name CactusRevokedSessions`), then `destroy` again.
+- **Mac hosts**:
+  - An EC2 Mac host is billed 24 hours at least and cannot be released earlier.
+  - After its instance is terminated, the host is scrubbed for up to a couple of hours, during which `destroy` fails on it. Release it later.
+  - An account's SSM Quick Setup may update the agent as soon as the instance registers. A reboot during that leaves the Mac without its agent, unreachable (`mac-setup.sh` waits for it).
+- **The network.**
+  - **Default**: a public subnet with no inbound rule. The cheapest, and safe: nothing listens to the internet, since no rule lets anything in.
+  - **`enable_nat`**: no public address on the machines, about 0.05 $/h more.
+  - **`existing_subnet_id`**: nothing is created but the security group. The subnet's egress must reach SSM, S3, and every download host of the setup scripts and of the image builds. A proxy that intercepts TLS breaks the downloads that check signatures.
+
+## AWS on the test machines
+
+- **No user credentials go to the machines.** Their only identity is their instance role:
+  - it carries SSM's managed policy;
+  - it can put objects in the run's bucket under `out/`;
+  - with `--aws`, it can make exactly the host-side calls cactus makes, on the test role.
+- **IMDSv2 with one hop.** A process on the machine reads the instance role's credentials. A container, one hop further, cannot. The e2e suite checks that the metadata is unreachable from the container.
+  - The same limit puts WSL out of reach, since WSL 2 sits behind Windows like a container behind the host. The WSL machine therefore gets the credentials through `credential_process`: `C:\tests\imds-credentials.ps1`, which Windows runs and which reads the metadata.
+  - Raising the hop limit to 2 would expose them to containers on Linux.
+- **The host profile `cactus-e2e` names no credentials.** botocore and the AWS CLI then look in the instance metadata, which is how the e2e tests find them, with `aws sts get-caller-identity --profile cactus-e2e`. Nothing on the machine is an SSO login, so a test that looked for one would skip.
+- **Source identity.** The instance role's session name is the instance id, so cactus declares the instance id as the source identity, and the test role's binding to `aws:userid` accepts it. That is the same path an Identity Center user takes, with a different name.
+- **The operator's own credentials** (`CACTUS_TEST_PROFILE`) drive Terraform, SSM and the presigned URLs for the whole run. With SSO, the CLI renews them from the SSO token, which must last the run (`aws sso login` first). A presigned URL dies with the role credentials that signed it, about an hour at worst. That is why results go up with the machine's role, and the URL is only the fallback (Scaleway, WSL).
+
+## Platforms
+
+- **WSL machine**: an Ubuntu imported from its WSL root file system, checked against SHA256SUMS. An imported distribution has no first-run prompt, so nobody has to answer one. Its default user is set in `/etc/wsl.conf`, and systemd needs a `wsl --terminate` to start.
+- **Windows jobs run as `tester`** in its autologon session, through a scheduled task (`as-tester.py`). SSM's own context, SYSTEM, has no desktop. A job reports failure with `$global:LASTEXITCODE = 1` as its last statement.
+- **Windows PowerShell 5.1 quoting**: arguments with quotes or `&` do not survive the trip to native programs (`wsl.exe`, `npm`). The WSL jobs therefore pass their variables and commands through files in `C:\tests`.
+- **Paths without spaces on Windows**: the extension's test runner starts VS Code through an unquoted shell line.
+- **macOS**:
+  - colima shares only the home directory with containers, so pytest gets `--basetemp` under it.
+  - The desktop cannot be captured (screen recording needs a permission nobody can give): check windows with `code --status`.
+  - Scripts must run on bash 3.2: no associative arrays, no `${var,,}`.
+- **Kiro and Cursor** are installed from their own packages and not signed in. Some of their behaviour (extension hosts, closing the window) differs when signed in: see PROMPT.md, L10.
+
+## Results
+
+- `full-run.sh` gathers each platform's `results.tgz` into `tests/infra/out/<run>/<platform>/`, and writes `SUMMARY.md` from the JUnit XML. A suite with no XML (a crash before pytest started) shows only in `summary.txt` and in its log.
+- **Coverage** measures the host code in the pytest process and in the `python -m cactus` and `cactus-ui` processes the tests start (coverage 7.10's `patch = subprocess`). Code that runs in the containers (`container-bin`) is not measured.
+- **Desktop checks** are judged by their `PASS`/`FAIL` lines in `<platform>.log`, not by JUnit.
+
+## Scaleway
+
+- The keys are used only on the operator's machine (`scaleway-mac.sh`), never on a test machine. They are kept as Scaleway's own tools keep them, the same on every platform:
+  - the API key in a Scaleway CLI config file of its own, 0600 (`scaleway-mac.sh keys` writes it), or in Scaleway's standard `SCW_*` variables;
+  - the SSH key in `~/.ssh/cactus-scaleway`.
+
+  The key's narrow scope and its expiry are what make a plain file acceptable. The secret never goes on a command line: it is written with `printf`, a builtin, and sent to curl as a header on stdin.
+- A Mac mini cannot be deleted before 24 hours. The script flags it for automatic deletion at creation (`schedule_deletion`), so nothing needs remembering.
+- The setup gives the Mac's user passwordless sudo and autologin. The Mac is disposable, and the editors and the extension host need a desktop session.
+- **Not yet through a real run**: the API field names come from Scaleway's API reference of October 2026. Check them if a call is refused.

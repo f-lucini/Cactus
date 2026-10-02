@@ -1,13 +1,19 @@
 # Optional test machines for cactus on native Ubuntu, Windows (native and WSL)
-# and macOS. Never applied without the user asking for it: see ../README.md.
+# and macOS. Never applied without the user asking for it: see ../README.md and
+# ../../README.md (what to know before changing this).
 #
 # Reached only through SSM Run Command: no SSH, no RDP, no inbound rule
-# anywhere. Instances sit in a public subnet with a public IPv4 address and
-# reach SSM, S3 and the package mirrors directly: no NAT gateway and no
-# interface endpoints, which were most of the fixed hourly cost. With no
-# inbound rule, the public address only serves outbound traffic. SSM uses the
-# account's Default Host Management Configuration: no instance profile, no IAM
-# created. Ubuntu and Windows run on Spot by default.
+# anywhere. Network, one of three (network.tf):
+#   - default: a new VPC with a public subnet; each instance has a public IPv4
+#     address that only serves outbound traffic (no NAT, no endpoints: they
+#     were most of the fixed hourly cost);
+#   - enable_nat: the instances in a private subnet behind a NAT gateway;
+#   - existing_subnet_id: the instances in a subnet of yours, whose way out
+#     (route, NAT, proxy, endpoints) is yours too.
+# Every instance gets a role of its own (iam.tf): SSM through it, and, with
+# aws_scenarios, the AWS end-to-end scenarios through a cactus role deployed
+# from iam/cactus-agent-role.yaml that trusts only that instance role. No
+# user's credentials ever reach the machines. Ubuntu and Windows on Spot.
 
 provider "aws" {
   region  = var.region
@@ -32,7 +38,7 @@ variable "region" {
   default = "eu-west-1"
 }
 variable "az" {
-  description = "One AZ where the chosen instance types (mac2.metal, m8i) are offered"
+  description = "One AZ where the chosen instance types (mac2.metal, m8i) are offered; with existing_subnet_id, the subnet's AZ is used instead"
   type        = string
   default     = "eu-west-1a"
 }
@@ -72,66 +78,6 @@ variable "windows_instance_type" {
 variable "mac_instance_type" {
   type    = string
   default = "mac2.metal"
-}
-
-# --- network ------------------------------------------------------------------
-
-resource "aws_vpc" "this" {
-  cidr_block           = "10.250.0.0/16"
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-  tags                 = { Name = "cactus-platform-tests" }
-}
-
-resource "aws_internet_gateway" "this" {
-  vpc_id = aws_vpc.this.id
-}
-
-resource "aws_subnet" "public" {
-  vpc_id                  = aws_vpc.this.id
-  cidr_block              = "10.250.0.0/24"
-  availability_zone       = var.az
-  map_public_ip_on_launch = true
-  tags                    = { Name = "cactus-platform-tests-public" }
-}
-
-resource "aws_route_table" "public" {
-  vpc_id = aws_vpc.this.id
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.this.id
-  }
-}
-
-resource "aws_route_table_association" "public" {
-  subnet_id      = aws_subnet.public.id
-  route_table_id = aws_route_table.public.id
-}
-
-# The default security group of the VPC: no rules at all.
-resource "aws_default_security_group" "this" {
-  vpc_id = aws_vpc.this.id
-}
-
-# Instances: nothing in; out only HTTPS/HTTP (SSM, S3, packages).
-resource "aws_security_group" "instances" {
-  name        = "cactus-platform-tests-instances"
-  description = "Test instances: no ingress"
-  vpc_id      = aws_vpc.this.id
-  egress {
-    description = "HTTPS"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-  egress {
-    description = "HTTP (package mirrors)"
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
 }
 
 # --- artifacts bucket (code tarball in, results and logs out) -------------------
@@ -190,13 +136,19 @@ locals {
     var.enable_windows ? { windows = "cactus-test-windows" } : {},
     var.enable_wsl ? { wsl = "cactus-test-wsl" } : {},
   )
+  # IMDSv2 only, one hop: a process on the machine reads the instance role's
+  # credentials, a container on it (one hop further) cannot.
+  metadata = { http_tokens = "required", http_put_response_hop_limit = 1 }
 }
 
 resource "aws_instance" "ubuntu" {
-  count         = var.enable_ubuntu ? 1 : 0
-  ami           = data.aws_ssm_parameter.ubuntu.value
-  instance_type = var.ubuntu_instance_type
-  subnet_id     = aws_subnet.public.id
+  count                = var.enable_ubuntu ? 1 : 0
+  ami                  = data.aws_ssm_parameter.ubuntu.value
+  instance_type        = var.ubuntu_instance_type
+  subnet_id            = local.instance_subnet
+  iam_instance_profile = aws_iam_instance_profile.instances.name
+  # null: the subnet decides (public by default, none behind the NAT).
+  associate_public_ip_address = local.public_ip
   dynamic "instance_market_options" {
     for_each = var.use_spot ? [1] : []
     content {
@@ -209,7 +161,8 @@ resource "aws_instance" "ubuntu" {
   }
   vpc_security_group_ids = [aws_security_group.instances.id]
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = local.metadata.http_tokens
+    http_put_response_hop_limit = local.metadata.http_put_response_hop_limit
   }
   root_block_device {
     volume_size = 60
@@ -217,14 +170,17 @@ resource "aws_instance" "ubuntu" {
     encrypted   = true
   }
   tags       = { Name = "cactus-test-ubuntu" }
-  depends_on = [aws_route_table_association.public]
+  depends_on = [terraform_data.network_ready]
 }
 
 resource "aws_instance" "windows" {
-  for_each      = local.windows
-  ami           = data.aws_ssm_parameter.windows.value
-  instance_type = var.windows_instance_type
-  subnet_id     = aws_subnet.public.id
+  for_each             = local.windows
+  ami                  = data.aws_ssm_parameter.windows.value
+  instance_type        = var.windows_instance_type
+  subnet_id            = local.instance_subnet
+  iam_instance_profile = aws_iam_instance_profile.instances.name
+  # null: the subnet decides (public by default, none behind the NAT).
+  associate_public_ip_address = local.public_ip
   dynamic "instance_market_options" {
     for_each = var.use_spot ? [1] : []
     content {
@@ -241,7 +197,8 @@ resource "aws_instance" "windows" {
     nested_virtualization = "enabled"
   }
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = local.metadata.http_tokens
+    http_put_response_hop_limit = local.metadata.http_put_response_hop_limit
   }
   root_block_device {
     volume_size = 100
@@ -249,7 +206,7 @@ resource "aws_instance" "windows" {
     encrypted   = true
   }
   tags       = { Name = each.value }
-  depends_on = [aws_route_table_association.public]
+  depends_on = [terraform_data.network_ready]
 }
 
 # Warns at every plan and apply with enable_mac on: the cost of a Mac host is not
@@ -264,19 +221,22 @@ check "mac_cost" {
 resource "aws_ec2_host" "mac" {
   count             = var.enable_mac && var.mac_host_id == "" ? 1 : 0
   instance_type     = var.mac_instance_type
-  availability_zone = var.az
+  availability_zone = local.az
   tags              = { Name = "cactus-test-mac" }
 }
 
 resource "aws_instance" "mac" {
-  count                  = var.enable_mac ? 1 : 0
-  ami                    = data.aws_ami.macos.id
-  instance_type          = var.mac_instance_type
-  host_id                = var.mac_host_id != "" ? var.mac_host_id : aws_ec2_host.mac[0].id
-  subnet_id              = aws_subnet.public.id
-  vpc_security_group_ids = [aws_security_group.instances.id]
+  count                       = var.enable_mac ? 1 : 0
+  ami                         = data.aws_ami.macos.id
+  instance_type               = var.mac_instance_type
+  host_id                     = var.mac_host_id != "" ? var.mac_host_id : aws_ec2_host.mac[0].id
+  subnet_id                   = local.instance_subnet
+  iam_instance_profile        = aws_iam_instance_profile.instances.name
+  associate_public_ip_address = local.public_ip
+  vpc_security_group_ids      = [aws_security_group.instances.id]
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = local.metadata.http_tokens
+    http_put_response_hop_limit = local.metadata.http_put_response_hop_limit
   }
   root_block_device {
     volume_size = 200
@@ -284,7 +244,7 @@ resource "aws_instance" "mac" {
     encrypted   = true
   }
   tags       = { Name = "cactus-test-mac" }
-  depends_on = [aws_route_table_association.public]
+  depends_on = [terraform_data.network_ready]
 }
 
 output "bucket" {

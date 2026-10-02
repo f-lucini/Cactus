@@ -4,9 +4,9 @@
 # working tree they unpacked into ~/cactus. Environment:
 #   CODE_URL     the working tree (push.sh), already unpacked by the caller
 #   RESULTS_URL  presigned PUT for results.tgz (put-url.sh): JUnit XML, coverage, logs, screenshots
-#   CREDS_URL    optional: presigned GET of short-lived AWS credentials (aws-creds.sh); with it the
-#                `aws` scenarios run on the profile cactus-e2e, else they are left out
-#   CACTUS_E2E_ROLE, CACTUS_E2E_MODEL  passed through to the e2e suite
+#   CACTUS_E2E_AWS  1: the `aws` scenarios run, on the profile cactus-e2e (the instance role);
+#                   else they are left out
+#   CACTUS_E2E_ROLE, CACTUS_E2E_MODEL, CACTUS_E2E_AWS_WRITE, CACTUS_E2E_SLOW  passed through
 #   SUITES       which suites, default "unit e2e ui ext"
 # Each suite's exit code goes to summary.txt; the script itself fails if any suite failed.
 # bash 3.2 compatible (macOS): no associative arrays, no ${var,,}.
@@ -33,12 +33,17 @@ RC
 export COVERAGE_RCFILE="$OUT/.coveragerc"
 export COVERAGE_FILE="$OUT/.coverage"
 
-if [ -n "${CREDS_URL:-}" ]; then
-  # Short-lived credentials of the profile the user named for the AWS scenarios: a profile of
-  # its own, so nothing else on the machine uses them. They expire on their own.
+if [ "${CACTUS_E2E_AWS:-}" = 1 ]; then
+  # The AWS scenarios' host profile: the instance role's credentials (terraform/iam.tf), which
+  # botocore and the AWS CLI find in the instance metadata for a profile that names none. In
+  # WSL the metadata is one network hop too far (IMDSv2, one hop): Windows reads it for WSL
+  # through credential_process (wsl-setup.ps1 writes imds-credentials.ps1).
   mkdir -p ~/.aws && chmod 700 ~/.aws
-  curl -fsSL "$CREDS_URL" -o ~/.aws/credentials && chmod 600 ~/.aws/credentials
-  printf '[profile cactus-e2e]\nregion = %s\n' "${CACTUS_E2E_REGION:-eu-west-1}" > ~/.aws/config
+  {
+    echo '[profile cactus-e2e]'
+    echo "region = ${CACTUS_E2E_REGION:-eu-west-1}"
+    [ -n "${WSL_DISTRO_NAME:-}" ] && echo 'credential_process = /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\tests\imds-credentials.ps1'
+  } > ~/.aws/config
   export CACTUS_E2E_PROFILE=cactus-e2e
   export CACTUS_E2E_BEDROCK_PROFILE=${CACTUS_E2E_BEDROCK_PROFILE:-cactus-e2e}   # the scan's analysis, with --model
   E2E_MARKERS="e2e or not e2e"
@@ -97,5 +102,13 @@ coverage report --skip-empty > "$OUT/coverage.txt" 2>&1 && tail -1 "$OUT/coverag
 coverage xml -q -o "$OUT/coverage.xml" >/dev/null 2>&1
 { uname -a; python --version; docker version --format 'docker {{.Client.Version}} / {{.Server.Version}}' 2>&1; } > "$OUT/platform.txt"
 tar -czf ~/results.tgz -C "$OUT" .
-[ -n "${RESULTS_URL:-}" ] && curl -fsS -T ~/results.tgz "$RESULTS_URL" && echo "results uploaded"
+# With the machine's role where it has one (EC2); else the presigned URL (Scaleway, WSL, where the
+# instance metadata is out of reach), which may have expired with the operator's credentials.
+if [ -n "${RESULTS_S3:-}" ] && aws s3 cp --quiet --region "${RESULTS_REGION:-eu-west-1}" ~/results.tgz "$RESULTS_S3" 2>/dev/null; then
+  echo "results uploaded"
+elif [ -n "${RESULTS_URL:-}" ] && curl -fsS -T ~/results.tgz "$RESULTS_URL"; then
+  echo "results uploaded (presigned URL)"
+else
+  echo "results NOT uploaded: they stay in ~/results.tgz on this machine"
+fi
 ! grep -qv 'exit 0 ' "$OUT/summary.txt"

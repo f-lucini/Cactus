@@ -3,17 +3,17 @@
 Throwaway machines that run every Cactus test on every platform: native Ubuntu, native Windows (PowerShell, Podman), Windows from a WSL shell (Docker Engine in WSL) and, on request, macOS. On each one:
 
 - the unit tests;
-- the end-to-end scenarios, real Docker included (the AWS scenarios too, when you give the run a profile: [below](#the-aws-scenarios));
+- the end-to-end scenarios, real Docker included (the AWS scenarios too, with `--aws`: [below](#the-aws-scenarios));
 - the Web UI in a real browser (Playwright);
 - the VS Code extension in a real extension host;
 - the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches, and closes at stop.
 
-They are the only place these tests run. A developer machine runs the unit tests at most.
+They are the only place these tests run. A developer machine runs the unit tests at most. The traps found so far, and why things are as they are: [tests/README.md](../README.md).
 
 **These tests are never run unless the user asks for them.** They create billable resources in an AWS account. Before creating anything, whoever runs them (a person or a coding agent) must:
 
 1. have the user name the **AWS profile** (and so the account) for the machines: there is no default;
-2. agree with the user on **which platforms** and the **region**, and whether the run includes the [AWS scenarios](#the-aws-scenarios) (with which profile) and the model scenarios;
+2. agree with the user on **which platforms**, the **region** and the **network**, and whether the run includes the [AWS scenarios](#the-aws-scenarios) and the model scenarios;
 3. give the user the **expected cost** of that run ([below](#expected-cost)) and get their confirmation;
 4. destroy everything at the end ([`full-run.sh`](#one-command) does it unless told `--keep`).
 
@@ -32,17 +32,34 @@ They are the only place these tests run. A developer machine runs the unit tests
 
 `terraform/` (local state, never committed):
 
-- a VPC with one public subnet;
+- the network ([below](#network));
 - an S3 bucket for the code, the results and the logs, emptied after 7 days;
-- one instance per platform turned on with `enable_ubuntu`, `enable_windows`, `enable_wsl`, `enable_mac`, all off by default.
+- one instance per platform turned on with `enable_ubuntu`, `enable_windows`, `enable_wsl`, `enable_mac`, all off by default;
+- the instances' role, `cactus-platform-tests-instance` (SSM, and the [AWS scenarios](#the-aws-scenarios) with `aws_scenarios`).
 
 Ubuntu, Windows and WSL run on **Spot** (`use_spot`, on by default). AWS may take a Spot instance back at any time: it is then terminated, `full-run.sh` reports it, and the run starts over.
 
 > **Cost warning: macOS.** `enable_mac=true` allocates an EC2 Mac dedicated host, which AWS bills for **at least 24 hours** from its allocation, even if you destroy it after ten minutes (about 17 $ in eu-west-1 in September 2026). It stays off unless the user agrees to that cost. A [Scaleway Mac mini](#macos-on-scaleway) costs about a quarter of that for the same 24 hours. To reuse an EC2 Mac host that is already allocated, pass `-var mac_host_id=h-...`.
 
-- **No inbound rule anywhere**, no SSH, no RDP. The machines are driven with SSM Run Command, and go out on ports 80 and 443 only, through their public IPv4 address. There is no NAT gateway and no VPC endpoint: they were most of the fixed hourly cost.
-- **No IAM is created.** SSM manages the instances through the account's *Default Host Management Configuration* (Systems Manager > Fleet Manager > Account management). It must be enabled in the region, or the instances never show up in SSM.
-- The profile needs to create VPC, EC2 (including Spot and, for macOS, a dedicated host) and S3 resources, and to send SSM commands.
+- **No inbound rule anywhere**, no SSH, no RDP. The machines are driven with SSM Run Command and go out on ports 80 and 443 only.
+- **The instances' role** gives SSM its access (`AmazonSSMManagedInstanceCore`), so the account needs no other SSM setup. Containers on the machines cannot read its credentials: the instance metadata requires IMDSv2 with one hop.
+- The profile needs to create VPC (unless you bring the subnet), EC2 (including Spot and, for macOS, a dedicated host), S3 and IAM resources (a role, an instance profile, and, with `aws_scenarios`, a CloudFormation stack), and to send SSM commands.
+
+### Network
+
+Two Terraform variables choose it. Pass them to `full-run.sh` with `--var`.
+
+| Variables | Network | Extra cost |
+|---|---|---|
+| (default) | A new VPC with one public subnet. Each instance has a public IPv4 address, which serves only its own outbound connections since nothing is let in | about 0.005 $/h per address |
+| `enable_nat=true` | A new VPC with the instances in a private subnet, with no public address, going out through a NAT gateway | about 0.05 $/h, plus the traffic through it |
+| `existing_subnet_id=subnet-...` | A subnet of yours: Terraform adds only the security group and the instances. `existing_subnet_public_ip=true\|false` gives them a public address or not (default: the subnet's setting) | yours |
+
+In an existing subnet, the way out is yours. The machines must reach:
+
+- SSM (`ssm`, `ssmmessages`, `ec2messages`) and S3, directly or through endpoints;
+- the downloads of the setup scripts: package mirrors, Docker, Node, VS Code, Cursor, Kiro, GitHub, Microsoft;
+- the registries the container builds use.
 
 | Platform | Instance | Notes |
 |---|---|---|
@@ -82,8 +99,10 @@ For reference only (eu-west-1, on-demand, September 2026): Ubuntu m8i.large 0.11
 
 ```bash
 export CACTUS_TEST_PROFILE=<the profile the user named>
-tests/infra/scripts/full-run.sh                                  # ubuntu, windows, wsl; no AWS scenarios
-tests/infra/scripts/full-run.sh --aws-profile <p> --aws-role <role>   # with the AWS scenarios
+tests/infra/scripts/full-run.sh                              # ubuntu, windows, wsl: the platforms, no AWS scenarios
+tests/infra/scripts/full-run.sh --aws                        # with the AWS scenarios
+tests/infra/scripts/full-run.sh --var enable_nat=true        # instances behind a NAT gateway
+tests/infra/scripts/full-run.sh --var existing_subnet_id=subnet-0abc   # in your own network
 tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-desktop   # a quick one
 ```
 
@@ -92,10 +111,11 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 | `--platforms` | Any of `ubuntu`, `windows`, `wsl`, `scaleway`, `mac`. Default `ubuntu,windows,wsl` |
 | `--suites` | Any of `unit e2e ui ext` (default: all) |
 | `--no-desktop` | Leaves out the desktop checks |
-| `--aws-profile`, `--aws-role` | The [AWS scenarios](#the-aws-scenarios) |
+| `--aws` | The [AWS scenarios](#the-aws-scenarios), on every AWS machine (not on Scaleway) |
+| `--aws-write` | With `--aws`: also the scenarios that change IAM (`CACTUS_E2E_AWS_WRITE=1`: taking back a session's credentials puts an inline policy on the test role) |
+| `--slow` | With `--aws`: also the scenarios that wait for CloudTrail delivery (`cactus scan`, up to 20 minutes; `CACTUS_E2E_SLOW=1`). With `--model` too, the scan's analysis runs on Bedrock |
 | `--model` | Also the scenarios that send a few tokens to a model (`CACTUS_E2E_MODEL=1`) |
-| `--aws-write` | Also the scenarios that change IAM (`CACTUS_E2E_AWS_WRITE=1`: taking back a session's credentials puts an inline policy on the role) |
-| `--slow` | Also the scenarios that wait for CloudTrail delivery (`cactus scan`, up to 20 minutes; `CACTUS_E2E_SLOW=1`). With `--model` too, the scan's analysis runs on Bedrock with the `--aws-profile` credentials |
+| `--var name=value` | Passed to Terraform: the [network](#network), instance types, `region`, `az` |
 | `--keep` | Leaves the machines up at the end (for a look with SSM; then [Cleanup](#cleanup)) |
 | `--estimate` | Prints the prices and stops |
 
@@ -116,23 +136,29 @@ What runs where:
 | `ubuntu-agents.sh`, `windows-agents.ps1`, `wsl-agents.ps1`, `mac-agents.sh` | The desktop checks, one `PASS` or `FAIL` line per agent and editor |
 | `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `windows-podman.ps1`, `wsl-setup.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup |
 | `run.sh`, `linux-job.sh`, `win-job.sh`, `mac-job.sh`, `scaleway-mac.sh job` | Run a script on a machine ([Step by step](#step-by-step)) |
-| `push.sh`, `put-url.sh`, `get.sh`, `aws-creds.sh` | The working tree up, results down, credentials for the AWS scenarios |
+| `push.sh`, `put-url.sh`, `get.sh` | The working tree up, results down |
 
 ## The AWS scenarios
 
-The end-to-end scenarios marked `aws` start real sessions: they assume the cactus role, rotate its credentials and answer permission requests through the Web UI's API. Without `--aws-profile` they are left out.
+The end-to-end scenarios marked `aws` start real sessions: they assume a cactus role, rotate its credentials and answer permission requests through the Web UI's API. The platform tests do not need them: unit, e2e without AWS, Web UI, extension and desktop checks cover the platforms. Without `--aws` they are left out.
 
-With `--aws-profile P`, `aws-creds.sh` exports the **current temporary credentials** of `P` and sends them to each machine:
+With `--aws`, Terraform (`aws_scenarios=true`) makes the account a test account of its own. **No user's credentials reach the machines.**
 
-- they go into a profile of their own, `cactus-e2e`;
-- they travel through the run's bucket (encrypted, a presigned URL), never through SSM commands or logs;
-- only an SSO or assumed-role session is accepted, never long-term keys.
+- **A test cactus role.** It deploys `cactus-platform-tests-agent` from the product's own template (`iam/cactus-agent-role.yaml`, with the parameters `cactus setup -t` passes). Its ceiling is PowerUserAccess, and it trusts **only the instances' role**.
+- **The instances' role** gets, beyond SSM, exactly the calls cactus makes from the host:
+  - assume that role, with a source identity;
+  - read it and simulate its policies (escalation guard);
+  - IAM Access Analyzer;
+  - CloudTrail `LookupEvents` (`cactus scan`);
+  - the Price List;
+  - Bedrock (the analyses, with `--model`);
+  - with `--aws-write` only, write that role's inline policy.
+- **On the machines**, the profile `cactus-e2e` names no credentials, so botocore and the AWS CLI take the instance role's from the instance metadata. WSL is one hop too far for the metadata: Windows reads it and hands the credentials over as `credential_process`.
+- **Containers** on the machines cannot read those credentials (IMDSv2 with one hop).
 
-They expire on their own, and the machines are destroyed at the end.
+The test role and the policy are destroyed with the rest. The scenarios run in the machines' account, the one `CACTUS_TEST_PROFILE` names.
 
-- `P` is a profile of the **test account** where `cactus setup` deployed the role (`--aws-role`, default the one your config assumes). Prefer a permission set limited to what the scenarios need over an administrator: assume the cactus role, `sts:GetCallerIdentity`, IAM Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted`, the IAM simulation cactus runs for its escalation guard, and, with `--aws-write`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on that role.
-- Sign in just before the run: the credentials must outlive it. `aws-creds.sh` warns when they have less than 2 hours left. Raise the permission set's session duration if needed.
-- The probes the scenarios run in the container change nothing. EC2 calls use `--dry-run`. IAM calls name a user that does not exist, and a missing user means the call was allowed.
+The probes the scenarios run in the container change nothing. EC2 calls use `--dry-run`. IAM calls name a user that does not exist, and a missing user means the call was allowed.
 
 ## macOS on Scaleway
 
@@ -149,36 +175,37 @@ In the [Scaleway console](https://console.scaleway.com):
 3. **IAM application**, a robot identity that is not you. Under *IAM > Applications*, create `cactus-tests-runner`.
 4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else.
 5. **API key.** Under the application's *API keys*, generate a key with an **expiry**, for example 90 days. Scaleway shows the secret key once: keep the page open for the next step.
-6. **SSH key.** The Mac mini accepts the project's SSH keys. Generate one just for these tests, in WSL, and upload its public half in the console (*Project cactus-tests > SSH keys*):
+6. **Save the keys** on the machine you run the tests from (Linux, macOS or WSL: the same everywhere):
 
    ```bash
-   ssh-keygen -t ed25519 -N '' -C cactus-tests -f ~/.ssh/cactus-scaleway
-   cat ~/.ssh/cactus-scaleway.pub      # paste it in the console
+   tests/infra/scripts/scaleway-mac.sh keys
    ```
 
-### Storing the keys
+   It asks for the access key, the secret key (not shown while you type), the project ID and the zone. The zone is `fr-par-1` for M2 and M4, `fr-par-3` for M1. It also creates an SSH key for these tests if there is none, and prints its public half.
+7. **SSH key in the console.** Paste that public half under *Project cactus-tests > SSH keys*. The Mac mini accepts the project's SSH keys.
 
-The API key and the private SSH key go into **SSM Parameter Store** as `SecureString` values: encrypted with KMS (the account's `aws/ssm` key), free in the standard tier, audited by CloudTrail. Put them in the test account and region that `CACTUS_TEST_PROFILE` uses. They then never sit in a file, a repository or an environment file. `scaleway-mac.sh` reads them at each run with that profile and keeps them in memory, or in a private temporary folder removed at exit. AWS Secrets Manager works the same way, at 0.40 $ a month per secret, if you want its automatic rotation.
+### Where the keys are
 
-```bash
-export AWS_PROFILE=<the profile of the test machines>
-read -rp  'Scaleway access key (SCW...): ' SCW_ACCESS
-read -rsp 'Scaleway secret key: ' SCW_SECRET; echo          # not echoed, not in the shell history
-read -rp  'Scaleway project ID: ' SCW_PROJECT
-f=$(mktemp); chmod 600 "$f"
-printf '{"access_key":"%s","secret_key":"%s","project_id":"%s","zone":"fr-par-1"}' "$SCW_ACCESS" "$SCW_SECRET" "$SCW_PROJECT" > "$f"
-aws ssm put-parameter --name /cactus-tests/scaleway --type SecureString --overwrite --value "file://$f"
-shred -u "$f"; unset SCW_SECRET
-aws ssm put-parameter --name /cactus-tests/scaleway-ssh-key --type SecureString --overwrite \
-  --value "file://$HOME/.ssh/cactus-scaleway"
-shred -u ~/.ssh/cactus-scaleway                             # the copy in Parameter Store is the only one
-```
+Both keys stay **on the machine that runs `scaleway-mac.sh`**, kept the way Scaleway's own tools keep them:
 
-`printf` is a shell builtin, so the secret never appears on a command line: other users of the machine see command lines, not builtins. The `zone` is where the Mac is ordered: `fr-par-1` for M2 and M4, `fr-par-3` for M1.
+- **The API key** is in `~/.config/scw/cactus-tests.yaml`, a Scaleway CLI config file of its own (your main Scaleway config, if you have one, is not touched). The file is readable by you only (0600).
+  - `SCW_CONFIG_PATH` moves the file.
+  - Scaleway's standard variables (`SCW_SECRET_KEY`, `SCW_DEFAULT_PROJECT_ID`, `SCW_DEFAULT_ZONE`) take its place, for example from a password manager or a CI secret.
+- **The SSH key** is in `~/.ssh/cactus-scaleway`, 0600 like any SSH key. `CACTUS_SCW_SSH_KEY` moves it.
 
-If other people can read Parameter Store in that account, limit `ssm:GetParameter` on `/cactus-tests/*` to the people who run the tests.
+They never reach a test machine:
 
-- **Rotation**: before the key expires, generate a new one, run the `put-parameter` for `/cactus-tests/scaleway` again with `--overwrite`, then delete the old key in the console.
+- the Mac mini receives jobs over SSH;
+- the EC2 machines know nothing of Scaleway;
+- the Mac's own `sudo` password is read from Scaleway's API at setup and passed over SSH's standard input.
+
+The secret never appears on a command line, so other users of the machine cannot see it in the process list.
+
+What limits the damage if the key leaks is the key itself:
+
+- **Scope**: only `AppleSiliconFullAccess`, only in the project `cactus-tests`. A leaked key can order and delete Mac minis there, and do nothing else.
+- **Expiry**: it stops working on its own.
+- **Rotation**: before the key expires, generate a new one in the console, run `scaleway-mac.sh keys` again, then delete the old key in the console.
 - **Revocation**: delete the API key in the console. It stops working at once.
 
 ### Running
@@ -193,6 +220,7 @@ By hand, `scaleway-mac.sh` takes these commands:
 
 | Command | What it does |
 |---|---|
+| `keys` | Saves the API key and creates the SSH key (once, and again at each key rotation) |
 | `create [M2-M]` | Orders the Mac and waits until it is ready |
 | `setup` | Passwordless sudo, autologin into the desktop (the editors need a session), no sleep, reboot, then `mac-install.sh` |
 | `job mac-cactus.sh` | Runs a job, here the suites |
@@ -219,7 +247,7 @@ Every later `plan` or `apply` must pass **all** the `enable_*` flags in use, or 
 | Script | What for |
 |---|---|
 | `run.sh <id> <linux\|windows> <script> [timeout]` | Runs a script as root or SYSTEM with SSM and prints its output (capped at 24000 characters) |
-| `linux-job.sh <id> <job.sh>` | The same, starting with `$CODE_URL` (the working tree) and `$RESULTS_URL` (where the job uploads `<RESULTS_NAME>.tgz`), and `$CREDS_URL` when `CREDS_URL` is set (`aws-creds.sh`) |
+| `linux-job.sh <id> <job.sh>` | The same, starting with `$CODE_URL` (the working tree) and `$RESULTS_URL` (where the job uploads `<RESULTS_NAME>.tgz`), and the `CACTUS_E2E_*` settings set in your shell |
 | `mac-job.sh <id> <job.sh>` | A job as `ec2-user` in its macOS desktop session, with the same variables and Homebrew on `PATH` |
 | `win-job.sh <id> <job.ps1> [shots...]` | A job as the Windows user `tester` in its desktop session, with the same variables, screenshots and clicks (`win-helpers.ps1`) |
 | `get.sh <name> [dest]` | Downloads a result or screenshot |

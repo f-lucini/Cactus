@@ -74,7 +74,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 - **Delivery**: one `credential_process` file per profile in a per-session directory, mounted read-only as `~/.aws`, with a generated config listing only the session profiles. No HTTP server, no token, no `~/.aws/credentials`.
 - **Rotation**: renewed every 45 minutes (15 minutes before the one-hour role-chaining maximum), atomic writes. Half an hour before the SSO login behind a profile ends (the cache's `expiresAt`; for an `sso_session` profile only once an early token refresh fails), the terminal and the UI say so with the `aws sso login --profile` to run; the new login is noticed within 30 s and the credentials are renewed at once.
 - **Traceability**: `RoleSessionName = claude-<session-id>` identifies the session, never the user; the user comes from `sts:SourceIdentity` (bound to the caller by the trust policy) or from the AssumeRole event in CloudTrail. `meta.json` records every key issued.
-- **Session end** (Ctrl-C, `cactus stop`, the UI): credential files deleted, container and network removed, end time recorded.
+- **Session end** (Ctrl-C, `cactus stop`, the UI): credential files deleted, container and network removed, git review, end time recorded; the same, git review included, when `cactus stop` or the Web UI's server cleans up after a session whose process died.
 - **Revocation**: taking a grant back or revoking the session also denies the credentials issued before, from the host, with the user's own credentials.
 
 ### 4.4 Agent, sign-in and editor
@@ -186,7 +186,7 @@ The agent must write its transcript, and whatever it runs can write it too (same
     - cleanup after a killed session and the git review;
     - the `cactus-ui` process;
     - `cactus scan` on CloudTrail.
-  - **Opt-in**: the AWS scenarios use the short-lived credentials of a profile the user names. The ones that change IAM, wait for CloudTrail, or call a model each need their own switch.
+  - **Opt-in**: the AWS scenarios (`--aws`) assume a test cactus role deployed from the product's template, trusted only by the machines' own instance role, so no user credentials reach the machines. The ones that change IAM, wait for CloudTrail, or call a model each need their own switch.
   - **Not done**: a first full run (the new suites have only been checked to skip cleanly); GitHub-hosted runners, once the repository is public.
 - ✅ **L12. Native Linux, Windows and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine), native Windows (Windows Server 2025, Podman with the Docker CLI, cactus run from PowerShell) and macOS (macOS 26 on Apple silicon, colima); on all three, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, a `.lnk` on the Desktop wherever it is on Windows, an app in `~/Applications` with a Desktop alias on macOS) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Windows limits: mounted files show mode 0777 (read-only mounts still hold), so `git.ssh_key` is not for Windows. macOS: VS Code is opened on the Docker CLI's current context (colima's), and colima's file sharing needs no user-id mapping.
 

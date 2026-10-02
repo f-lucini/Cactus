@@ -1,6 +1,6 @@
 # A win-job.sh job: the whole test suite on native Windows as tester (unit, e2e, Web UI,
 # extension), the PowerShell twin of test-suite.sh. $CODE_URL and $RESULTS_URL come from
-# win-job.sh; with $CREDS_URL the `aws` scenarios run on the profile cactus-e2e. $SUITES picks
+# win-job.sh; with $CACTUS_E2E_AWS = 1 the `aws` scenarios run on the profile cactus-e2e. $SUITES picks
 # suites (default: all). Results (JUnit XML, coverage, logs, screenshots) go up as results.tgz.
 function Defined($name) { (Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue) }
 $out = "$HOME\results"
@@ -25,11 +25,10 @@ patch = subprocess
 $env:COVERAGE_RCFILE = "$out\.coveragerc"; $env:COVERAGE_FILE = "$out\.coverage"
 
 $markers = 'not aws'
-if (Defined CREDS_URL) {
-  # Short-lived credentials of the profile the user named for the AWS scenarios, in a profile of
-  # their own. They expire on their own.
+if ((Defined CACTUS_E2E_AWS) -eq '1') {
+  # The AWS scenarios' host profile: the instance role's credentials (terraform/iam.tf), which
+  # botocore and the AWS CLI find in the instance metadata for a profile that names none.
   New-Item -ItemType Directory -Force "$HOME\.aws" | Out-Null
-  Invoke-WebRequest -UseBasicParsing $CREDS_URL -OutFile "$HOME\.aws\credentials"
   $region = if (Defined CACTUS_E2E_REGION) { $CACTUS_E2E_REGION } else { 'eu-west-1' }
   "[profile cactus-e2e]`nregion = $region" | Set-Content -Encoding ascii "$HOME\.aws\config"
   $env:CACTUS_E2E_PROFILE = 'cactus-e2e'
@@ -76,6 +75,11 @@ foreach ($s in $suites) {
 & $py -m coverage xml -q -o "$out\coverage.xml" *> $null
 "$([Environment]::OSVersion.VersionString); $(& $py --version); $(docker version --format 'docker {{.Client.Version}} / {{.Server.Version}}' 2>&1)" | Set-Content "$out\platform.txt"
 tar -czf "$HOME\results.tgz" -C $out .
-Invoke-WebRequest -UseBasicParsing -Method Put -InFile "$HOME\results.tgz" -Uri $RESULTS_URL | Out-Null
-'results uploaded'
+# With the machine's role (it does not expire with the operator's credentials); else the presigned URL.
+& aws s3 cp --quiet --region $RESULTS_REGION "$HOME\results.tgz" $RESULTS_S3 2>$null
+if ($LASTEXITCODE -eq 0) { 'results uploaded' }
+else {
+  try { Invoke-WebRequest -UseBasicParsing -Method Put -InFile "$HOME\results.tgz" -Uri $RESULTS_URL | Out-Null; 'results uploaded (presigned URL)' }
+  catch { "results NOT uploaded: they stay in $HOME\results.tgz" }
+}
 $global:LASTEXITCODE = [int]($failed -gt 0)

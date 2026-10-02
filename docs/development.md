@@ -110,11 +110,11 @@ CACTUS_UI_TESTS=1 pytest tests/ui -m "not aws" -v -rs
 **The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server. The tests cover:
 
 - activation and the commands;
-- a server that cannot prove it holds the token, which gets nothing;
+- a server that cannot prove it holds the token, which gets nothing, and a changed `cactus.apiUrl`, checked before the token goes there;
 - version notices;
 - reports;
-- permissions (with `CACTUS_E2E_PROFILE`);
-- a real session started, stopped and started again;
+- permissions (with `CACTUS_E2E_PROFILE`; taking a grant back also needs `CACTUS_E2E_AWS_WRITE=1`);
+- a real session started, stopped and started again, and the events of sessions started elsewhere;
 - reconnecting after a server restart.
 
 ```bash
@@ -122,7 +122,7 @@ cd ui/vscode-extension && npm ci
 CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/ext xvfb-run -a npm test
 ```
 
-On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles.
+On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
 
 ## Platform test runs
 

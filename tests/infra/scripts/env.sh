@@ -8,8 +8,8 @@ export AWS_REGION=$(terraform -chdir="$INFRA/terraform" output -raw region)
 BUCKET=$(terraform -chdir="$INFRA/terraform" output -raw bucket)
 
 # job_vars <sh|ps1> <results-name>: the variables a job starts with, as shell or PowerShell
-# assignments: CODE_URL (the working tree), RESULTS_URL (where the job uploads <results-name>.tgz,
-# fetched afterwards with get.sh), and, when set here, CREDS_URL (aws-creds.sh), CACTUS_E2E_ROLE,
+# assignments: CODE_URL (the working tree), RESULTS_S3 / RESULTS_URL (where the job uploads
+# <results-name>.tgz, fetched afterwards with get.sh), and, when set here, CACTUS_E2E_AWS, CACTUS_E2E_ROLE,
 # CACTUS_E2E_REGION, CACTUS_E2E_MODEL, CACTUS_E2E_AWS_WRITE, CACTUS_E2E_SLOW and SUITES. The URLs carry temporary
 # credentials: never print them in logs.
 job_vars() {
@@ -18,7 +18,11 @@ job_vars() {
   _assign() { if [ "$kind" = ps1 ]; then echo "\$$1 = '$2'"; else echo "$1='$2'"; fi; }
   _assign CODE_URL "$("$here/push.sh")"
   _assign RESULTS_URL "$("$here/put-url.sh" "$name.tgz")"
-  for v in CREDS_URL CACTUS_E2E_ROLE CACTUS_E2E_REGION CACTUS_E2E_MODEL CACTUS_E2E_AWS_WRITE CACTUS_E2E_SLOW SUITES; do
+  # Preferred over RESULTS_URL where the machine's role can write (terraform/iam.tf): it does
+  # not expire with the operator's credentials.
+  _assign RESULTS_S3 "s3://$BUCKET/out/$name.tgz"
+  _assign RESULTS_REGION "$AWS_REGION"
+  for v in CACTUS_E2E_AWS CACTUS_E2E_ROLE CACTUS_E2E_REGION CACTUS_E2E_MODEL CACTUS_E2E_AWS_WRITE CACTUS_E2E_SLOW SUITES; do
     [ -n "${!v:-}" ] && _assign "$v" "${!v}"
   done
   return 0
