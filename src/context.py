@@ -208,6 +208,20 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
     return "\n".join(lines) + "\n"
 
 
+def render_budget_context(session_id: str, budget: list[str]) -> str:
+    """
+    The instructions of a session without AWS access (no_aws): nothing above
+    applies, but its budget (budget.context_lines) does, and the agent is
+    told it, since the budget is checked and enforced whether it knows or not.
+    """
+    return "\n".join([
+        "# Sandbox session (cactus)",
+        "",
+        f"This devcontainer was started by `cactus` (session `{session_id}`). It has no AWS credentials.",
+        "",
+    ] + budget)
+
+
 def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[list[str]]) -> list[str]:
     """What git and the network can reach from this container."""
     lines = ["## Git and network", ""]

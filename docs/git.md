@@ -112,7 +112,7 @@ Git on your machine runs the hooks and some settings of its repositories. So tha
     config    /home/me/project/tool/.git/config -> core.sshcommand
   ```
 
-Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. It is also in the session record and the activity report.
+Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
 
 ## Limits
 

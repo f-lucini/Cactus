@@ -22,7 +22,7 @@ import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
 from .config import Config, Layout, added, builtin_extensions, restrict, session_extensions
-from .context import render_context
+from .context import render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     AssumeRoleParams,
@@ -1303,14 +1303,20 @@ class Session:
         (ask_access), the journal's hooks, Bedrock. Rewritten when a grant
         changes the table of permissions.
         """
-        instructions = None
+        instructions = editor_instructions = None
+        budget = budget_context(self.config.budget, self.agents, self.config.analysis.monitor_minutes,
+                                aws=not self.config.no_aws)
         if self.config.ask_access and not self.config.no_aws:
-            instructions = render_context(
+            instructions = editor_instructions = render_context(
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
-                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title,
-                budget=budget_context(self.config.budget, self.agents, self.config.analysis.monitor_minutes,
-                                      aws=not self.config.no_aws))
+                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget)
+        elif self.config.no_aws and budget:
+            # No AWS rules to give, but the token budget is checked all the
+            # same: the agents are told it. Only theirs: without AWS the
+            # budget is tokens only, which the editor's own AI does not
+            # record, and its files are mounted only with requests on.
+            instructions = render_budget_context(self.session_id, budget)
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
@@ -1323,7 +1329,7 @@ class Session:
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
         # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it.
-        for name, content in editor_ai_files(self.editor.key, instructions).values():
+        for name, content in editor_ai_files(self.editor.key, editor_instructions).values():
             atomic_write(context_dir / name, content, 0o600)
 
     def _open_record_channel(self) -> None:
@@ -2076,16 +2082,20 @@ class Session:
               f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:
-        """
-        Diff the git state against the session start and report what is new.
+        self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start)
 
-        Nothing is moved or deleted: a legitimate `git init` plus `git remote add`
-        looks the same as a malicious one. The user gets the list and decides.
-        """
-        findings = snapshot_git_state(Path(self.workspace_path)) - self._git_state_at_start
-        self.metadata.git_findings = sorted(findings)
-        if not findings:
-            return
+
+def review_git_state(workspace_path: str, state_at_start: set[str] | list[str]) -> list[str]:
+    """
+    Diff the git state against the session start, print what is new and return it.
+
+    Nothing is moved or deleted: a legitimate `git init` plus `git remote add`
+    looks the same as a malicious one. The user gets the list and decides.
+    Shared by the normal stop and by `cactus stop` after a crashed session,
+    whose container wrote to the workspace just the same.
+    """
+    findings = snapshot_git_state(Path(workspace_path)) - set(state_at_start)
+    if findings:
         print("\n" + "=" * 60)
         print("GIT REVIEW: this session added or changed files that git runs on")
         print("YOUR HOST, outside the container:")
@@ -2093,6 +2103,7 @@ class Session:
         for line in describe_findings(findings):
             print(line)
         print("\nReview them before running git in this workspace on the host.")
+    return sorted(findings)
 
 
 def _clip_raw(data: Any) -> Optional[str]:
@@ -2197,6 +2208,14 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
         remove_git_tokens(layout.git_dir(active["session_id"]))
         metadata = load_metadata(session_dir)
         if metadata and not metadata.end_time:
+            # The session never got to its own git review, and its container
+            # could write to the workspace just the same: the review the
+            # normal stop runs. Advice only, so a failure does not stop the
+            # clean-up.
+            try:
+                metadata.git_findings = review_git_state(workspace_path, metadata.git_state_at_start)
+            except Exception as e:
+                print(f"Warning: the git review failed ({e}); check this workspace's .git before running git here.")
             metadata.end_time = _now()
             save_metadata(metadata, session_dir)
         print(f"Cleaned up after session {active['session_id']}.")

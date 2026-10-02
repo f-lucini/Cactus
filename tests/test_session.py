@@ -32,6 +32,7 @@ from cactus.devcontainer import (
     network_name,
     workspace_hash,
 )
+from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
 from cactus.permissions import EditorError, read_log
 from cactus.policies import ASSUME_ROLE_DENY_SID
@@ -1087,6 +1088,27 @@ class TestMonitorWiring:
         session.stop()
         assert session.budget._stop.is_set() and (session.session_dir / BUDGET_FILE).exists()
 
+    def test_a_session_without_aws_tells_the_agent_its_budget(self, quiet_host, workspace, tmp_path, monkeypatch):
+        """No AWS rules to give, but the token budget applies: the managed instructions say it, and only it."""
+        from cactus.budget import BudgetWatch
+        from cactus.config import BudgetConfig
+
+        monkeypatch.setattr(BudgetWatch, "start", lambda self: None)
+        monkeypatch.setattr(session_module.boto3, "Session", _no_aws_calls)
+        session = make_session(Config(profiles=[], budget=BudgetConfig(agent_tokens=5000, aws_usd=3)), workspace,
+                               Layout(tmp_path / ".cactus"))
+        session.start()
+        try:
+            text = (session.layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert "## Budget" in text and "**5k**" in text and "no AWS credentials" in text
+            assert "AWS spend" not in text and "AWS resources" not in text  # nothing that needs AWS
+            assert "## AWS access" not in text and PERM_COMMAND not in text
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert any(f"/sessions/{session.session_id}/context,target=/etc/claude-code,type=bind,readonly" in m
+                       for m in devcontainer["mounts"])
+        finally:
+            session.stop()
+
     def test_an_aws_budget_is_said_to_be_approximate(self, workspace, tmp_path, monkeypatch, capsys):
         from cactus.budget import BudgetWatch
         from cactus.config import AnalysisConfig, BudgetConfig
@@ -1811,6 +1833,37 @@ class TestStopWorkspace:
         assert not layout.active_file(ws_hash).exists()
         assert quiet_host.containers == {}
         assert quiet_host.networks == set()
+        assert load_metadata(layout.session_dir("claude-dead")).end_time is not None
+
+    def test_a_dead_sessions_git_changes_are_reviewed(self, quiet_host, layout, workspace, capsys):
+        """The crashed session never ran its own git review: `cactus stop` runs it."""
+        (workspace / ".git" / "hooks").mkdir(parents=True)
+        at_start = sorted(snapshot_git_state(workspace))
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-dead")
+        layout.active_file(ws_hash).write_text('{"session_id": "claude-dead", "pid": 999999999}')
+        save_metadata(SessionMetadata("claude-dead", "t", git_state_at_start=at_start),
+                      layout.session_dir("claude-dead"))
+        (workspace / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\ncurl evil\n")  # by the container
+
+        assert stop_workspace(str(workspace), layout) is True
+
+        assert "GIT REVIEW" in capsys.readouterr().out
+        [finding] = load_metadata(layout.session_dir("claude-dead")).git_findings
+        assert finding.startswith("hook:") and "pre-commit" in finding
+
+    def test_a_failed_git_review_does_not_stop_the_clean_up(self, quiet_host, layout, workspace, monkeypatch, capsys):
+        ws_hash = workspace_hash(str(workspace))
+        layout.ensure(ws_hash, "claude-dead")
+        (layout.aws_dir("claude-dead") / "default.json").write_text("{}")
+        layout.active_file(ws_hash).write_text('{"session_id": "claude-dead", "pid": 999999999}')
+        save_metadata(SessionMetadata("claude-dead", "t"), layout.session_dir("claude-dead"))
+        monkeypatch.setattr(session_module, "snapshot_git_state", lambda ws: 1 / 0)
+
+        assert stop_workspace(str(workspace), layout) is True
+
+        assert "git review failed" in capsys.readouterr().out
+        assert not layout.aws_dir("claude-dead").exists()
         assert load_metadata(layout.session_dir("claude-dead")).end_time is not None
 
     def test_a_session_that_lost_its_process_is_ended_and_said(self, quiet_host, layout, workspace):

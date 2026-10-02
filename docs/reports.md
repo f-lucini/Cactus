@@ -104,7 +104,7 @@ For one session: `-b tokens=500000,aws=5` (`0` sets none), or the start form's *
 | Tokens | You are offered **Stop session** | The session stops |
 | AWS spend | You are offered **Revoke AWS session** or **Stop session** | Its AWS credentials are revoked; the container keeps running ([Taking permissions back](permission-requests.md#taking-permissions-back)) |
 
-A session started from a terminal asks there: `[s]` stops it, `[r]` revokes its AWS credentials, Enter carries on. The agent is told its budget in its managed instructions and can read what it has used in `cactus-budget.txt`, read-only, in its managed directory.
+A session started from a terminal asks there: `[s]` stops it, `[r]` revokes its AWS credentials, Enter carries on. The agent is told its budget in its managed instructions, a session without AWS access (`-p none`) included, and can read what it has used in `cactus-budget.txt`, read-only, in its managed directory. With `ask_access: false` there are no managed instructions: only `cactus-budget.txt`.
 
 The budget is advice and a trigger, not a quota: the agent can go over it between two checks (a minute for tokens, a monitoring window for AWS).
 

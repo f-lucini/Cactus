@@ -305,11 +305,12 @@ def context_lines(budget: Any, agents: Sequence[Agent], monitor_minutes: int, aw
                      f"cost per hour while they run); over the budget, {what}. The estimate is approximate and "
                      f"misses costs CloudTrail does not show (data transfer, storage, per-request use): keep the "
                      f"real spend well within it.")
+    # Without AWS access there are no AWS resources to start: not a word on them.
+    resources = (", and do not start or leave running AWS resources the task does not need (stop or delete "
+                 "what you created for a test once it is done)") if aws else ""
     lines += [
-        "- Stay within it: prefer small, cheap steps, avoid re-reading large files or outputs you already have, "
-        "and do not start or leave running AWS resources the task does not need (stop or delete what you "
-        "created for a test once it is done). If the task cannot be done within the budget, say so to the "
-        "user before going over.",
+        "- Stay within it: prefer small, cheap steps, avoid re-reading large files or outputs you already "
+        f"have{resources}. If the task cannot be done within the budget, say so to the user before going over.",
     ]
     places = sorted({f"`{agent.managed_dir}/{AGENT_FILE}`" for agent in agents})
     if places:
