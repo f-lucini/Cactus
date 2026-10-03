@@ -893,7 +893,8 @@ class Session:
         try:
             self._sync_login()  # a refresh in the last second must reach the shared copy
             self._report_git_findings()
-            teardown_container(self.workspace_path, self.ws_hash, self.session_dir)
+            teardown_container(self.workspace_path, self.ws_hash, self.session_dir,
+                               recreated=self.editor.recreates_container)
             close_editor_window(self.workspace_path, self.ws_hash, self.editor)
             # Last, with the container gone: nothing can write to the
             # transcripts any more, and everything copied is checked once more.
@@ -1107,7 +1108,8 @@ class Session:
         for state in self._states:
             write_credential_file(state.credentials, self.aws_dir / f"{state.name}.json")
         if self._states or model_access:
-            write_aws_config([s.name for s in self._states], self.aws_dir, self.config.default_profile, model_access)
+            write_aws_config([s.name for s in self._states], self.aws_dir, self.config.default_profile, model_access,
+                             regions={s.name: s.region for s in self._states})
 
     def _expirations(self) -> list[datetime]:
         """What the rotator renews: the session's profiles (until revoked) and the agent's Bedrock profile."""
@@ -2119,18 +2121,25 @@ def _clip_raw(data: Any) -> Optional[str]:
 # How long the session window's extension gets to close the window (it looks
 # every half second) before the container it runs in is removed.
 WINDOW_CLOSE_GRACE = 2.0
+# How long an editor that recreates the container (launcher.Editor) gets to do
+# so before the stop looks for it again.
+RECREATE_GRACE = 6.0
 # How long `cactus stop` waits for a terminal session to see its stop request
 # before interrupting it with SIGTERM (Unix).
 STOP_SIGNAL_AFTER = 3.0
 
 
-def teardown_container(workspace_path: str, ws_hash: str, session_dir: Optional[Path] = None) -> None:
+def teardown_container(workspace_path: str, ws_hash: str, session_dir: Optional[Path] = None,
+                       recreated: bool = False) -> None:
     """
     Remove the workspace's container (so the next start rebuilds) and its network.
 
     With the session's directory, the editor window is asked to close first
     (STOP_MARKER, read by the session window's extension in the container), so
     it closes instead of showing a lost connection. The same on every platform.
+    `recreated`: the editor brings the container up again from devcontainer.json
+    while its window closes (Cursor). That one cannot start (its network goes
+    next) and is removed too, instead of being left until the next session.
     """
     container_id = find_container_by_workspace(workspace_path)
     if container_id:
@@ -2144,6 +2153,11 @@ def teardown_container(workspace_path: str, ws_hash: str, session_dir: Optional[
             print(f"Container {container_id[:12]} removed.")
         else:
             print(f"Warning: could not remove container {container_id[:12]}; remove it manually.")
+        if recreated:
+            time.sleep(RECREATE_GRACE)
+            again = find_container_by_workspace(workspace_path)
+            if again and remove_container(again):
+                print(f"Container {again[:12]}, created again by the editor, removed.")
     stop_proxy(ws_hash)  # egress: allowlist; nothing to do otherwise
     remove_network(network_name(ws_hash))
 

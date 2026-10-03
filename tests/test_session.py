@@ -1980,6 +1980,21 @@ def test_the_window_is_asked_to_close_before_the_container_goes(fake_docker, tmp
     assert seen == [True]
 
 
+def test_a_container_the_editor_brings_back_is_removed_too(tmp_path, monkeypatch):
+    """Cursor runs devcontainer.json again under its closing window: that container goes as well."""
+    found = iter(["first", "again"])
+    removed = []
+    monkeypatch.setattr(session_module, "find_container_by_workspace", lambda path: next(found, None))
+    monkeypatch.setattr(session_module, "remove_container", lambda cid: removed.append(cid) or True)
+    monkeypatch.setattr(session_module, "stop_proxy", lambda key: None)
+    monkeypatch.setattr(session_module, "remove_network", lambda name: True)
+    session_module.teardown_container(str(tmp_path), "abc123", recreated=True)
+    assert removed == ["first", "again"]
+    found, removed[:] = iter(["first", "again"]), []
+    session_module.teardown_container(str(tmp_path), "abc123")  # VS Code: no second look
+    assert removed == ["first"]
+
+
 def test_wait_returns_on_a_stop_request(layout, monkeypatch):
     """`cactus stop` on a terminal session: the loop sees the request and the teardown runs."""
     fake = SimpleNamespace(layout=layout, session_id="claude-x", _channel=None,

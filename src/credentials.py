@@ -173,25 +173,33 @@ def write_credential_file(credentials: SessionCredentials, path: Path) -> None:
 
 
 def write_aws_config(profiles: list[str], aws_dir: Path, default_profile: Optional[str] = None,
-                     agent_profile: Optional[tuple[str, str]] = None) -> Path:
+                     agent_profile: Optional[tuple[str, str]] = None,
+                     regions: Optional[dict[str, str]] = None) -> Path:
     """
     Write the AWS config the container sees: one credential_process profile per
-    session profile. Each profile keeps its exact name. An optional default_profile
+    session profile. Each profile keeps its exact name and, from `regions`, the
+    region the session resolved for it (the one the report scans): without it,
+    a call to a regional service fails with NoRegion. An optional default_profile
     is also written as [default] (aliasing to that profile's credentials).
     `agent_profile` (name, region) is the profile the agent signs in to
     Bedrock with (auth `bedrock`), written the same way with its region.
     """
+    regions = regions or {}
     lines = []
-    for profile in profiles:
-        lines.append(f"[profile {profile}]")
+
+    def section(header: str, profile: str) -> None:
+        lines.append(header)
         lines.append(f"credential_process = cat {AWS_MOUNT}/{profile}.json")
+        if regions.get(profile):
+            lines.append(f"region = {regions[profile]}")
         lines.append("")
+
+    for profile in profiles:
+        section(f"[profile {profile}]", profile)
 
     # Add a [default] section if requested (points to a specific profile's credentials)
     if default_profile and default_profile in profiles:
-        lines.append("[default]")
-        lines.append(f"credential_process = cat {AWS_MOUNT}/{default_profile}.json")
-        lines.append("")
+        section("[default]", default_profile)
 
     if agent_profile:
         name, region = agent_profile

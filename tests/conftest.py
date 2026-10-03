@@ -67,6 +67,7 @@ def no_window_close_wait(monkeypatch):
     """The grace the session window gets to close itself is real time: none in tests."""
     from cactus import session
     monkeypatch.setattr(session, "WINDOW_CLOSE_GRACE", 0)
+    monkeypatch.setattr(session, "RECREATE_GRACE", 0)
 
 
 @pytest.fixture(autouse=True)

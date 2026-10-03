@@ -23,7 +23,7 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 | `default_profile` | none | A profile also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-r PROFILE=ROLE` |
-| `region` | each profile's | STS region. CLI: `--region` |
+| `region` | each profile's | STS region, and the region of the profiles in the container. CLI: `--region` |
 
 ## 2. Session policies
 

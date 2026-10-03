@@ -64,7 +64,7 @@ Codex runs in **full access mode**: its own sandbox cannot run in the locked-dow
 
 Both editors open the session as a dev container (a container the editor works in like a local folder), with their Dev Containers extension: `ms-vscode-remote.remote-containers` in VS Code, `anysphere.remote-containers` in Cursor (offered when you install "Dev Containers"). The `code` or `cursor` command must be on the `PATH`. With no agent chosen, a Cursor session runs [the editor's own AI](#the-editors-own-ai).
 
-**The window at stop.** The *Cactus session window* extension closes it. In Cursor, it starts only once Cursor starts its extensions, which may wait until you sign in to Cursor. Outside WSL the Cursor window can stay open, and Cursor then creates a container that cannot start. The next session's stop removes it, or `docker rm` it. Close the Cursor window before you stop, and [keep it from reopening](platforms.md#keep-the-editor-from-reopening-a-finished-session).
+**The window at stop.** The *Cactus session window* extension closes it. Outside WSL the Cursor window can stay open: on Ubuntu, Cursor 3 first asks *Close this window?* (answer **Close**, or tick *Don't ask again*). Cursor also creates the container again as its window closes; that one cannot start, and the stop removes it a few seconds later. Close the Cursor window before you stop, and [keep it from reopening](platforms.md#keep-the-editor-from-reopening-a-finished-session).
 
 ## Kiro
 

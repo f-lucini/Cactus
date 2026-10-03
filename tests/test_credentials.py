@@ -118,6 +118,13 @@ class TestCredentialFiles:
         assert f"[default]\ncredential_process = cat {AWS_MOUNT}/prod.json" in content
         assert "[profile prod]\n" in content  # still reachable under its own name
 
+    def test_aws_config_carries_each_profile_region(self, tmp_path):
+        """A regional call in the container goes where the session (and its report) looks, not NoRegion."""
+        write_aws_config(["dev", "prod"], tmp_path, default_profile="prod", regions={"dev": "eu-west-1", "prod": "us-east-2"})
+        content = (tmp_path / "config").read_text()
+        assert f"[profile dev]\ncredential_process = cat {AWS_MOUNT}/dev.json\nregion = eu-west-1\n" in content
+        assert f"[default]\ncredential_process = cat {AWS_MOUNT}/prod.json\nregion = us-east-2\n" in content
+
     def test_aws_config_ignores_a_default_profile_not_in_the_list(self, tmp_path):
         write_aws_config(["dev"], tmp_path, default_profile="prod")
         assert "[default]" not in (tmp_path / "config").read_text()

@@ -73,6 +73,9 @@ class Editor:
     # It brings an AI of its own: a session then needs no agent of cactus's,
     # and gets none unless one is chosen (agents.py, editor_ai_files).
     own_ai: bool = False
+    # It brings the container up again from devcontainer.json when it is removed
+    # under a window still closing: the stop then removes that one too.
+    recreates_container: bool = False
 
 
 VSCODE = Editor(
@@ -92,6 +95,7 @@ CURSOR = Editor(
            "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
     experimental=True,
     own_ai=True,
+    recreates_container=True,
 )
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
