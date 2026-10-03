@@ -27,9 +27,10 @@ export interface CactusTestApi {
 export async function activated(): Promise<CactusTestApi> {
   const extension = vscode.extensions.getExtension<CactusTestApi | undefined>(EXTENSION_ID);
   assert.ok(extension, `${EXTENSION_ID} is not loaded`);
-  const exports = await extension.activate();
-  assert.ok(exports, 'the extension exported no views: it is not running as an extension test');
-  return exports;
+  // Not `exports`: compiled to CommonJS, that name would shadow the module's own (EXTENSION_ID).
+  const api = await extension.activate();
+  assert.ok(api, 'the extension exported no views: it is not running as an extension test');
+  return api;
 }
 
 export function escapeRegExp(text: string): string {

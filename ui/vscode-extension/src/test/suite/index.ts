@@ -52,6 +52,13 @@ export function run(): Promise<void> {
     mocha.addFile(path.join(__dirname, file));
   }
   return new Promise((resolve, reject) => {
-    mocha.run((failures) => (failures > 0 ? reject(new Error(`${failures} test(s) failed`)) : resolve()));
+    const runner = mocha.run((failures) => {
+      // Read by runTest.ts: an editor other than VS Code (Cursor) may exit 0 whatever this returns.
+      const result = process.env.CACTUS_EXT_RESULT;
+      if (result) {
+        fs.writeFileSync(result, JSON.stringify({ tests: runner.total, failures }));
+      }
+      return failures > 0 ? reject(new Error(`${failures} test(s) failed`)) : resolve();
+    });
   });
 }

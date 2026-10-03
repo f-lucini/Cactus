@@ -130,7 +130,8 @@ export async function removeHostPath(target: string): Promise<void> {
   if (host.distro) {
     await run('rm', ['-rf', target]);
   } else {
-    fs.rmSync(target, { recursive: true, force: true });
+    // Retried: on Windows a file the stopping session or the server still holds open refuses (EBUSY, EPERM).
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   }
 }
 

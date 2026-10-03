@@ -22,6 +22,9 @@
  *   server's log.
  * - CACTUS_EXT_VSCODE: the VS Code version to download (default stable),
  *   cached in .vscode-test/; 1.101 at least (mocha 12, see suite/index.ts).
+ * - CACTUS_EXT_EDITOR: instead, the executable of an installed editor built on
+ *   VS Code (Cursor, Kiro): the extension installs in them as it is, and this
+ *   runs the same tests there, with a profile of their own.
  * - CACTUS_E2E_PROFILE (and CACTUS_E2E_ROLE): an AWS profile with the cactus
  *   role, for the permission-request tests; skipped without it. Its
  *   credentials may come from anywhere (SSO, keys, the instance role).
@@ -47,8 +50,10 @@ async function main(): Promise<number> {
   }
   const extensionRoot = path.resolve(__dirname, '..', '..');
   const cache = path.join(extensionRoot, '.vscode-test');
+  const editor = process.env.CACTUS_EXT_EDITOR || '';
+  const profile = editor ? `-${path.parse(editor).name.toLowerCase()}` : '';
   // A fresh profile every run: only this extension, and its settings only.
-  const userData = path.join(cache, 'cactus-user-data');
+  const userData = path.join(cache, `cactus-user-data${profile}`);
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
   fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({
@@ -66,13 +71,30 @@ async function main(): Promise<number> {
     console.log(`Starting the Cactus server on ${apiUrl} with ${host.python}${host.distro ? ` in ${host.distro}` : ''}`);
     await startServer();
   }
+  // The suite's own count of failures (suite/index.ts), not the editor's exit code alone.
+  const result = path.join(cache, `cactus-result${profile}.json`);
+  fs.rmSync(result, { force: true });
   try {
     await runTests({
-      version: process.env.CACTUS_EXT_VSCODE || 'stable',
+      ...(editor ? { vscodeExecutablePath: editor } : { version: process.env.CACTUS_EXT_VSCODE || 'stable' }),
       extensionDevelopmentPath: extensionRoot,
       extensionTestsPath: path.join(__dirname, 'suite', 'index'),
-      launchArgs: [`--user-data-dir=${userData}`, `--extensions-dir=${path.join(cache, 'cactus-extensions')}`],
+      launchArgs: [
+        `--user-data-dir=${userData}`, `--extensions-dir=${path.join(cache, `cactus-extensions${profile}`)}`,
+        // Cursor opens its agents' window (Glass) by default, which loads no extension's contributions.
+        ...(profile === '-cursor' ? ['--no-glass'] : []),
+      ],
+      extensionTestsEnv: { CACTUS_EXT_RESULT: result },
     });
+    if (!fs.existsSync(result)) {
+      console.error('The integration tests did not finish: the suite wrote no result.');
+      return 1;
+    }
+    const { failures } = JSON.parse(fs.readFileSync(result, 'utf8')) as { failures: number };
+    if (failures > 0) {
+      console.error(`The integration tests failed: ${failures} test(s) failed (the editor exited 0)`);
+      return 1;
+    }
     return 0;
   } catch (error) {
     console.error(`The integration tests failed: ${error}`);

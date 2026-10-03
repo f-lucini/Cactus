@@ -31,11 +31,12 @@ describe('Reports view', function () {
   before(async function () {
     sessionsDir = hostJoin(await cactusBase(), 'sessions');
     const now = Date.now();
-    for (const [id, minutesAgo] of [[scanned, 2], [unscanned, 1]] as const) {
-      const start = now - minutesAgo * 60_000;
+    for (const [id, minutesAhead] of [[scanned, 1], [unscanned, 2]] as const) {
+      const start = now + minutesAhead * 60_000;
       const meta = {
         session_id: id,
-        // The newest: the server lists the ten latest sessions only.
+        // The newest, a little ahead of now: the server lists the ten latest sessions only, and the
+        // same tests just run in another editor leave sessions of a minute ago.
         start_time: isoTime(start),
         end_time: isoTime(start + 30_000),
         workspace_path: hostJoin(await cactusBase(), '..', `cactus-ext-report-${id}`),

@@ -22,7 +22,13 @@ describe('Activation and sign-in', function () {
     const declared: string[] = (vscode.extensions.getExtension(EXTENSION_ID)?.packageJSON.contributes.commands ?? [])
       .map((c: { command: string }) => c.command);
     assert.ok(declared.length > 0, 'package.json declares no command');
-    const registered = (await vscode.commands.getCommands(true)).filter((c) => c.startsWith('cactus.'));
+    // The editor's own commands for each view the extension contributes (focus, open, move, hide...).
+    const views: string[] = Object.values(
+      (vscode.extensions.getExtension(EXTENSION_ID)?.packageJSON.contributes.views ?? {}) as Record<string, { id: string }[]>,
+    ).flat().map((v) => v.id);
+    const generated = (c: string) => views.some((view) => c.startsWith(`${view}.`) && !declared.includes(c));
+    const registered = (await vscode.commands.getCommands(true))
+      .filter((c) => c.startsWith('cactus.') && !generated(c));
     assert.deepStrictEqual(declared.filter((c) => !registered.includes(c)), [], 'declared but not registered');
     assert.deepStrictEqual(registered.filter((c) => !declared.includes(c)), [], 'registered but not declared');
   });
