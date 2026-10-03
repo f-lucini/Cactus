@@ -49,6 +49,7 @@ from .agents import CLAUDE_CODE, CODEX
 from .config import AWS_DENY, Config, restrict
 from .launcher import VSCODE
 from .credentials import atomic_write
+from .host import limits_refused, resource_limits
 
 PROXY_DIR = Path(__file__).resolve().parent / "egress-proxy"
 PROXY_IMAGE = "cactus-egress-proxy"
@@ -222,18 +223,24 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
     if devcontainer._docker("network", "inspect", outbound).returncode != 0 and \
             devcontainer._docker("network", "create", "--driver", "bridge", outbound).returncode != 0:
         raise EgressError(f"cannot create the outbound network {outbound}")
-    command = [
-        "run", "-d", "--name", name, "--network", internal_network,
-        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-        "--pids-limit", "128", "--memory", "256m", "--cpus", "1",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
-        "--label", f"cactus.egress={key}",
-        *devcontainer.bind_mount(config_dir / CONFIG_FILE, CONFIG_MOUNT, readonly=True),
-        *devcontainer.bind_mount(log_dir, LOG_MOUNT),
-    ]
-    if hasattr(os, "getuid"):
-        command += ["--user", f"{os.getuid()}:{os.getgid()}"]  # owns the log directory
-    result = devcontainer._docker(*command, PROXY_IMAGE)
+    def command() -> list[str]:
+        args = [
+            "run", "-d", "--name", name, "--network", internal_network,
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+            *resource_limits(128, "256m", 1),
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+            "--label", f"cactus.egress={key}",
+            *devcontainer.bind_mount(config_dir / CONFIG_FILE, CONFIG_MOUNT, readonly=True),
+            *devcontainer.bind_mount(log_dir, LOG_MOUNT),
+        ]
+        if hasattr(os, "getuid"):
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]  # owns the log directory
+        return [*args, PROXY_IMAGE]
+
+    result = devcontainer._docker(*command())
+    if result.returncode != 0 and limits_refused(result.stderr or result.stdout):
+        devcontainer._docker("rm", "-f", name)  # created, not started
+        result = devcontainer._docker(*command())
     if result.returncode != 0:
         raise EgressError(f"cannot start the egress proxy: {(result.stderr or result.stdout).strip()[-400:]}")
     if devcontainer._docker("network", "connect", outbound, name).returncode != 0:

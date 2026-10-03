@@ -435,6 +435,8 @@ class TestCodexSandbox:
         assert 'model_reasoning_effort="low"' in cmd
         assert cmd[cmd.index("--output-schema") + 1] == SCHEMA_MOUNT and cmd[-1] == "-"
         assert bind(tmp_path / "login", CODEX_LOGIN_MOUNT) in cmd
+        # Its scratch symlinks in memory: a Windows host's mount refuses them (Codex then cannot start).
+        assert f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864" in cmd
         assert bind(SYSTEM_PROMPT_FILE, SYSTEM_MOUNT, ro=True) in cmd and bind(SCHEMA_FILE, SCHEMA_MOUNT, ro=True) in cmd
         assert "--read-only" in cmd and cmd[cmd.index("--cap-drop") + 1] == "ALL"
 
@@ -498,6 +500,18 @@ class TestCodexSandbox:
         assert (claude.agent, claude.image, claude.context) == (CLAUDE_CODE, "cactus-analyzer", ANALYZER_DIR)
         policy = analysis_policy(Config(egress=EgressConfig(analysis=True), analysis=AnalysisConfig(engine="codex")))
         assert "api.openai.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]
+
+    def test_a_login_made_on_the_host_is_used_before_any_session(self, tmp_path):
+        """`cactus scan` with no session yet: the host's own Claude login becomes the shared one."""
+        from cactus.analyzer import analysis_sandbox
+        from cactus.config import Config, Layout
+
+        host = tmp_path / "host-claude" / ".credentials.json"  # conftest's stand-in for ~/.claude
+        host.parent.mkdir()
+        expires = int(time.time() * 1000) + 3600 * 1000
+        host.write_text(json.dumps({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": expires}}))
+        sandbox = analysis_sandbox(Config(), Layout(tmp_path / "base"))
+        assert sandbox.login_file.read_bytes() == host.read_bytes()
 
 
 class TestOnBedrock:

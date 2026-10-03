@@ -161,6 +161,7 @@ docker rm <id>
 
 - **Capabilities**: Docker shows `ALL` dropped, Podman lists what it removed. The enforced set is the same.
 - **File modes on native Windows**: mounted files show mode `0777`. Read-only mounts stay read-only, so the container still cannot change the credentials, session files, `.git/config` or `.git/hooks`. But SSH refuses such a private key: use `git.credentials`, not `git.ssh_key` ([Git security](git.md)).
+- **Resource limits with Podman on Windows**: Podman's machine on WSL hands its containers no cgroup controller, so no container there can be limited in memory, processes or CPU. Cactus warns once and runs its own helpers (the egress proxy, the analysis sandbox) without those limits. Their isolation is unchanged: no capabilities, a read-only root, their own network.
 - **File ownership on macOS with colima**: any container user can write shared files, except read-only mounts. Nothing to set up.
 - **Reaching the host**: on Docker Desktop and colima (as `host.lima.internal` or `host.docker.internal`), containers can reach your machine's `127.0.0.1`, where the Web UI's API listens. Its token keeps them out ([The Web UI server](design/overview.md#the-web-ui-and-its-tokens)). With Podman on Windows, containers cannot reach the API.
 

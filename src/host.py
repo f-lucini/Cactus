@@ -10,6 +10,7 @@ reached with the docker CLI, VS Code on Windows).
 
 import os
 import platform
+import re
 import socket
 import subprocess
 from pathlib import Path
@@ -130,6 +131,40 @@ def ensure_wsl_interop(environ=None) -> None:
         if str(server) != current and unix_socket_answers(str(server)):
             env["WSL_INTEROP"] = str(server)
             return
+
+
+# --- container resource limits ------------------------------------------------
+
+# What an engine that cannot apply cgroup limits answers: a Podman machine on
+# WSL without systemd delegates no controller to its containers
+# (/sys/fs/cgroup/non-systemd/...), so --memory, --pids-limit and --cpus each
+# make crun refuse to start the container.
+_LIMITS_REFUSED = re.compile(r"memory\.max|controller `\w+` is not available|cgroup.*(not supported|no such file)", re.I)
+_limits = {"enabled": True}
+
+
+def resource_limits(pids: int, memory: str, cpus: int) -> list[str]:
+    """`docker run` flags that cap a helper container (the egress proxy, the analysis sandbox), or none where the engine refused them."""
+    if not _limits["enabled"]:
+        return []
+    return ["--pids-limit", str(pids), "--memory", memory, "--cpus", str(cpus)]
+
+
+def limits_refused(output: str) -> bool:
+    """
+    True when `output` (a failed `docker run`'s) says the engine cannot apply
+    the limits: they are then left out for the rest of this process, with a
+    warning, and the caller starts the container again. They only bound what
+    a runaway helper can use; the isolation (no capabilities, read-only root,
+    its own network) does not depend on them.
+    """
+    if not _limits["enabled"] or not _LIMITS_REFUSED.search(output or ""):
+        return False
+    _limits["enabled"] = False
+    print("Warning: this container engine cannot limit the memory, processes and CPU of a container "
+          "(no cgroup controller delegated, e.g. a Podman machine without systemd): Cactus's helper "
+          "containers run without those limits.")
+    return True
 
 
 def unix_socket_answers(path: str) -> bool:

@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import subprocess
 
 import pytest
 
@@ -241,6 +242,33 @@ class TestDockerAndSession:
         assert json.loads((tmp_path / "egress" / "config" / "egress.json").read_text())["ports"] == [443]
         egress.stop_proxy("abc")
         assert ["rm", "-f", "cactus-egress-abc"] in fake_docker.calls
+
+    def test_an_engine_without_cgroup_limits_runs_the_proxy_without_them(self, fake_docker, tmp_path, monkeypatch,
+                                                                          capsys):
+        """A Podman machine without systemd: crun refuses --memory; the proxy starts again, unlimited, with a warning."""
+        from cactus import host
+
+        monkeypatch.setitem(host._limits, "enabled", True)
+        fake_docker.networks.add("cactus-abc")
+        real = egress.devcontainer._docker
+
+        def refuse_limits(*args, **kwargs):
+            if args[0] == "run" and "--memory" in args:
+                fake_docker.calls.append(list(args))
+                return subprocess.CompletedProcess(args, 125, "", "Error response from daemon: crun: open `memory.max` "
+                                                                  "for writing: No such file or directory")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(egress.devcontainer, "_docker", refuse_limits)
+        egress.start_proxy("abc", "cactus-abc", egress.session_policy(Config()), tmp_path / "egress")
+        runs = [c for c in fake_docker.calls if c[0] == "run"]
+        assert len(runs) == 2 and "--memory" in runs[0]
+        assert not {"--memory", "--pids-limit", "--cpus"} & set(runs[1])
+        assert "cannot limit the memory" in capsys.readouterr().out
+        assert host.resource_limits(1, "1m", 1) == []  # for the rest of the process, without asking again
+        # Any other failure is not taken for that.
+        monkeypatch.setitem(host._limits, "enabled", True)
+        assert not host.limits_refused("docker: Error response from daemon: no such image")
 
     def test_devcontainer_env(self, tmp_path):
         env = egress.EgressSetup("cactus-egress-x", [], tmp_path).env()

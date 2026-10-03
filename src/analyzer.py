@@ -41,7 +41,8 @@ from .agents import CLAUDE_CODE, CODEX, Agent, bedrock_env, toml_string
 from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
 from .credentials import atomic_write, profile_credentials, write_credential_file
 from .devcontainer import bind_mount
-from .login import CREDENTIALS_FILE, has_login, sync_login
+from .host import limits_refused, resource_limits
+from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
 
 
 ANALYZER_DIR = Path(__file__).resolve().parent / "sandbox"
@@ -145,13 +146,25 @@ def sandbox_bedrock(config: Config) -> Optional[SandboxBedrock]:
 
 
 def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
-    """The sandbox for `analysis.engine` claude or codex (bedrock needs none)."""
+    """
+    The sandbox for `analysis.engine` claude or codex (bedrock needs none).
+    With a login, the newest one becomes the shared copy first, as at a
+    session's start: a `cactus scan` or the help assistant run before any
+    session then finds the agent's login made on the host.
+    """
     bedrock = sandbox_bedrock(config)
     if config.analysis.engine == ANALYSIS_ENGINE_CODEX:
-        return Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR, layout.agent_auth(CODEX) / CODEX.login_file,
-                       bedrock=bedrock)
-    return Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
-                   ANALYZER_TOKEN_FILE, bedrock=bedrock)
+        sandbox = Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR,
+                          layout.agent_auth(CODEX) / CODEX.login_file, bedrock=bedrock)
+    else:
+        sandbox = Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
+                          ANALYZER_TOKEN_FILE, bedrock=bedrock)
+    if bedrock is None:
+        try:
+            refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent)
+        except Exception:  # the workspaces' copies were written by containers: never fatal, as in a session
+            pass
+    return sandbox
 
 
 class AnalysisError(Exception):
@@ -420,6 +433,18 @@ def docker_run_command(
     ]
 
 
+def _limits_refused(result: subprocess.CompletedProcess, container: str) -> bool:
+    """
+    `docker run` failed (125: before the container ran) because the engine
+    cannot apply the limits; the container it created is removed, so that its
+    name is free for the next attempt.
+    """
+    if result.returncode != 125 or not limits_refused(f"{result.stderr or ''}\n{result.stdout or ''}"):
+        return False
+    subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
+    return True
+
+
 def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[dict[str, str]]) -> list[str]:
     """`docker run` with the sandbox's limits, the same for both CLIs."""
     command = [
@@ -429,9 +454,7 @@ def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[
         "--mount", "type=tmpfs,destination=/home/analyzer,tmpfs-size=134217728,tmpfs-mode=1777",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true",
-        "--pids-limit", "128",
-        "--memory", "1g",
-        "--cpus", "2",
+        *resource_limits(128, "1g", 2),
     ]
     if name:
         command += ["--name", name]
@@ -464,7 +487,10 @@ def codex_run_command(
     """
     command = _locked_down_run(name, network, env)
     if login_dir is not None:
-        command += bind_mount(login_dir, CODEX_LOGIN_MOUNT)
+        # Codex keeps its scratch files (PATH aliases: symlinks) in CODEX_HOME/tmp: in memory, not
+        # in the login copy's folder, where a Windows host's mount allows no symlink.
+        command += [*bind_mount(login_dir, CODEX_LOGIN_MOUNT),
+                    "--mount", f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864"]
     if aws_dir is not None:
         command += bind_mount(aws_dir, AWS_MOUNT, readonly=True)
     provider: list[str] = []
@@ -601,14 +627,17 @@ def run_analysis(
         aws_dir = bedrock_credentials(bedrock, prompt_file.parent) if bedrock is not None else None
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
         with _network(egress, container, prompt_file.parent) as (network, proxy_env):
-            command = docker_run_command(
-                image, prompt_file, auth, system_prompt_file.read_text(encoding="utf-8"),
-                json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
-                debug_dir=debug_dir, name=container, network=network, env=proxy_env, model=model,
-                bedrock=bedrock, aws_dir=aws_dir,
-            )
+            def command() -> list[str]:
+                return docker_run_command(
+                    image, prompt_file, auth, system_prompt_file.read_text(encoding="utf-8"),
+                    json.dumps(json.loads(schema_file.read_text(encoding="utf-8")), separators=(",", ":")),
+                    debug_dir=debug_dir, name=container, network=network, env=proxy_env, model=model,
+                    bedrock=bedrock, aws_dir=aws_dir,
+                )
             env = {**os.environ, auth.env_var: auth.token} if auth.env_var else None
-            result = runner(command, env, timeout)
+            result = runner(command(), env, timeout)
+            if _limits_refused(result, container):  # this engine applies no cgroup limits: once more without them
+                result = runner(command(), env, timeout)
         last_error = last_cli_error(debug_dir) if result.returncode != 0 else None
     finally:
         finish_auth(auth, login_file)
@@ -640,10 +669,13 @@ def _run_codex(
         aws_dir = bedrock_credentials(bedrock, prompt_file.parent) if bedrock is not None else None
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
         with _network(egress, container, prompt_file.parent) as (network, proxy_env):
-            command = codex_run_command(image, prompt_file, auth.login_dir, system_prompt_file, schema_file,
-                                        name=container, network=network, env=proxy_env, effort=effort,
-                                        bedrock=bedrock, aws_dir=aws_dir)
-            result = runner(command, None, timeout)
+            def command() -> list[str]:
+                return codex_run_command(image, prompt_file, auth.login_dir, system_prompt_file, schema_file,
+                                         name=container, network=network, env=proxy_env, effort=effort,
+                                         bedrock=bedrock, aws_dir=aws_dir)
+            result = runner(command(), None, timeout)
+            if _limits_refused(result, container):
+                result = runner(command(), None, timeout)
     finally:
         finish_auth(auth, login_file, CODEX)
         if aws_dir is not None:
