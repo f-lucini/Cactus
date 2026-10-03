@@ -19,7 +19,7 @@ Working notes for whoever touches the tests or the test machines: the traps foun
 | Unit | `tests/*.py` | none | nothing. AWS is stubbed (`Stubber`), Docker faked (`tests/conftest.py`), the AI review stubbed |
 | End-to-end | `tests/e2e/` | `CACTUS_E2E=1` | Docker, the Dev Containers CLI; per marker, more |
 | Web UI | `tests/ui/` | `CACTUS_UI_TESTS=1` | Playwright's Chromium, `ui/web/dist` built; Docker for the live session |
-| Extension | `ui/vscode-extension/src/test/` | `CACTUS_EXT_TESTS=1` (`npm test`) | a display (Xvfb on Linux); VS Code is downloaded into `.vscode-test/` |
+| Extension | `ui/vscode-extension/src/test/` | `CACTUS_EXT_TESTS=1` (`npm test`) | a display (Xvfb on Linux); VS Code is downloaded into `.vscode-test/`, or `CACTUS_EXT_EDITOR` names an installed Cursor or Kiro to run the same tests in |
 | Desktop checks | `tests/infra/scripts/*-agents.*` | run by `full-run.sh` | a desktop session, the editors installed |
 
 The end-to-end markers:

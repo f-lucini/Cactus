@@ -60,7 +60,7 @@ pytest tests/e2e -m "not aws" -v -s
 | `test_no_aws_git_e2e.py` | A `-p none` session: confinement. Git reads only the session's config, serves the token for allowed repositories only, ignores a planted `~/.gitconfig`. The token is deleted at stop | Docker, Dev Containers CLI |
 | `test_egress_e2e.py` | An allowlist session: allowed hosts answer, others get the proxy's 403, there is no route around the proxy, refusals are logged, stop removes the proxy. With AWS, the CLI reaches STS through it | + internet; `aws` for the last class |
 | `test_devcontainer_e2e.py` | The default AWS session: identity, profiles, read-only mounts, rotation, `cactus-perm` round trip, stop | + `aws sso login` (`aws` marker) |
-| `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`), driven by a scripted model in the container (`mock_models.py`: no account, no tokens). Each prompt and tool call reaches the host's journal before it runs. A rewritten or truncated transcript is caught. Nothing runs while the session process is paused (POSIX). Codex uses the container as its sandbox. With Kiro installed, Cactus starts Kiro's container, and sshd answers over `docker exec` with nothing listening and no forwarding back | Docker, Dev Containers CLI; Kiro and the internet for the last test (`network`) |
+| `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`), driven by a scripted model in the container (`mock_models.py`: no account, no tokens). Each prompt and tool call reaches the host's journal before it runs. A rewritten or truncated transcript is caught. Nothing runs while the session process is paused (POSIX). Codex uses the container as its sandbox. With no agent in Cursor, only the hooks for Cursor's own AI are in the container, and its records reach the journal. With Kiro installed, Cactus starts Kiro's container, and sshd answers over `docker exec` with nothing listening and no forwarding back | Docker, Dev Containers CLI; Kiro and the internet for the last test (`network`) |
 | `test_sandbox_tools_e2e.py` | The analysis sandbox's Claude CLI, signed in on Bedrock, offers the model no tool but the one that returns its answer; no model call | Docker |
 | `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login (and a Codex login for the Codex sandbox), `CACTUS_E2E_MODEL=1` |
 | `test_budget_e2e.py` | The real Claude Code CLI on a scripted model passes a 10-token budget. Without `enforce`: one alert, and the session runs on. With `enforce`: the session stops itself and leaves nothing behind | Docker, Dev Containers CLI |
@@ -122,11 +122,11 @@ cd ui/vscode-extension && npm ci
 CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/ext xvfb-run -a npm test
 ```
 
-On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
+On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. To run the same tests in Cursor or Kiro, set `CACTUS_EXT_EDITOR` to the editor's executable. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
 
 ## Platform test runs
 
-These suites, the end-to-end set and the desktop checks (every agent in every editor) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, native Windows, Windows from WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
+These suites (the extension's in VS Code, Cursor and Kiro), the end-to-end set and the desktop checks (every agent in every editor, no agent in Cursor and Kiro, both agents in VS Code) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, native Windows, Windows from WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
 
 It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac (EC2, or the cheaper Scaleway) is billed 24 hours at least.
 

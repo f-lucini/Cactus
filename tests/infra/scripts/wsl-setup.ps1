@@ -12,15 +12,20 @@ $base = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current'
 $file = 'ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
 if (-not ((wsl.exe --list --quiet) -replace "`0", '' | Select-String -SimpleMatch -Quiet $distro)) {
   Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile "$env:TEMP\$file"
-  $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS").Content
+  # As a file: Windows PowerShell returns a body it does not take for text as bytes, not a string.
+  Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile "$env:TEMP\SHA256SUMS"
+  $sums = Get-Content -Raw "$env:TEMP\SHA256SUMS"
   $want = ($sums -split "`n" | Where-Object { $_ -match [regex]::Escape($file) } | ForEach-Object { ($_ -split '\s+')[0] })
   $got = (Get-FileHash "$env:TEMP\$file" -Algorithm SHA256).Hash.ToLower()
   if (-not $want -or $got -ne $want.ToLower()) { throw "$file does not match SHA256SUMS ($got)" }
   New-Item -ItemType Directory -Force "$HOME\wsl\$distro" | Out-Null
   wsl.exe --import $distro "$HOME\wsl\$distro" "$env:TEMP\$file" --version 2
-  Remove-Item "$env:TEMP\$file"
+  Remove-Item "$env:TEMP\$file", "$env:TEMP\SHA256SUMS"
 }
 wsl.exe --set-default $distro
+# From here on, native commands: in a job (as-tester.py, all output redirected) Windows PowerShell
+# turns their first line on stderr into an error, which 'Stop' would make fatal. Exit codes decide.
+$ErrorActionPreference = 'Continue'
 
 # As root inside: the user `tester` (passwordless sudo: a throwaway machine), systemd, Docker
 # Engine, the tools. Line endings: the script crosses to Linux through a file.
@@ -47,9 +52,11 @@ npx -y playwright install-deps chromium >/dev/null 2>&1
 '@
 $setup -replace "`r", '' | Set-Content -Encoding ascii -NoNewline C:\tests\wsl-setup.sh
 wsl.exe -d $distro -u root -- bash /mnt/c/tests/wsl-setup.sh
+if ($LASTEXITCODE -ne 0) { throw "the setup inside $distro failed (exit $LASTEXITCODE)" }
 # systemd and the default user take effect at the distribution's next start.
 wsl.exe --terminate $distro
 wsl.exe -d $distro -- bash -lc 'systemctl is-active docker; docker version --format "docker {{.Server.Version}}"; id -nG; lsb_release -ds; node --version; devcontainer --version'
+$ready = $LASTEXITCODE
 
 # The instance role's credentials for WSL (the AWS scenarios' profile, see test-suite.sh): the
 # instance metadata answers IMDSv2 one hop away only, and WSL is one hop behind Windows, as a
@@ -67,3 +74,4 @@ code --install-extension ms-vscode-remote.remote-containers 2>&1 | Select-Object
 New-Item -ItemType Directory -Force "$env:APPDATA\Code\User" | Out-Null
 '{ "workbench.startupEditor": "none", "security.workspace.trust.enabled": false, "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none" }' |
   Set-Content "$env:APPDATA\Code\User\settings.json"
+$global:LASTEXITCODE = $ready

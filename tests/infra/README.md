@@ -5,8 +5,8 @@ Throwaway machines that run every Cactus test on every platform: native Ubuntu, 
 - the unit tests;
 - the end-to-end scenarios, real Docker included (the AWS scenarios too, with `--aws`: [below](#the-aws-scenarios));
 - the Web UI in a real browser (Playwright);
-- the VS Code extension in a real extension host;
-- the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches, and closes at stop.
+- the VS Code extension in a real extension host: VS Code, then Cursor and Kiro (`ext-editors`);
+- the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches, and closes at stop; also no agent in Cursor and Kiro (the session's hooks for their own AI are in the container), and both agents together in VS Code.
 
 They are the only place these tests run. A developer machine runs the unit tests at most. The traps found so far, and why things are as they are: [tests/README.md](../README.md).
 
@@ -23,6 +23,7 @@ They are the only place these tests run. A developer machine runs the unit tests
 - [Expected cost](#expected-cost)
 - [One command](#one-command)
 - [The AWS scenarios](#the-aws-scenarios)
+- [Signed-in agents and editors](#signed-in-agents-and-editors)
 - [macOS on Scaleway](#macos-on-scaleway)
 - [Step by step](#step-by-step)
 - [Cleanup](#cleanup)
@@ -109,7 +110,7 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 | Option | Effect |
 |---|---|
 | `--platforms` | Any of `ubuntu`, `windows`, `wsl`, `scaleway`, `mac`. Default `ubuntu,windows,wsl` |
-| `--suites` | Any of `unit e2e ui ext` (default: all) |
+| `--suites` | Any of `unit e2e ui ext ext-editors` (default: all). `ext-editors`: the extension's tests again in Cursor and in Kiro |
 | `--no-desktop` | Leaves out the desktop checks |
 | `--aws` | The [AWS scenarios](#the-aws-scenarios), on every AWS machine (not on Scaleway) |
 | `--aws-write` | With `--aws`: also the scenarios that change IAM (`CACTUS_E2E_AWS_WRITE=1`: taking back a session's credentials puts an inline policy on the test role) |
@@ -134,7 +135,8 @@ What runs where:
 | `test-suite.sh` | The four suites on Linux, WSL and macOS, as the machine's user; uploads `results.tgz` |
 | `windows-cactus.ps1` | The same on native Windows |
 | `ubuntu-agents.sh`, `windows-agents.ps1`, `wsl-agents.ps1`, `mac-agents.sh` | The desktop checks, one `PASS` or `FAIL` line per agent and editor |
-| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `windows-podman.ps1`, `wsl-setup.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup |
+| `logins.sh`, `ubuntu-logins.sh`, `windows-logins.ps1`, `agents-prompt.sh` | The [logins](#signed-in-agents-and-editors): packed and uploaded, installed on each machine, and one prompt per agent in the desktop checks |
+| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `windows-podman.ps1` + `windows-editors.ps1`, `wsl-setup.ps1` + `windows-editors.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup. Cursor and Kiro are installed there, before the suites: the end-to-end suite checks Kiro's way in when Kiro is installed |
 | `run.sh`, `linux-job.sh`, `win-job.sh`, `mac-job.sh`, `scaleway-mac.sh job` | Run a script on a machine ([Step by step](#step-by-step)) |
 | `push.sh`, `put-url.sh`, `get.sh` | The working tree up, results down |
 
@@ -159,6 +161,38 @@ With `--aws`, Terraform (`aws_scenarios=true`) makes the account a test account 
 The test role and the policy are destroyed with the rest. The scenarios run in the machines' account, the one `CACTUS_TEST_PROFILE` names.
 
 The probes the scenarios run in the container change nothing. EC2 calls use `--dry-run`. IAM calls name a user that does not exist, and a missing user means the call was allowed.
+
+## Signed-in agents and editors
+
+Without logins, the agents and editors run signed out: the suites use a scripted model, and the desktop checks see the extensions attach. With `CACTUS_TEST_LOGINS`, the machines get real logins, and the run also checks that:
+
+- each agent's login, and Kiro's, reaches the session's container, on every platform;
+- with both agents in VS Code, Claude Code (Haiku) and Codex each answer one prompt from their extension's own CLI. That is a few tokens on the accounts of those logins;
+- the analyses of the model scenarios (`--model`) run on the shared Claude and Codex logins.
+
+The folder is yours, in your home. `logins.sh` refuses one inside a git repository. It holds any of:
+
+| File | What it is | Installed as |
+|---|---|---|
+| `claude-credentials.json` | Claude Code's `.credentials.json` | `~/.claude/.credentials.json` |
+| `codex/auth.json` | Codex's `auth.json` | `~/.codex/auth.json` |
+| `kiro/token.json`, `kiro/client.json` | An AWS SSO-OIDC token (Builder ID or IAM Identity Center) and its client registration | Kiro's `~/.aws/sso/cache/kiro-auth-token.json` and `<clientIdHash>.json` |
+| `cursor-home/.config/cursor/auth.json` | The Cursor CLI's login | `~/.config/cursor/auth.json`. Cursor's editor stays signed out: signed in, it opens on a first-run onboarding that nobody can skip on a test machine |
+
+```bash
+export CACTUS_TEST_LOGINS=~/.config/cactus-tests/secrets
+tests/infra/scripts/full-run.sh --aws --model
+```
+
+How they travel:
+
+- packed on your machine and uploaded to the run's bucket. Each install job downloads them with a presigned URL valid 15 minutes. The object is deleted at the end of the run, even with `--keep`;
+- never in a command's text, so SSM's command history does not keep them;
+- on each machine, readable by the test user only.
+
+On the WSL machine, Claude Code's and Kiro's logins go into the **Windows** home only, and Codex's into the WSL home. Cactus in WSL must find the first two on the Windows side, as it does for a user whose agents run on Windows.
+
+Some refresh tokens are single-use. A machine that refreshes one, for example Kiro's, whose access token lasts an hour, can leave your own copy dead: sign in again before the next run. The Macs do not get the logins yet.
 
 ## macOS on Scaleway
 
@@ -268,14 +302,16 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
   2. reboot: `shutdown.exe /r /t 5 /f` through `run.sh`;
   3. `run.sh <id> windows windows-setup-2.ps1`, which checks that `tester` is logged on;
   4. `as-tester.py windows-podman.ps1 --elevated`, its output run with `run.sh`;
-  5. `RESULTS_NAME=windows win-job.sh <id> windows-cactus.ps1`;
-  6. `win-job.sh <id> windows-agents.ps1`.
+  5. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro);
+  6. `RESULTS_NAME=windows win-job.sh <id> windows-cactus.ps1`;
+  7. `win-job.sh <id> windows-agents.ps1`.
 
   The first VS Code start shows its welcome and trust dialogs. Take a screenshot (`Shot $SHOT_<name>`) and click them away (`[Mouse]::Click(x, y)`).
 - **Windows, WSL**: steps 1-3 of native Windows, then:
   1. `win-job.sh <id> wsl-setup.ps1`, which imports Ubuntu's WSL image (checked against its SHA256SUMS) as `tester`'s distribution, with systemd, Docker Engine and the tools;
-  2. `RESULTS_NAME=wsl win-job.sh <id> wsl-cactus.ps1`;
-  3. `wsl-agents.ps1` followed by `windows-agents.ps1`, concatenated into one job.
+  2. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro on Windows);
+  3. `RESULTS_NAME=wsl win-job.sh <id> wsl-cactus.ps1`;
+  4. `wsl-agents.ps1` followed by `windows-agents.ps1`, concatenated into one job.
 - **macOS on EC2**:
   1. Wait until no SSM command is in progress on the instance (`aws ssm list-commands --instance-id <id> --query "Commands[?Status=='InProgress'].DocumentName"`). An account's SSM Quick Setup may run `AWS-UpdateSSMAgent` as soon as the instance registers. A reboot in the middle of it leaves the Mac without its agent: unreachable, and not recovered by a root volume replacement.
   2. `run.sh <id> linux mac-setup.sh`: a random password for `ec2-user`, kept on the instance, autologin, reboot.

@@ -5,7 +5,7 @@
 # (../README.md); `--estimate` prints the current prices and stops.
 #
 #   full-run.sh [--platforms ubuntu,windows,wsl] [--aws [--aws-write] [--slow] [--model]]
-#               [--suites "unit e2e ui ext"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
+#               [--suites "unit e2e ui ext ext-editors"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
 #
 #   --platforms     any of ubuntu, windows, wsl, scaleway, mac. Default: ubuntu,windows,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
@@ -19,6 +19,10 @@
 #   --var name=value  passed to Terraform: the network (enable_nat=true, existing_subnet_id=...,
 #                   existing_subnet_public_ip=...), instance types, region, az
 #   --keep          leave the machines up at the end (destroy later: ../README.md, Cleanup)
+#
+# With CACTUS_TEST_LOGINS set (a folder in your home: logins.sh), the agents' and editors' logins are
+# installed on the AWS machines before the suites, and the desktop checks also check that they reach
+# the container and that each agent answers one prompt. Not on the Macs yet.
 #
 # Results: tests/infra/out/<run>/ with one folder per platform (JUnit XML, coverage, logs,
 # screenshots), one log per platform and SUMMARY.md. Exit status 0 only if everything passed.
@@ -82,6 +86,7 @@ OUT="$INFRA/out/$run"; mkdir -p "$OUT"
 echo "run $run: platforms $platforms; logs and results in $OUT"
 
 destroy() {
+  [ -n "${TEST_LOGINS:-}" ] && "$here/logins.sh" delete
   if [ $keep = 1 ]; then echo "--keep: the machines stay up; destroy them with: terraform -chdir=$INFRA/terraform destroy ${flags[*]}"; return; fi
   echo "destroying everything"
   terraform -chdir="$INFRA/terraform" destroy -auto-approve -input=false "${flags[@]}" > "$OUT/destroy.log" 2>&1 \
@@ -94,6 +99,10 @@ trap destroy EXIT
 [ $applied = 0 ] || { tail -20 "$OUT/apply.log"; exit 1; }
 source "$here/env.sh"; set +e   # env.sh's errexit would end the run at the first failed check
 id_of() { terraform -chdir="$INFRA/terraform" output -raw "${1}_id"; }
+if [ -n "${CACTUS_TEST_LOGINS:-}" ]; then
+  echo "logins from $CACTUS_TEST_LOGINS:"
+  "$here/logins.sh" upload && export TEST_LOGINS=1 || { echo "the logins could not be uploaded"; exit 1; }
+fi
 
 if [ $aws = 1 ]; then
   # The machines' instance role is the scenarios' host profile; the role they assume is the
@@ -137,6 +146,7 @@ run_ubuntu() {
   local id; id=$(id_of ubuntu); local rc=0
   step online online "$id" linux || return 1
   step setup "$here/run.sh" "$id" linux "$here/ubuntu-setup.sh" 3600 || return 1
+  [ -n "${TEST_LOGINS:-}" ] && { WANT_LOGINS=1 step logins "$here/linux-job.sh" "$id" "$here/ubuntu-logins.sh" || return 1; }
   RESULTS_NAME=ubuntu step suites "$here/linux-job.sh" "$id" "$here/ubuntu-cactus.sh" || rc=1
   [ $desktop = 1 ] && { RESULTS_NAME=ubuntu-desktop step desktop "$here/linux-job.sh" "$id" "$here/ubuntu-agents.sh" || rc=1; }
   return $rc
@@ -146,6 +156,8 @@ run_windows() {
   windows_base "$id" || return 1
   w=$(mktemp --suffix .ps1); python3 "$here/as-tester.py" "$here/windows-podman.ps1" --elevated > "$w"
   step podman "$here/run.sh" "$id" windows "$w" 3600; rm -f "$w"
+  RESULTS_NAME=windows-editors step editors "$here/win-job.sh" "$id" "$here/windows-editors.ps1" || rc=1
+  [ -n "${TEST_LOGINS:-}" ] && { WANT_LOGINS=1 step logins "$here/win-job.sh" "$id" "$here/windows-logins.ps1" || return 1; }
   RESULTS_NAME=windows step suites "$here/win-job.sh" "$id" "$here/windows-cactus.ps1" || rc=1
   [ $desktop = 1 ] && { RESULTS_NAME=windows-desktop step desktop "$here/win-job.sh" "$id" "$here/windows-agents.ps1" || rc=1; }
   return $rc
@@ -154,6 +166,11 @@ run_wsl() {
   local id; id=$(id_of wsl); local rc=0 j
   windows_base "$id" || return 1
   RESULTS_NAME=wsl-setup step wsl-setup "$here/win-job.sh" "$id" "$here/wsl-setup.ps1" || return 1
+  RESULTS_NAME=wsl-editors step editors "$here/win-job.sh" "$id" "$here/windows-editors.ps1" || rc=1
+  if [ -n "${TEST_LOGINS:-}" ]; then
+    j=$(mktemp --suffix .ps1); cat "$here/wsl-agents.ps1" "$here/windows-logins.ps1" > "$j"
+    WANT_LOGINS=1 step logins "$here/win-job.sh" "$id" "$j"; local lrc=$?; rm -f "$j"; [ $lrc = 0 ] || return 1
+  fi
   RESULTS_NAME=wsl step suites "$here/win-job.sh" "$id" "$here/wsl-cactus.ps1" || rc=1
   if [ $desktop = 1 ]; then
     j=$(mktemp --suffix .ps1); cat "$here/wsl-agents.ps1" "$here/windows-agents.ps1" > "$j"

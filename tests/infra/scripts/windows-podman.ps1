@@ -9,4 +9,6 @@ podman machine start 2>&1 | Select-Object -Last 2
 docker version --format '{{.Server.Version}} {{.Server.Os}}' 2>&1
 code --install-extension ms-vscode-remote.remote-containers 2>&1 | Select-Object -Last 1
 npm install -g @devcontainers/cli 2>&1 | Select-Object -Last 1
-'{ "workbench.startupEditor": "none", "security.workspace.trust.enabled": false }' | Set-Content "$env:APPDATA\Code\User\settings.json"
+# As wsl-setup.ps1 and windows-editors.ps1: no window restored from the last session (the desktop checks
+# would take it for the new one).
+'{ "workbench.startupEditor": "none", "security.workspace.trust.enabled": false, "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none" }' | Set-Content "$env:APPDATA\Code\User\settings.json"
