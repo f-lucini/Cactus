@@ -22,15 +22,23 @@ export function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+/** The address's fragment, decoded: an opener may have percent-encoded its `?` and `=`. */
+function addressFragment(): string {
+  try {
+    return decodeURIComponent(window.location.hash);
+  } catch {
+    return window.location.hash; // not valid percent-encoding: read it as it is
+  }
+}
+
+/** True when the address carries a login code (signInFromAddress has something to trade). */
+export function addressHasLoginCode(): boolean {
+  return LOGIN_RE.test(addressFragment());
+}
+
 /** Trade a login code in the address for the token, and drop it from the address and the history. */
 export async function signInFromAddress(): Promise<void> {
-  // Decoded: an opener may have percent-encoded the fragment's `?` and `=`.
-  let current = window.location.hash;
-  try {
-    current = decodeURIComponent(current);
-  } catch {
-    // Not valid percent-encoding: read it as it is.
-  }
+  const current = addressFragment();
   const match = LOGIN_RE.exec(current);
   if (!match) {
     return;

@@ -9,9 +9,12 @@
  * distro name and a ~/.cactus/api-token path of a login user's home in that
  * distro are accepted (a deeper .cactus could be one a container wrote
  * through its workspace), and the token is used only once the server has
- * proved it holds it (serverProofHolds).
+ * proved it holds it (serverProofHolds). Where VS Code refuses the UNC path
+ * (its restrictions on UNC hosts), the same file is read with
+ * `wsl.exe --exec cat`, no shell involved.
  */
 
+import { execFile } from 'child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { promises as fs } from 'fs';
 import * as os from 'os';
@@ -65,16 +68,34 @@ export function isLoginHome(passwd: string, home: string): boolean {
   });
 }
 
+/** A file of the WSL distro: through \\wsl.localhost, else through wsl.exe (VS Code may refuse the UNC host). */
+async function readWslFile(distro: string, file: string): Promise<string> {
+  try {
+    return await fs.readFile(`\\\\wsl.localhost\\${distro}${file.replace(/\//g, '\\')}`, 'utf8');
+  } catch {
+    return await new Promise((resolve, reject) => {
+      execFile('wsl.exe', ['-d', distro, '--exec', 'cat', file], { timeout: 15_000, windowsHide: true },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    });
+  }
+}
+
 export async function readToken(server: ServerInfo | undefined): Promise<string | undefined> {
   try {
     const file = tokenFilePath(server);
+    let content: string;
     if (file.startsWith('\\\\wsl.localhost\\')) {
-      const passwd = await fs.readFile(`\\\\wsl.localhost\\${server?.wsl_distro}\\etc\\passwd`, 'utf8');
+      // tokenFilePath checked both: a distro name and a ~/.cactus/api-token path.
+      const distro = server?.wsl_distro ?? '';
+      const passwd = await readWslFile(distro, '/etc/passwd');
       if (!isLoginHome(passwd, (server?.token_file ?? '').slice(0, -TOKEN_FILE_SUFFIX.length))) {
         return undefined;
       }
+      content = await readWslFile(distro, server?.token_file ?? '');
+    } else {
+      content = await fs.readFile(file, 'ascii');
     }
-    const value = (await fs.readFile(file, 'ascii')).trim();
+    const value = content.trim();
     return /^[0-9a-f]{64}$/.test(value) ? value : undefined;
   } catch {
     return undefined;
