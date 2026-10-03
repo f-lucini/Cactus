@@ -13,6 +13,8 @@ builds. What is checked is what a user relies on:
 - with the host not answering, nothing runs (POSIX: the session process is
   paused with SIGSTOP);
 - Codex runs with the container as its sandbox, from the managed layer;
+- with no agent in Cursor, only the hooks of Cursor's own AI are there, and
+  its records reach the host under the editor's name;
 - Kiro's container is started by cactus and reached over SSH through
   `docker exec`, with nothing listening and no forwarding back to the host
   (needs Kiro on this machine and the internet for its server).
@@ -195,6 +197,32 @@ def test_claude_code_and_codex_side_by_side(docker_env, tmp_path_factory):
         stop(state)
         meta = load_metadata(state["session_dir"])
         assert meta.agents == ["claude-code", "codex"] and meta.journal["records"] >= 4
+
+
+def test_cursors_own_ai_is_recorded_with_no_agent(docker_env, tmp_path_factory):
+    """`agent: none` in Cursor: no agent's files or extension, only the administrator's hooks for Cursor's own AI."""
+    workspace = new_workspace(tmp_path_factory, "editor-cursor")
+    with running_session(docker_env, workspace, "profiles: []\nide: cursor\nagent: none\n") as state:
+        container = state["container"]
+        hooks = json.loads(container.sh("cat /etc/cursor/hooks.json").stdout)["hooks"]
+        assert hooks["beforeSubmitPrompt"][0]["command"] == hooks["preToolUse"][0]["command"] == \
+            "/usr/local/bin/cactus-record cursor"
+        assert container.sh("touch /etc/cursor/hooks.json", check=False).returncode != 0
+        # No coding agent: neither agent's managed layer is there.
+        assert container.sh("test -e /etc/claude-code || test -e /etc/codex", check=False).returncode != 0
+        # What Cursor's hook hands the command (beforeSubmitPrompt, then preToolUse): on the host's record,
+        # under the editor's name, before it goes on.
+        container.sh("echo '{\"hook_event_name\": \"beforeSubmitPrompt\", \"prompt\": \"hello from cursor\"}' "
+                     "| /usr/local/bin/cactus-record cursor")
+        container.sh("echo '{\"hook_event_name\": \"preToolUse\", \"tool_name\": \"Shell\", "
+                     "\"tool_input\": {\"command\": \"ls\"}}' | /usr/local/bin/cactus-record cursor")
+        events = [e for e in journal_events(state) if e["kind"] == "hook"]
+        assert any(e.get("editor") == "cursor" and e.get("prompt") == "hello from cursor" for e in events), events
+        assert any(e.get("editor") == "cursor" and e.get("tool_name") == "Shell" for e in events), events
+
+        stop(state)
+        meta = load_metadata(state["session_dir"])
+        assert meta.agents == [] and meta.journal["records"] >= 2
 
 
 @pytest.fixture

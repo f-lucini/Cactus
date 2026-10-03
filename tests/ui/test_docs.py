@@ -58,4 +58,4 @@ def test_documentation_renders_a_page_and_moves_on(page, sign_in, expect):
 
     # The first page opens with its hero and a button to the next one.
     page.goto(page.url.split("#")[0] + "#/docs/" + names[0])
-    expect(article.get_by_role("link", name=f"{PAGES[names[1]][1]} →")).to_be_visible()
+    expect(article.get_by_role("link", name=f"{PAGES[names[1]][1]} →", exact=True)).to_be_visible()  # not the pager's "Next ..."

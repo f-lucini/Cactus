@@ -171,6 +171,8 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     from api.routes.config import COMMON_POLICIES
     from cactus.launcher import EDITORS
 
+    # As the form names them: Cursor and Kiro are marked experimental.
+    cursor = EDITORS["cursor"].name + (" (experimental)" if EDITORS["cursor"].experimental else "")
     keep_files(server.config_file)
     server.config_file.unlink(missing_ok=True)
     sign_in(page)
@@ -180,7 +182,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(editor.locator("option:checked")).to_have_text("VS Code (config default)")
     assert "VS Code" not in option_labels(editor)
     command = open_advanced(page)
-    editor.select_option(label="Cursor")
+    editor.select_option(label=cursor)
     expect(command).to_contain_text("--ide cursor")
     editor.select_option(label="VS Code (config default)")
     expect(command).not_to_contain_text("--ide")
@@ -191,9 +193,9 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
                           "policies": {"default": {"managed": ["arn:aws:iam::aws:policy/SecurityAudit"]}}})
     page.reload()
     open_session_form(page, expect)
-    expect(editor.locator("option:checked")).to_have_text("Cursor (config default)")
+    expect(editor.locator("option:checked")).to_have_text(f"{cursor} (config default)")
     labels = option_labels(editor)
-    assert "VS Code" in labels and "Cursor" not in labels, labels
+    assert "VS Code" in labels and cursor not in labels, labels
     bar = page.get_by_placeholder(re.compile(r"host profiles"))
     bar.fill("ui-dev")
     profile_item(page, "ui-dev").locator("input").check()

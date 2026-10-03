@@ -21,6 +21,7 @@ their own session and workspace records afterwards.
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,23 @@ def configured_role(profile: str) -> str:
 ROLE_NAME = os.environ.get("CACTUS_E2E_ROLE") or configured_role(PROFILE)
 CONTAINER_USER = "vscode"
 PLATFORM = detect_platform()
+
+
+# The unit tests' isolation (tests/conftest.py) undone: these scenarios drive the real product, which
+# uses the real ~/.cactus (the Web UI server's token and pid file) and the host's own agent logins.
+@pytest.fixture(autouse=True)
+def api_token_file():
+    return None
+
+
+@pytest.fixture(autouse=True)
+def api_pid_file():
+    return None
+
+
+@pytest.fixture(autouse=True)
+def no_host_login():
+    return None
 
 
 def pytest_collection_modifyitems(config, items):
@@ -144,7 +162,14 @@ def aws_env(docker_env) -> dict:
 
 
 def new_workspace(tmp_path_factory, name: str) -> Path:
-    workspace = tmp_path_factory.mktemp(name)
+    if os.name == "nt":
+        # Not under pytest's directories: their mode 0o700 becomes, with Python 3.13 on Windows, an
+        # inherited owner-only ACL, and files the container writes there (through Podman's machine)
+        # are then unreadable to the user. A plain directory, as a user's workspace is.
+        workspace = Path.home() / "cactus-e2e" / f"{name}-{secrets.token_hex(4)}"
+        workspace.mkdir(parents=True)
+    else:
+        workspace = tmp_path_factory.mktemp(name)
     run(["git", "init", "-q", str(workspace)], check=False)  # exercises the .git read-only mounts
     (workspace / "README.md").write_text("e2e\n")
     return workspace

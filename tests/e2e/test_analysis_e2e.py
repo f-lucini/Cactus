@@ -18,7 +18,7 @@ from cactus.agents import CODEX
 from cactus.analyzer import analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
 from cactus.config import ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, AnalysisConfig, Config, EgressConfig, Layout
 from cactus.egress import analysis_policy
-from cactus.login import CREDENTIALS_FILE, has_login
+from cactus.login import has_login
 from cactus.monitor import CODEX_EFFORT, MONITOR_PROMPT_FILE, MONITOR_SCHEMA_FILE, SANDBOX_MODEL, validate_review
 
 pytestmark = [pytest.mark.e2e, pytest.mark.model]
@@ -40,10 +40,11 @@ WINDOW = {
 
 @pytest.fixture(scope="module")
 def login(docker_env):
-    login_file = Layout().claude_auth / CREDENTIALS_FILE
-    if not ANALYZER_TOKEN_FILE.exists() and not has_login(login_file):
+    sandbox = analysis_sandbox(Config(), Layout())  # takes up the host's own login, as `cactus scan` does
+    if not ANALYZER_TOKEN_FILE.exists() and not has_login(sandbox.login_file):
         pytest.skip("no Claude login: sign in once inside a session, or create ~/.cactus/analyzer-token")
-    return login_file
+    ensure_image(sandbox.image, context=sandbox.context)
+    return sandbox.login_file
 
 
 def review(tmp_path, login_file, egress=None):

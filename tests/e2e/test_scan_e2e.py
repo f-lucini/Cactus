@@ -2,7 +2,8 @@
 `cactus scan` on a real session (report.py run_report, cli.py scan).
 
 A session on CACTUS_E2E_PROFILE makes a few read-only AWS calls from the
-container (ec2:DescribeVpcs, iam:ListAccountAliases) and stops. CloudTrail
+container (ec2:DescribeVpcs, s3:ListBuckets: both read-only, and allowed by a
+PowerUserAccess ceiling as by ReadOnlyAccess) and stops. CloudTrail
 delivers its events 5 to 15 minutes later, so the scan is run again every
 minute, for up to SCAN_WAIT_MINUTES, until it finds them: by the session's
 own access keys, under its own session name. `--level low` because the calls
@@ -35,7 +36,7 @@ from .session_helpers import cactus
 pytestmark = [pytest.mark.e2e, pytest.mark.aws, pytest.mark.slow]
 
 SCAN_WAIT_MINUTES = 20
-EXPECTED = {"DescribeVpcs", "ListAccountAliases"}
+EXPECTED = {"DescribeVpcs", "ListBuckets"}
 
 
 def bedrock_settings() -> tuple:
@@ -69,7 +70,7 @@ def scanned(aws_env, tmp_path_factory):
     config = f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto_minutes: 0\n"
     with running_session(aws_env, workspace, config) as state:
         container = state["container"]
-        for call in ("aws ec2 describe-vpcs --output json", "aws iam list-account-aliases --output json"):
+        for call in ("aws ec2 describe-vpcs --output json", "aws s3api list-buckets --output json"):
             result = container.sh(call, check=False)
             assert result.returncode == 0, f"{call}: {result.stderr}"
         stop(state)

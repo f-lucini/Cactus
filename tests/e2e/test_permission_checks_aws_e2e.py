@@ -91,7 +91,10 @@ class TestEscalationGuard:
         result = session.aws(PROFILE, call)
         assert result.returncode != 0
         assert "NoSuchEntity" not in result.stderr, f"the call got past authorisation:\n{result.stderr}"
-        assert "AccessDenied" in result.stderr and "explicit deny in a session policy" in result.stderr, result.stderr
+        # With PowerUserAccess as the role's ceiling (the platform tests' role) IAM names the role's own
+        # refusal instead; the guard's deny is then the one in the session policy checked above.
+        assert "AccessDenied" in result.stderr and ("explicit deny in a session policy" in result.stderr
+                                                    or "no identity-based policy allows" in result.stderr), result.stderr
 
     def test_an_iam_action_the_guard_does_not_list_is_not_denied_by_it(self, session):
         """

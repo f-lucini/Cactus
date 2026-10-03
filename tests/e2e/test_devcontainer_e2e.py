@@ -19,6 +19,7 @@ time and a model.
 The first run builds the tools image (aws + terraform); allow a few minutes.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -57,7 +58,7 @@ def session(aws_env, tmp_path_factory):
 class TestCredentialsInsideContainer:
     def test_identity_is_the_session_role(self, session):
         identity = json.loads(session["container"].sh("aws sts get-caller-identity --output json").stdout)
-        session_hex = session["session_id"].removeprefix("claude-")
+        session_hex = session["session_id"].removeprefix("cactus-")  # the role session is claude-<hex>
         assert identity["Account"] == session["host_identity"]["Account"]
         assert f":assumed-role/{ROLE_NAME}/claude-" in identity["Arn"]
         assert identity["Arn"].endswith(f"-{session_hex}"), identity["Arn"]
@@ -168,20 +169,27 @@ class TestConfinement:
         shared = session["layout"].claude_auth / CREDENTIALS_FILE
         if not shared.is_file():
             pytest.skip("no shared Claude login on this host (sign in once in a session)")
-        assert container.sh(f"cat ~/.claude/{CREDENTIALS_FILE}").stdout == shared.read_text()
+        # Compared by digest: a failure must not print the tokens.
+        digest = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+        assert digest(container.sh(f"cat ~/.claude/{CREDENTIALS_FILE}").stdout) == digest(shared.read_text())
         assert container.sh(f"test -L ~/.claude/{CREDENTIALS_FILE} || echo plain").stdout.strip() == "plain"
 
-        # Claude Code rewrites the file on a token refresh (new inode): the host copies it back within a
-        # second. This is the real ~/.cactus, so the content and the timestamp are put back
-        # afterwards (a newer shared copy would otherwise be pushed into every other workspace).
+        # Claude Code rewrites the file on a token refresh (new inode), with a later expiry: the host
+        # copies it back within a second (the better login wins; the same expiry changes nothing).
+        # This is the real ~/.cactus, so the content and the timestamp are put back afterwards (a
+        # newer shared copy would otherwise be pushed into every other workspace).
         original, mtime = shared.read_text(), os.stat(shared).st_mtime_ns
         local = session["layout"].claude_data_dir(session["ws_hash"]) / CREDENTIALS_FILE
         path = f"~/.claude/{CREDENTIALS_FILE}"
+        expires = max(int(json.loads(original)["claudeAiOauth"].get("expiresAt") or 0), int(time.time() * 1000)) + 60_000
+        # Rewritten in the container, so that the tokens never appear on a command line (or in a failure).
+        rewrite = (f"import json, os\np = os.path.expanduser('{path}')\nd = json.load(open(p))\n"
+                   f"d['claudeAiOauth']['expiresAt'] = {expires}\nopen(p + '.new', 'w').write(json.dumps(d))\n"
+                   f"os.replace(p + '.new', p)\n")
         try:
-            container.sh(f"cp {path} /tmp/c && printf ' ' >> /tmp/c && mv /tmp/c {path}")
-            wait_for(lambda: shared.read_text() == original + " ", timeout=10, what="the rewritten login to reach claude-auth")
-            container.sh(f"head -c -1 {path} > /tmp/c && mv /tmp/c {path}")  # drop that byte again, new inode again
-            wait_for(lambda: shared.read_text() == original, timeout=10, what="the second rewrite to reach claude-auth")
+            container.sh(f"python3 - <<'EOF'\n{rewrite}EOF")
+            wait_for(lambda: json.loads(shared.read_text())["claudeAiOauth"]["expiresAt"] == expires,
+                     timeout=10, what="the refreshed login to reach claude-auth")
         finally:
             for _ in range(3):  # the sync tick may land between the two utime calls; then just do it again
                 shared.write_text(original)
@@ -191,7 +199,8 @@ class TestConfinement:
                 time.sleep(1.5)
                 if os.stat(shared).st_mtime_ns == mtime and shared.read_text() == original:
                     break
-            assert os.stat(shared).st_mtime_ns == mtime and shared.read_text() == original
+            restored = os.stat(shared).st_mtime_ns == mtime and shared.read_text() == original
+            assert restored, "the shared login was not put back as it was"
 
     def test_sudo_is_not_possible(self, session):
         """no-new-privileges blocks setuid, so root is out of reach even with passwordless sudo."""
@@ -201,9 +210,12 @@ class TestConfinement:
         info = session["container"].inspect()
         host_config = info["HostConfig"]
         assert session["container"].confinement() == (ALLOWED_CAPABILITIES, True)
-        assert host_config["NetworkMode"] == network_name(session["ws_hash"])
+        # The networks it is on, not HostConfig.NetworkMode: Podman reports "bridge" there for any bridge network.
+        assert set(info["NetworkSettings"]["Networks"]) == {network_name(session["ws_hash"])}
         assert not host_config["Privileged"]
-        assert info["Config"]["Labels"]["devcontainer.local_folder"] == str(session["workspace"])
+        # normcase: on Windows the Dev Containers CLI may write the drive letter in lower case.
+        assert os.path.normcase(info["Config"]["Labels"]["devcontainer.local_folder"]) == \
+            os.path.normcase(str(session["workspace"]))
         assert not any("docker.sock" in m["Source"] for m in info["Mounts"])
         assert not any(m["Source"].endswith("/.aws") for m in info["Mounts"])
 
@@ -242,15 +254,18 @@ class TestSandboxContextAndPermissionRequests:
 
     def test_malformed_request_is_rejected(self, session):
         container = session["container"]
+        # No statements: nothing to grant (a bad reason alone is only noted for the user).
         request_id = container.sh("echo '{\"reason\": 1}' | cactus-perm request").stdout.strip()
         answer = json.loads(container.sh(f"cactus-perm wait {request_id}", timeout=90).stdout)
-        assert answer["status"] == "rejected" and "'reason'" in answer["message"]
+        assert answer["status"] == "rejected" and "'statements'" in answer["message"]
 
     def test_symlink_in_requests_is_ignored(self, session):
         container = session["container"]
         container.sh(f"ln -sf /etc/passwd {REQUESTS_MOUNT}/req-1.json")
         answer = json.loads(container.sh("cactus-perm wait 1", timeout=90).stdout)
-        assert answer["status"] == "rejected" and "not a regular file" in answer["message"]
+        # Native Windows: a link the container made on a Windows folder cannot be read at all.
+        assert answer["status"] == "rejected" and ("not a regular file" in answer["message"]
+                                                   or "cannot read" in answer["message"]), answer
 
 
 class TestStop:
