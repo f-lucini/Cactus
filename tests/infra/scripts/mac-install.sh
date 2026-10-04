@@ -23,6 +23,5 @@ J
 done
 code --install-extension ms-vscode-remote.remote-containers 2>&1 | tail -1
 cursor --install-extension anysphere.remote-containers 2>&1 | tail -1
-kiro --install-extension jeanp413.open-remote-ssh 2>&1 | tail -1
 sw_vers -productVersion; colima version | head -1; docker version --format 'docker {{.Client.Version}} / engine {{.Server.Version}}'
 code --version | head -1; cursor --version | head -1; kiro --version | head -1; python3.13 --version; node --version; devcontainer --version

@@ -30,6 +30,5 @@ foreach ($app in 'Cursor', 'Kiro') {
 }
 cursor --install-extension anysphere.remote-containers 2>&1 | Select-Object -Last 1
 cursor --install-extension anysphere.remote-wsl 2>&1 | Select-Object -Last 1   # the sessions in WSL
-kiro --install-extension jeanp413.open-remote-ssh 2>&1 | Select-Object -Last 1
 "cursor $(cursor --version | Select-Object -First 1); kiro $(kiro --version | Select-Object -First 1)"
 $global:LASTEXITCODE = [int](-not ((Get-Command cursor -ErrorAction SilentlyContinue) -and (Get-Command kiro -ErrorAction SilentlyContinue)))

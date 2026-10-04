@@ -42,8 +42,7 @@ done
 for dir in .vscode .cursor .kiro; do
   mkdir -p "$HOME/$dir"; echo "{ \"password-store\": \"basic\" }" > "$HOME/$dir/argv.json"
 done
-cursor --install-extension anysphere.remote-containers >/dev/null 2>&1
-kiro --install-extension jeanp413.open-remote-ssh >/dev/null 2>&1'
+cursor --install-extension anysphere.remote-containers >/dev/null 2>&1'
 # Chromium's libraries for the Web UI tests (the browser itself is installed per user by test-suite.sh).
 npx -y playwright install-deps chromium >/dev/null 2>&1
 lsb_release -ds; docker --version; node --version; devcontainer --version
