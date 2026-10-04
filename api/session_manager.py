@@ -23,11 +23,14 @@ from typing import Any, Callable, Optional
 from cactus.budget import load_usage
 from cactus.config import Config, Layout
 from cactus.permissions import (
+    TYPE_NETWORK,
     Incoming,
     RequestError,
+    check_network_request,
     check_request,
     parse_statements,
     pretty_statements,
+    request_type,
 )
 from cactus.policies import PolicyError
 from cactus.policycheck import CheckOutcome
@@ -245,6 +248,9 @@ class SessionManager:
             if item.id in managed.pending_requests or item.id in managed.answering:
                 continue  # Already known
 
+            if request_type(item.data) == TYPE_NETWORK:
+                self._poll_network_request(managed, item)
+                continue
             try:
                 request, state, removed, _candidate = session.prepare_request(item)
             except (RequestError, PolicyError):
@@ -282,6 +288,27 @@ class SessionManager:
             if info.analysis["status"] == "running":
                 threading.Thread(target=self._analyse_request, args=(managed, info, state, request),
                                  daemon=True).start()
+
+    def _poll_network_request(self, managed: ManagedSession, item: Incoming) -> None:
+        """A `network` request (hosts for the egress allowlist): shown as is, nothing to analyse."""
+        session = managed.session
+        try:
+            request = session.prepare_network_request(item)
+        except RequestError:
+            try:
+                session._handle_request(item, _unexpected_prompt)  # rejected, never asked
+            except Exception:  # the next poll answers it again  # nosec B110
+                pass
+            return
+        info = PermissionRequestInfo(
+            id=request.id, type=TYPE_NETWORK, profile="", reason=request.reason, statements=[],
+            hosts=request.hosts, expected_calls=request.expected_calls,
+            warnings=check_network_request(request), analysis={"status": "off"}, received_at=_now(),
+        )
+        managed.pending_requests[item.id] = info
+        managed.incoming[item.id] = item
+        self._broadcast(WSEvent(type=WSEventType.PERMISSION_REQUEST, session_id=managed.session_id,
+                                data=info.model_dump()))
 
     def _analyse_request(self, managed: ManagedSession, info: PermissionRequestInfo, state: Any, request: Any) -> None:
         """Access Analyzer and the AI review on a pending request, off the poll: never delays showing it, never decides."""
@@ -746,32 +773,51 @@ class SessionManager:
             if item is None:
                 return False
 
-            state = next((s for s in session._states if s.name == info.profile), None)
-            if state is None:
-                return False
+            network = info.type == TYPE_NETWORK
+            if network:
+                # Hosts: nothing to edit or analyse; the core applies the answer.
+                del managed.pending_requests[request_id]
+                del managed.incoming[request_id]
+                managed.answering.add(request_id)
+            else:
+                state = next((s for s in session._states if s.name == info.profile), None)
+                if state is None:
+                    return False
 
-            # Validate an edit up front, exactly as the core would, so the
-            # editor step below cannot fail and fall back to the unedited request.
-            statements: Optional[list[dict[str, Any]]] = None
-            if edited_statements is not None and action != "deny":
-                try:
-                    _request, _state, removed, _ = session.prepare_request(item)
-                    statements = parse_statements(edited_statements, request_id)
-                    base = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
-                    state.policy.with_grants(base + statements)
-                except (RequestError, PolicyError) as e:
-                    raise SessionError(f"Invalid edited statements: {e}") from e
-                if statements == info.statements:
-                    statements = None  # nothing changed
+                # Validate an edit up front, exactly as the core would, so the
+                # editor step below cannot fail and fall back to the unedited request.
+                statements: Optional[list[dict[str, Any]]] = None
+                if edited_statements is not None and action != "deny":
+                    try:
+                        _request, _state, removed, _ = session.prepare_request(item)
+                        statements = parse_statements(edited_statements, request_id)
+                        base = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
+                        state.policy.with_grants(base + statements)
+                    except (RequestError, PolicyError) as e:
+                        raise SessionError(f"Invalid edited statements: {e}") from e
+                    if statements == info.statements:
+                        statements = None  # nothing changed
 
-            # Only one client answers: the request leaves the pending set now,
-            # before the STS call, which runs without the manager lock.
-            del managed.pending_requests[request_id]
-            del managed.incoming[request_id]
-            # The findings the user saw (none if the check had not finished):
-            # passed to the core so it neither runs them again nor asks about a fix.
-            checks = managed.outcomes.pop(request_id, None) or CheckOutcome()
-            managed.answering.add(request_id)
+                # Only one client answers: the request leaves the pending set now,
+                # before the STS call, which runs without the manager lock.
+                del managed.pending_requests[request_id]
+                del managed.incoming[request_id]
+                # The findings the user saw (none if the check had not finished):
+                # passed to the core so it neither runs them again nor asks about a fix.
+                checks = managed.outcomes.pop(request_id, None) or CheckOutcome()
+                managed.answering.add(request_id)
+
+        if network:
+            try:
+                session._handle_request(item, lambda _prompt: answer_key[action])
+            except Exception as e:
+                raise SessionError(f"Failed to apply the network request: {e}") from e
+            finally:
+                with self._lock:
+                    managed.answering.discard(request_id)
+                self._broadcast(WSEvent(type=WSEventType.PERMISSION_RESPONDED, session_id=session_id,
+                                        data={"request_id": request_id, "action": action, "by": "ui"}))
+            return True
 
         answers = (["e"] if statements is not None else []) + [answer_key[action]]
 

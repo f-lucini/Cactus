@@ -56,6 +56,8 @@ For one session, `--egress` takes them as items, added to the file's lists ([Com
 
 In the Web UI (**Settings → Network and git**, or the start form), hover a built-in host and click ✕ to deny it, or a built-in deny entry to lift it. It is then struck through; ↺ gives it back.
 
+During a session, the agent can ask for a host it is refused with `cactus-perm`; you approve it for the session or for the workspace ([Requests for a host](permission-requests.md#requests-for-a-host)).
+
 ### AWS names refused by default
 
 In allowlist mode these names are refused. They belong to whoever creates the resource, so anyone could make one and send session data to it, disguised as AWS traffic.

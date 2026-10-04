@@ -5,6 +5,10 @@ Permission requests from the container (Optional O5, design section 4.8).
     host:      validate, warn, ask Y/A/E/N (E: edit the statements in $EDITOR), AssumeRole again
     host:      sessions/<id>/responses/req-<n>.json ──▶ cactus-perm wait     (container: read-only)
 
+A request of type `network` asks for host names instead (egress allowlist):
+approving it adds them to the session's proxy, which picks the change up at
+once; `a` also keeps them for the workspace's later sessions.
+
 Everything read from `requests/` was written by the agent under review and is
 treated as hostile: regular files only, name and size caps, JSON parsed and
 re-validated field by field, text stripped of control characters before it
@@ -29,6 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .config import EGRESS_HOST_PATTERN
 from .credentials import atomic_write, same_file
 
 
@@ -55,6 +60,11 @@ SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
     (re.compile(r":(Put|Delete)Bucket(Policy|Acl|PublicAccessBlock)|:Authorize|^ec2:Modify", re.I), "exposure or configuration change"),
     (re.compile(r"^(ssm:(SendCommand|StartSession)|ecs:ExecuteCommand|codebuild:StartBuild|lambda:(Update|Create)Function.*|lambda:Invoke)", re.I), "code execution"),
 ]
+
+# `type` of a request: an AWS permission (the default), or hosts to reach.
+TYPE_AWS = "aws-policy"
+TYPE_NETWORK = "network"
+MAX_HOSTS = 10
 
 STATUS_APPROVED = "approved"
 STATUS_DENIED = "denied"
@@ -93,6 +103,26 @@ class PermissionRequest:
         return {"id": self.id, "profile": self.profile, "reason": self.reason,
                 "statements": self.statements, "expected_calls": self.expected_calls,
                 **({"remove": self.remove} if self.remove else {})}
+
+
+@dataclass
+class NetworkRequest:
+    """A validated `network` request: host names (or `*.domain`) for the session's egress allowlist."""
+
+    id: str
+    reason: str
+    hosts: list[str]
+    expected_calls: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "type": TYPE_NETWORK, "reason": self.reason, "hosts": self.hosts,
+                "expected_calls": self.expected_calls}
+
+
+def request_type(data: Any) -> str:
+    """The `type` a request names; anything unreadable is left to the AWS parser to reject."""
+    return TYPE_NETWORK if isinstance(data, dict) and data.get("type") == TYPE_NETWORK else TYPE_AWS
 
 
 @dataclass
@@ -184,7 +214,7 @@ class RequestChannel:
         )
         _unlink(self.requests_dir / f"req-{request_id}.json")
 
-    def log(self, request_id: str, status: str, message: str, request: Optional[PermissionRequest] = None,
+    def log(self, request_id: str, status: str, message: str, request: Optional["PermissionRequest | NetworkRequest"] = None,
             warnings: Optional[list[str]] = None, answer: Optional[str] = None, extra: Optional[dict[str, Any]] = None) -> None:
         entry: dict[str, Any] = {
             "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -249,8 +279,8 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
     unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type", "remove"})
     if unknown:
         notes.append(f"fields ignored: {', '.join(unknown)}")
-    if data.get("type", "aws-policy") != "aws-policy":
-        raise RequestError("only requests of type 'aws-policy' are supported")
+    if data.get("type", TYPE_AWS) != TYPE_AWS:
+        raise RequestError(f"'type' must be {TYPE_AWS!r} (an AWS permission, the default) or {TYPE_NETWORK!r} (hosts to reach)")
 
     profile = data.get("profile")
     if profile is None and len(profiles) == 1:
@@ -294,6 +324,60 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         remove=remove,
         notes=notes,
     )
+
+
+def parse_network_request(request_id: str, data: Any) -> NetworkRequest:
+    """
+    Turn an untrusted `network` request into a NetworkRequest: up to
+    MAX_HOSTS host names or `*.domain` patterns, the form `egress.allow`
+    takes (no scheme, port or path: the proxy allows HTTPS on 443 only).
+    """
+    if not isinstance(data, dict):
+        raise RequestError("the request must be a JSON object")
+    _check_depth(data, 0)
+    notes: list[str] = []
+    unknown = sorted(set(data) - {"type", "reason", "hosts", "expected_calls"})
+    if unknown:
+        notes.append(f"fields ignored: {', '.join(unknown)}")
+    hosts = data.get("hosts")
+    if isinstance(hosts, str):
+        hosts = [hosts]
+    if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) for h in hosts):
+        raise RequestError("'hosts' must be a non-empty list of host names (example.com, *.example.com)")
+    if len(hosts) > MAX_HOSTS:
+        raise RequestError(f"at most {MAX_HOSTS} hosts per request")
+    bad = [h for h in hosts if not EGRESS_HOST_PATTERN.match(h.lower())]
+    if bad:
+        raise RequestError(f"{clean_text(bad[0])[:100]!r} is not a host name or *.domain "
+                           "(no scheme, port or path: HTTPS on port 443 is what the proxy allows)")
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        notes.append("no reason given")
+        reason = "(no reason given)"
+    calls = data.get("expected_calls", [])
+    if isinstance(calls, str):
+        calls = [calls]
+    if not isinstance(calls, list) or not all(isinstance(c, str) for c in calls):
+        notes.append("expected_calls ignored: not a list of strings")
+        calls = []
+    return NetworkRequest(
+        id=request_id,
+        reason=clean_text(reason[:MAX_REASON_CHARS]),
+        hosts=list(dict.fromkeys(h.lower() for h in hosts)),
+        expected_calls=[clean_text(c[:MAX_CALL_CHARS]) for c in calls[:MAX_EXPECTED_CALLS]],
+        notes=notes,
+    )
+
+
+def check_network_request(request: NetworkRequest) -> list[str]:
+    """Deterministic warnings for the user about the hosts asked for. They never decide."""
+    warnings = list(request.notes)
+    for host in request.hosts:
+        if host.startswith("*."):
+            warnings.append(f"{host}: a wildcard, every host under {host[2:]}")
+    warnings.append("an allowed host is a way out for data as well as in: approve the hosts the task needs, "
+                    "and only services you trust with what the session can read")
+    return warnings
 
 
 def parse_statements(statements: Any, request_id: str, notes: Optional[list[str]] = None,
@@ -468,6 +552,38 @@ def ask(prompt_input=input) -> str:
     except EOFError:
         return "no-terminal"
     return {"y": "session", "yes": "session", "a": "always", "always": "always", "e": "edit", "edit": "edit"}.get(answer, "deny")
+
+
+def format_network_request(request: NetworkRequest, warnings: list[str]) -> str:
+    """What the user sees before answering a `network` request."""
+    bar = "=" * 60
+    out = [
+        "",
+        bar,
+        f"NETWORK REQUEST {request.id}  (egress allowlist, HTTPS on port 443)",
+        bar,
+        "Reason:",
+        *(f"  {line}" for line in request.reason.splitlines()),
+        "Expected calls:",
+        *([f"  - {c}" for c in request.expected_calls] or ["  (none listed)"]),
+        "Hosts to allow:",
+        *(f"  - {h}" for h in request.hosts),
+    ]
+    if warnings:
+        out += ["Warnings:", *(f"  ! {w}" for w in warnings)]
+    return "\n".join(out)
+
+
+NETWORK_PROMPT = "Allow these hosts? [y] yes, this session  [a] always on this workspace  [N] no: "
+
+
+def ask_network(prompt_input=input) -> str:
+    """'session', 'always', 'deny' or 'no-terminal', as `ask`; there is nothing to edit."""
+    try:
+        answer = prompt_input(NETWORK_PROMPT).strip().lower()
+    except EOFError:
+        return "no-terminal"
+    return {"y": "session", "yes": "session", "a": "always", "always": "always"}.get(answer, "deny")
 
 
 # --- editing ----------------------------------------------------------------

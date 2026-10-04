@@ -1,6 +1,7 @@
 /**
  * One pending `cactus-perm` request: what the agent asked, the tool's
- * warnings, and the four answers (grant once, keep, edit, deny).
+ * warnings, and the four answers (grant once, keep, edit, deny). A `network`
+ * request lists hosts for the egress allowlist and has nothing to edit.
  */
 
 import { useState } from 'react';
@@ -20,6 +21,7 @@ export function PermissionRequestCard({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(() => JSON.stringify(request.statements, null, 2));
   const [error, setError] = useState<string | null>(null);
+  const network = request.type === 'network';
 
   const parseEdited = (): PermissionStatement[] | null => {
     try {
@@ -53,8 +55,8 @@ export function PermissionRequestCard({
   return (
     <div data-testid="permission-request" style={{ border: `2px solid ${colors.warning}`, borderRadius: 8, backgroundColor: colors.warningBg, padding: 14, marginBottom: 12 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 8 }}>
-        <strong>Request #{request.id}</strong>
-        <span style={s.muted}>profile {request.profile} · {new Date(request.received_at).toLocaleTimeString()}</span>
+        <strong>{network ? 'Network request' : 'Request'} #{request.id}</strong>
+        <span style={s.muted}>{network ? 'egress allowlist' : `profile ${request.profile}`} · {new Date(request.received_at).toLocaleTimeString()}</span>
       </div>
 
       <p style={{ marginBottom: 10, fontSize: 14, whiteSpace: 'pre-wrap' }}>{request.reason}</p>
@@ -109,6 +111,16 @@ export function PermissionRequestCard({
           )}
         </div>
       ) : null}
+
+      {network && (
+        <div style={{ fontSize: 13, marginBottom: 10 }}>
+          <strong>Hosts to allow</strong>
+          <span style={s.muted}> · HTTPS on port 443, reachable at once through the session's proxy</span>
+          <ul style={{ margin: '4px 0 0 20px' }}>
+            {(request.hosts || []).map((h) => <li key={h} style={s.mono}>{h}</li>)}
+          </ul>
+        </div>
+      )}
 
       {request.statements.length > 0 && <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 4 }}>
         <strong style={{ fontSize: 13 }}>Statements ({request.statements.length})</strong>

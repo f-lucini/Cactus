@@ -24,11 +24,12 @@ export function describeStatement(s: PermissionStatement): string {
 
 export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   const r = ref.request;
+  const network = r.type === 'network';
   const lines = [
-    `# Permission request #${r.id}`,
+    `# ${network ? 'Network' : 'Permission'} request #${r.id}`,
     '',
     `- Session: ${ref.sessionId}`,
-    `- Profile: ${r.profile}`,
+    network ? '- Egress allowlist: HTTPS on port 443' : `- Profile: ${r.profile}`,
     `- Received: ${new Date(r.received_at).toLocaleString()}`,
     '',
     '## Reason',
@@ -55,6 +56,9 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
         JSON.stringify(r.analysis.fixed_statements, null, 2), '```', '');
     }
   }
+  if (network) {
+    lines.push('## Hosts to allow', '', ...(r.hosts || []).map((h) => `- \`${h}\``), '');
+  }
   if (r.statements.length > 0) {
     lines.push('## Statements', '', '```json', JSON.stringify(r.statements, null, 2), '```', '');
   }
@@ -68,17 +72,19 @@ export type AnswerPreset = PermissionAction | 'edit';
 export async function answerRequest(api: ApiClient, ref: PermissionRef, preset?: AnswerPreset): Promise<PermissionAction | undefined> {
   const r = ref.request;
   let action: PermissionAction | 'edit' | undefined = preset;
+  const network = r.type === 'network';
   if (!action) {
+    const answers = [
+      { label: '$(check) Approve for this session', description: 'y', value: 'approve' as const },
+      { label: '$(pin) Always: this and every future session on this workspace', description: 'a', value: 'always' as const },
+      { label: '$(edit) Edit the statements first…', description: 'e', value: 'edit' as const },
+      { label: '$(close) Deny', description: 'n', value: 'deny' as const },
+    ];
     const pick = await vscode.window.showQuickPick(
-      [
-        { label: '$(check) Approve for this session', description: 'y', value: 'approve' as const },
-        { label: '$(pin) Always: this and every future session on this workspace', description: 'a', value: 'always' as const },
-        { label: '$(edit) Edit the statements first…', description: 'e', value: 'edit' as const },
-        { label: '$(close) Deny', description: 'n', value: 'deny' as const },
-      ],
+      network ? answers.filter((a) => a.value !== 'edit') : answers,
       {
-        title: `Permission request #${r.id} (${r.profile})`,
-        placeHolder: `${r.reason.slice(0, 80)} — ${r.statements.length} statement(s)${r.warnings.length ? `, ${r.warnings.length} warning(s)` : ''}`,
+        title: network ? `Network request #${r.id}: ${(r.hosts || []).join(', ')}` : `Permission request #${r.id} (${r.profile})`,
+        placeHolder: `${r.reason.slice(0, 80)} — ${network ? `${(r.hosts || []).length} host(s)` : `${r.statements.length} statement(s)`}${r.warnings.length ? `, ${r.warnings.length} warning(s)` : ''}`,
       }
     );
     if (!pick) {

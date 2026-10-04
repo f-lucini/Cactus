@@ -20,6 +20,12 @@ What it enforces, per connection:
 Every decision is appended to a JSON-lines log in a host directory, which the
 host reads as untrusted input (the host names are chosen by the agent).
 
+The allowlist is a file the host writes in a directory mounted read-only. When
+the user approves a host mid-session (a `cactus-perm` network request), the
+host rewrites it and the next connection sees the change: the file is checked
+for a change at each CONNECT, and one that cannot be read leaves the last
+good allowlist in force.
+
 Standard library only, so the image is the official Python image plus this file.
 """
 
@@ -34,7 +40,7 @@ import socket
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Union
 
 CONFIG_FILE = os.environ.get("CACTUS_EGRESS_CONFIG", "/etc/cactus-egress/egress.json")
 LOG_FILE = os.environ.get("CACTUS_EGRESS_LOG", "/var/log/cactus-egress/egress.jsonl")
@@ -106,6 +112,26 @@ class Policy:
         return self._matches(host, self.allow_private)
 
 
+class PolicyFile:
+    """The allowlist file, read again when it changes; a broken file keeps the last good policy."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.key: Optional[tuple] = None
+        self.policy = Policy.from_file(path)  # at start, an unreadable file stops the proxy
+        self.current()
+
+    def current(self) -> Policy:
+        try:
+            st = os.stat(self.path)
+            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if key != self.key:
+                self.policy, self.key = Policy.from_file(self.path), key
+        except (OSError, ValueError):
+            pass
+        return self.policy
+
+
 def split_target(target: str) -> tuple[str, int]:
     """`host:port` or `[v6]:port` -> (host, port). Raises ValueError."""
     if target.startswith("["):
@@ -143,10 +169,14 @@ class Log:
 
 
 class Proxy:
-    def __init__(self, policy: Policy, log: Log):
-        self.policy = policy
+    def __init__(self, policy: Union[Policy, PolicyFile], log: Log):
+        self.source = policy
         self.log = log
         self.active = 0
+
+    @property
+    def policy(self) -> Policy:
+        return self.source.current() if isinstance(self.source, PolicyFile) else self.source
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = (writer.get_extra_info("peername") or ("?",))[0]
@@ -179,10 +209,11 @@ class Proxy:
             await self._refuse(writer, 400, "the CONNECT target is not host:port")
             return
 
-        reason = self.policy.check(host, port)
+        policy = self.policy  # one allowlist for the whole decision
+        reason = policy.check(host, port)
         addresses: list[str] = []
         if reason is None:
-            addresses, reason = await self._resolve(host, port)
+            addresses, reason = await self._resolve(host, port, policy)
         if reason is not None:
             self.log.write(decision="denied", client=peer, host=host[:253], port=port, reason=reason)
             await self._refuse(writer, 403, f"{host} is not reachable from this session: {reason}")
@@ -216,7 +247,7 @@ class Proxy:
             self.log.write(decision="allowed", client=peer, host=host, port=port, address=address,
                            seconds=round(time.monotonic() - started, 1), **counts)
 
-    async def _resolve(self, host: str, port: int) -> tuple[list[str], Optional[str]]:
+    async def _resolve(self, host: str, port: int, policy: Policy) -> tuple[list[str], Optional[str]]:
         """The acceptable addresses of `host`, or why there are none."""
         if _is_ip(host):
             return [host], None
@@ -226,7 +257,7 @@ class Proxy:
         except (asyncio.TimeoutError, OSError):
             return [], "the name does not resolve"
         addresses = [a for a in dict.fromkeys(info[4][0] for info in infos)
-                     if routable(a) or self.policy.may_be_private(host)]
+                     if routable(a) or policy.may_be_private(host)]
         return (addresses, None) if addresses else ([], "resolves only to private or local addresses")
 
     @staticmethod
@@ -277,13 +308,13 @@ def _close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
-async def start(policy: Policy, log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT) -> asyncio.AbstractServer:  # inside its container, on the session's internal network  # nosec B104
+async def start(policy: Union[Policy, PolicyFile], log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT) -> asyncio.AbstractServer:  # inside its container, on the session's internal network  # nosec B104
     proxy = Proxy(policy, log)
     return await asyncio.start_server(proxy.handle, host=host, port=port, limit=HEADER_LIMIT)
 
 
 async def main() -> None:
-    server = await start(Policy.from_file(CONFIG_FILE), Log(LOG_FILE))
+    server = await start(PolicyFile(CONFIG_FILE), Log(LOG_FILE))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, server.close)

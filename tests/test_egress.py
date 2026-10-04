@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import os
 import subprocess
 
 import pytest
@@ -225,6 +226,27 @@ class TestProxy:
         head, body = self.run(proxy.Policy(["localhost"]), b"CONNECT localhost:PORT HTTP/1.1\r\n\r\n", tmp_path / "l")
         assert head.startswith(b"HTTP/1.1 403") and b"private or local" in body
 
+    def test_the_allowlist_file_is_read_again_when_it_changes(self, tmp_path):
+        path = tmp_path / "egress.json"
+        path.write_text(json.dumps({"allow": ["pypi.org"]}))
+        source = proxy.PolicyFile(str(path))
+        assert source.current().check("example.com", 443) == "not on this session's allowlist"
+        os.replace(_write(tmp_path / "new", {"allow": ["pypi.org", "example.com"]}), path)  # as atomic_write does
+        assert source.current().check("example.com", 443) is None
+        path.write_text("{not json")  # a broken file keeps the last good allowlist
+        assert source.current().check("example.com", 443) is None
+
+    def test_a_host_allowed_mid_session_is_written_for_the_proxy(self, tmp_path):
+        setup = egress.EgressSetup(name="p", allow=["pypi.org"], log_file=tmp_path / "log",
+                                   config_file=tmp_path / "egress.json", policy={"allow": ["pypi.org"], "deny": []})
+        assert egress.allow_hosts(setup, ["example.com", "pypi.org"]) == ["example.com"]
+        assert json.loads(setup.config_file.read_text())["allow"] == ["pypi.org", "example.com"]
+        assert setup.allow == ["pypi.org", "example.com"]
+        saved = tmp_path / "ws" / "egress-allow.json"
+        egress.save_hosts(saved, ["example.com"])
+        egress.save_hosts(saved, ["example.com", "*.example.org"])
+        assert egress.saved_hosts(saved) == ["example.com", "*.example.org"]
+
     def test_plain_http_is_refused(self, tmp_path):
         head, body = self.run(proxy.Policy(["localhost"]), b"GET http://localhost/ HTTP/1.1\r\n\r\n", tmp_path / "l")
         assert head.startswith(b"HTTP/1.1 403") and b"only HTTPS" in body
@@ -331,3 +353,8 @@ class TestAgentAndEditorHosts:
         from cactus.config import AuthConfig
         policy = egress.session_policy(Config(agents=["codex"], auth=AuthConfig(mode="bedrock", agent_profile="m")))
         assert "chatgpt.com" not in policy["allow"] and "*.api.aws" in policy["allow"]  # the Mantle endpoint
+
+
+def _write(path, data):
+    path.write_text(json.dumps(data))
+    return path

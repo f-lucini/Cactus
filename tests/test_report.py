@@ -315,6 +315,7 @@ class TestFindings:
         assert first["warnings"] == ["statement 1: Resource * without a condition"]
         assert first["edited"] is False and first["edited_statements"] == []
         assert second == {"time": "t2", "id": "2", "status": "rejected", "answer": "", "profile": "", "reason": "",
+                          "type": "aws-policy", "hosts": [],
                           "statements": [], "expected_calls": [], "warnings": [], "message": "not valid JSON",
                           "edited": False, "edited_statements": []}
         # An edited request keeps the agent's statements and adds the user's.
@@ -326,6 +327,16 @@ class TestFindings:
         assert "| 2024-05-01T10:00:00+00:00 | 1 | default | approved (always) | s3:PutObject | Task \\|x\\| " in text
         assert "| t2 | 2 |  | rejected |  |  |" in text
         assert "| t3 | 3 | default | approved (session), edited by the user | s3:\\* → s3:GetObject | r |" in text
+
+    def test_a_network_request_shows_its_hosts(self):
+        chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
+        entry = {"time": "t4", "id": "4", "status": "approved", "answer": "session", "message": "ok", "warnings": [],
+                 "request": {"id": "4", "type": "network", "reason": "build", "hosts": ["registry.example.com"],
+                             "expected_calls": []}}
+        findings = deterministic_findings(self._events(), chat, [], [entry])
+        assert findings["permission_requests"][0]["hosts"] == ["registry.example.com"]
+        text = render_report(build_evidence(meta(), chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
+        assert "| t4 | 4 |  | approved (session) | network: registry.example.com | build |" in text
 
     def test_observed_policy_has_successful_actions_only(self):
         policy = observed_policy(self._events())

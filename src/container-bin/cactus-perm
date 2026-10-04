@@ -1,6 +1,7 @@
 #!/bin/bash
 # cactus-perm: ask the person running cactus on the host for an extra
-# AWS permission. Mounted read-only at /usr/local/bin/cactus-perm.
+# AWS permission, or a host the egress allowlist refuses. Mounted read-only
+# at /usr/local/bin/cactus-perm.
 #
 # Files only, no network: a request is a JSON file dropped in a directory the
 # host watches, the answer comes back as a file in a read-only directory. The
@@ -27,6 +28,10 @@ Request document:
    "expected_calls": ["aws s3 cp ./out.json s3://bucket/prefix/out.json"],
    "remove": ["<id of a permission granted earlier that is no longer needed>"]}
   "remove" is optional; a request may carry it alone, without "statements".
+
+A host the egress allowlist refuses (403 from the proxy):
+  {"type": "network", "reason": "why the task needs it", "hosts": ["registry.example.com"],
+   "expected_calls": ["npm install --registry https://registry.example.com"]}
   "rejected" means the request could not be applied as sent: fix it and send it again.
 EOF
   exit 2

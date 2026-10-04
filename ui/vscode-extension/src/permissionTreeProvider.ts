@@ -88,7 +88,8 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     item.request = p.request;
     const analysing = p.request.analysis?.status === 'running' ? ' · analysing…' : '';
     const giving = p.request.remove?.length ? ` · gives back ${p.request.remove.length}` : '';
-    item.description = `${p.request.profile} - ${truncate(p.request.reason, 40)}${giving}${analysing}`;
+    const what = p.request.type === 'network' ? `network: ${(p.request.hosts || []).join(', ')}` : p.request.profile;
+    item.description = `${truncate(what, 40)} - ${truncate(p.request.reason, 40)}${giving}${analysing}`;
     item.tooltip = this.buildTooltip(p);
     item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
     item.contextValue = 'permissionRequest';
@@ -136,7 +137,11 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     const md = new vscode.MarkdownString();
     md.appendMarkdown(`**Permission Request #${p.request.id}**\n\n`);
     md.appendMarkdown(`**Session:** ${p.sessionId}\n\n`);
-    md.appendMarkdown(`**Profile:** `).appendText(p.request.profile).appendMarkdown(`\n\n`);
+    if (p.request.type === 'network') {
+      md.appendMarkdown(`**Hosts:** `).appendText((p.request.hosts || []).join(', ')).appendMarkdown(`\n\n`);
+    } else {
+      md.appendMarkdown(`**Profile:** `).appendText(p.request.profile).appendMarkdown(`\n\n`);
+    }
     md.appendMarkdown(`**Reason:**\n`).appendText(p.request.reason).appendMarkdown(`\n\n`);
     if (p.request.expected_calls.length > 0) {
       md.appendMarkdown(`**Expected Calls:**\n`);

@@ -36,6 +36,9 @@ export interface PermissionStatement {
 
 export interface PermissionRequestInfo {
   id: string;
+  /** 'network': hosts for the egress allowlist (`hosts`), no profile or statements. */
+  type?: 'aws-policy' | 'network';
+  hosts?: string[];
   profile: string;
   reason: string;
   statements: PermissionStatement[];

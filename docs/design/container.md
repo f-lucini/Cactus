@@ -23,6 +23,7 @@ With `egress: allowlist`, the container sits on an internal network with no rout
 - **Why a proxy container.** Firewall rules in the container need privileges it lacks, and host firewalls differ on each platform. A proxy container is plain Docker everywhere, with no listener on the host.
 - **Minimal.** Standard-library Python, read-only, unprivileged. It resolves each name itself and connects to the address it checked, refusing built-in names that resolve to private addresses or the metadata service.
 - **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints), since data could leave through them. Only you lift one, with `egress.undeny`.
+- **Hosts approved mid-session** reach the proxy through its allowlist file, which the host rewrites and the proxy reads again when it changes, from a directory mounted read-only. The request travels on the `cactus-perm` channel, so there is no new listener or command, and the agent cannot write the file the proxy reads.
 
 ## Agents
 

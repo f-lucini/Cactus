@@ -863,6 +863,10 @@ def _brief_request(entry: dict[str, Any]) -> dict[str, Any]:
         "status": str(entry.get("status", "")),
         "answer": str(entry.get("answer") or ""),
         "profile": str(request.get("profile", "")),
+        # A `network` request asks for hosts on the egress allowlist instead of statements.
+        "type": "network" if request.get("type") == "network" else "aws-policy",
+        "hosts": [_clip(str(h), 253) for h in request.get("hosts", [])][:20]
+        if isinstance(request.get("hosts"), list) else [],
         "reason": _clip(str(request.get("reason", "")), MAX_TEXT_CHARS),
         "statements": statements[:MAX_STATEMENTS_IN_REPORT],
         # The user rewrote the statements before answering: what was granted is `edited_statements`.
@@ -1110,6 +1114,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out += ["", "### Permission requests", "", "| Time | Id | Profile | Outcome | Actions | Reason |", "|---|---|---|---|---|---|"]
         for r in f["permission_requests"]:
             actions = "; ".join(", ".join(s.get("Action", [])) for s in r["statements"] if isinstance(s, dict))
+            if r["type"] == "network":
+                actions = "network: " + ", ".join(r["hosts"])
             outcome = r["status"] + (f" ({r['answer']})" if r["answer"] else "")
             if r["edited"]:
                 granted = "; ".join(", ".join(s.get("Action", [])) for s in r["edited_statements"] if isinstance(s, dict))

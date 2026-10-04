@@ -59,7 +59,11 @@ from .agents import CLAUDE_CODE, AGENTS, NO_AGENT, Agent, BedrockAccess, agents_
 from .egress import (
     EgressError,
     EgressSetup,
+    allow_hosts,
     analysis_policy,
+    matches as egress_matches,
+    save_hosts,
+    saved_hosts,
     session_policy as egress_policy,
     start_proxy,
     stop_proxy,
@@ -80,16 +84,23 @@ from .permissions import (
     STATUS_APPROVED,
     STATUS_DENIED,
     STATUS_REJECTED,
+    TYPE_NETWORK,
     Incoming,
+    NetworkRequest,
     RequestChannel,
     RequestError,
     ask,
     ask_fix,
+    ask_network,
+    check_network_request,
     check_request,
     edit_statements,
+    format_network_request,
     format_request,
+    parse_network_request,
     parse_request,
     parse_statements,
+    request_type,
     run_editor,
     statements_diff,
 )
@@ -1553,12 +1564,17 @@ class Session:
             return
         if not allowlist:
             return
+        # Hosts the user approved for this workspace in earlier sessions (`a` to a network request).
+        approved = saved_hosts(self.layout.workspace_egress_file(self.ws_hash))
         try:
-            self.egress = start_proxy(self.ws_hash, self.network, egress_policy(self.config),
+            self.egress = start_proxy(self.ws_hash, self.network, egress_policy(self.config, approved),
                                       self.layout.egress_dir(self.session_id))
         except EgressError as e:
             raise SessionError(f"egress allowlist: {e}") from e
         self.metadata.egress = self.egress.to_dict()
+        if approved:
+            print(f"Egress: approved for this workspace earlier: {', '.join(approved)} "
+                  f"({self.layout.workspace_egress_file(self.ws_hash)})")
         model = ("" if not self.agents else "Bedrock, " if self.config.auth.bedrock
                  else f"{agents_title(self.agents)} sign-in and API, ")
         ai = " (and its own AI)" if self.editor.own_ai else ""
@@ -1659,6 +1675,33 @@ class Session:
                               f"permissions you no longer need with \"remove\": [<request id>]") from e
         return request, state, removed, candidate
 
+    def prepare_network_request(self, incoming: Incoming) -> NetworkRequest:
+        """
+        Read a `network` request: hosts for the egress allowlist.
+
+        Raises:
+            RequestError: it cannot be read or applied as sent: the session's
+                network is open, a host is on the deny list (approving it would
+                change nothing), or every host is already allowed (the proxy's
+                403 then had another reason, which it gave).
+        """
+        if incoming.error:
+            raise RequestError(incoming.error)
+        if self.egress is None or self.egress.config_file is None:
+            raise RequestError("this session's network is not an allowlist: there is no host to grant")
+        request = parse_network_request(incoming.id, incoming.data)
+        denied = [h for h in request.hosts if egress_matches(h, self.egress.policy.get("deny", []))]
+        if denied:
+            raise RequestError(f"{', '.join(denied)}: on the deny list (a host name anyone can own under an "
+                               "allowed domain), which comes before the allowlist; only the user's configuration "
+                               "can lift it (egress.undeny)")
+        allowed = self.egress.policy.get("allow", [])
+        if all(egress_matches(h, allowed) for h in request.hosts):
+            raise RequestError(f"{', '.join(request.hosts)}: already on the allowlist; the proxy's 403 says why "
+                               "it refused (a port other than 443, a private address)")
+        request.notes += [f"{h}: already on the allowlist" for h in request.hosts if egress_matches(h, allowed)]
+        return request
+
     @_one_change_at_a_time
     def _handle_request(self, incoming: Incoming, prompt_input, open_editor=None,
                         checks: Optional[CheckOutcome] = None) -> None:
@@ -1669,6 +1712,9 @@ class Session:
         (the Web UI shows it next to the request as soon as it is ready); the
         checks then do not run again and nothing but the answer is asked for.
         """
+        if request_type(incoming.data) == TYPE_NETWORK:
+            self._handle_network_request(incoming, prompt_input)
+            return
         channel = self._channel
         # `e` opens the configured editor (config `editor`, e.g. vim), else the
         # $VISUAL/$EDITOR/nano/vi fallback; tests inject their own open_editor.
@@ -1840,6 +1886,56 @@ class Session:
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {}),
                                **({"removed": [g.id for g in removed]} if removed else {})})
+
+    def _handle_network_request(self, incoming: Incoming, prompt_input) -> None:
+        """
+        A `network` request: show the hosts, ask, and on approval add them to
+        the proxy's allowlist, which it reads again at its next connection.
+        `a` also saves them for the workspace's later sessions.
+        """
+        channel = self._channel
+        try:
+            request = self.prepare_network_request(incoming)
+        except RequestError as e:
+            print(f"\nNetwork request {incoming.id} returned to the agent: {e}")
+            channel.log(incoming.id, STATUS_REJECTED, str(e), extra={"raw": _clip_raw(incoming.data)})
+            channel.respond(incoming.id, STATUS_REJECTED, f"could not be applied as sent: {e}. Fix it and send it again.")
+            return
+        warnings = check_network_request(request)
+        print(format_network_request(request, warnings))
+        answer = ask_network(prompt_input)
+        if answer in ("deny", "no-terminal"):
+            message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
+            print(f"Request {request.id}: {message}.")
+            channel.log(request.id, STATUS_DENIED, message, request, warnings, answer)
+            channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
+            return
+        try:
+            added = allow_hosts(self.egress, request.hosts)
+        except OSError as e:
+            message = f"the proxy's allowlist could not be updated ({e}); nothing changed"
+            print(f"Request {request.id}: {message}.")
+            channel.log(request.id, STATUS_REJECTED, message, request, warnings, answer)
+            channel.respond(request.id, STATUS_REJECTED, message)
+            return
+        if answer == "always":
+            path = self.layout.workspace_egress_file(self.ws_hash)
+            try:
+                save_hosts(path, request.hosts)
+                print(f"Saved to {path} (allowed in every future session on this workspace).")
+            except OSError as e:  # allowed for this session anyway
+                answer = "session"
+                print(f"Warning: could not save the hosts to {path} ({e}); they apply to this session only.")
+        self.metadata.egress = {**self.egress.to_dict(),
+                                "approved": list(dict.fromkeys((self.metadata.egress or {}).get("approved", []) + added))}
+        save_metadata(self.metadata, self.session_dir)
+        self._write_managed()
+        scope = "this session" if answer == "session" else "this session and every future session on this workspace"
+        message = (f"approved for {scope}: {', '.join(request.hosts)} reachable through the proxy now "
+                   "(HTTPS, port 443). Nothing needs restarting.")
+        print(f"Request {request.id}: approved ({scope}); the proxy allows {', '.join(request.hosts)}.")
+        channel.log(request.id, STATUS_APPROVED, message, request, warnings, answer)
+        channel.respond(request.id, STATUS_APPROVED, message, extra={"hosts": request.hosts})
 
     # --- taking permissions back -------------------------------------------
 

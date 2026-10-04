@@ -13,11 +13,13 @@ from cactus.permissions import (
     RequestChannel,
     RequestError,
     ask,
+    check_network_request,
     check_request,
     clean_text,
     edit_statements,
     editor_command,
     format_request,
+    parse_network_request,
     parse_request,
     read_log,
     run_editor,
@@ -150,7 +152,7 @@ class TestParseRequest:
             (request_data(statements=[{"Effect": "Allow", "Resource": "*"}]), "exactly one of Action or NotAction"),
             (request_data(statements=[{"Effect": "Allow", "Action": "s3:*", "NotAction": "x:y", "Resource": "*"}]), "exactly one"),
             (request_data(statements=[statement(Condition={})]), "Condition must be a non-empty object"),
-            (request_data(type="add-profile"), "only requests of type 'aws-policy'"),
+            (request_data(type="add-profile"), "'type' must be 'aws-policy'"),
             (request_data(remove=[{"x": 1}]), "'remove' must list"),
         ],
     )
@@ -402,3 +404,30 @@ def test_wildcards_are_accepted_in_every_arn_segment():
     for arn in ("arn:aws:cloudformation:*:123456789012:stackset/cactus-*:*", "arn:aws:cloudformation:*::type/resource/*",
                 "arn:aws:iam::*:role/Cactus*", "arn:aws:s3:::bucket/*"):
         assert RESOURCE_PATTERN.match(arn), arn
+
+
+class TestNetworkRequest:
+    def test_host_names_and_patterns_are_kept_lower_case_once(self):
+        request = parse_network_request("7", {"type": "network", "reason": "Task: build",
+                                              "hosts": ["Registry.Example.com", "registry.example.com", "*.example.org"]})
+        assert request.hosts == ["registry.example.com", "*.example.org"]
+        warnings = check_network_request(request)
+        assert any("*.example.org: a wildcard" in w for w in warnings)
+        assert any("a way out for data" in w for w in warnings)
+
+    @pytest.mark.parametrize("hosts, message", [
+        ([], "non-empty list"),
+        ("https://example.com", "not a host name"),
+        (["example.com:8443"], "not a host name"),
+        (["*"], "not a host name"),
+        (["localhost"], "not a host name"),
+        ([f"h{i}.example.com" for i in range(11)], "at most 10"),
+    ])
+    def test_rejects_what_the_proxy_could_not_allow(self, hosts, message):
+        with pytest.raises(RequestError, match=message):
+            parse_network_request("8", {"type": "network", "hosts": hosts})
+
+    def test_an_aws_request_names_the_network_type_when_the_type_is_unknown(self):
+        with pytest.raises(RequestError, match="'network'"):
+            parse_request("9", {"type": "dns", "statements": []}, ["default"])
+

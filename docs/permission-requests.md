@@ -1,12 +1,13 @@
 # Permission requests
 
-When the agent needs an AWS permission the session lacks, it asks you with `cactus-perm`. You see the whole request, decide, and can take permissions back at any time.
+When the agent needs an AWS permission the session lacks, or a host the [network allowlist](egress.md) refuses, it asks you with `cactus-perm`. You see the whole request, decide, and can take permissions back at any time.
 
 **Topics**
 
 - [What a session gets](#what-a-session-gets)
 - [Answering a request](#answering-a-request)
 - [Checks before you answer](#checks-before-you-answer)
+- [Requests for a host](#requests-for-a-host)
 - [What the agent receives](#what-the-agent-receives)
 - [Taking permissions back](#taking-permissions-back)
 - [Turning requests off](#turning-requests-off)
@@ -64,6 +65,33 @@ When the analysis is on (`analysis.auto_minutes`, off by default because it send
 
 - **AI review.** A model checks whether the request follows from your task and could be narrower, in depth only for broad or risky permissions. It runs on the [analysis engine](reports.md#which-model-runs-the-analyses) (Amazon Nova Micro with `analysis.engine: bedrock`), for three minutes at most.
 - **IAM Access Analyzer**, an AWS policy checker (`policy_validation`, on by default with the analysis). `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action, and conditions that never apply, and offers corrected statements when deleting what it flags is enough. `CheckAccessNotGranted` (does the request grant any of a list of critical actions?) is billed per call, so it is opt-in: `policy_validation.check_access_not_granted: true`.
+
+## Requests for a host
+
+With `egress: allowlist`, the agent can also ask for a host the proxy refuses. It appears in the same places:
+
+```
+============================================================
+NETWORK REQUEST 1726560000456  (egress allowlist, HTTPS on port 443)
+============================================================
+Reason:
+  Task: install the dependencies. The build downloads from the vendor's registry.
+Expected calls:
+  - npm install --registry https://registry.example.com
+Hosts to allow:
+  - registry.example.com
+Warnings:
+  ! an allowed host is a way out for data as well as in: approve the hosts the task needs, ...
+Allow these hosts? [y] yes, this session  [a] always on this workspace  [N] no:
+```
+
+| Answer | Effect |
+|---|---|
+| `y` Approve | The proxy lets the hosts through at once, for this session; nothing restarts |
+| `a` Always | The same, and saved for this workspace (`~/.cactus/workspaces/<hash>/egress-allow.json`): later sessions start with them. Delete the file, or a line of it, to stop |
+| `n` Deny | Denied; the agent is told not to ask again |
+
+A request names up to 10 host names, or `*.domain` patterns (warned about). There is nothing to edit: deny, and the agent can ask for a narrower host. A request goes back to the agent, unasked, when its host is on the deny list (only `egress.undeny` in your configuration lifts it), when every host is already allowed (the proxy's `403` said why: a private address, a port other than 443), or when the session's network is open. Approved hosts never reach private addresses; for those, use `egress.allow`.
 
 ## What the agent receives
 

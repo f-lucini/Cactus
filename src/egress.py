@@ -36,13 +36,14 @@ session policy (aws:ResourceAccount) when that matters.
 allows only the model's API.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
 from . import devcontainer
 from .agents import CLAUDE_CODE, CODEX
@@ -55,7 +56,10 @@ PROXY_DIR = Path(__file__).resolve().parent / "egress-proxy"
 PROXY_IMAGE = "cactus-egress-proxy"
 PROXY_PORT = 3128
 PROXY_LABEL = "cactus.egress-proxy-sha256"
-CONFIG_MOUNT = "/etc/cactus-egress/egress.json"
+# The directory, not the file: the host replaces the file (atomically) when the
+# user allows a host mid-session, and a file bind mount would keep the old one.
+CONFIG_DIR_MOUNT = "/etc/cactus-egress"
+CONFIG_MOUNT = f"{CONFIG_DIR_MOUNT}/egress.json"
 LOG_MOUNT = "/var/log/cactus-egress"
 CONFIG_FILE = "egress.json"
 LOG_FILE = "egress.jsonl"
@@ -92,6 +96,10 @@ class EgressSetup:
     allow: list[str]
     log_file: Path
     url: str = ""
+    # The allowlist file the proxy reads (host side) and what it holds: hosts
+    # the user approves mid-session are added to both (allow_hosts).
+    config_file: Optional[Path] = None
+    policy: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.url = self.url or f"http://{self.name}:{PROXY_PORT}"
@@ -122,8 +130,11 @@ class EgressSetup:
         return {"mode": "allowlist", "proxy": self.name, "allow": self.allow, "log": str(self.log_file)}
 
 
-def session_policy(config: Config) -> dict[str, Any]:
-    """The work container's allowlist, from the config."""
+def session_policy(config: Config, approved: Sequence[str] = ()) -> dict[str, Any]:
+    """
+    The work container's allowlist, from the config, plus the hosts the user
+    approved for this workspace in earlier sessions (`approved`, saved_hosts).
+    """
     allow = list(AWS_HOSTS) + list(config.editor_record.hosts)
     if not config.auth.bedrock:
         for agent in config.agent_records:
@@ -133,7 +144,7 @@ def session_policy(config: Config) -> dict[str, Any]:
     git_hosts = [h.split(":", 1)[0] for h in config.git.hosts]
     user = list(dict.fromkeys(config.egress.allow + git_hosts))
     return {
-        "allow": list(dict.fromkeys(allow + user)),
+        "allow": list(dict.fromkeys(allow + user + list(approved))),
         # The proxy checks the deny list first, so `egress.deny` takes back a
         # built-in entry as well as one of the user's own; `egress.undeny`
         # lifts a built-in deny entry, never one of the user's.
@@ -235,7 +246,7 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
             *resource_limits(128, "256m", 1),
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",  # a tmpfs inside the container  # nosec B108
             "--label", f"cactus.egress={key}",
-            *devcontainer.bind_mount(config_dir / CONFIG_FILE, CONFIG_MOUNT, readonly=True),
+            *devcontainer.bind_mount(config_dir, CONFIG_DIR_MOUNT, readonly=True),
             *devcontainer.bind_mount(log_dir, LOG_MOUNT),
         ]
         if hasattr(os, "getuid"):
@@ -251,7 +262,51 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
     if devcontainer._docker("network", "connect", outbound, name).returncode != 0:
         stop_proxy(key)
         raise EgressError(f"cannot connect the egress proxy to {outbound}")
-    return EgressSetup(name=name, allow=list(policy["allow"]), log_file=log_file)
+    return EgressSetup(name=name, allow=list(policy["allow"]), log_file=log_file,
+                       config_file=config_dir / CONFIG_FILE, policy=policy)
+
+
+def matches(host: str, patterns: Sequence[str]) -> bool:
+    """Whether the proxy's matching takes `host` (a name or a `*.domain` pattern) for one of `patterns`."""
+    return any(fnmatch.fnmatchcase(host, p) for p in patterns)
+
+
+def allow_hosts(setup: EgressSetup, hosts: Sequence[str]) -> list[str]:
+    """
+    Add `hosts` to a running session's allowlist (a `cactus-perm` network
+    request the user approved). The proxy reads its file again at its next
+    connection; the deny list still comes first. Returns the hosts added.
+    """
+    added = [h for h in dict.fromkeys(hosts) if h not in setup.policy["allow"]]
+    if added and setup.config_file is not None:
+        setup.policy["allow"] = list(setup.policy["allow"]) + added
+        atomic_write(setup.config_file, json.dumps(setup.policy, indent=2), 0o600)
+        setup.allow = list(setup.policy["allow"])
+    return added
+
+
+def saved_hosts(path: Path) -> list[str]:
+    """The hosts approved with `a` for a workspace (layout.workspace_egress_file); none when unreadable."""
+    from .config import EGRESS_HOST_PATTERN
+
+    try:
+        if path.is_symlink() or not path.is_file():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    hosts = data.get("allow") if isinstance(data, dict) else None
+    if not isinstance(hosts, list):
+        return []
+    return [h for h in dict.fromkeys(hosts) if isinstance(h, str) and EGRESS_HOST_PATTERN.match(h)]
+
+
+def save_hosts(path: Path, hosts: Sequence[str]) -> None:
+    """Add `hosts` to the workspace's saved ones, for its later sessions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    restrict(path.parent)
+    merged = list(dict.fromkeys(saved_hosts(path) + list(hosts)))
+    atomic_write(path, json.dumps({"allow": merged}, indent=2), 0o600)
 
 
 def stop_proxy(key: str) -> None:

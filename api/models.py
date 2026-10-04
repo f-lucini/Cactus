@@ -341,11 +341,13 @@ class SessionSummary(BaseModel):
 
 
 class PermissionRequestInfo(BaseModel):
-    """A pending permission request."""
+    """A pending permission request: an AWS permission, or hosts for the egress allowlist (type "network")."""
     id: str
+    type: str = "aws-policy"
     profile: str
     reason: str
     statements: list[dict[str, Any]]
+    hosts: list[str] = []
     expected_calls: list[str] = []
     warnings: list[str] = []
     # Permissions granted earlier that the agent gives back with this request.

@@ -145,7 +145,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "- The statements should be `Allow` statements with `Action` and `Resource` (optional `Condition`), "
         "up to 10 per request. Anything else is shown to the user as a warning.",
         "",
-    ] + _granted_lines(grants) + [
+    ] + _network_request_lines(egress_hosts) + _granted_lines(grants) + [
         "## Session policy size limits",
         "",
         "- The inline session policy (your granted statements plus the tool's denies) is passed to AWS STS as the "
@@ -238,13 +238,40 @@ def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[li
     if egress_hosts is not None:
         lines.append("- Outbound network access goes through an allowlisting proxy (`HTTPS_PROXY`); HTTPS only. "
                      f"Reachable hosts: {', '.join(f'`{h}`' for h in egress_hosts)}. A blocked host answers "
-                     "`403` from the proxy: tell the user which host the task needs, do not try to get around it.")
+                     "`403` from the proxy, with the reason: if the task strictly needs that host, ask the user "
+                     f"for it with a `network` request to `{PERM_COMMAND}` (below); do not try to get around it.")
         lines.append("- Every tool here already uses that proxy: the AWS CLI and the SDKs, git, curl, Terraform, "
                      "pip and Python's own HTTP clients read it from the environment. Do not set proxy variables, "
                      "write `.npmrc`, `pip.conf` or `git config http.proxy`, or try a direct connection: the "
                      "network has no route out except the proxy, so a `403` means the host is not on the list, "
                      "never that a tool is misconfigured.")
     return lines + [""]
+
+
+def _network_request_lines(egress_hosts: Optional[list[str]]) -> list[str]:
+    """How to ask for a host the egress allowlist refuses; nothing when the network is open."""
+    if egress_hosts is None:
+        return []
+    return [
+        "### Requesting a host",
+        "",
+        f"The same command asks for a host the proxy refuses: a request of type `network`, sent and awaited "
+        f"as above (`{PERM_COMMAND} request`, then `{PERM_COMMAND} wait <id>`).",
+        "",
+        "```json",
+        '{"type": "network",',
+        ' "reason": "Task: install the project\'s dependencies. The build downloads from the vendor\'s registry.",',
+        ' "hosts": ["registry.example.com"],',
+        ' "expected_calls": ["npm install --registry https://registry.example.com"]}',
+        "```",
+        "",
+        "- Host names only (no scheme, port or path): HTTPS on port 443 is what the proxy lets through. Up to "
+        "10 per request; `*.example.com` covers every host below it, so name the exact host whenever you can.",
+        "- When it is approved the proxy lets the hosts through at once; nothing needs restarting. `denied` is "
+        "final for this session, as for AWS permissions; `rejected` says why (a host the deny list refuses, "
+        "one already allowed, a network that is not an allowlist).",
+        "",
+    ]
 
 
 def _granted_lines(grants: Optional[list[Any]]) -> list[str]:

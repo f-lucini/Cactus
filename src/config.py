@@ -1982,6 +1982,10 @@ class Layout:
     def workspace_policy_file(self, workspace_hash: str, profile: str) -> Path:
         return self.workspace_dir(workspace_hash) / "policies" / f"{profile}.json"
 
+    def workspace_egress_file(self, workspace_hash: str) -> Path:
+        """The hosts the user approved with `a` for this workspace (egress allowlist)."""
+        return self.workspace_dir(workspace_hash) / "egress-allow.json"
+
     def ensure(self, workspace_hash: Optional[str] = None, session_id: Optional[str] = None,
                agents: Union[Agent, Iterable[Agent]] = CLAUDE_CODE) -> "Layout":
         """Create the base directories, plus the workspace and session ones (for every agent) when given."""

@@ -1660,6 +1660,90 @@ class FakeIam:
         self.document = None
 
 
+NETWORK = {"type": "network", "reason": "Task: install the dependencies", "hosts": ["registry.example.com"],
+           "expected_calls": ["npm install"]}
+
+
+class TestNetworkRequests:
+    """`cactus-perm` asking for a host the egress allowlist refuses."""
+
+    def start(self, monkeypatch, layout, workspace, egress="allowlist"):
+        from cactus.config import EgressConfig
+
+        sts, _ = stubbed_sts(assume_role_responses=1)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(egress=EgressConfig(mode=egress)), workspace, layout)
+        session.start()
+        return session
+
+    def proxy_allow(self, session):
+        return json.loads(session.egress.config_file.read_text())["allow"]
+
+    def test_approved_hosts_reach_the_proxy_at_once(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session = self.start(monkeypatch, layout, workspace)
+        try:
+            assert "registry.example.com" not in self.proxy_allow(session)
+            context = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert '{"type": "network",' in context  # the agent is told how to ask
+            drop_request(session, "300", NETWORK)
+            assert session.handle_requests(prompt_input=lambda _: "y") == 1
+            out = capsys.readouterr().out
+            assert "NETWORK REQUEST 300" in out and "registry.example.com" in out
+            answer = read_response(session, "300")
+            assert answer["status"] == "approved" and answer["hosts"] == ["registry.example.com"]
+            # The file the proxy reads again at its next connection, and the agent's instructions.
+            assert "registry.example.com" in self.proxy_allow(session)
+            assert "`registry.example.com`" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert load_metadata(session.session_dir).egress["approved"] == ["registry.example.com"]
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["status"] == "approved" and entry["request"]["hosts"] == ["registry.example.com"]
+            # `y` is this session only.
+            assert not layout.workspace_egress_file(session.ws_hash).exists()
+        finally:
+            session.stop()
+
+    def test_always_keeps_the_hosts_for_the_workspace(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session = self.start(monkeypatch, layout, workspace)
+        drop_request(session, "301", NETWORK)
+        session.handle_requests(prompt_input=lambda _: "a")
+        session.stop()
+        assert "every future session on this workspace" in read_response(session, "301")["message"]
+        assert os.stat(layout.workspace_egress_file(session.ws_hash)).st_mode & 0o777 == 0o600
+        again = self.start(monkeypatch, layout, workspace)
+        try:
+            assert "registry.example.com" in self.proxy_allow(again)
+            assert "approved for this workspace earlier: registry.example.com" in capsys.readouterr().out
+        finally:
+            again.stop()
+
+    def test_denied_changes_nothing(self, monkeypatch, quiet_host, layout, workspace):
+        session = self.start(monkeypatch, layout, workspace)
+        try:
+            drop_request(session, "302", NETWORK)
+            session.handle_requests(prompt_input=lambda _: "n")
+            assert read_response(session, "302")["status"] == "denied"
+            assert "registry.example.com" not in self.proxy_allow(session)
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("hosts, egress, reason", [
+        (["x.elb.amazonaws.com"], "allowlist", "deny list"),
+        (["sts.amazonaws.com"], "allowlist", "already on the allowlist"),
+        (["https://example.com/x"], "allowlist", "not a host name"),
+        (["registry.example.com"], "open", "not an allowlist"),
+    ])
+    def test_what_cannot_be_applied_is_returned_without_asking(self, monkeypatch, quiet_host, layout, workspace,
+                                                               hosts, egress, reason):
+        session = self.start(monkeypatch, layout, workspace, egress=egress)
+        try:
+            drop_request(session, "303", {**NETWORK, "hosts": hosts})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("a rejected request is never asked about"))
+            answer = read_response(session, "303")
+            assert answer["status"] == "rejected" and reason in answer["message"]
+        finally:
+            session.stop()
+
+
 class TestRemovingPermissions:
     """Granted permissions taken back from the UI: new credentials, old ones revoked, container untouched."""
 

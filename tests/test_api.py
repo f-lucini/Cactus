@@ -1127,13 +1127,13 @@ def wait_for(predicate, timeout=10.0):
 
 
 class TestSessionManager:
-    def start(self, monkeypatch, layout, workspace, assume_role_responses=2):
+    def start(self, monkeypatch, layout, workspace, assume_role_responses=2, config=None):
         sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
         use_sts(monkeypatch, sts)
         manager = SessionManager(layout=layout)
         events = []
         manager.add_event_callback(events.append)
-        sid = manager.start_session(str(workspace), config=perm_config(), launch_ide=False)
+        sid = manager.start_session(str(workspace), config=config or perm_config(), launch_ide=False)
         assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.RUNNING), manager.get_session(sid).error
         return manager, sid, events, stubber
 
@@ -1177,6 +1177,26 @@ class TestSessionManager:
         assert events[-1].type == WSEventType.SESSION_STOPPED
         assert not (session.aws_dir / "default.json").exists()
         assert manager.stop_session(sid) is False
+
+    def test_a_network_request_is_shown_and_answered(self, monkeypatch, quiet_host, layout, workspace):
+        from cactus.config import EgressConfig
+
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1,
+                                             config=perm_config(egress=EgressConfig(mode="allowlist")))
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "5", {"type": "network", "reason": "Task: build", "hosts": ["registry.example.com"]})
+            manager._poll_sessions()
+            [info] = manager.get_session(sid).pending_permissions
+            assert (info.type, info.hosts, info.statements, info.analysis) == ("network", ["registry.example.com"], [],
+                                                                               {"status": "off"})
+            assert manager.respond_to_permission(sid, "5", "approve") is True
+            assert manager.respond_to_permission(sid, "5", "approve") is False  # answered once
+            assert read_response(session, "5")["status"] == "approved"
+            assert "registry.example.com" in json.loads(session.egress.config_file.read_text())["allow"]
+            assert [e.type for e in events][-1] == WSEventType.PERMISSION_RESPONDED
+        finally:
+            manager.stop_session(sid)
 
     def test_deny_and_always(self, monkeypatch, quiet_host, layout, workspace):
         manager, sid, events, stubber = self.start(monkeypatch, layout, workspace)

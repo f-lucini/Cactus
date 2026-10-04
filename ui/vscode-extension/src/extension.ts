@@ -666,7 +666,9 @@ async function handleWebSocketEvent(
       if (showNotifications) {
         const ref: PermissionRef = { sessionId: event.session_id, request };
         const choice = await vscode.window.showWarningMessage(
-          `Permission request #${request.id} (${request.profile}): ${request.reason.slice(0, 100)}`,
+          request.type === 'network'
+            ? `Network request #${request.id} (${(request.hosts || []).join(', ')}): ${request.reason.slice(0, 100)}`
+            : `Permission request #${request.id} (${request.profile}): ${request.reason.slice(0, 100)}`,
           'Answer…',
           'Details'
         );
