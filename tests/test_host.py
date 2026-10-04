@@ -41,8 +41,21 @@ class TestWindowsHome:
     def test_userprofile_converted_with_wslpath(self, monkeypatch):
         monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
         monkeypatch.setenv("USERPROFILE", "C:\\Users\\me")
-        monkeypatch.setattr(host, "_run", lambda cmd: "/mnt/c/Users/me" if cmd[0] == "wslpath" else "")
+        monkeypatch.setattr(host, "_run", lambda cmd, cwd=None: "/mnt/c/Users/me" if cmd[0] == "wslpath" else "")
         assert host.windows_home() == Path("/mnt/c/Users/me")
+
+    def test_windows_is_asked_without_userprofile_or_wslvar(self, monkeypatch):
+        """No USERPROFILE in WSL, no wslu: cmd.exe says it, with no Claude login to guess from."""
+        monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
+        monkeypatch.delenv("USERPROFILE", raising=False)
+        answers = {"wslvar": "", "cmd.exe": "C:\\Users\\tester", "wslpath": "/mnt/c/Users/tester"}
+        seen = []
+        monkeypatch.setattr(host, "_run", lambda cmd, cwd=None: seen.append((cmd[0], cwd)) or answers[cmd[0]])
+        assert host.windows_home() == Path("/mnt/c/Users/tester")
+        assert ("cmd.exe", "/mnt/c") in seen
+        answers["cmd.exe"] = "%USERPROFILE%"  # cmd.exe leaves an unset variable as it is
+        monkeypatch.setattr(host, "Path", lambda p: Path("/nonexistent"))
+        assert host.windows_home() is None
 
 
 class TestUnsupported:

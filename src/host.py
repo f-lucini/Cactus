@@ -174,7 +174,10 @@ def windows_home() -> Optional[Path]:
     """
     if detect_platform() != WSL:
         return None
-    profile = os.environ.get("USERPROFILE", "").strip() or _run(["wslvar", "USERPROFILE"])
+    # USERPROFILE is not passed into WSL by default, and wslvar comes with wslu,
+    # which not every distro has: then Windows itself is asked, through interop.
+    profile = (os.environ.get("USERPROFILE", "").strip() or _run(["wslvar", "USERPROFILE"])
+               or _run(["cmd.exe", "/d", "/c", "echo %USERPROFILE%"], cwd="/mnt/c").replace("%USERPROFILE%", ""))
     if profile:
         converted = _run(["wslpath", "-u", profile])
         if converted:
@@ -190,11 +193,16 @@ def windows_home() -> Optional[Path]:
     return found[0] if len(found) == 1 else None
 
 
-def _run(command: list[str]) -> str:
-    """stdout of a short helper command, or "" when it is missing or fails."""
+def _run(command: list[str], cwd: Optional[str] = None) -> str:
+    """
+    stdout of a short helper command, or "" when it is missing or fails. A
+    Windows program gets a Windows directory (`cwd`): from a WSL one, cmd.exe
+    warns that UNC paths are not supported.
+    """
     ensure_wsl_interop()
     try:
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                                cwd=cwd if cwd and os.path.isdir(cwd) else None)
     except (subprocess.SubprocessError, OSError):
         return ""
     return result.stdout.strip() if result.returncode == 0 else ""
