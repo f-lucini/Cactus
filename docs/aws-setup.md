@@ -238,7 +238,7 @@ logging_account:                 # only with the Athena table
 
 See [Configuration](configuration.md).
 
-**Removing.** Before you delete a role stack or StackSet, delete the role's `CactusRevokedSessions` inline policy if it has one. Revocations add it, and CloudFormation cannot delete a role with a policy it does not manage. Cactus removes it at the first session start after its entries expire.
+**Removing.** Before you delete a role stack or StackSet, delete the role's `CactusRevokedSessions` inline policy if it has one. Revocations add it, and CloudFormation cannot delete a role with a policy it does not manage. Cactus removes it at the first session start after its entries expire. Deleting the Athena stack keeps its results bucket (`cactus-athena-results-<account>-<region>`): empty and delete it yourself. If a first deployment fails, running setup again deletes the failed stack and starts over.
 
 ## How it works
 
