@@ -35,7 +35,7 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 | Claude Code in VS Code | Supported | WSL, Ubuntu, Windows (Podman), macOS (colima): every feature |
 | Codex | Experimental | CLI: WSL, Ubuntu, Windows. Extension: VS Code on WSL, Ubuntu, Windows; Cursor and Kiro on WSL |
 | Cursor | Experimental | WSL: works. Ubuntu, Windows: works, but the window can stay open at stop |
-| Kiro | Experimental | With Open Remote - SSH 0.3.1. WSL: works. Ubuntu, Windows: works, but the window can stay open at stop |
+| Kiro | Experimental | With Open Remote - SSH 0.3.2 (shipped with Cactus). WSL: works. Ubuntu, Windows: works, but the window can stay open at stop |
 | Both agents together | Experimental | WSL (CLIs) |
 
 Known limits:
@@ -74,9 +74,9 @@ ide: kiro
 
 Kiro cannot open dev containers. Cactus starts the container with the Dev Containers CLI and installs Kiro's server and extensions from Open VSX (an open extension marketplace). Kiro connects with **Open Remote - SSH** to the host `cactus-<workspace hash>`, through `docker exec`, so no SSH port opens.
 
-Before the first Kiro session:
+Before the first Kiro session (`./install.sh --ide kiro` does all three):
 
-- `kiro --install-extension jeanp413.open-remote-ssh` (Open Remote - SSH, MIT, from Open VSX).
+- Install the Open Remote - SSH build that comes with Cactus, 0.3.2: a fork of [jeanp413's](https://github.com/jeanp413/open-remote-ssh) (MIT) with hardening fixes, under the same extension id ([src/editor-extensions](../src/editor-extensions/README.md)). From the Cactus folder: `kiro --install-extension src/editor-extensions/open-remote-ssh-0.3.2.vsix` (on WSL, the session's warning gives the path as Kiro on Windows sees it). Cactus warns at start when Kiro has an earlier version.
 - `npm install -g @devcontainers/cli` (needs Node.js). Without it, Cactus runs a pinned release through `npx`.
 - `kiro` on the `PATH`, or the session does not start. On macOS, run **Shell Command: Install 'kiro' command in PATH** from Kiro's command palette.
 
@@ -84,7 +84,7 @@ Before the first Kiro session:
 
 **Trust the remote host.** Kiro asks this because an extension in the container can act on your machine, for example open a local terminal. Answer **Trust and Connect**, and tick *Always trust this remote host* to be asked once per workspace. With **Don't Connect**, nothing starts in the container: not the agent, not the extension that closes the window, and not Kiro's own AI, whose sign-in then waits forever.
 
-**Settings and ports.** Kiro gets the same editor settings as VS Code. **No port is forwarded on its own**. Forward one by hand from Kiro's *Ports* view.
+**Settings and ports.** Kiro gets the same editor settings as VS Code. **No port is forwarded on its own**, as in VS Code's sessions. Forward one by hand from Kiro's *Ports* view.
 
 ## Both agents in one session
 

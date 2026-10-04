@@ -76,6 +76,10 @@ class Editor:
     # It brings the container up again from devcontainer.json when it is removed
     # under a window still closing: the stop then removes that one too.
     recreates_container: bool = False
+    # The attach extension ships with cactus (editor-extensions/): its file,
+    # and the lowest version of remote_extension that is that build.
+    remote_extension_vsix: str = ""
+    remote_extension_min: str = ""
 
 
 VSCODE = Editor(
@@ -100,7 +104,11 @@ CURSOR = Editor(
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
     server_dir=".kiro-server", windows_processes=("Kiro",), window_marker="SSH:",
+    # Open Remote - SSH with hardening fixes (editor-extensions/README.md),
+    # under the upstream id, the one Kiro lets use the remote resolver API.
     remote_extension="jeanp413.open-remote-ssh",
+    remote_extension_vsix="open-remote-ssh-0.3.2.vsix",
+    remote_extension_min="0.3.2",
     # Its server and extensions; and Kiro's own AI, which runs in the container:
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
     # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).
@@ -272,6 +280,23 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     return lines[0], commit
 
 
+EDITOR_EXTENSIONS_DIR = Path(__file__).parent / "editor-extensions"
+
+
+def install_extension_command(editor: Editor) -> str:
+    """
+    The command that installs the editor's attach extension: from the file
+    cactus ships when there is one (on WSL, the Windows editor reads it
+    through \\\\wsl.localhost), otherwise from the editor's marketplace.
+    """
+    if not editor.remote_extension_vsix:
+        return f"{editor.command} --install-extension {editor.remote_extension}"
+    path = str(EDITOR_EXTENSIONS_DIR / editor.remote_extension_vsix)
+    if detect_platform() == WSL:
+        path = wsl_path_to_unc(path)
+    return f'{editor.command} --install-extension "{path}"'
+
+
 def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:
     lines = [
         f"Could not open {editor.name} automatically ({reason}).",
@@ -283,7 +308,7 @@ def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:
     if editor.attach == ATTACH_SSH:
         lines += [
             f"{editor.name} attaches over SSH: it needs the {editor.remote_extension} extension",
-            f"({editor.command} --install-extension {editor.remote_extension}), and the host",
+            f"({install_extension_command(editor)}), and the host",
             f"{uri.split('+', 1)[1].split('/', 1)[0]} is in ~/.ssh/cactus.conf, included from ~/.ssh/config.",
         ]
     else:

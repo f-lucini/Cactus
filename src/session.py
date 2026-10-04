@@ -72,7 +72,7 @@ from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
-from .launcher import ATTACH_SSH, close_editor_window, open_in_devcontainer
+from .launcher import ATTACH_SSH, close_editor_window, install_extension_command, open_in_devcontainer
 from .login import CREDENTIALS_FILE, EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import sshremote
 from .permissions import (
@@ -850,8 +850,9 @@ class Session:
     def _start_ssh_container(self) -> None:
         editor = self.editor
         if sshremote.editor_has_extension(editor) is False:
-            print(f"Warning: {editor.name} does not have {editor.remote_extension} (Open Remote - SSH), which it "
-                  f"needs to attach: {editor.command} --install-extension {editor.remote_extension}")
+            print(f"Warning: {editor.name} does not have {editor.remote_extension} {editor.remote_extension_min} "
+                  f"or later (Open Remote - SSH, shipped with cactus), which it needs to attach: "
+                  f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.workspace_path))
             print(sshremote.prepare_editor_server(container, editor,

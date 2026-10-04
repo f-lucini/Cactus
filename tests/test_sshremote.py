@@ -129,7 +129,25 @@ class TestContainer:
             sshremote.prepare_editor_server("abc123", KIRO, [])
 
     def test_the_editors_ssh_extension(self, monkeypatch):
-        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh\nother.ext\n")
+        """The build cactus ships, or a later one; the upstream 0.3.1 is not enough."""
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.2\nother.ext@1.0.0\n")
         assert sshremote.editor_has_extension(KIRO) is True
-        self.run_returning(monkeypatch, "other.ext\n")
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.4.0\n")
+        assert sshremote.editor_has_extension(KIRO) is True
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.1\n")
         assert sshremote.editor_has_extension(KIRO) is False
+        self.run_returning(monkeypatch, "other.ext@1.0.0\n")
+        assert sshremote.editor_has_extension(KIRO) is False
+
+    def test_the_install_command_names_the_shipped_file(self, monkeypatch):
+        from cactus import launcher
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        command = launcher.install_extension_command(KIRO)
+        assert command.startswith("kiro --install-extension ") and command.endswith('open-remote-ssh-0.3.2.vsix"')
+        assert (launcher.EDITOR_EXTENSIONS_DIR / KIRO.remote_extension_vsix).is_file()
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
+        from cactus import host
+        monkeypatch.setattr(host, "wsl_distro", lambda: "Ubuntu")
+        assert '"\\\\wsl.localhost\\Ubuntu\\' in launcher.install_extension_command(KIRO)
+        assert launcher.install_extension_command(launcher.VSCODE) == \
+            "code --install-extension ms-vscode-remote.remote-containers"

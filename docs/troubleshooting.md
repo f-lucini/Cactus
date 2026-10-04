@@ -62,7 +62,7 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 **Kiro: "Could not establish connection to cactus-…"**: Check, in order:
 
-1. Open Remote - SSH is installed (`kiro --install-extension jeanp413.open-remote-ssh`).
+1. Open Remote - SSH 0.3.2, the build that comes with Cactus, is installed (`kiro --install-extension src/editor-extensions/open-remote-ssh-0.3.2.vsix`, from the Cactus folder).
 2. `~/.ssh/config` starts with `Include cactus.conf` (on WSL, the Windows file).
 3. The container runs (`docker ps --filter name=cactus-`).
 

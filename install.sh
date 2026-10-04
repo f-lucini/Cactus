@@ -44,7 +44,7 @@ case "$IDE" in
           WINGET_ID=Microsoft.VisualStudioCode; BREW_CASK=visual-studio-code ;;
   cursor) EDITOR_CMD=cursor; EDITOR_NAME=Cursor;    EDITOR_EXT=anysphere.remote-containers
           WINGET_ID=Anysphere.Cursor;            BREW_CASK=cursor ;;
-  kiro)   EDITOR_CMD=kiro;   EDITOR_NAME=Kiro;      EDITOR_EXT=f-lucini.open-remote-ssh
+  kiro)   EDITOR_CMD=kiro;   EDITOR_NAME=Kiro;      EDITOR_EXT=jeanp413.open-remote-ssh
           WINGET_ID=Amazon.Kiro;                 BREW_CASK=kiro ;;
   *) echo "--ide must be vscode, cursor or kiro" >&2; exit 2 ;;
 esac
@@ -273,14 +273,16 @@ say "$EDITOR_NAME's extension to attach to the container ($EDITOR_EXT)"
 EDITOR_PATH="$(host_editor "$EDITOR_CMD")"
 if [ -z "$EDITOR_PATH" ]; then
   warn "$EDITOR_CMD is not on the PATH yet: run this script again once it is"
-elif editor_cli --list-extensions 2>/dev/null | tr -d '\r' | grep -qix "$EDITOR_EXT"; then
-  ok "$EDITOR_EXT"
-elif need "$EDITOR_EXT"; then
+elif installed="$(editor_cli --list-extensions --show-versions 2>/dev/null | tr -d '\r' | grep -i "^$EDITOR_EXT@")" \
+    && { [ "$IDE" != kiro ] || [ "$(printf '%s\n%s\n' 0.3.2 "${installed#*@}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = 0.3.2 ]; }; then
+  # Kiro: 0.3.2 or later, the build that comes with Cactus (src/editor-extensions)
+  ok "$installed"
+elif need "$EDITOR_EXT$([ "$IDE" = kiro ] && echo " 0.3.2, the build that comes with Cactus")"; then
   if [ "$IDE" = kiro ]; then
-    # Open Remote - SSH with hardening fixes, shipped with Cactus (vendor/open-remote-ssh).
-    vsix="$(ls "$REPO"/vendor/open-remote-ssh/*.vsix 2>/dev/null | tail -n1)"
+    # Open Remote - SSH with hardening fixes, shipped with Cactus (src/editor-extensions).
+    vsix="$(ls "$REPO"/src/editor-extensions/*.vsix 2>/dev/null | tail -n1)"
     if [ -z "$vsix" ]; then
-      warn "no .vsix in $REPO/vendor/open-remote-ssh"
+      warn "no .vsix in $REPO/src/editor-extensions"
     else
       [ "$PLATFORM" = wsl ] && vsix="$(wslpath -w "$vsix")"
       editor_cli --install-extension "$vsix"

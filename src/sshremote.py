@@ -281,19 +281,31 @@ if [ ${#args[@]} -gt 0 ]; then "$dir/bin/$server" "${args[@]}"; fi
 
 
 def editor_has_extension(editor: Editor) -> Optional[bool]:
-    """Whether the editor on the host has its SSH extension (None when that cannot be told)."""
+    """
+    Whether the editor on the host has its SSH extension, in the build cactus
+    ships or later (remote_extension_min); None when that cannot be told.
+    """
     env = editor_cli_env()
     command = editor_command(editor, env)
     if command is None:
         return None
     try:
-        result = subprocess.run([command, "--list-extensions"], capture_output=True, text=True,
+        result = subprocess.run([command, "--list-extensions", "--show-versions"], capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=60, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if result.returncode != 0:
         return None
-    return editor.remote_extension.lower() in {line.strip().lower() for line in result.stdout.splitlines()}
+    for line in result.stdout.splitlines():
+        name, _, version = line.strip().partition("@")
+        if name.lower() == editor.remote_extension.lower():
+            return _version(version) >= _version(editor.remote_extension_min)
+    return False
+
+
+def _version(text: str) -> tuple[int, ...]:
+    """`0.3.2` -> (0, 3, 2); what is not a number counts as 0 (a pre-release suffix)."""
+    return tuple(int(part) if part.isdigit() else 0 for part in re.split(r"[.-]", text.strip())[:3] if text.strip())
 
 
 def _last_json(output: str) -> dict:
