@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from cactus import egress
-from cactus.config import Config, EgressConfig, GitConfig, GitCredential
+from cactus.config import AuthConfig, Config, EgressConfig, GitConfig, GitCredential
 from cactus.devcontainer import ensure_network, generate_devcontainer_json
 
 spec = importlib.util.spec_from_file_location("cactus_egress_proxy", egress.PROXY_DIR / "proxy.py")
@@ -64,6 +64,12 @@ class TestAllowlist:
     def test_analysis_policy_is_the_model_only(self):
         assert egress.analysis_policy(Config()) is None
         assert egress.analysis_policy(Config(egress=EgressConfig(analysis=True)))["allow"] == list(egress.CLAUDE_HOSTS)
+
+    def test_a_sandbox_with_aws_credentials_is_always_confined(self):
+        # auth: bedrock puts the agent profile's credentials in the sandbox: Bedrock only, even with egress.analysis off.
+        config = Config(auth=AuthConfig(mode="bedrock", agent_profile="agent-bedrock", region="eu-west-1"))
+        assert egress.analysis_policy(config)["allow"] == [
+            "bedrock-runtime.eu-west-1.amazonaws.com", "bedrock.eu-west-1.amazonaws.com"]
 
 
 class TestPolicyCheck:

@@ -584,7 +584,7 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="egress.packages" hint="PyPI, npm and the Terraform registry.">
               {bool(['egress', 'packages'], config.egress.packages)}
             </Field>
-            <Field label="egress.analysis" hint="Confine the analysis sandbox to the model's API.">
+            <Field label="egress.analysis" hint="Confine the analysis sandbox to the model's API (always on with auth: bedrock).">
               {bool(['egress', 'analysis'], config.egress.analysis)}
             </Field>
           </div>

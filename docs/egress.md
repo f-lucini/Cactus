@@ -86,7 +86,9 @@ egress:
   analysis: true
 ```
 
-puts the analysis sandbox behind its own proxy, which reaches only the model: Anthropic's API for `analysis.engine: claude`, OpenAI's API and sign-in hosts for `codex`, and with `auth: bedrock` the Bedrock endpoint of the agent's region instead. `bedrock` (Nova) has no sandbox: it is one Bedrock call from your machine.
+puts the analysis sandbox behind its own proxy, which reaches only the model: Anthropic's API for `analysis.engine: claude`, OpenAI's API and sign-in hosts for `codex`. `bedrock` (Nova) has no sandbox: it is one Bedrock call from your machine.
+
+With `auth: bedrock` the sandbox always runs behind it, whatever `egress.analysis` says, and reaches only the Bedrock endpoints of the agent's region: it then holds the agent profile's credentials.
 
 ## Limits
 

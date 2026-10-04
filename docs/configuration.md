@@ -69,7 +69,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `egress.deny` | `[]` | Hosts never reachable, even if a built-in group or `allow` covers them. CLI: `--egress deny=` |
 | `egress.undeny` | `[]` | [Built-in deny entries](egress.md#aws-names-refused-by-default) to lift, written as listed there; anything else is an error. Read the warning there first. CLI: `--egress undeny=` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
-| `egress.analysis` | `false` | Limit the analysis sandbox to the model's API |
+| `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
 | `git.ssh_key` | none | A private key for SSH remotes; anything in the container can read it. See [SSH keys](git.md#ssh-keys). CLI: `--git ssh_key=false` |

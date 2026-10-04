@@ -151,12 +151,17 @@ def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
     agents do, so its API is Bedrock's endpoint in the agent's region:
     bedrock-runtime for Claude (and the bedrock control plane it may ask
     about inference profiles), Codex's Mantle endpoint.
+
+    With `auth: bedrock` the allowlist applies whatever `egress.analysis`
+    says: the sandbox then holds AWS credentials while it reads evidence
+    written by the agent, so if a prompt injection ever found a way past the
+    tool-less CLI, those credentials could still reach only Bedrock.
     """
-    if not config.egress.analysis:
-        return None
     from .analyzer import sandbox_bedrock  # analyzer imports this module
 
     bedrock = sandbox_bedrock(config)
+    if not config.egress.analysis and bedrock is None:
+        return None
     if bedrock is not None:
         region = bedrock.region
         hosts: tuple[str, ...] = ((f"bedrock-mantle.{region}.api.aws",) if config.analysis.codex

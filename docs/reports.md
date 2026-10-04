@@ -146,7 +146,7 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer) and 
 | `bedrock` | Amazon Nova on Bedrock, one call from your machine | `analysis.profile`, a host profile of its own |
 
 - **Not set**: the session's own agent (Claude Code if it has both), whatever `auth` is; Nova if you set `analysis.profile`. With no agent (the editor's own AI), the configuration's `agent:`, else Claude Code. `claude` or `codex` only chooses when a session has both agents.
-- **On Bedrock**, the sandbox gets the agent profile's temporary credentials, read-only and for the run only, as every session container does. The quick checks (request reviews, monitoring) ask for Claude Haiku: the agent's profile needs access to it too.
+- **On Bedrock**, the sandbox gets the agent profile's temporary credentials, read-only and for the run only, as every session container does, and its network is always limited to Bedrock's endpoints in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)). The quick checks (request reviews, monitoring) ask for Claude Haiku: the agent's profile needs access to it too.
 - **For one report**: `--engine claude|codex|bedrock`. The analysis names its engine.
 
 ```yaml
@@ -159,6 +159,8 @@ analysis:
 On Nova, analyses use none of your Claude or OpenAI tokens and cost far less per token: **Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
 
 **With `codex`**, sign in to Codex once in a session's container: the sandbox reuses that login. To limit the sandbox's network: [The analysis sandbox](egress.md#the-analysis-sandbox).
+
+> **Note** With `auth: bedrock` and `claude` or `codex`, the session data the agent wrote is read by a model in a container that holds the agent profile's credentials. The model has no tools and the sandbox reaches only Bedrock, so a prompt injection in that data can skew the analysis but has no way to use the credentials, and they are the ones the agent already had. They are limited only by how you prepared the profile, not by a session policy: keep it to invoking the models ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)). If you cannot, or want no AWS credentials in any analysis container, run the analyses on Nova (`analysis.profile`): the call is made from your machine and nothing is copied.
 
 ## Who ran a session
 
