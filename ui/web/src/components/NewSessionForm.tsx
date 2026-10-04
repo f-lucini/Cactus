@@ -22,7 +22,7 @@ import * as api from '../api';
 import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, GitCredential, OrgList, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
-import { CUSTOM, ProfilePicker, type ProfileEntry } from './ProfilePicker';
+import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -63,6 +63,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [entries, setEntries] = useState<ProfileEntry[]>([]);
   const [noAws, setNoAws] = useState(initialOptions?.no_aws === true);
   const [roleName, setRoleName] = useState('');
+  const [noRole, setNoRole] = useState(initialOptions?.no_role === true);
   const [region, setRegion] = useState(initialOptions?.region || '');
   // Initialize from initialOptions if provided, otherwise will be set from config once loaded
   const [askAccess, setAskAccess] = useState<'true' | 'false'>(
@@ -134,7 +135,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       const policyFiles = initialOptions.policy_files || [];
       
       for (const perm of initialOptions.permissions) {
-        const [profile, policy] = perm.includes('=') ? perm.split('=', 2) : [perm, ''];
+        const { profile, role: named, policy, ownRole } = parsePermission(perm);
         // Check if this profile already exists
         const existing = newEntries.find((e) => e.name === profile);
         if (existing) {
@@ -142,10 +143,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           if (policy && existing.policy === CUSTOM) {
             existing.custom = existing.custom ? `${existing.custom}, ${policy}` : policy;
           }
+          existing.role = existing.role || named;
+          existing.ownRole = existing.ownRole || ownRole;
         } else {
-          // Find role and inline file for this profile
+          // Find role (-p PROFILE:ROLE, or the earlier -r PROFILE=ROLE) and inline file for this profile
           const roleEntry = roles.find((r) => r.startsWith(`${profile}=`));
-          const role = roleEntry ? roleEntry.split('=', 2)[1] : '';
+          const role = named || (roleEntry ? roleEntry.slice(profile.length + 1) : '');
           const fileEntry = policyFiles.find((f) => f.startsWith(`${profile}=`));
           const inlineFile = fileEntry ? fileEntry.split('=', 2)[1] : '';
           
@@ -156,6 +159,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             custom: policy || '',
             inlineFile,
             role,
+            ownRole,
           });
         }
       }
@@ -184,13 +188,14 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     const roles: string[] = [];
     for (const e of entries) {
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
-      if (policies.length === 0) permissions.push(e.name);
-      for (const p of policies) permissions.push(`${e.name}=${p}`);
+      const head = !e.ownRole && e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
+      const tail = e.ownRole && !noRole ? '/n' : '';
+      if (policies.length === 0) permissions.push(`${head}${tail}`);
+      for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
-      if (e.role.trim()) roles.push(`${e.name}=${e.role.trim()}`);
     }
     if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
-    if (roleName.trim()) roles.unshift(roleName.trim());
+    if (roleName.trim() && !noRole) roles.unshift(roleName.trim());
     // The allowlist's hosts mean nothing to an open session: not sent then.
     const allowlist = (egress || config?.egress?.mode) === 'allowlist';
     return {
@@ -199,6 +204,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
       roles,
+      no_role: noRole && !noAws ? true : null,
       region: region.trim() || null,
       ask_access: askAccess === 'true',
       escalation_guard: escalation,
@@ -229,7 +235,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       git_tokens: gitTokens,
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
-  }, [entries, noAws, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
+  }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
       tokenBudget, awsBudget, launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
@@ -431,7 +437,15 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <Group title="AWS">
             <div style={styles.grid3}>
               <Field label="IAM role, every profile (-r)">
-                {(id) => <input id={id} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />}
+                {(id) => (
+                  <>
+                    <input id={id} style={s.input} placeholder={noRole ? "each profile's own role" : config?.role_name || 'CactusAgentRole'} value={roleName} disabled={noRole} onChange={(e) => setRoleName(e.target.value)} />
+                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="Every profile assumes the role it switches to (role_arn, from its source_profile) with the session policy, without the cactus role: no ceiling but those roles' own permissions. Not for SSO profiles.">
+                      <input type="checkbox" checked={noRole} onChange={(e) => setNoRole(e.target.checked)} />
+                      <span>Each profile's own role (<code style={s.mono}>-n</code>)</span>
+                    </label>
+                  </>
+                )}
               </Field>
               <Field label="Region (--region)">
                 {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}

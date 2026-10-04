@@ -22,7 +22,8 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 | `profiles` | `[default]` | Host profiles from `~/.aws/config` (names or globs), each a container profile ([several accounts](cli.md#working-with-several-accounts)). `[]`: no AWS. `source_profile: <name>`: one-profile alias. CLI: `-p` |
 | `default_profile` | none | A profile also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
-| `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-r PROFILE=ROLE` |
+| `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
+| `no_role` | `false` | `true`, or profile globs: assume the profile's own role (`role_arn`, from its `source_profile`) instead of the cactus role. [Not recommended](cli.md#without-the-cactus-role): no ceiling but that role. CLI: `-n`, `-p PROFILE/n` |
 | `region` | each profile's | STS region, and the region of the profiles in the container. CLI: `--region` |
 
 ## 2. Session policies

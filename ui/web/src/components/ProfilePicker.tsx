@@ -21,9 +21,25 @@ export interface ProfileEntry {
   custom: string;
   inlineFile: string;
   role: string;
+  ownRole: boolean; // -p NAME/n: the profile's own role, not the cactus role
 }
 
 export const CUSTOM = 'custom';
+
+/** `PROFILE[:ROLE][=POLICY][/n]`, the CLI's -p, in its parts. */
+export function parsePermission(perm: string): { profile: string; role: string; policy: string; ownRole: boolean } {
+  const ownRole = perm.endsWith('/n');
+  const rest = ownRole ? perm.slice(0, -2) : perm;
+  const eq = rest.indexOf('=');
+  const head = eq >= 0 ? rest.slice(0, eq) : rest;
+  const colon = head.indexOf(':');
+  return {
+    profile: colon >= 0 ? head.slice(0, colon) : head,
+    role: colon >= 0 ? head.slice(colon + 1) : '',
+    policy: eq >= 0 ? rest.slice(eq + 1) : '',
+    ownRole,
+  };
+}
 
 const GLOB_CHARS = /[*?[\]!]/;
 // Mirrors the tool's PROFILE_GLOB_PATTERN
@@ -58,7 +74,7 @@ export function configPolicyFor(name: string, config: ConfigResponse | null): st
 }
 
 export function newEntry(name: string, pattern = false): ProfileEntry {
-  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '' };
+  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '', ownRole: false };
 }
 
 export function ProfilePicker({
@@ -226,8 +242,12 @@ export function ProfilePicker({
               {showAdvanced && (
                 <div style={styles.entryAdvanced}>
                   <div>
-                    <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-r {e.name}=…)</label>
-                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
+                    <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-p {e.name}:ROLE)</label>
+                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={e.ownRole ? "the profile's own role" : config?.role_name || 'CactusAgentRole'} value={e.role} disabled={e.ownRole} onChange={(ev) => update(e.name, { role: ev.target.value })} />
+                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="Assume the role this profile switches to (role_arn, from its source_profile) with the session policy, without the cactus role: no ceiling but that role's own permissions. Not for SSO profiles.">
+                      <input type="checkbox" checked={e.ownRole} onChange={(ev) => update(e.name, { ownRole: ev.target.checked, role: '' })} />
+                      <span>The profile's own role (<code style={s.mono}>/n</code>)</span>
+                    </label>
                   </div>
                   <div>
                     <label htmlFor={`${baseId}${e.name}-inline`} style={s.label}>Inline policy (--policy-file {e.name}=PATH)</label>

@@ -80,8 +80,9 @@ class StartSessionRequest(BaseModel):
     workspace: str = Field(..., description="Absolute path to the workspace directory")
     permissions: list[str] = Field(
         default_factory=list,
-        description="-p PROFILE[=POLICY]: host profiles (name or glob) to include, each with an optional managed "
-                    "policy (readonly, poweruser, a name or an ARN); repeat a profile for several policies",
+        description="-p PROFILE[:ROLE][=POLICY][/n]: host profiles (name or glob) to include, each with an optional "
+                    "role to assume, managed policy (readonly, poweruser, a name or an ARN) and /n for the "
+                    "profile's own role; repeat a profile for several policies",
     )
     policy_files: list[str] = Field(
         default_factory=list,
@@ -91,6 +92,9 @@ class StartSessionRequest(BaseModel):
         default_factory=list,
         description="--role [PROFILE=]ROLE: IAM role name to assume, for every profile or the matching ones",
     )
+    no_role: Optional[bool] = Field(
+        None, description="--no-role: every profile assumes its own role (role_arn from source_profile), "
+                          "not the cactus role")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(

@@ -17,9 +17,12 @@ from cactus.config import (
     PolicySpec,
     apply_cli_policies,
     apply_settings,
+    parse_permission_arg,
     parse_permission_args,
     parse_policy_spec,
     parse_role_args,
+    permission_roles,
+    session_roles,
     split_profile_prefix,
 )
 
@@ -219,13 +222,69 @@ class TestParseRoleArgs:
         assert parse_role_args(["R", "R"]) == ("R", {})
 
     def test_rejects_conflicts_and_bad_names(self):
-        with pytest.raises(ValueError, match="PROFILE=NAME"):
+        with pytest.raises(ValueError, match="-p PROFILE:NAME"):
             parse_role_args(["A", "B"])
         with pytest.raises(ValueError, match="not a valid IAM role name"):
             parse_role_args(["prod=bad role"])
 
 
+class TestPermissionRoles:
+    @pytest.mark.parametrize("value, parts", [
+        ("dev", ("dev", None, None, False)),
+        ("dev=readonly", ("dev", None, "readonly", False)),
+        ("dev:TeamRole", ("dev", "TeamRole", None, False)),
+        ("dev:TeamRole=readonly", ("dev", "TeamRole", "readonly", False)),
+        ("dev/n", ("dev", None, None, True)),
+        ("dev=readonly/n", ("dev", None, "readonly", True)),
+        ("dev-*=arn:aws:iam::aws:policy/ReadOnlyAccess/n", ("dev-*", None, "arn:aws:iam::aws:policy/ReadOnlyAccess", True)),
+        ("dev=arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", ("dev", None, "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", False)),
+        ("dev=Name=With=Equals", ("dev", None, "Name=With=Equals", False)),
+    ])
+    def test_parts(self, value, parts):
+        arg = parse_permission_arg(value)
+        assert (arg.profile, arg.role, arg.policy, arg.no_role) == parts
+
+    @pytest.mark.parametrize("value, message", [
+        ("dev:Role/n", "give one of them"),
+        ("dev:bad role", "not a valid IAM role name"),
+        ("dev:", "not a valid IAM role name"),
+        ("../evil", "not a valid profile name"),
+        ("dev=", "the policy after '=' is empty"),
+    ])
+    def test_refused(self, value, message):
+        with pytest.raises(ValueError, match=message):
+            parse_permission_arg(value)
+
+    def test_roles_and_no_role(self):
+        assert permission_roles(["dev:A=readonly", "dev:A=poweruser", "mgmt/n", "x"]) == ({"dev": "A"}, ["mgmt"])
+        with pytest.raises(ValueError, match="two roles"):
+            permission_roles(["dev:A", "dev:B"])
+
+    def test_session_roles(self):
+        assert session_roles([], []) == (None, {}, None)
+        assert session_roles(["All", "prod=P"], ["dev:D", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, ["mgmt"])
+        assert session_roles([], ["dev"], no_role=True) == (None, {}, ["*"])
+        with pytest.raises(ValueError, match="-n assumes"):
+            session_roles([], ["dev:D"], no_role=True)
+
+    def test_no_role_in_the_file_and_from_the_cli(self, tmp_path):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("no_role: [mgmt]\n")
+        assert Config.load(config_path=cfg).no_role == ["mgmt"]
+        assert Config.load(config_path=cfg, cli_overrides={"no_role": ["sbx", "mgmt"]}).no_role == ["mgmt", "sbx"]
+        cfg.write_text("no_role: true\n")
+        assert Config.load(config_path=cfg).uses_profile_role("anything")
+        cfg.write_text("no_role: false\n")
+        assert Config.load(config_path=cfg).no_role == []
+        cfg.write_text("no_role: [../x]\n")
+        with pytest.raises(ValueError, match="no_role"):
+            Config.load(config_path=cfg)
+
+
 class TestParsePermissionArgs:
+    def test_roles_and_no_role_are_not_profiles(self):
+        assert parse_permission_args(["dev:R=readonly", "mgmt/n"]) == (["dev", "mgmt"], {"dev": ["readonly"]})
+
     def test_profiles_with_and_without_policies(self):
         profiles, managed = parse_permission_args(["dev=poweruser", "prod", "dev=AWSLambda_FullAccess", "sandbox-*=readonly", "prod"])
         assert profiles == ["dev", "prod", "sandbox-*"]

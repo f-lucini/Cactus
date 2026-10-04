@@ -18,8 +18,8 @@ from cactus.config import (
     Config,
     apply_cli_policies,
     parse_permission_args,
-    parse_role_args,
     read_active_org,
+    session_roles,
 )
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
@@ -85,7 +85,8 @@ def _start(request: StartSessionRequest) -> dict:
         # `cactus start` without --org, so the UI and the terminal start the same session.
         org = read_active_org() if request.org is None else (request.org or None)
         profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
-        role_name, roles = parse_role_args(request.roles)
+        role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.all_permissions,
+                                                  bool(request.no_role))
         config_path = Path(request.config_path) if request.config_path else None
         config = Config.load(
             config_path=config_path,
@@ -94,7 +95,7 @@ def _start(request: StartSessionRequest) -> dict:
             cli_overrides={
                 # [] is a real override ("no AWS"); None means "leave the config alone".
                 "profiles": [] if no_aws else (profiles or None),
-                "role_name": role_name, "roles": roles or None,
+                "role_name": role_name, "roles": roles or None, "no_role": no_role,
                 "region": request.region, "ask_access": request.ask_access,
                 "escalation_guard": request.escalation_guard, "egress": request.egress,
                 "extensions": request.extensions or None, "tools": request.tools or None,
@@ -109,7 +110,8 @@ def _start(request: StartSessionRequest) -> dict:
         options = start_options(
             str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
             policy_files=request.policy_files,
-            roles=request.roles, region=request.region, ask_access=request.ask_access,
+            roles=request.roles, no_role=request.no_role or None, region=request.region,
+            ask_access=request.ask_access,
             escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
             egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
             agent=request.agent, ide=request.ide, settings=request.settings,

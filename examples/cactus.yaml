@@ -26,8 +26,15 @@ default_profile: null
 role_name: CactusAgentRole
 
 # Accounts whose role has another name: profile glob -> role, first match wins.
+# CLI: -p PROFILE:ROLE
 roles: {}
 #   "prod-*": ClaudeReadOnly
+
+# Profiles that assume their own role (role_arn, from their source_profile)
+# with the session policy, instead of the cactus role: true, or profile globs.
+# Not recommended: no ceiling but that role's own policy (docs/cli.md,
+# "Without the cactus role"). Not for IAM Identity Center profiles. CLI: -n, -p PROFILE/n
+no_role: false
 
 # Region of the STS calls; null: each profile's own. CLI: --region
 region: null

@@ -73,7 +73,7 @@ class TestArgv:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "--help"])
         out = " ".join(capsys.readouterr().out.split())  # argparse wraps lines
-        assert "-p, --permission PROFILE[=POLICY]" in out
+        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n]" in out
         assert "-p dev=poweruser -p prod" in out
         assert "permission level" not in out
 
@@ -95,7 +95,7 @@ class TestArgv:
         out = capsys.readouterr().out
         options = out.split("options:")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
-        assert "-p, --permission PROFILE[=POLICY]" in options  # once, not after each spelling
+        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n]" in options  # once, not after each spelling
 
 
 class TestNoAws:
@@ -523,14 +523,57 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-p", "dev=bad;name"]) == 1
         assert "-p dev=" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "../evil=readonly"]) == 1
-        assert "profiles" in capsys.readouterr().err
+        assert "not a valid profile name" in capsys.readouterr().err
 
     def test_start_rejects_bad_role_flag(self, monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
         assert main(["start", str(tmp_path), "-r", "bad/role"]) == 1
         assert "--role" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-r", "A", "-r", "B"]) == 1
-        assert "PROFILE=NAME" in capsys.readouterr().err
+        assert "-p PROFILE:NAME" in capsys.readouterr().err
+
+    def test_start_roles_from_p_and_n(self, monkeypatch, tmp_path):
+        """-p PROFILE:ROLE names that profile's role, /n and -n its own role; all recorded for Start again."""
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
+                seen.append((config, options))
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("roles: {other: FileRole}\n")
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-y", "--no-ide",
+                     "-p", "dev:TeamRole=readonly", "-p", "mgmt=readonly/n", "-p", "sbx/n", "-r", "Everyone"]) == 0
+        config, options = seen.pop()
+        assert config.profiles == ["dev", "mgmt", "sbx"]
+        assert config.role_name == "Everyone" and config.role_for("dev") == "TeamRole"
+        assert config.role_for("other") == "FileRole"
+        assert config.no_role == ["mgmt", "sbx"] and config.uses_profile_role("mgmt") and not config.uses_profile_role("dev")
+        assert config.policies.rules[0].match == ["dev"] and config.policies.rules[1].match == ["mgmt"]
+        assert options["permissions"] == ["dev:TeamRole=readonly", "mgmt=readonly/n", "sbx/n"]
+
+        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "a", "-p", "b=readonly", "-n"]) == 0
+        config, options = seen.pop()
+        assert config.no_role == ["*"] and config.uses_profile_role("b") and options["no_role"] is True
+
+    def test_start_refuses_a_role_with_no_role(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
+        assert main(["start", str(tmp_path), "-p", "dev:Role/n"]) == 1
+        assert "give one of them" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-p", "dev", "-r", "Role", "-n"]) == 1
+        assert "-n assumes each profile's own role" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
+        assert "two roles" in capsys.readouterr().err
 
     def test_start_reports_session_errors_and_cleans_up(self, monkeypatch, tmp_path, capsys):
         events = []
@@ -553,7 +596,7 @@ class TestCommands:
     def test_start_rejects_bad_config_before_touching_aws(self, monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
         assert main(["start", str(tmp_path), "-p", "../evil"]) == 1
-        assert "profiles" in capsys.readouterr().err
+        assert "not a valid profile name" in capsys.readouterr().err
 
     def test_stop_dispatches(self, monkeypatch, tmp_path):
         seen = []

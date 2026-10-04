@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import boto3
 import pytest
-from botocore.stub import Stubber
+from botocore.stub import ANY, Stubber
 
 from cactus import session as session_module
 from cactus.config import (
@@ -454,6 +454,55 @@ class TestLifecycle:
             assert "ClaudeDev" in out and "ClaudeReadOnly" in out
         finally:
             session.stop()
+
+    def test_profile_own_role(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """no_role: the profile's role_arn, assumed from its source profile, with the AssumeRole deny even guard off."""
+        role_arn = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {"Account": "1" * 12, "UserId": "u",
+                                                     "Arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_abc/jane"})
+        stubber.add_response("assume_role", assume_role_response(), {
+            "RoleArn": role_arn, "RoleSessionName": ANY,
+            "DurationSeconds": 3600, "PolicyArns": [{"arn": RO}], "Policy": ANY,
+            "SourceIdentity": "jane", "ExternalId": "ext-1"})
+        stubber.activate()
+        asked = []
+        use_aws(monkeypatch, lambda p: asked.append(p) or {"sts": sts})
+        monkeypatch.setattr(session_module, "profile_role", lambda p: (role_arn, "mgmt-sso", "ext-1"))
+        from cactus.config import EscalationConfig
+        config = Config(profiles=["mgmt-admin"], no_role=["mgmt-*"], escalation_guard=EscalationConfig.for_session("off"))
+        session = make_session(config, workspace, layout)
+        monkeypatch.setattr(session, "_guard_broad_profiles", lambda: None)
+        session.start()
+        try:
+            state = session._states[0]
+            assert state.params.role_arn == role_arn and state.account_id == "333333333333"
+            assert "mgmt-sso" in asked  # the AssumeRole is made from the source profile
+            inline = json.loads(state.params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
+            assert inline[0]["Action"] == ["sts:AssumeRole*"] and inline[0]["Effect"] == "Deny"
+            assert load_metadata(session.session_dir).roles == {"mgmt-admin": role_arn}
+            assert "no cactus role" in capsys.readouterr().out
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_profile_own_role_needs_a_role_arn(self, monkeypatch, tmp_path):
+        """An Identity Center profile has no role of its own to assume with a session policy."""
+        aws_config = tmp_path / "config"
+        aws_config.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
+                              "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole\n"
+                              "source_profile = sso\nexternal_id = x\n"
+                              "[profile mfa]\nrole_arn = arn:aws:iam::2:role/R\nsource_profile = sso\nmfa_serial = arn:aws:iam::1:mfa/u\n"
+                              "[profile instance]\nrole_arn = arn:aws:iam::2:role/R\ncredential_source = Ec2InstanceMetadata\n")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
+        assert session_module.profile_role("switch") == ("arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "sso", "x")
+        with pytest.raises(SessionError, match="Identity Center"):
+            session_module.profile_role("sso")
+        for profile in ("mfa", "instance"):
+            with pytest.raises(SessionError, match="not supported"):
+                session_module.profile_role(profile)
 
     def test_missing_role_explains_role_versus_policy(self, monkeypatch, quiet_host, layout, workspace):
         """`-r PowerUserAccess` names a role that does not exist: say so, and point to -p."""

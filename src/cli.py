@@ -28,8 +28,8 @@ from .config import (
     Layout,
     apply_cli_policies,
     parse_permission_args,
-    parse_role_args,
     read_active_org,
+    session_roles,
 )
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
@@ -96,6 +96,11 @@ permissions:
   policy name or an ARN, always within the role's own (cactus setup -p).
   Without =POLICY, the configuration's (ReadOnlyAccess by default). Repeat -p
   for several profiles or policies; -p {NO_AWS_TOKENS[0]} starts without any AWS access.
+  :ROLE assumes that role instead of {DEFAULT_ROLE_NAME} in this profile (-r: every
+  profile). /n at the end assumes the profile's own role (its role_arn, from
+  its source_profile) with the session policy and no cactus role: no ceiling
+  but that role's, and not for SSO profiles (-n: every profile). Prefer a
+  deployed cactus role.
 
 KEY=VALUE options (-b, -w, --egress, --git, --scan):
   Items separated by commas, or the option repeated. 0 turns a budget or a
@@ -106,6 +111,7 @@ KEY=VALUE options (-b, -w, --egress, --git, --scan):
 
 examples:
   cactus ~/proj -p dev=poweruser -p prod
+  cactus ~/proj -p dev:TeamRole=readonly -p mgmt=readonly/n
   cactus ~/proj --agent codex --egress allowlist,allow=example.com
   cactus ~/proj -b tokens=500000,aws=5 --scan after=5,every=15
   cactus ~/proj --git 'token=github.com,identity=Ada <ada@example.com>'
@@ -122,6 +128,7 @@ ceilings:
 
 examples:
   cactus setup -p my-sandbox=poweruser
+  cactus setup -p my-sandbox:TeamRole=readonly
   cactus setup -m org-management -o ou-abcd-dev00000=poweruser \\
                -o ou-abcd-prod0000=readonly -a org-logging=my-org-trail
   cactus setup examples/setup/teams.yaml
@@ -238,10 +245,12 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=START_EPILOG,
     )
     start.add_argument("workspace", help="the project directory (asks before creating a missing one)")
-    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[=POLICY]",
-                       help="host AWS profile (name or glob) and its session policy")
-    start.add_argument("-r", "--role", action="append", metavar="[PROFILE=]ROLE",
-                       help=f"IAM role to assume (default {DEFAULT_ROLE_NAME})")
+    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[:ROLE][=POLICY][/n]",
+                       help="host AWS profile (name or glob), its role and session policy")
+    start.add_argument("-r", "--role", action="append", metavar="ROLE",
+                       help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")
+    start.add_argument("-n", "--no-role", action="store_true",
+                       help="assume each profile's own role, not the cactus role (/n for one profile)")
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
@@ -312,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=SETUP_EPILOG,
     )
     setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the options")
-    setup.add_argument("-p", "--permission", metavar="PROFILE=POLICY",
+    setup.add_argument("-p", "--permission", metavar="PROFILE[:ROLE]=POLICY",
                        help="deploy in this profile's account; POLICY is the role's ceiling")
     setup.add_argument("-m", "--management", metavar="PROFILE",
                        help="StackSets from the management or delegated admin account")
@@ -346,7 +355,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     no_aws = wants_no_aws(args.permission or [])
     agents = agent_args(args.agent)
     profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
-    role_name, roles = parse_role_args(args.role or [])
+    role_name, roles, no_role = session_roles(args.role or [], [] if no_aws else (args.permission or []),
+                                              args.no_role)
     if org:
         print(f"Organization settings: {org}")
     settings = [*(args.settings or []), *group_settings]
@@ -358,7 +368,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "region": args.region,
+            "role_name": role_name, "roles": roles or None, "no_role": no_role, "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "extensions": grouped.get("extensions"), "tools": grouped.get("tools"), "egress": grouped.get("egress"),
             "analysis": analysis_overrides(grouped.get("report_after"), grouped.get("monitor_every")),
@@ -374,7 +384,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         config.keep_git_tokens(grouped["git_credentials"])
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
-        policy_files=args.policy_file, roles=args.role,
+        policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
         launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None, org=org,

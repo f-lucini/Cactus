@@ -228,7 +228,8 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
                                *added(extensions)]))
 
 KNOWN_KEYS = {
-    "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies", "analysis",
+    "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
+    "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
     "assistant",
@@ -561,6 +562,10 @@ class Config:
     # to another one (profile glob -> role name, first match wins).
     role_name: str = DEFAULT_ROLE_NAME
     roles: dict[str, str] = field(default_factory=dict)
+    # Profile globs whose session assumes the profile's own role (its
+    # `role_arn`, from its `source_profile`) instead of the cactus role: no
+    # role deployed, and no ceiling but that role's own policy (`-n`, `/n`).
+    no_role: list[str] = field(default_factory=list)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -646,6 +651,10 @@ class Config:
                 return role
         return self.role_name
 
+    def uses_profile_role(self, profile: str) -> bool:
+        """True when the (concrete) host profile assumes its own role instead of the cactus role (`no_role`)."""
+        return any(fnmatch.fnmatchcase(profile, pattern) for pattern in self.no_role)
+
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
         Give this session only the tokens of `git.credentials` for `hosts`
@@ -716,6 +725,9 @@ class Config:
                 continue
             if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
+            if key == "no_role" and isinstance(value, list):  # -p PROFILE/n adds to the file's
+                existing = _parse_no_role(data.get("no_role"))
+                value = list(dict.fromkeys([*existing, *value]))
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key in ("analysis", "budget") and isinstance(value, dict) and isinstance(data.get(key), dict):
@@ -780,6 +792,9 @@ class Config:
 
         if "roles" in data:
             config.roles = _parse_roles(data["roles"])
+
+        if "no_role" in data:
+            config.no_role = _parse_no_role(data["no_role"])
 
         if "region" in data:
             value = data["region"]
@@ -916,6 +931,19 @@ def _parse_roles(value: Any) -> dict[str, str]:
     return roles
 
 
+def _parse_no_role(value: Any) -> list[str]:
+    """`no_role:` - true (every profile), false, or a list of profile globs."""
+    if value is None or value is False:
+        return []
+    if value is True:
+        return ["*"]
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(p, str) and PROFILE_GLOB_PATTERN.match(p) for p in value):
+        raise ValueError("no_role must be true, false, or a list of profile names or globs")
+    return list(dict.fromkeys(value))
+
+
 def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     """
     `PROFILE=VALUE` -> (profile glob, value); a bare VALUE -> (None, value).
@@ -931,7 +959,11 @@ def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
 
 
 def parse_role_args(values: list[str]) -> tuple[Optional[str], dict[str, str]]:
-    """`--role [PROFILE=]NAME` (repeated) -> (role_name for every profile, per-profile roles)."""
+    """
+    `--role NAME` -> (role_name for every profile, per-profile roles). The
+    per-profile form is `-p PROFILE:NAME`; `--role PROFILE=NAME`, its earlier
+    spelling, is still read (recorded sessions, the Web UI).
+    """
     role_name: Optional[str] = None
     roles: dict[str, str] = {}
     for value in values:
@@ -940,31 +972,112 @@ def parse_role_args(values: list[str]) -> tuple[Optional[str], dict[str, str]]:
             raise ValueError(f"--role: {role!r} is not a valid IAM role name")
         if profile is None:
             if role_name is not None and role_name != role:
-                raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; use PROFILE=NAME")
+                raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; "
+                                 f"use -p PROFILE:NAME for one profile")
             role_name = role
         else:
             roles[profile] = role
     return role_name, roles
 
 
+# `-p PROFILE/n`: the profile assumes its own role, not the cactus role. '/' is
+# in no profile, role or policy name (only in an ARN, never as its last "/n").
+NO_ROLE_SUFFIX = "/n"
+
+
+@dataclass
+class PermissionArg:
+    """One `-p PROFILE[:ROLE][=POLICY][/n]`."""
+
+    profile: str
+    role: Optional[str] = None
+    policy: Optional[str] = None
+    no_role: bool = False
+
+
+def parse_permission_arg(value: str) -> PermissionArg:
+    """
+    `-p PROFILE[:ROLE][=POLICY][/n]` -> its parts.
+
+    ROLE is the IAM role to assume for that profile instead of `role_name`;
+    `/n` (at the very end) assumes the profile's own role instead (no_role).
+    The profile part ends at the first '=', so a policy may hold ':' and '='
+    (ARNs, IAM names).
+
+    Raises:
+        ValueError: a part that is not a valid profile glob or role name, or
+            a role together with /n.
+    """
+    no_role = value.endswith(NO_ROLE_SUFFIX)
+    rest = value[:-len(NO_ROLE_SUFFIX)] if no_role else value
+    head, sep, policy = rest.partition("=")
+    if sep and not policy:
+        raise ValueError(f"-p {value!r}: the policy after '=' is empty")
+    profile, colon, role = head.partition(":")
+    if not PROFILE_GLOB_PATTERN.match(profile):
+        raise ValueError(f"-p {value!r}: {profile!r} is not a valid profile name or glob")
+    if colon and not ROLE_NAME_PATTERN.match(role):
+        raise ValueError(f"-p {value!r}: {role!r} is not a valid IAM role name")
+    if colon and no_role:
+        raise ValueError(f"-p {value!r}: :{role} names the role to assume, {NO_ROLE_SUFFIX} the profile's own "
+                         f"role; give one of them")
+    return PermissionArg(profile, role or None, policy or None, no_role)
+
+
 def parse_permission_args(values: list[str]) -> tuple[list[str], dict[str, list[str]]]:
     """
-    `-p PROFILE[=POLICY]` (repeated) -> (profiles in order, profile -> managed policies).
+    `-p PROFILE[:ROLE][=POLICY][/n]` (repeated) -> (profiles in order, profile
+    -> managed policies). The roles and /n are read by `permission_roles`.
 
     A profile given without a policy is included with whatever the config maps
     to it; one given with several policies (repeated `-p`) gets all of them.
     """
     profiles: list[str] = []
     managed: dict[str, list[str]] = {}
-    for value in values:
-        profile, policy = split_profile_prefix(value)
-        if profile is None:  # no "=": the whole value is the profile
-            profile, policy = value, None
-        if profile not in profiles:
-            profiles.append(profile)
-        if policy is not None:
-            managed.setdefault(profile, []).append(policy)
+    for arg in map(parse_permission_arg, values):
+        if arg.profile not in profiles:
+            profiles.append(arg.profile)
+        if arg.policy is not None:
+            managed.setdefault(arg.profile, []).append(arg.policy)
     return profiles, managed
+
+
+def permission_roles(values: list[str]) -> tuple[dict[str, str], list[str]]:
+    """
+    The roles of `-p PROFILE:ROLE` (profile -> role name) and the profiles of
+    `-p PROFILE/n` (no_role), in order.
+
+    Raises:
+        ValueError: two different roles for one profile.
+    """
+    roles: dict[str, str] = {}
+    no_role: list[str] = []
+    for arg in map(parse_permission_arg, values):
+        if arg.role:
+            if roles.get(arg.profile, arg.role) != arg.role:
+                raise ValueError(f"-p {arg.profile}: two roles given, {roles[arg.profile]!r} and {arg.role!r}")
+            roles[arg.profile] = arg.role
+        if arg.no_role and arg.profile not in no_role:
+            no_role.append(arg.profile)
+    return roles, no_role
+
+
+def session_roles(role_values: list[str], permission_values: list[str], no_role: bool = False,
+                  ) -> tuple[Optional[str], dict[str, str], Optional[list[str]]]:
+    """
+    The role overrides of one start: (role_name, roles, no_role) from
+    `-r`, the `:ROLE` and `/n` of `-p`, and `-n` (every profile); no_role is
+    None when nothing asks for it, so the config's stays.
+
+    Raises:
+        ValueError: a role named together with -n, or an invalid one.
+    """
+    role_name, roles = parse_role_args(role_values)
+    named, own = permission_roles(permission_values)
+    if no_role and (role_name or roles or named):
+        raise ValueError("-n assumes each profile's own role: a role named with -r or -p PROFILE:ROLE "
+                         "does not apply; give one or the other")
+    return role_name, {**named, **roles}, (["*"] if no_role else own) or None
 
 
 def apply_cli_policies(

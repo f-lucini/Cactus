@@ -23,7 +23,7 @@ One account, a stack in the profile's account (run one of these):
 cactus setup -p my-sandbox=poweruser                          # CactusAgentRole, PowerUserAccess ceiling
 # cactus setup -p my-sandbox=AWSLambda_FullAccess             # another AWS managed policy as the ceiling
 # cactus setup -p my-sandbox=./ceiling.json                   # your own JSON policy as the ceiling
-# cactus setup -p my-sandbox=readonly -r CactusReadOnly       # a role with another name
+# cactus setup -p my-sandbox:CactusReadOnly=readonly          # a role with another name (or -r CactusReadOnly)
 # cactus setup -p my-sandbox=poweruser -t Developers          # trusted by another permission set
 # cactus setup -p my-sandbox=poweruser -t 'arn:aws:iam::*:role/Dev*'   # trusted by IAM roles, not a permission set
 ```
@@ -39,7 +39,7 @@ A **StackSet** deploys one CloudFormation stack to many accounts. An **organizat
 
 | Flag | Meaning |
 |---|---|
-| `-p PROFILE=POLICY` | One stack in the profile's account, with that policy on the role. POLICY may be a JSON file (`*.json`) |
+| `-p PROFILE[:ROLE]=POLICY` | One stack in the profile's account, with that policy on the role. POLICY may be a JSON file (`*.json`). `:ROLE` names the role, as `-r` does |
 | `-m PROFILE` | Deploy StackSets from the management account or a delegated CloudFormation administrator |
 | `-o OU=POLICY` | An OU (`ou-…`, or `r-…` for all) and the role's policy there. Repeatable |
 | `-a [PROFILE=]BUCKET` | Also the Athena table, in the log archive account, over the organization trail's bucket |
@@ -56,6 +56,8 @@ Setup reads the rest from the deploying profile and prints it above the plan: it
 **Role names.** With one policy, the role is `CactusAgentRole` and the client needs no setting. With several, each role is named after its policy (`CactusPowerUserAccess`, `CactusReadOnlyAccess`). OUs with the same policy share one role and one StackSet.
 
 Only a setup file sets several team roles, single accounts of an OU, source identity, and `profiles:`.
+
+**No role at all.** With administrator access from the management account, a session can assume the role a profile switches to (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`) with `cactus start -n`, with no role deployed. Not recommended: there is no ceiling but that role. See [Without the cactus role](cli.md#without-the-cactus-role).
 
 ## Deploying from a setup file
 

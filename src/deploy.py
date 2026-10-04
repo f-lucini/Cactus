@@ -466,10 +466,10 @@ def plan_from_flags(
     """
     The plan of a `cactus setup` without a setup file:
 
-        -p PROFILE=POLICY               one role in that profile's own account (a stack)
+        -p PROFILE[:ROLE]=POLICY        one role in that profile's own account (a stack)
         -m PROFILE -o OU=POLICY ...     one role per policy, on those OUs (StackSets)
         -a [PROFILE=]BUCKET             the Athena table on the organization trail
-        -r NAME                         the role's name, instead of the default
+        -r NAME                         the role's name, instead of the default (:ROLE of -p too)
         -t PERMISSION_SET|ARN           who may assume it, instead of the deploying profile's own
 
     POLICY may also be a JSON policy file (`*.json`), created as the role's own
@@ -494,6 +494,8 @@ def plan_from_flags(
             of the lookups.
     """
     ous = list(ous or [])
+    if permission:
+        permission, role = _permission_role(permission, role)
     if permission and management:
         raise SetupError("-p deploys in one account and -m in an organization: use one or the other")
     if ous and not management:
@@ -539,6 +541,22 @@ def plan_from_flags(
     plan = SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
                      athena=_athena_spec(athena, organization, profile), client_org=org_name(org))
     return plan, notes
+
+
+def _permission_role(permission: str, role: Optional[str]) -> tuple[str, Optional[str]]:
+    """`-p PROFILE:ROLE=POLICY` -> (`PROFILE=POLICY`, ROLE), as `cactus start -p` names a profile's role."""
+    if permission.endswith("/n"):
+        raise SetupError(f"-p {permission}: /n is for cactus start (the profile's own role, no cactus role); "
+                         f"setup deploys the cactus role")
+    head, sep, ceiling = permission.partition("=")
+    profile, colon, named = head.partition(":")
+    if not colon:
+        return permission, role
+    if not ROLE_NAME_PATTERN.match(named):
+        raise SetupError(f"-p {permission}: {named!r} is not an IAM role name")
+    if role is not None and role != named:
+        raise SetupError(f"-p {permission} and -r {role} name two roles: give one")
+    return f"{profile}{sep}{ceiling}", named
 
 
 def _ou_roles(ous: list[str], permission_set: str, role: Optional[str] = None) -> list[RoleSpec]:

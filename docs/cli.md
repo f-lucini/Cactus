@@ -28,6 +28,7 @@ cactus ~/proj                                   # profiles and policies from the
 cactus ~/proj -p default=poweruser              # PowerUserAccess for this session
 cactus ~/proj -p dev=poweruser -p prod          # dev as power user, prod as configured
 cactus ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --policy-file 'dev-*=~/extra.json'
+cactus ~/proj -p dev:TeamRole=poweruser         # another role than CactusAgentRole in dev's account
 cactus ~/proj -p none                           # no AWS credentials at all
 cactus ~/proj --egress allowlist                # the container reaches only allowed hosts
 cactus ~/proj --egress allowlist,deny=marketplace.visualstudio.com   # one more denied host, this session only
@@ -42,8 +43,9 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[=POLICY]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. Repeatable. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work |
-| `-r`, `--role [PROFILE=]ROLE` | The IAM role to assume (default `CactusAgentRole`): *which* role, not a permission level |
+| `-p`, `--permission PROFILE[:ROLE][=POLICY][/n]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. `:ROLE`: the IAM role to assume in that profile's account instead of `CactusAgentRole`. `/n` at the end: the profile's own role, [without the cactus role](#without-the-cactus-role). Repeatable. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work |
+| `-r`, `--role ROLE` | The IAM role to assume in every profile (default `CactusAgentRole`): *which* role, not a permission level. One profile: `-p PROFILE:ROLE` |
+| `-n`, `--no-role` | Every profile assumes its own role, [without the cactus role](#without-the-cactus-role). One profile: `-p PROFILE/n` |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | The session's [budget](reports.md#session-budget). `tokens=N`: the agents' tokens (default `budget.agent_tokens`); `aws=USD`: the estimated AWS spend, with live monitoring (default `budget.aws_usd`); `0`: none. `enforce=true`: over a limit the session stops, or loses its AWS credentials, instead of only alerting you |
@@ -125,7 +127,33 @@ policies:
       managed: [ReadOnlyAccess, AWSLambda_FullAccess]
 ```
 
-Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`). `default_profile` makes one of them the container's `[default]`. `-p PROFILE=POLICY` and `-r PROFILE=ROLE` come before the file's rules.
+Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`). `default_profile` makes one of them the container's `[default]`. `-p PROFILE=POLICY` and `-p PROFILE:ROLE` come before the file's rules.
+
+## Without the cactus role
+
+**Recommended: sign in with IAM Identity Center and assume a [deployed cactus role](aws-setup.md).** Its policy is a ceiling no session can go beyond, whatever the agent asks for, and its trust names who may use it.
+
+If you have administrator access from the management account and do not want to deploy a role, a session can instead assume the role a profile **switches to**, the `role_arn` of a profile such as:
+
+```ini
+[profile acme-dev-admin]
+role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole   # or AWSControlTowerExecution
+source_profile = acme-management
+```
+
+```bash
+cactus ~/proj -p acme-dev-admin=readonly/n     # this profile only
+cactus ~/proj -p acme-dev-admin -p acme-test-admin -n     # every profile
+```
+
+Cactus makes the same AssumeRole the profile makes, from its `source_profile`, with the session policy added. This is not recommended, though technically possible:
+
+- **There is no ceiling** but that role's own policy, usually administrator: what the session may do is the session policy alone, and an approved [permission request](permission-requests.md) can grant anything the role can do.
+- The session policy always denies `sts:AssumeRole*`, whatever the [escalation guard](session-policies.md#escalation-guard), so the agent cannot leave it behind by assuming another role. When the role can rewrite IAM, Cactus offers the `medium` guard before the start.
+- Revoking a session's credentials writes the short-lived `CactusRevokedSessions` inline policy on that role, as on a cactus role.
+- It does not work with an IAM Identity Center profile (`sso_session`, `sso_role_name`): its role trusts only SSO, so Cactus stops with an error. Profiles with `mfa_serial` or `credential_source` are not supported either.
+
+In the configuration file: `no_role: true` (every profile) or a list of profile globs (`no_role: ["acme-*-admin"]`).
 
 ## Settings per organization
 

@@ -202,6 +202,19 @@ class TestFlags:
         assert "Region eu-west-1, from profile my-sandbox." in notes
         assert client_settings(plan) == {"role_name": "CactusAgentRole"}
 
+    def test_p_names_the_role_after_a_colon(self):
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox:TeamRole=readonly")
+        assert plan.profile == "my-sandbox" and [r.name for r in plan.roles] == ["TeamRole"]
+        assert plan.roles[0].policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+        assert client_settings(plan) == {"role_name": "TeamRole"}
+        assert plan_from_flags(sessions(), permission="my-sandbox:TeamRole=readonly", role="TeamRole")[0].roles[0].name == "TeamRole"
+        with pytest.raises(SetupError, match="two roles"):
+            plan_from_flags(sessions(), permission="my-sandbox:TeamRole=readonly", role="Other")
+        with pytest.raises(SetupError, match="not an IAM role name"):
+            plan_from_flags(sessions(), permission="my-sandbox:bad role=readonly")
+        with pytest.raises(SetupError, match="/n is for cactus start"):
+            plan_from_flags(sessions(), permission="my-sandbox=readonly/n")
+
     @pytest.mark.parametrize("flag, expected", [
         ("my-sandbox=poweruser", "arn:aws:iam::aws:policy/PowerUserAccess"),
         ("my-sandbox=readonly", "arn:aws:iam::aws:policy/ReadOnlyAccess"),

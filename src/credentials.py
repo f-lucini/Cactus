@@ -68,6 +68,8 @@ class AssumeRoleParams:
     # it through further role assumptions. None asks for no source identity,
     # which is also what a session gets when SetSourceIdentity is refused.
     source_identity: Optional[str] = None
+    # The profile's external_id, when the session assumes a profile's own role (config `no_role`).
+    external_id: Optional[str] = None
 
 
 # STS's own constraints on SourceIdentity: 2-64 characters of a restricted set,
@@ -118,6 +120,8 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
         kwargs["Policy"] = params.inline_policy
     if params.source_identity:
         kwargs["SourceIdentity"] = params.source_identity
+    if params.external_id:
+        kwargs["ExternalId"] = params.external_id
 
     response = sts_client.assume_role(**kwargs)
     creds = response["Credentials"]
