@@ -39,13 +39,14 @@ sudo -u ubuntu -H env CODE_URL="$CODE_URL" bash -l <<'INSTALL'
 set -e
 rm -rf ~/cactus-install && mkdir -p ~/cactus-install && cd ~/cactus-install && curl -fsSL "$CODE_URL" | tar -xz
 for ide in vscode cursor kiro; do ./install.sh --yes --ide "$ide" > ~/install-$ide.log 2>&1 || true; done
-# A new login shell, as a new terminal: ~/.local/bin, made by the install, is on its PATH.
+INSTALL
+# A new session, as a new terminal: the docker group and ~/.local/bin, which the install added, apply.
 for ide in vscode cursor kiro; do
-  bash -lc "cd ~/cactus-install && ./install.sh --check --ide $ide" > ~/check-$ide.log 2>&1 || {
-    echo "install.sh --check --ide $ide:"; cat ~/check-$ide.log; echo "install.sh --yes --ide $ide:"; tail -40 ~/install-$ide.log; exit 1; }
+  sudo -u ubuntu -H bash -lc "cd ~/cactus-install && ./install.sh --check --ide $ide > ~/check-$ide.log 2>&1" || {
+    echo "install.sh --check --ide $ide:"; cat ~ubuntu/check-$ide.log
+    echo "install.sh --yes --ide $ide:"; grep -v -e '^Reading database' -e '^ *$' ~ubuntu/install-$ide.log | tail -60; exit 1; }
 done
 echo "install.sh: nothing missing for vscode, cursor, kiro"
-INSTALL
 # Chromium's libraries for the Web UI tests (the browser itself is installed per user by test-suite.sh).
 npx -y playwright install-deps chromium >/dev/null 2>&1
 lsb_release -ds; docker --version; node --version; devcontainer --version; sudo -u ubuntu -H bash -lc 'aws --version' 

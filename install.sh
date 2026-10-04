@@ -189,7 +189,9 @@ elif have docker; then
   warn "docker is installed but its engine does not answer"
   case "$PLATFORM" in
     macos) MANUAL+=("colima start --vm-type vz --mount-type virtiofs") ;;
+    # `id -nG` is this shell's groups; `id -nG $USER` the user's: added to docker since this shell started?
     *) if id -nG | grep -qw docker; then MANUAL+=("sudo systemctl start docker   # or: sudo service docker start")
+       elif id -nG "$USER" | grep -qw docker; then MANUAL+=("# open a new terminal: you are in the docker group, this shell is not yet (WSL: wsl --shutdown, from PowerShell)")
        else MANUAL+=("sudo usermod -aG docker $USER   # then open a new terminal (WSL: wsl --shutdown first)")
        fi ;;
   esac
