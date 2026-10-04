@@ -33,6 +33,9 @@ export class ApiClient {
   private clockOffset = 0;
   // Called with the server's API revision at every health check that holds one.
   onRevision: ((revision: number) => void) | undefined;
+  // The WSL distro the last server that proved itself runs in (VS Code on
+  // Windows): kept after it stops, for starting it again in the same one.
+  wslDistro: string | undefined;
 
   get baseUrl(): string {
     const configured = vscode.workspace.getConfiguration('cactus').get<string>('apiUrl', DEFAULT_API_URL).replace(/\/+$/, '');
@@ -59,6 +62,9 @@ export class ApiClient {
       }
       const token = await readToken(server);
       this.proven = token && serverProofHolds(token, challenge, server.proof) ? { baseUrl, token } : undefined;
+      if (this.proven && typeof server.wsl_distro === 'string') {
+        this.wslDistro = server.wsl_distro;
+      }
       this.clockOffset = typeof server.time === 'number' && Number.isFinite(server.time) ? server.time * 1000 - Date.now() : 0;
       if (typeof server.api_revision === 'number') {
         this.onRevision?.(server.api_revision);

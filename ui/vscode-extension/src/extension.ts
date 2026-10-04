@@ -10,7 +10,7 @@
 import * as vscode from 'vscode';
 import { API_REVISION, ApiClient } from './api';
 import { mintLoginCode, withLoginCode } from './auth';
-import { workspaceName } from './paths';
+import { serverCommandLine, serverTerminalOptions, toClientPath, workspaceName } from './paths';
 import { WebSocketClient } from './websocket';
 import { SessionTreeProvider, SessionTreeItem, describeAgents, describePermissions } from './sessionTreeProvider';
 import { PermissionTreeProvider, PermissionTreeItem } from './permissionTreeProvider';
@@ -35,7 +35,7 @@ const REINSTALL = 'cd ui/vscode-extension && npm install && npm run package && c
  * rebuilds neither: a server newer than this build has options it does not
  * show, an older one lacks what it asks for.
  */
-async function warnOnRevision(revision: number): Promise<void> {
+async function warnOnRevision(revision: number, wslDistro: string | undefined): Promise<void> {
   if (revision > API_REVISION) {
     const choice = await vscode.window.showWarningMessage(
       'This Cactus extension is older than the Cactus server: options added since are missing from it. '
@@ -48,7 +48,7 @@ async function warnOnRevision(revision: number): Promise<void> {
       'The Cactus API server is older than this extension (it was started before the last update): restart it.',
       'Copy command');
     if (choice === 'Copy command') {
-      await vscode.env.clipboard.writeText('cactus-ui --stop && cactus-ui --no-browser');
+      await vscode.env.clipboard.writeText(serverCommandLine('cactus-ui --stop && cactus-ui --no-browser', wslDistro));
     }
   }
 }
@@ -63,7 +63,7 @@ export async function activate(context: vscode.ExtensionContext) {
   api.onRevision = (revision) => {
     if (revision === revisionSeen) return;
     revisionSeen = revision;
-    void warnOnRevision(revision);
+    void warnOnRevision(revision, api.wslDistro);
   };
   // Read the token file on every (re)connect: a new token then needs no reload.
   const ws = new WebSocketClient((baseUrl) => api.getToken(true, baseUrl), () => api.baseUrl);
@@ -458,7 +458,8 @@ export async function activate(context: vscode.ExtensionContext) {
   register('cactus.editConfigFile', async () => {
     try {
       const config = await api.getConfig();
-      const uri = vscode.Uri.file(config.config_path);
+      // The server's path: in WSL, with VS Code on Windows (paths.ts).
+      const uri = vscode.Uri.file(toClientPath(config.config_path, api.wslDistro));
       if (!config.config_exists) {
         const choice = await vscode.window.showInformationMessage(
           `${config.config_path} does not exist yet (defaults apply). Create it, or use the Web UI settings page.`,
@@ -481,7 +482,7 @@ export async function activate(context: vscode.ExtensionContext) {
   });
 
   register('cactus.startServer', async () => {
-    const terminal = vscode.window.createTerminal('Cactus API');
+    const terminal = vscode.window.createTerminal(serverTerminalOptions('Cactus API', api.wslDistro));
     terminal.sendText('cactus-ui --no-browser');
     terminal.show();
     vscode.window.showInformationMessage('Starting the Cactus API server...');
@@ -494,7 +495,7 @@ export async function activate(context: vscode.ExtensionContext) {
   register('cactus.stopServer', async () => {
     // Disposing right after sendText kills the shell before it runs the command;
     // the terminal stays open so the outcome is visible.
-    const terminal = vscode.window.createTerminal('Cactus');
+    const terminal = vscode.window.createTerminal(serverTerminalOptions('Cactus', api.wslDistro));
     terminal.sendText('cactus-ui --stop');
     terminal.show();
     vscode.window.showInformationMessage('Stopping the Cactus API server...');
@@ -533,7 +534,7 @@ export async function activate(context: vscode.ExtensionContext) {
       { title: 'Cactus: analysis findings', matchOnDetail: true }
     );
     if (picked?.notification.report_path) {
-      await openReportFile(picked.notification.report_path);
+      await openReportFile(picked.notification.report_path, api.wslDistro);
     }
   });
 
@@ -590,9 +591,10 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
       : notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
     void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
       if (choice === 'Copy command') {
-        await vscode.env.clipboard.writeText(command);
+        // The AWS CLI to run is the server's (in WSL, with VS Code on Windows): its SSO cache is the one cactus reads.
+        await vscode.env.clipboard.writeText(serverCommandLine(command, api.wslDistro));
       } else if (choice === 'Open report' && notification.report_path) {
-        await openReportFile(notification.report_path);
+        await openReportFile(notification.report_path, api.wslDistro);
       } else if (choice === 'Stop session') {
         try {
           await api.stopSession(notification.session_id);
@@ -621,9 +623,9 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
   }
 }
 
-async function openReportFile(path: string): Promise<void> {
+async function openReportFile(path: string, wslDistro: string | undefined): Promise<void> {
   try {
-    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(toClientPath(path, wslDistro)));
     await vscode.window.showTextDocument(document, { preview: false });
   } catch {
     vscode.window.showErrorMessage(`Cannot open the report at ${path}.`);
