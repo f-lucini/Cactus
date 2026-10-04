@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Union
 
 from .agents import CLAUDE_CODE, CODEX, Agent
-from .credentials import replace, same_file
+from .credentials import same_file
 from .host import windows_home
 
 CREDENTIALS_FILE = CLAUDE_CODE.login_file  # ".credentials.json"
@@ -406,7 +406,7 @@ def _write(source: _Login, dest: Path) -> bool:
         os.close(fd)
         os.chmod(temp_path, 0o600)
         os.utime(temp_path, ns=times)
-        replace(temp_path, dest)  # replaces a symlink at `dest` too, never follows it
+        os.replace(temp_path, dest)  # replaces a symlink at `dest` too, never follows it
     except Exception:
         try:
             os.unlink(temp_path)

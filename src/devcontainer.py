@@ -143,7 +143,7 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
     parts = workspace.parts
     lowered = [p.lower() for p in parts]
     # A Windows user's home seen from WSL, and anyone's home on this machine:
-    # /home/x, /Users/x (macOS), C:\\Users\\x.
+    # /home/x, /Users/x (macOS).
     windows_home = len(parts) <= 5 and parts[:2] == ("/", "mnt") and (len(parts) < 4 or lowered[3] == "users")
     someones_home = len(parts) <= 3 and len(parts) >= 2 and lowered[1] in ("home", "users")
     if len(parts) <= 1 or workspace == home or workspace in home.parents or windows_home or someones_home:
@@ -214,10 +214,8 @@ def generate_devcontainer_json(
     FORWARDED_SOCKETS): both are container-to-host bridges a session never
     needs, and Cursor's Dev Containers forwards them too.
     """
-    # Absolute host paths, written by the tool that knows them: VS Code's
-    # ${localEnv:HOME} is unset on Windows, and ${localWorkspaceFolder} plus a
-    # "/suffix" mixes separators there. Forward slashes work for Docker on
-    # every platform (C:/Users/me/.cactus).
+    # Absolute host paths, written by the tool that knows them: the tool's
+    # home need not be under $HOME (cactus_home).
     agents = as_agents(agents)
     base = (cactus_home or Path.home() / BASE_DIR_NAME).as_posix()
     session = f"{base}/sessions/{session_id}"
@@ -284,7 +282,7 @@ def generate_devcontainer_json(
     run_args = [
         # How the tool finds this container again: Dev Containers' own
         # local_folder label holds the path as the editor spells it (a UNC path
-        # on WSL, a lower-case drive letter on Windows).
+        # on WSL).
         f"--label={WORKSPACE_LABEL}={ws_hash}",
         "--cap-drop=ALL",
         "--cap-add=CHOWN",
@@ -386,9 +384,7 @@ def ensure_mount_sources(session_dir: Path) -> None:
     # container's to write to, like the permission requests one.
     for name in (CONTROL_DIR, "record-ack", "context"):
         (session_dir / name).mkdir(mode=0o755, exist_ok=True)
-    # 0700 with chmod, not with mkdir's mode: on Windows, Python 3.13 turns that
-    # mode into an ACL for this user alone, and the files the engine's VM writes
-    # there (as another owner) could no longer be read by the host.
+    # 0700 with chmod, not with mkdir's mode, which the umask can narrow.
     record = session_dir / "record"
     record.mkdir(exist_ok=True)
     try:
@@ -555,8 +551,8 @@ def remove_container(container_id: str) -> bool:
 
 def bind_mount(source: Path, target: str, readonly: bool = False) -> list[str]:
     """
-    `docker run` arguments for a bind mount. --mount, not -v: a Windows
-    source (C:/Users/...) has a colon, which -v reads as its separator.
+    `docker run` arguments for a bind mount. --mount, not -v: -v reads a
+    colon in the source path as its separator.
     """
     return ["--mount", f"type=bind,source={Path(source).as_posix()},target={target}" + (",readonly" if readonly else "")]
 

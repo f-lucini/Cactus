@@ -2,8 +2,8 @@
  * The Sessions view against real sessions (Docker and the Dev Containers
  * CLI, no AWS): a `-p none` session started through the API as the Web UI
  * does, with its container up, announced over the WebSocket, shown running
- * under its workspace folder's name (the server's path has backslashes on
- * native Windows), stopped from the view, its container gone; then started
+ * under its workspace folder's name, stopped from the view, its container
+ * gone; then started
  * again with the extension's own commands, after which the extension must
  * still hear about sessions started elsewhere. (The empty view: 01, on a
  * machine with no sessions yet.) After the permission tests.
@@ -65,7 +65,7 @@ describe('Sessions view: a real -p none session', function () {
     const session = await startedElsewhere(workspace, sessions);
     await ui.waitForMessage(new RegExp(`^Session ${session.sessionId} started$`), 'info');
     const item = await row(session.sessionId, 'runningSession');
-    // path.basename on Windows takes both separators: the server's path may be a WSL one.
+    // path.basename on Windows takes both separators: the server's path is a WSL one there.
     assert.strictEqual(labelOf(item), path.basename(workspace), 'the row is not named after the workspace folder');
     const container = await devcontainerUp(session);
     assert.ok(await containerExists(container));

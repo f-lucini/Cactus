@@ -67,7 +67,7 @@ describe('Reports view', function () {
     assert.strictEqual(todo.command?.command, 'cactus.generateReport');
   });
 
-  it('names each row after its workspace folder, with the server\'s separators (native Windows: backslashes)', async function () {
+  it('names each row after its workspace folder', async function () {
     const api = await activated();
     const items = await api.reportProvider.getChildren();
     for (const id of [scanned, unscanned]) {

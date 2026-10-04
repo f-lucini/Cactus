@@ -19,13 +19,13 @@ import webbrowser
 from pathlib import Path
 from typing import Optional
 
-from cactus.host import detached, process_alive
+from cactus.host import detached, process_alive, unsupported_platform
 
 
 DEFAULT_PORT = 8420
 PID_FILE = Path.home() / ".cactus" / "api.pid"
 
-# Cactus icon for desktop shortcuts (.ico for Windows .lnk, .png for .desktop)
+# Cactus icon for desktop shortcuts (.ico for the .lnk made from WSL, .png for .desktop)
 ASSETS_DIR = Path(__file__).parent / "assets"
 ICON_ICO = ASSETS_DIR / "cactus.ico"
 ICON_PNG = ASSETS_DIR / "cactus.png"
@@ -54,11 +54,6 @@ def _is_our_server(pid: int) -> bool:
     unrelated process. Linux exposes the command line in /proc; on other
     Unixes `ps` is asked; if neither answers, being alive is all we know.
     """
-    if platform.system() == "Windows":
-        # No /proc and no `ps`: the image path at least says it is a Python,
-        # so a stale pid file does not make --stop end an unrelated program.
-        return process_alive(pid) and "python" in _windows_image_name(pid).lower()
-
     try:
         os.kill(pid, 0)  # Doesn't kill, just checks
     except ProcessLookupError:
@@ -76,26 +71,6 @@ def _is_our_server(pid: int) -> bool:
         except (OSError, subprocess.SubprocessError):
             return True
     return SERVER_MODULE in cmdline
-
-
-def _windows_image_name(pid: int) -> str:
-    """The executable of a Windows process, or "" when it cannot be read."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return ""
-    try:
-        buffer = ctypes.create_unicode_buffer(32768)
-        size = wintypes.DWORD(len(buffer))
-        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return ""
-        return buffer.value
-    finally:
-        kernel32.CloseHandle(handle)
 
 
 def get_running_pid() -> Optional[int]:
@@ -265,8 +240,7 @@ def start_server_background(port: int, ui_port: int = 0) -> int:
 
     # Detached from this terminal: setsid() on Unix (a preexec_fn calling
     # setpgrp() on top of that fails: a session leader cannot change its
-    # process group), a new process group without a console on Windows. The
-    # log is where a failed start is explained, on every platform.
+    # process group). The log is where a failed start is explained.
     log_file = PID_FILE.parent / "api.log"
     with open(log_file, "w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -295,10 +269,9 @@ STOP_TIMEOUT = 90.0
 
 def stop_server(port: int = DEFAULT_PORT) -> bool:
     """
-    Stop a running server, gracefully: it is asked through the API (every
-    platform), or on Unix sent SIGTERM, and stops the sessions it runs on its
-    way out. Only a server still running after STOP_TIMEOUT is ended by force
-    (on Windows a signal would be that force from the start).
+    Stop a running server, gracefully: it is asked through the API, or sent
+    SIGTERM, and stops the sessions it runs on its way out. Only a server
+    still running after STOP_TIMEOUT is ended by force.
     """
     pid = get_running_pid()
     if pid is None:
@@ -306,18 +279,13 @@ def stop_server(port: int = DEFAULT_PORT) -> bool:
 
     asked = _request_shutdown(port)
     try:
-        if not asked and platform.system() != "Windows":
+        if not asked:
             os.kill(pid, signal.SIGTERM)
         deadline = time.time() + STOP_TIMEOUT
         while process_alive(pid) and time.time() < deadline:
             time.sleep(0.5)
         if process_alive(pid):
-            if platform.system() == "Windows":
-                # /T: a venv's python.exe is a launcher that runs the real
-                # interpreter as its child, which would outlive it.
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
-            else:
-                os.kill(pid, signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
 
@@ -437,7 +405,6 @@ def _create_shortcut_wsl(port: int) -> str:
             arguments="",
             workdir=_wsl_to_windows_path(app_dir),
             icon=_wsl_to_windows_path(ico_path),
-            powershell="powershell.exe",
         )
         (desktop / "cactus-ui.bat").unlink(missing_ok=True)  # older layout
         return str(lnk_path)
@@ -455,21 +422,16 @@ def _shortcut_exists_wsl() -> bool:
     return False
 
 
-# =============================================================================
-# Native Windows shortcut utilities
-# =============================================================================
-
 def _ps_quote(value: str) -> str:
     """Single-quoted PowerShell string literal."""
     return "'" + value.replace("'", "''") + "'"
 
 
-def _write_lnk(*, lnk_path: str, target: str, arguments: str, workdir: str, icon: str,
-               powershell: str = "powershell") -> None:
+def _write_lnk(*, lnk_path: str, target: str, arguments: str, workdir: str, icon: str) -> None:
     """
     Write a Windows `.lnk` through PowerShell's WScript.Shell COM object.
 
-    All paths are Windows paths. Works natively and from WSL (interop), so no
+    All paths are Windows paths, reached from WSL through interop, so no
     pywin32 is needed. The window is started minimized (7): the launcher's
     console only lives until the server is up.
     """
@@ -484,53 +446,11 @@ def _write_lnk(*, lnk_path: str, target: str, arguments: str, workdir: str, icon
         f"$s.Save()"
     )
     result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
         capture_output=True, text=True, timeout=30,
     )
     if result.returncode != 0:
         raise RuntimeError(f"PowerShell could not create the shortcut: {result.stderr.strip() or result.stdout.strip()}")
-
-
-def _windows_desktop() -> Path:
-    """The Desktop folder, wherever it is: OneDrive and group policy often move it out of the profile."""
-    try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        folder = result.stdout.strip()
-        if result.returncode == 0 and folder and Path(folder).is_dir():
-            return Path(folder)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return Path.home() / "Desktop"
-
-
-def _create_shortcut_windows(port: int) -> str:
-    """Create a `.lnk` (with icon) on the native Windows Desktop; `.bat` fallback."""
-    desktop = _windows_desktop()
-    exe = Path(sys.executable)
-    pythonw = exe.with_name("pythonw.exe")
-    target = pythonw if pythonw.exists() else exe  # pythonw: no console window
-    try:
-        lnk_path = desktop / f"{SHORTCUT_NAME}.lnk"
-        _write_lnk(
-            lnk_path=str(lnk_path),
-            target=str(target),
-            arguments=f"-m api.launcher --port {port}",
-            workdir=str(Path.home()),
-            icon=str(ICON_ICO),
-        )
-        return str(lnk_path)
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        bat_path = desktop / "cactus-ui.bat"
-        bat_path.write_text(f'@echo off\r\nstart "" "{target}" -m api.launcher --port {port}\r\n', newline="")
-        return str(bat_path)
-
-
-def _shortcut_exists_windows() -> bool:
-    """Check if shortcut exists on native Windows."""
-    desktop = _windows_desktop()
-    return (desktop / "cactus-ui.bat").exists() or (desktop / f"{SHORTCUT_NAME}.lnk").exists()
 
 
 # =============================================================================
@@ -681,9 +601,7 @@ def create_shortcut(port: int) -> str:
     
     system = platform.system()
     
-    if system == "Windows":
-        return _create_shortcut_windows(port)
-    elif system == "Linux":
+    if system == "Linux":
         return _create_shortcut_linux(port)
     elif system == "Darwin":
         return _create_shortcut_macos(port)
@@ -699,9 +617,7 @@ def shortcut_exists() -> bool:
     
     system = platform.system()
     
-    if system == "Windows":
-        return _shortcut_exists_windows()
-    elif system == "Linux":
+    if system == "Linux":
         return _shortcut_exists_linux()
     elif system == "Darwin":
         return _shortcut_exists_macos()
@@ -784,6 +700,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     
     args = parser.parse_args(argv)
+    if reason := unsupported_platform():
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
     if args.ui_port and args.ui_port == args.port:
         parser.error("--ui-port must differ from --port: the API port turns browsers away")
     

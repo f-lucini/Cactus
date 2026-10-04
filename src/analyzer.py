@@ -488,7 +488,7 @@ def codex_run_command(
     command = _locked_down_run(name, network, env)
     if login_dir is not None:
         # Codex keeps its scratch files (PATH aliases: symlinks) in CODEX_HOME/tmp: in memory, not
-        # in the login copy's folder, where a Windows host's mount allows no symlink.
+        # in the login copy's folder on the host.
         command += [*bind_mount(login_dir, CODEX_LOGIN_MOUNT),
                     "--mount", f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864"]
     if aws_dir is not None:

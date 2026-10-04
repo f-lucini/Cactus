@@ -160,8 +160,8 @@ def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, ws_hash: Opti
     """
     workspace = Path(workspace_path)
     # Percent-encoded, as the editor decodes it: a # or ? in the folder name
-    # would end the path, and on Windows code.cmd runs through cmd.exe, where
-    # an & or a ^ in it would split or change the command line.
+    # would end the path, and an & or a ^ could split or change a command
+    # line that cmd.exe parses on the way to the editor on Windows.
     folder = "/workspaces/" + urllib.parse.quote(workspace.name, safe="")
     if editor.attach == ATTACH_SSH:
         if not ws_hash:
@@ -230,7 +230,7 @@ def _remote_cli_works(path_entry: str) -> bool:
 
 
 def editor_command(editor: Editor, env: dict[str, str]) -> Optional[str]:
-    """The editor's command on the PATH of `env`, in full: on Windows it is code.cmd, which CreateProcess finds only by its name."""
+    """The editor's command on the PATH of `env`, in full."""
     return shutil.which(editor.command, path=env.get("PATH"))
 
 

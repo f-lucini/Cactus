@@ -20,7 +20,7 @@ from cactus.session import SessionError, load_metadata
 
 from cactus.host import detached
 
-from .conftest import api_headers, requires_posix
+from .conftest import api_headers
 
 from .conftest import stubbed_sts
 from .test_session import (  # noqa: F401  (fixtures)
@@ -53,7 +53,7 @@ class TestLauncher:
         assert start_server_background(8420) == 4242
         cmd, kwargs = calls[0]
         assert cmd[1:3] == ["-m", "api.main"] and cmd[3:] == ["--port", "8420", "--ui-port", "0"]
-        assert all(kwargs[k] == v for k, v in detached().items())  # setsid on Unix, a new group on Windows
+        assert all(kwargs[k] == v for k, v in detached().items())  # setsid
         assert "preexec_fn" not in kwargs
         assert kwargs["stdout"].closed  # the parent does not keep the log handle
         assert (tmp_path / "s" / "api.pid").read_text() == "4242"
@@ -125,7 +125,6 @@ class TestLauncher:
         assert f"Icon={launcher.ICON_PNG}" in text
         assert launcher.ICON_PNG.exists()
 
-    @requires_posix
     def test_linux_shortcut_is_also_on_the_desktop_when_there_is_one(self, monkeypatch, tmp_path):
         monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no xdg-user-dir, no gio
@@ -138,7 +137,6 @@ class TestLauncher:
         assert 'Exec="/opt/my \\"py\\"/bin/python" -m api.launcher --port 8420' in path.read_text()
         assert launcher._shortcut_exists_linux()
 
-    @requires_posix
     def test_macos_shortcut_is_an_app_that_runs_the_launcher_in_a_login_shell(self, monkeypatch, tmp_path):
         monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(launcher.shutil, "which", lambda name: None)  # no sips: generic icon
@@ -166,10 +164,9 @@ class TestLauncher:
         monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: signals.append(sig))
         monkeypatch.setattr(launcher, "_request_shutdown", lambda port: True)
         assert launcher.stop_server(8420) and signals == []  # the server stops its sessions on its way out
-        if launcher.platform.system() != "Windows":
-            alive = iter([True, False])
-            monkeypatch.setattr(launcher, "_request_shutdown", lambda port: False)
-            assert launcher.stop_server(8420) and signals == [launcher.signal.SIGTERM]
+        alive = iter([True, False])
+        monkeypatch.setattr(launcher, "_request_shutdown", lambda port: False)
+        assert launcher.stop_server(8420) and signals == [launcher.signal.SIGTERM]
 
     def test_the_token_goes_only_to_a_server_that_proves_it_holds_it(self, monkeypatch):
         import io
@@ -390,7 +387,6 @@ class TestToken:
         assert client.get("/api/preferences").json() == {"theme": "light"}
         assert client.put("/api/preferences", json={"theme": "pink"}).status_code == 422
 
-    @requires_posix
     def test_the_token_file_is_private_random_and_kept(self, api_token_file):
         token = auth.load_token()
         assert len(token) == 64 and api_token_file.stat().st_mode & 0o777 == 0o600

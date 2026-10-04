@@ -1,6 +1,5 @@
 """Tests for the git state audit."""
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -41,7 +40,6 @@ class TestFindGitDirs:
 
         assert len(find_git_dirs(tmp_path)) == 1
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
     def test_ignores_symlinked_git_dir(self, tmp_path):
         """A .git symlink out of the workspace must never be followed."""
         outside = tmp_path / "outside"
@@ -54,7 +52,6 @@ class TestFindGitDirs:
 
         assert find_git_dirs(workspace) == []
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
     def test_gitdir_pointer_outside_workspace_is_ignored(self, tmp_path):
         """A submodule pointer must not escape the workspace either."""
         outside = tmp_path / "outside" / ".git"

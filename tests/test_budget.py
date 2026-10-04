@@ -16,7 +16,6 @@ from cactus.monitor import Monitor, cost_files, validate_review
 from cactus.notify import read_notifications
 from cactus.session import SessionMetadata
 
-from .conftest import requires_posix
 
 START = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -127,7 +126,6 @@ class TestTokens:
         assert codex_usage(record) == ((47, 60), (0, 0))
         assert codex_usage({"type": "event_msg", "payload": {"type": "token_count", "info": None}}) is None
 
-    @requires_posix  # a symlink needs a privilege on Windows
     def test_a_symlink_is_never_followed(self, tmp_path):
         outside = tmp_path / "outside.jsonl"
         append(outside, claude_line("m1"))

@@ -10,7 +10,6 @@ from cactus import journal as journal_module
 from cactus.agents import CLAUDE_CODE, CODEX
 from cactus.journal import Journal, read_events, transcripts_dir
 
-from .conftest import requires_posix
 
 HOOK = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "aws s3 ls"},
         "tool_use_id": "toolu_1", "session_id": "s", "transcript_path": "/home/vscode/.claude/projects/-w/s.jsonl"}
@@ -314,7 +313,6 @@ class TestRecords:
         world.poll()
         assert os.listdir(world.acks) == [] and read_events(world.dir) == []
 
-    @requires_posix
     def test_a_symlinked_record_is_not_followed(self, world, tmp_path):
         secret = tmp_path / "secret.json"
         secret.write_text('{"hook_event_name": "UserPromptSubmit", "prompt": "host secret"}', newline="")
@@ -337,7 +335,6 @@ class TestRecords:
         assert not old.exists()
 
 
-@requires_posix
 class TestHostileHome:
     def test_a_symlinked_directory_is_not_walked(self, world, tmp_path):
         outside = tmp_path / "host-files"

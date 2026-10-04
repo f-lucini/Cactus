@@ -159,8 +159,8 @@ _stopping = False
 async def shutdown() -> dict:
     """
     Stop the server as Ctrl+C would: the lifespan stops every session it runs.
-    `cactus-ui --stop` asks here first, because on Windows a signal from
-    another process can only terminate, and that skips the teardown.
+    `cactus-ui --stop` asks here first, and signals only a server that does
+    not answer.
     """
     global _stopping
     if not _stopping:  # a second SIGINT makes uvicorn exit at once, without the lifespan's teardown
@@ -292,8 +292,7 @@ def run(host: str = "127.0.0.1", port: int = 8420, ui_port: int = 0) -> None:
     sockets = []
     for wanted in (port, ui_port):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        if os.name != "nt":  # on Windows SO_REUSEADDR would let another program bind the same port
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host, wanted))
         sockets.append(sock)
     PORTS.update(api=port, ui=sockets[1].getsockname()[1])

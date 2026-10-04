@@ -3,9 +3,9 @@ What the tool needs to know about the machine it runs on.
 
 Everything platform-specific lives here, so adding a platform means adding a
 branch in this module rather than hunting through the others. Supported:
-WSL (Docker Engine inside WSL, VS Code on Windows), native Linux, macOS
-(colima, Docker Desktop) and native Windows (a Docker-compatible engine
-reached with the docker CLI, VS Code on Windows).
+WSL (Docker Engine or Docker Desktop's WSL integration inside WSL, the editor
+on Windows), native Linux and macOS (colima, Docker Desktop). Native Windows
+is not: there cactus runs inside WSL.
 """
 
 import os
@@ -17,11 +17,11 @@ from pathlib import Path
 from typing import Optional
 
 # `detect_platform()` values.
-LINUX, WSL, MACOS, WINDOWS, OTHER = "linux", "wsl", "macos", "windows", "other"
+LINUX, WSL, MACOS, OTHER = "linux", "wsl", "macos", "other"
 
 
 def detect_platform() -> str:
-    """'wsl', 'linux', 'macos', 'windows' or 'other'."""
+    """'wsl', 'linux', 'macos' or 'other' (native Windows among them)."""
     system = platform.system().lower()
     if system == "linux":
         if "microsoft" in platform.release().lower() or "microsoft" in _proc_version():
@@ -29,38 +29,28 @@ def detect_platform() -> str:
         return LINUX
     if system == "darwin":
         return MACOS
-    if system == "windows":
-        return WINDOWS
     return OTHER
+
+
+def unsupported_platform() -> Optional[str]:
+    """
+    Why cactus cannot run here, or None. Native Windows is refused up front:
+    the code assumes POSIX (os.kill(pid, 0), for one, would end a process
+    there rather than probe it).
+    """
+    if os.name == "nt":
+        return ("native Windows is not supported: install cactus inside WSL "
+                "(see docs/platforms.md); the editor stays on Windows")
+    return None
 
 
 # --- processes ----------------------------------------------------------------
 
 
 def process_alive(pid: int) -> bool:
-    """
-    Whether a process with this pid runs. Never signals it: on Windows
-    os.kill(pid, 0) is TerminateProcess, so there the process is opened and
-    its exit code read instead.
-    """
+    """Whether a process with this pid runs (signal 0 probes, it does not signal)."""
     if pid <= 0:
         return False
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: it exists, another user's
-        try:
-            code = wintypes.DWORD()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -72,10 +62,6 @@ def process_alive(pid: int) -> bool:
 
 def detached() -> dict:
     """Popen arguments for a child that outlives this process and its terminal."""
-    if os.name == "nt":
-        # A new process group, no console: Ctrl+C in the terminal and closing it
-        # do not reach it (start_new_session means nothing on Windows).
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
     return {"start_new_session": True}
 
 
@@ -225,12 +211,9 @@ def host_timezone() -> Optional[str]:
 
     Checked in order: $TZ, /etc/timezone (Debian/Ubuntu, WSL), then the
     /etc/localtime symlink, which points into a zoneinfo directory on Linux and
-    macOS alike. Windows names its zones differently ("W. Europe Standard
-    Time"): there the ICU library that ships with Windows gives the IANA name.
+    macOS alike.
     """
     candidates = [os.environ.get("TZ", "").lstrip(":")]
-    if os.name == "nt":
-        candidates.append(_windows_timezone() or "")
     try:
         candidates.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
     except OSError:
@@ -245,20 +228,6 @@ def host_timezone() -> Optional[str]:
         if _is_zone_name(name):
             return name
     return None
-
-
-def _windows_timezone() -> Optional[str]:
-    """The IANA name of Windows' current time zone, from icu.dll (Windows 10 1903 and later)."""
-    try:
-        import ctypes
-
-        icu = ctypes.WinDLL("icu.dll")
-        buffer = ctypes.create_unicode_buffer(128)
-        status = ctypes.c_int(0)
-        length = icu.ucal_getDefaultTimeZone(buffer, len(buffer), ctypes.byref(status))
-    except (OSError, AttributeError):
-        return None
-    return buffer.value[:length] if status.value <= 0 and 0 < length < len(buffer) else None
 
 
 def _is_zone_name(name: str) -> bool:

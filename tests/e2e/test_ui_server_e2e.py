@@ -11,7 +11,7 @@ The Web UI's server process, as users run it (api/launcher.py, `cactus-ui`).
   no container, proxy or network is left, the active record is gone and the
   session's record is closed.
 - `cactus-ui --create-shortcut` writes the platform's shortcut (a .desktop
-  entry, an app in ~/Applications, a .lnk on the Windows Desktop); the test
+  entry, an app in ~/Applications, from WSL a .lnk on the Windows Desktop); the test
   puts back whatever was there before.
 
 The server runs on a free port. A Cactus server already running on this
@@ -95,9 +95,8 @@ class TestServer:
         # A new token at every start, private to the user.
         token = api_token()
         assert token and token != server["token_before"]
-        if os.name == "posix":
-            from api.auth import token_file
-            assert stat.S_IMODE(token_file().stat().st_mode) == 0o600
+        from api.auth import token_file
+        assert stat.S_IMODE(token_file().stat().st_mode) == 0o600
         assert ui.api("GET", "/health")[1]["authenticated"] is True
         # The server proves it holds the token before a client hands it over (launcher.verified_token).
         from api.auth import server_proof
@@ -181,9 +180,6 @@ def shortcut_paths() -> list[Path]:
         app_dir = desktop.parent / "AppData" / "Local" / "cactus"
         return [desktop / f"{launcher.SHORTCUT_NAME}.lnk", desktop / "cactus-ui.bat",
                 app_dir / "cactus-ui.bat", app_dir / "cactus.ico"]
-    if platform.system() == "Windows":
-        desktop = launcher._windows_desktop()
-        return [desktop / f"{launcher.SHORTCUT_NAME}.lnk", desktop / "cactus-ui.bat"]
     if platform.system() == "Darwin":
         return [home / "Applications" / f"{launcher.SHORTCUT_NAME}.app", home / "Desktop" / launcher.SHORTCUT_NAME]
     paths = [home / ".local" / "share" / "applications" / "cactus-ui.desktop"]
@@ -238,12 +234,6 @@ def test_desktop_shortcut_is_created(own_shortcut):
         assert shortcut == desktop_lnk and shortcut.read_bytes()[:4] == b"L\x00\x00\x00"
         script = bat.read_text()
         assert "wsl.exe" in script and command in script and icon.is_file()
-    elif platform.system() == "Windows":
-        # A .lnk on the Desktop (OneDrive's too), running this Python with the launcher.
-        assert shortcut == own_shortcut[0], made.stdout
-        data = shortcut.read_bytes()
-        assert data[:4] == b"L\x00\x00\x00"  # a shell link
-        assert command.encode("utf-16-le") in data or command.encode() in data  # its arguments
     elif platform.system() == "Darwin":
         # An app in ~/Applications, with an alias on the Desktop when there is one.
         app, alias = own_shortcut

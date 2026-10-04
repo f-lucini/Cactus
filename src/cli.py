@@ -33,6 +33,7 @@ from .config import (
 )
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
+from .host import unsupported_platform
 from .launcher import EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
@@ -161,6 +162,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(top_help())
         return 0
     args = build_parser().parse_args(normalize_argv(argv))
+    if reason := unsupported_platform():
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
     try:
         return args.func(args)
     except (SessionError, WorkspaceSafetyError, ValueError) as e:

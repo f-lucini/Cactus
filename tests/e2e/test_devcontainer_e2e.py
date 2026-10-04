@@ -213,9 +213,7 @@ class TestConfinement:
         # The networks it is on, not HostConfig.NetworkMode: Podman reports "bridge" there for any bridge network.
         assert set(info["NetworkSettings"]["Networks"]) == {network_name(session["ws_hash"])}
         assert not host_config["Privileged"]
-        # normcase: on Windows the Dev Containers CLI may write the drive letter in lower case.
-        assert os.path.normcase(info["Config"]["Labels"]["devcontainer.local_folder"]) == \
-            os.path.normcase(str(session["workspace"]))
+        assert info["Config"]["Labels"]["devcontainer.local_folder"] == str(session["workspace"])
         assert not any("docker.sock" in m["Source"] for m in info["Mounts"])
         assert not any(m["Source"].endswith("/.aws") for m in info["Mounts"])
 
@@ -263,9 +261,7 @@ class TestSandboxContextAndPermissionRequests:
         container = session["container"]
         container.sh(f"ln -sf /etc/passwd {REQUESTS_MOUNT}/req-1.json")
         answer = json.loads(container.sh("cactus-perm wait 1", timeout=90).stdout)
-        # Native Windows: a link the container made on a Windows folder cannot be read at all.
-        assert answer["status"] == "rejected" and ("not a regular file" in answer["message"]
-                                                   or "cannot read" in answer["message"]), answer
+        assert answer["status"] == "rejected" and "not a regular file" in answer["message"], answer
 
 
 class TestStop:

@@ -1,6 +1,5 @@
 """Shared fixtures."""
 
-import sys
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -8,9 +7,6 @@ import pytest
 from botocore.stub import Stubber
 
 from cactus.config import Layout
-
-POSIX = sys.platform != "win32"
-requires_posix = pytest.mark.skipif(not POSIX, reason="POSIX permissions / symlinks")
 
 
 @pytest.fixture

@@ -108,13 +108,9 @@ def remove_leftovers(ws_hash: str) -> None:
 def kill_hard(pid: int) -> None:
     """
     End a process the way a crash does, with no handler and no teardown:
-    SIGKILL on POSIX, `taskkill /F` on Windows. /T because a venv's python.exe
-    on Windows is a launcher whose child is the real interpreter.
+    SIGKILL.
     """
-    if os.name == "nt":
-        run(["taskkill", "/F", "/T", "/PID", str(pid)], check=False)
-    else:
-        os.kill(pid, signal.SIGKILL)
+    os.kill(pid, signal.SIGKILL)
 
 
 # --- records in the real ~/.cactus -----------------------------------------------

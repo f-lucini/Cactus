@@ -422,12 +422,6 @@ def end_scheduled_scans(session_ids: list[str]) -> None:
     """
     if not session_ids:
         return
-    if os.name == "nt":
-        found = " -or ".join(f"$_.CommandLine -like '*scan {sid}*'" for sid in session_ids)
-        run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             f"Get-CimInstance Win32_Process | Where-Object {{ {found} }} | "
-             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"], timeout=60, check=False)
-        return
     for line in run(["ps", "-eo", "pid=,args="], check=False).stdout.splitlines():
         pid, _, args = line.strip().partition(" ")
         if pid.isdigit() and int(pid) != os.getpid() and any(f"scan {sid}" in args for sid in session_ids):

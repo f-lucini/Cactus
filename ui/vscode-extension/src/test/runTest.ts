@@ -4,20 +4,20 @@
  * sessions, so they run only on a test machine that asks for them:
  *
  *     CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$PWD/../../venv/bin/python xvfb-run -a npm test   # Linux (macOS: no xvfb-run)
- *     $env:CACTUS_EXT_TESTS='1'; $env:CACTUS_PYTHON="$PWD\..\..\venv\Scripts\python.exe"; npm test   # Windows
+ *     $env:CACTUS_EXT_TESTS='1'; $env:CACTUS_WSL_DISTRO='Ubuntu'; $env:CACTUS_PYTHON='/home/me/cactus/venv/bin/python'; npm test   # Windows
  *
  * Without CACTUS_EXT_TESTS=1 nothing is launched and the run passes.
  *
  * - CACTUS_PYTHON: the Python where `pip install -e '.[ui]'` was run in the
- *   checkout (default python3, python on Windows). This runner starts the
+ *   checkout (default python3). This runner starts the
  *   server with it (`cactus-ui --no-browser`, through `-m api.launcher`) and
  *   stops it at the end; a server already running on the port is used and
  *   left running.
  * - CACTUS_EXT_PORT: the API port (default 8420); the extension is pointed at
  *   it with the cactus.apiUrl user setting of a fresh profile.
- * - CACTUS_WSL_DISTRO (Windows): the server, Docker and the files are in that
- *   WSL distro (CACTUS_PYTHON is then a path in it): the setup where the
- *   extension reads the token through \\wsl.localhost.
+ * - CACTUS_WSL_DISTRO (Windows, required): the server, Docker and the files
+ *   are in that WSL distro, where Cactus is installed (CACTUS_PYTHON is then
+ *   a path in it): the extension reads the token through \\wsl.localhost.
  * - CACTUS_EXT_ARTIFACTS: a directory for the JUnit XML report and the
  *   server's log.
  * - CACTUS_EXT_VSCODE: the VS Code version to download (default stable),
@@ -47,6 +47,10 @@ async function main(): Promise<number> {
     console.log('Skipping the VS Code extension integration tests: they download and launch VS Code and start '
       + 'the Cactus server. Set CACTUS_EXT_TESTS=1 to run them, on a test machine (see src/test/runTest.ts).');
     return 0;
+  }
+  if (process.platform === 'win32' && !host.distro) {
+    console.error('On Windows Cactus runs in WSL: set CACTUS_WSL_DISTRO to the distro it is installed in.');
+    return 1;
   }
   const extensionRoot = path.resolve(__dirname, '..', '..');
   const cache = path.join(extensionRoot, '.vscode-test');

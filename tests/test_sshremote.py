@@ -10,8 +10,6 @@ from cactus import sshremote
 from cactus.host import LINUX, WSL
 from cactus.launcher import KIRO
 
-from .conftest import requires_posix
-
 
 class TestEntry:
     def test_linux_entry(self, monkeypatch, tmp_path):
@@ -53,7 +51,6 @@ class TestEntry:
         assert (ssh / "cactus.conf").read_text() == sshremote.host_entry(tmp_path / "key")
         assert sshremote.ensure_ssh_config(tmp_path / "key", ssh) == []  # idempotent
 
-    @requires_posix
     def test_a_symlinked_config_is_written_where_it_points_and_keeps_its_mode(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
         ssh = tmp_path / ".ssh"
@@ -72,7 +69,6 @@ class TestEntry:
         assert "Include cactus.conf" in (tmp_path / ".ssh" / "config").read_text()
 
 
-@requires_posix
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 class TestKey:
     def test_made_once_and_its_public_half_mounted(self, tmp_path):

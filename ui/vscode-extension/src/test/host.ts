@@ -4,10 +4,10 @@
  * stopped as `cactus-ui` does it, the API called with the token, Docker and
  * the Dev Containers CLI, and the ~/.cactus the server keeps.
  *
- * Usually that is this machine. With CACTUS_WSL_DISTRO (VS Code on Windows,
- * Cactus in WSL: the setup auth.ts reads the token through \\wsl.localhost
- * for) every command and file goes through that distro instead, so the tests
- * read the same base directory the server writes.
+ * On Linux and macOS that is this machine. On Windows it is the WSL distro
+ * CACTUS_WSL_DISTRO names (Cactus runs in WSL there: the setup auth.ts reads
+ * the token through \\wsl.localhost for): every command and file goes
+ * through it, so the tests read the same base directory the server writes.
  *
  * No `vscode` import: the runner (runTest.ts) uses this outside VS Code.
  */
@@ -18,7 +18,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 export const host = {
-  python: process.env.CACTUS_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
+  python: process.env.CACTUS_PYTHON || 'python3',
   distro: process.platform === 'win32' ? process.env.CACTUS_WSL_DISTRO || '' : '',
   port: Number(process.env.CACTUS_EXT_PORT || '8420'),
   artifacts: process.env.CACTUS_EXT_ARTIFACTS || '',
@@ -39,18 +39,11 @@ export interface RunResult {
 export interface RunOptions {
   input?: string;
   timeoutMs?: number;
-  /** A .cmd shim (npx, devcontainer): on Windows those run only through a shell. */
-  shell?: boolean;
 }
 
 /** Single quotes for sh. */
 function shQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
-/** Double quotes for cmd.exe, where needed. */
-function cmdQuote(arg: string): string {
-  return /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
 }
 
 /**
@@ -67,10 +60,8 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
     const line = [command, ...args].map(shQuote).join(' ');
     child = spawn('wsl.exe', ['-d', host.distro, '--', 'bash', '-lc', shQuote(line)],
       { windowsVerbatimArguments: true, windowsHide: true });
-  } else if (options.shell && process.platform === 'win32') {
-    child = spawn([command, ...args].map(cmdQuote).join(' '), { shell: true, windowsHide: true });
   } else {
-    child = spawn(command, args, { windowsHide: true });
+    child = spawn(command, args);
   }
   return new Promise((resolve) => {
     let stdout = '';
@@ -130,8 +121,7 @@ export async function removeHostPath(target: string): Promise<void> {
   if (host.distro) {
     await run('rm', ['-rf', target]);
   } else {
-    // Retried: on Windows a file the stopping session or the server still holds open refuses (EBUSY, EPERM).
-    fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    fs.rmSync(target, { recursive: true, force: true });
   }
 }
 
@@ -269,9 +259,9 @@ let cli: string[] | undefined;
 
 async function devcontainerCli(): Promise<string[] | undefined> {
   if (!cli) {
-    if ((await run('devcontainer', ['--version'], { shell: true })).code === 0) {
+    if ((await run('devcontainer', ['--version'])).code === 0) {
       cli = ['devcontainer'];
-    } else if ((await run('npx', ['--version'], { shell: true })).code === 0) {
+    } else if ((await run('npx', ['--version'])).code === 0) {
       cli = ['npx', '-y', '@devcontainers/cli'];
     }
   }
@@ -331,7 +321,7 @@ export async function waitForStatus(sessionId: string, statuses: string[], timeo
 export async function devcontainerUp(session: TestSession): Promise<string> {
   const [command, ...args] = (await devcontainerCli()) as string[];
   const output = await runOk(command, [...args, 'up', '--workspace-folder', session.workspace],
-    { shell: true, timeoutMs: 30 * 60_000 });
+    { timeoutMs: 30 * 60_000 });
   const result = JSON.parse(output.trim().split(/\r?\n/).pop() as string) as { outcome: string; containerId: string };
   if (result.outcome !== 'success') {
     throw new Error(`devcontainer up: ${JSON.stringify(result)}`);

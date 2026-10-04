@@ -352,9 +352,8 @@ class TestGrantsFile:
         assert load_grants(path) == [first, second]
         document = json.loads(path.read_text())
         assert document["Version"] == "2012-10-17"
-        if os.name == "posix":
-            assert os.stat(path).st_mode & 0o777 == 0o600
-            assert os.stat(path.parent).st_mode & 0o777 == 0o700
+        assert os.stat(path).st_mode & 0o777 == 0o600
+        assert os.stat(path.parent).st_mode & 0o777 == 0o700
 
     def test_hand_edited_file_is_validated_like_an_inline_file(self, tmp_path):
         path = tmp_path / "default.json"

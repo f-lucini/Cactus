@@ -1,7 +1,7 @@
 """
 A session's life at its edges (session.py stop_workspace, gitguard.py).
 
-- The session's process killed outright (SIGKILL; `taskkill /F` on Windows):
+- The session's process killed outright (SIGKILL):
   nothing tears down, so the container, the egress proxy, both networks, the
   git token and the active record outlive it. `cactus stop <workspace>` must
   clear all of them and close the session's record.
@@ -45,8 +45,7 @@ def test_stop_cleans_up_after_a_killed_session(docker_env, tmp_path_factory):
         credentials = layout.git_dir(state["session_id"]) / "credentials"
         assert credentials.exists()
 
-        # The pid in the active record: on Windows the one Popen started may be
-        # a venv's launcher, not the process that runs the session.
+        # The pid in the active record: the process that runs the session.
         kill_hard(int(read_active(active_file)["pid"]))
         state["proc"].wait(timeout=60)
 

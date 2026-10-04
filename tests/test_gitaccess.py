@@ -21,8 +21,6 @@ from cactus.gitaccess import (
     render_gitconfig,
 )
 
-from .conftest import requires_posix
-
 
 def token_file(tmp_path, content="ghp_example123", mode=0o600, name="token"):
     path = tmp_path / name
@@ -73,7 +71,6 @@ class TestToken:
     def test_reads_one_token(self, tmp_path):
         assert read_token(token_file(tmp_path)) == "ghp_example123"
 
-    @requires_posix
     def test_readable_by_others_is_refused(self, tmp_path):
         with pytest.raises(GitAccessError, match="chmod 600"):
             read_token(token_file(tmp_path, mode=0o644))
@@ -83,7 +80,6 @@ class TestToken:
         with pytest.raises(GitAccessError, match="single token"):
             read_token(token_file(tmp_path, content))
 
-    @requires_posix
     def test_symlink_and_missing_are_refused(self, tmp_path):
         (tmp_path / "link").symlink_to(token_file(tmp_path))
         with pytest.raises(GitAccessError, match="regular file"):
@@ -101,7 +97,6 @@ class TestGitDirectory:
         assert "[credential]\n\thelper =\n" in text and HELPER not in text
         assert " -i " not in text  # git.ssh_key is off
 
-    @requires_posix
     def test_an_ssh_key_is_the_only_identity_git_may_use(self, tmp_path):
         from cactus.config import GitConfig
 
@@ -197,8 +192,8 @@ class TestGitDirectory:
 
 
 def _bash_major() -> int:
-    """The major version of the bash on PATH, 0 when there is none (or it is WSL's, on Windows)."""
-    if os.name == "nt" or shutil.which("bash") is None:
+    """The major version of the bash on PATH, 0 when there is none."""
+    if shutil.which("bash") is None:
         return 0
     out = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True, timeout=10)
     return int(out.stdout.strip() or 0)
@@ -207,7 +202,6 @@ def _bash_major() -> int:
 # The helper runs in the Linux container, with its bash 5. macOS ships bash
 # 3.2, where ${var,,} fails: every "gets nothing" test would pass for the wrong reason.
 @pytest.mark.skipif(_bash_major() < 4, reason="needs bash 4 or later, as in the container")
-@requires_posix
 class TestHelperScript:
     """The helper as the container runs it: git's credential protocol on stdin."""
 

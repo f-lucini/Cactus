@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from cactus import host, launcher
 
-from .conftest import requires_posix
 from cactus.launcher import (
     close_editor_window,
     detect_platform,
@@ -43,11 +42,11 @@ class TestDetectPlatform:
                 patch.object(host, "_proc_version", return_value="... microsoft ..."):
             assert detect_platform() == "wsl"
 
-    def test_macos_windows_and_other(self):
+    def test_macos_and_other(self):
         with patch("platform.system", return_value="Darwin"):
             assert detect_platform() == "macos"
         with patch("platform.system", return_value="Windows"):
-            assert detect_platform() == "windows"
+            assert detect_platform() == "other"
         with patch("platform.system", return_value="FreeBSD"):
             assert detect_platform() == "other"
 
@@ -60,13 +59,11 @@ class TestUri:
         assert config == {"hostPath": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project"}
         assert path == "/workspaces/project"
 
-    @requires_posix
     def test_linux_uses_native_path(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         config, _ = decode_uri(devcontainer_uri("/home/user/project"))
         assert config == {"hostPath": "/home/user/project"}
 
-    @requires_posix
     def test_the_folder_name_is_percent_encoded(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         uri = devcontainer_uri("/home/user/R&D #1^x?")
@@ -75,14 +72,12 @@ class TestUri:
         assert path == "/workspaces/R%26D%20%231%5Ex%3F"
         assert not set("&^#? ") & set(uri)
 
-    @requires_posix
     def test_a_docker_context_goes_into_the_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
         config, path = decode_uri(devcontainer_uri("/Users/me/project", context="colima"))
         assert config == {"hostPath": "/Users/me/project", "settings": {"context": "colima"}}
         assert path == "/workspaces/project"
 
-    @requires_posix
     def test_open_passes_the_current_context(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/opt/homebrew/bin/code")
@@ -108,7 +103,6 @@ class TestOpen:
         assert "code --folder-uri" in message
         assert "Reopen in Container" in message
 
-    @requires_posix
     def test_runs_code_with_folder_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
@@ -122,7 +116,7 @@ class TestOpen:
         monkeypatch.setattr(subprocess, "run", fake_run)
         ok, _ = open_in_devcontainer("/home/u/p")
         assert ok
-        assert calls[0][:2] == ["/usr/bin/code", "--folder-uri"]  # the resolved path: code.cmd on Windows
+        assert calls[0][:2] == ["/usr/bin/code", "--folder-uri"]  # the resolved path
         assert decode_uri(calls[0][2])[0] == {"hostPath": "/home/u/p"}
 
     def test_code_failure_reports_stderr(self, monkeypatch):
@@ -188,7 +182,6 @@ class TestPowershellLiteral:
 class TestEditors:
     """VS Code, Cursor and Kiro: each opens the session's container its own way (launcher.py)."""
 
-    @requires_posix  # WSL is Linux: its paths are POSIX ones
     def test_cursor_on_wsl_resolves_the_container_inside_wsl(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
@@ -265,7 +258,6 @@ class TestEditors:
 class TestEditorEnvironment:
     """A shell in an editor's remote window hands its `code` and socket to what it starts, the Web UI's server too."""
 
-    @requires_posix
     def test_a_dead_window_socket_and_its_remote_commands_are_dropped(self, tmp_path):
         import socket
         remote_cli = "/home/me/.vscode-server/bin/abc/bin/remote-cli"
@@ -287,7 +279,6 @@ class TestEditorEnvironment:
             assert launcher.editor_cli_env(env) == env  # the window is there: its `code` opens the session in it
         assert launcher.editor_cli_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}
 
-    @requires_posix
     def test_remote_commands_without_a_window_or_a_node_binary_are_dropped(self, tmp_path):
         # A shell that kept a remote `code` on its PATH after its window went
         # (no socket at all), or whose server lost node in an update, must

@@ -8,7 +8,7 @@ agent must not be able to answer its own permission requests, so every call
 carries a token:
 
 - The token is 32 random bytes (`secrets`), written at every server start
-  to `~/.cactus/api-token` with mode 0600 (on Windows the profile's ACL). It
+  to `~/.cactus/api-token` with mode 0600. It
   is never in the repository, a URL, a command line or a log; the container
   never sees `~/.cactus`. A restart signs every browser out: the launcher,
   the shortcut and the extension sign it in again.

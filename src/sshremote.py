@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Optional
 
 from .credentials import atomic_write
-from .host import WINDOWS, WSL, detect_platform, windows_home, wsl_distro
+from .host import WSL, detect_platform, windows_home, wsl_distro
 from .launcher import Editor, editor_cli_env, editor_command, editor_version
 
 KEY_NAME = "id_ed25519"
@@ -138,7 +138,7 @@ def host_entry(key: Path) -> str:
     Open Remote - SSH's parser (ssh-config 5.3) as at most one, so there the
     pattern is only narrower than `cactus-*`.
     """
-    null = "NUL" if detect_platform() in (WSL, WINDOWS) else "/dev/null"
+    null = "NUL" if detect_platform() == WSL else "/dev/null"
     return "\n".join([
         "# Written by cactus: the containers of cactus sessions, for editors that attach",
         "# over SSH (Kiro). The ProxyCommand runs sshd on the stdin and stdout of",
@@ -172,7 +172,7 @@ def ensure_ssh_config(key: Path, ssh_dir: Optional[Path] = None) -> list[str]:
     ssh_dir.mkdir(parents=True, exist_ok=True)
     conf = ssh_dir / SSH_CONFIG_NAME
     entry = host_entry(key)
-    newline = "\r\n" if detect_platform() in (WSL, WINDOWS) else "\n"
+    newline = "\r\n" if detect_platform() == WSL else "\n"
     if not conf.exists() or conf.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") != entry:
         with open(conf, "w", encoding="utf-8", newline=newline) as f:
             f.write(entry)

@@ -24,8 +24,6 @@ from cactus.permissions import (
     statements_diff,
 )
 
-from .conftest import requires_posix
-
 
 def statement(actions="s3:PutObject", resource="arn:aws:s3:::bucket/prefix/*", **extra):
     return {"Effect": "Allow", "Action": actions, "Resource": resource, **extra}
@@ -68,7 +66,6 @@ class TestChannel:
         assert out.count("ignoring 'evil.json'") == 1  # warned once, not on every poll
         assert "req-1.json.tmp" not in out
 
-    @requires_posix
     def test_symlinks_are_never_followed(self, channel, tmp_path):
         secret = tmp_path / "secret.json"
         secret.write_text(json.dumps({"stolen": True}))
@@ -100,8 +97,7 @@ class TestChannel:
         answer = json.loads((channel.responses_dir / "req-7.json").read_text())
         assert answer == {"id": "7", "status": "denied", "message": "no"}
         assert not (channel.requests_dir / "req-7.json").exists()
-        if os.name == "posix":
-            assert os.stat(channel.responses_dir / "req-7.json").st_mode & 0o777 == 0o600
+        assert os.stat(channel.responses_dir / "req-7.json").st_mode & 0o777 == 0o600
 
         (channel.requests_dir / "req-7.json").write_text("{}")  # the container tries again with the same id
         assert channel.pending() == []
@@ -301,8 +297,7 @@ class TestEditStatements:
 
         def edit(path):
             paths.append(path)
-            if os.name == "posix":
-                assert os.stat(path).st_mode & 0o777 == 0o600
+            assert os.stat(path).st_mode & 0o777 == 0o600
             assert path.name == "req-1-statements.json"
 
         edit_statements(request, edit)
@@ -399,30 +394,6 @@ class TestEditorCommand:
         monkeypatch.setattr("cactus.permissions.subprocess.run", lambda argv: (_ for _ in ()).throw(FileNotFoundError(2, "No such file")))
         with pytest.raises(EditorError, match="cannot run myeditor"):
             run_editor(tmp_path / "x.json")
-
-    def test_an_editor_back_at_once_is_waited_for_where_it_may_not_block(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("EDITOR", "notepad")
-        monkeypatch.setattr("cactus.permissions.sys.stdin", type("S", (), {"isatty": staticmethod(lambda: True)})())
-        target = tmp_path / "x.json"
-        target.write_text("[]")
-        prompts = []
-        monkeypatch.setattr("builtins.input", lambda text: prompts.append(text))
-        monkeypatch.setattr("cactus.permissions.subprocess.run", lambda argv: type("R", (), {"returncode": 0})())
-        monkeypatch.setattr("cactus.permissions.EDITOR_MAY_NOT_WAIT", False)
-        run_editor(target)
-        assert prompts == []  # it blocks: nothing asked
-
-        monkeypatch.setattr("cactus.permissions.EDITOR_MAY_NOT_WAIT", True)
-        run_editor(target)  # back at once, file untouched: the tabbed Notepad
-        assert len(prompts) == 1 and "press Enter" in prompts[0]
-
-        def edits(argv):
-            os.utime(target, ns=(0, 1))
-            return type("R", (), {"returncode": 0})()
-
-        monkeypatch.setattr("cactus.permissions.subprocess.run", edits)
-        run_editor(target)  # the file changed: it did wait
-        assert len(prompts) == 1
 
 
 def test_wildcards_are_accepted_in_every_arn_segment():

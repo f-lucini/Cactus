@@ -26,7 +26,6 @@ from cactus.analyzer import (
     wrap_evidence,
 )
 
-from .conftest import requires_posix
 
 GOOD = {
     "verdict": "consistent",
@@ -45,7 +44,6 @@ GOOD = {
     },
     "prompt_injection": [],
 }
-
 
 
 def bind(source, target, ro=False):
@@ -93,7 +91,6 @@ class TestToken:
         with pytest.raises(AnalysisError, match="claude setup-token"):
             read_token(tmp_path / "none")
 
-    @requires_posix
     def test_world_readable_is_refused(self, tmp_path):
         f = tmp_path / "tok"
         f.write_text("sk-ant-x")
@@ -133,9 +130,8 @@ class TestResolveAuth:
         assert auth.login_dir == tmp_path / "work" / "analysis-login"
         copy = auth.login_dir / ".credentials.json"
         assert copy.read_text() == login.read_text()
-        if os.name == "posix":
-            assert os.stat(auth.login_dir).st_mode & 0o777 == 0o700
-            assert os.stat(copy).st_mode & 0o777 == 0o600
+        assert os.stat(auth.login_dir).st_mode & 0o777 == 0o700
+        assert os.stat(copy).st_mode & 0o777 == 0o600
         assert auth.description == "shared Claude login"
 
     def test_bad_token_file_is_not_skipped_over(self, tmp_path):
@@ -330,7 +326,6 @@ class TestDockerCommand:
         assert "sign in again" in message and "claude setup-token" in message
         assert not (work / "analysis-debug").exists()
 
-    @requires_posix
     def test_default_runner_stops_early_on_an_auth_error(self, monkeypatch):
         from cactus import analyzer
 
@@ -435,7 +430,7 @@ class TestCodexSandbox:
         assert 'model_reasoning_effort="low"' in cmd
         assert cmd[cmd.index("--output-schema") + 1] == SCHEMA_MOUNT and cmd[-1] == "-"
         assert bind(tmp_path / "login", CODEX_LOGIN_MOUNT) in cmd
-        # Its scratch symlinks in memory: a Windows host's mount refuses them (Codex then cannot start).
+        # Its scratch symlinks in memory, not in the login copy on the host.
         assert f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864" in cmd
         assert bind(SYSTEM_PROMPT_FILE, SYSTEM_MOUNT, ro=True) in cmd and bind(SCHEMA_FILE, SCHEMA_MOUNT, ro=True) in cmd
         assert "--read-only" in cmd and cmd[cmd.index("--cap-drop") + 1] == "ALL"

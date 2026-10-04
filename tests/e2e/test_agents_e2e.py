@@ -10,8 +10,8 @@ builds. What is checked is what a user relies on:
   transcript is copied to a place the container cannot reach;
 - a transcript rewritten or truncated from inside the container is caught,
   and the host's copy keeps what was there;
-- with the host not answering, nothing runs (POSIX: the session process is
-  paused with SIGSTOP);
+- with the host not answering, nothing runs (the session process is paused
+  with SIGSTOP);
 - Codex runs with the container as its sandbox, from the managed layer;
 - with no agent in Cursor, only the hooks of Cursor's own AI are there, and
   its records reach the host under the editor's name;
@@ -43,7 +43,6 @@ from .conftest import new_workspace, run, running_session, stop, wait_for
 pytestmark = pytest.mark.e2e
 
 MOCK = Path(__file__).with_name("mock_models.py")
-POSIX = os.name != "nt"
 
 
 def start_mock(container, folder: str, flavour: str, port: int, command: str) -> None:
@@ -114,15 +113,14 @@ def test_claude_code_is_recorded_before_it_runs(docker_env, tmp_path_factory):
         assert "ran.txt" in copied_transcripts(state)
         assert notified(state) == []
 
-        if POSIX:
-            # The host stops answering: nothing runs, the agent is told why.
-            os.kill(state["proc"].pid, signal.SIGSTOP)
-            try:
-                refused = claude(container, folder, "run it again")
-            finally:
-                os.kill(state["proc"].pid, signal.SIGCONT)
-            assert "did not record this" in refused.stdout, refused.stdout
-            assert not (workspace / "ran-again.txt").exists()
+        # The host stops answering: nothing runs, the agent is told why.
+        os.kill(state["proc"].pid, signal.SIGSTOP)
+        try:
+            refused = claude(container, folder, "run it again")
+        finally:
+            os.kill(state["proc"].pid, signal.SIGCONT)
+        assert "did not record this" in refused.stdout, refused.stdout
+        assert not (workspace / "ran-again.txt").exists()
 
         stop(state)
         meta = load_metadata(state["session_dir"])

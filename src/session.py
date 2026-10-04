@@ -2223,8 +2223,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
     if active and process_alive(int(active["pid"])):
         print(f"Stopping session {active['session_id']} (pid {active['pid']})...")
         # A request file first: the Web UI's server runs other sessions too,
-        # and on Windows a signal is TerminateProcess, which would skip the
-        # teardown. A terminal session waiting at a prompt (a permission
+        # and a signal would stop all of them. A terminal session waiting at a prompt (a permission
         # request, the revoke offer) does not look at the file until it is
         # answered: on Unix SIGTERM interrupts the prompt after a moment.
         atomic_write(layout.stop_request_file(active["session_id"]), "", 0o600)
@@ -2232,7 +2231,7 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
         signal_at = time.time() + STOP_SIGNAL_AFTER
         deadline = time.time() + timeout
         while active_file.exists() and time.time() < deadline:
-            if signal_at and time.time() >= signal_at and not active.get("api") and os.name != "nt":
+            if signal_at and time.time() >= signal_at and not active.get("api"):
                 signal_at = 0
                 try:
                     os.kill(pid, signal.SIGTERM)

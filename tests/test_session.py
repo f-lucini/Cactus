@@ -52,7 +52,7 @@ from cactus.session import (
     username_from_arn,
 )
 
-from .conftest import assume_role_response, requires_posix, stubbed_sts
+from .conftest import assume_role_response, stubbed_sts
 
 RO = DEFAULT_SESSION_POLICY_ARN
 
@@ -156,8 +156,7 @@ class TestMetadata:
         save_metadata(original, tmp_path / "s")
         loaded = load_metadata(tmp_path / "s")
         assert loaded == original
-        if os.name == "posix":
-            assert os.stat(tmp_path / "s" / "meta.json").st_mode & 0o777 == 0o600
+        assert os.stat(tmp_path / "s" / "meta.json").st_mode & 0o777 == 0o600
 
     def test_unknown_keys_are_ignored_on_load(self):
         """Includes keys from earlier versions, such as task_description."""
@@ -205,7 +204,6 @@ class TestMigrateSharedAuth:
         assert (tmp_path / "claude-auth-legacy" / "ide" / "57608.lock").exists()
         assert migrate_shared_auth(auth) == []  # idempotent
 
-    @requires_posix
     def test_does_not_follow_symlinks_out(self, tmp_path):
         outside = tmp_path / "keep-me"
         outside.mkdir()
@@ -1283,8 +1281,7 @@ class TestSharedLogin:
             local = layout.claude_data_dir(session.ws_hash) / CREDENTIALS_FILE
             assert local.read_text() == shared.read_text()
             assert not local.is_symlink()
-            if os.name == "posix":
-                assert os.stat(local).st_mode & 0o777 == 0o600
+            assert os.stat(local).st_mode & 0o777 == 0o600
         finally:
             session.stop()
 
@@ -1326,8 +1323,7 @@ class TestPermissionRequests:
             assert layout.requests_dir(sid).is_dir() and layout.responses_dir(sid).is_dir()
             command = layout.bin_dir(sid) / PERM_COMMAND
             assert command.read_text().startswith("#!/bin/bash")
-            if os.name == "posix":
-                assert os.stat(command).st_mode & 0o100
+            assert os.stat(command).st_mode & 0o100
             text = (layout.context_dir(sid) / CONTEXT_FILE).read_text()  # implied by permission requests
             assert f"`{PERM_COMMAND} request request.json`" in text and "smallest scope" in text
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
@@ -1378,8 +1374,7 @@ class TestPermissionRequests:
 
         persisted = json.loads(layout.workspace_policy_file(session.ws_hash, "default").read_text())
         assert [s["Sid"] for s in persisted["Statement"]] == ["Grant200"]
-        if os.name == "posix":
-            assert os.stat(layout.workspace_policy_file(session.ws_hash, "default")).st_mode & 0o777 == 0o600
+        assert os.stat(layout.workspace_policy_file(session.ws_hash, "default")).st_mode & 0o777 == 0o600
 
         # The next session on this workspace starts with the grant in its inline policy, and says so.
         sts, _ = stubbed_sts()
@@ -1945,7 +1940,7 @@ class TestStopWorkspace:
         assert clean_up_orphans(layout) == [] and layout.active_file(ws_hash).exists()
 
     def test_a_terminal_session_is_asked_to_stop_not_signalled(self, quiet_host, layout, workspace, monkeypatch):
-        """No signal: on Windows it would be TerminateProcess, and the teardown would never run."""
+        """Asked through the request file first: a session that stops in time is never signalled."""
         ws_hash = workspace_hash(str(workspace))
         layout.ensure(ws_hash, "claude-live")
         active = layout.active_file(ws_hash)
@@ -1967,7 +1962,6 @@ class TestStopWorkspace:
         assert stop_workspace(str(workspace), layout, timeout=0.01) is False
         assert active.exists()
 
-    @requires_posix
     def test_a_terminal_session_at_a_prompt_gets_sigterm_after_a_moment(self, quiet_host, layout, workspace, monkeypatch):
         ws_hash = workspace_hash(str(workspace))
         layout.ensure(ws_hash, "claude-prompt")
@@ -1985,7 +1979,6 @@ class TestStopWorkspace:
         assert stop_workspace(str(workspace), layout, timeout=2) is True
         assert sent == [signal.SIGTERM]
 
-    @requires_posix
     def test_a_web_ui_session_is_asked_to_stop_not_its_server(self, quiet_host, layout, workspace, monkeypatch):
         """The pid is the UI server's, which runs other sessions too: no signal, a stop request instead."""
         ws_hash = workspace_hash(str(workspace))
@@ -2064,16 +2057,6 @@ class TestWorkspaceLocationEverywhere:
     def test_protected_directories_match_whatever_the_case(self):
         with pytest.raises(WorkspaceSafetyError):
             check_workspace_location(Path("/srv/x/.AWS/y"), Path("/home/me"))
-
-    @pytest.mark.parametrize("path", ["C:/Users/other", "c:/users/me", "D:/", "C:/"])
-    def test_windows_homes_and_drive_roots_are_refused(self, path):
-        from pathlib import PureWindowsPath
-        with pytest.raises(WorkspaceSafetyError):
-            check_workspace_location(PureWindowsPath(path), PureWindowsPath("C:/Users/me"))
-
-    def test_a_windows_project_is_fine(self):
-        from pathlib import PureWindowsPath
-        check_workspace_location(PureWindowsPath("C:/Users/me/src/app"), PureWindowsPath("C:/Users/me"))
 
 
 class TestAgentEditorAndJournal:

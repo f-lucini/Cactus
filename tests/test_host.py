@@ -10,11 +10,6 @@ from cactus.devcontainer import generate_devcontainer_json
 
 
 class TestHostTimezone:
-    @pytest.fixture(autouse=True)
-    def not_windows(self, monkeypatch):
-        """The Unix sources under test; on Windows ICU would answer first."""
-        monkeypatch.setattr(host, "_windows_timezone", lambda: None)
-
     def test_tz_variable_wins(self, monkeypatch):
         monkeypatch.setenv("TZ", ":Europe/Rome")
         assert host.host_timezone() == "Europe/Rome"
@@ -50,6 +45,13 @@ class TestWindowsHome:
         assert host.windows_home() == Path("/mnt/c/Users/me")
 
 
+class TestUnsupported:
+    def test_native_windows_is_refused_with_the_way_out(self, monkeypatch):
+        assert host.unsupported_platform() is None
+        monkeypatch.setattr(host.os, "name", "nt")
+        assert "WSL" in host.unsupported_platform()
+
+
 class TestProcesses:
     def test_a_running_process_is_alive_and_a_finished_one_is_not(self):
         import subprocess
@@ -61,11 +63,7 @@ class TestProcesses:
         assert not host.process_alive(0) and not host.process_alive(-1)
 
     def test_a_detached_child_leaves_the_terminal(self):
-        kwargs = host.detached()
-        if os.name == "nt":
-            assert kwargs["creationflags"] & 0x00000008  # DETACHED_PROCESS
-        else:
-            assert kwargs == {"start_new_session": True}
+        assert host.detached() == {"start_new_session": True}
 
 
 @pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX"), reason="Unix sockets only")

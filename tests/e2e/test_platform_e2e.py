@@ -24,7 +24,7 @@ import sys
 
 import pytest
 
-from cactus.host import LINUX, MACOS, WINDOWS, WSL, detect_platform, host_timezone, wsl_path_to_unc
+from cactus.host import LINUX, MACOS, WSL, detect_platform, host_timezone, wsl_path_to_unc
 from cactus.launcher import close_editor_window
 
 from .conftest import PLATFORM, run
@@ -46,7 +46,7 @@ def python_in_container(code: str, *docker_args: str, check: bool = False) -> su
 
 
 def test_the_platform_is_detected_as_what_it_is():
-    expected = {"darwin": MACOS, "win32": WINDOWS}.get(sys.platform)
+    expected = {"darwin": MACOS}.get(sys.platform)
     if sys.platform.startswith("linux"):
         with open("/proc/version", encoding="utf-8", errors="replace") as f:
             expected = WSL if "microsoft" in f.read().lower() else LINUX
@@ -73,7 +73,6 @@ def test_an_internal_network_has_no_route_out(docker):
         run(["docker", "network", "rm", network], check=False)
 
 
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX user ids")
 def test_a_private_host_file_is_readable_by_the_host_user_in_a_container(docker, tmp_path):
     secret = tmp_path / "token"
     secret.write_text("token\n")

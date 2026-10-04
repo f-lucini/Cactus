@@ -6,7 +6,6 @@ import os
 from cactus import login as login_module
 from cactus.login import CREDENTIALS_FILE, adopt_newest_login, host_login_paths, refresh_shared_login, sync_login
 
-from .conftest import requires_posix
 
 LOGIN = '{"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 1}}'
 LOGGED_OUT = '{"claudeAiOauth": {"expiresAt": 0}, "organizationUuid": "o"}'
@@ -89,7 +88,6 @@ class TestSyncLogin:
         write(path, '{"claudeAiOauth": {"refreshToken": "r"}}', 1_000)
         assert has_login(path)
 
-    @requires_posix  # Windows cannot refuse a symlink here, so the timestamp is left alone there (login.py)
     def test_same_content_only_aligns_timestamps(self, tmp_path):
         shared, local = tmp_path / "shared", tmp_path / "local"
         write(shared, "same", 1_000)
@@ -97,7 +95,6 @@ class TestSyncLogin:
         assert sync_login(shared, local) is None
         assert os.stat(shared).st_mtime_ns == 2_000
 
-    @requires_posix
     def test_copies_are_owner_only(self, tmp_path):
         shared, local = tmp_path / "shared", tmp_path / "local"
         write(shared, "x", 1_000)
@@ -105,7 +102,6 @@ class TestSyncLogin:
         sync_login(shared, local)
         assert os.stat(local).st_mode & 0o777 == 0o600
 
-    @requires_posix
     def test_symlinks_are_replaced_never_followed(self, tmp_path):
         """A symlink is what the previous versions left in claude-data; the container could plant one too."""
         outside = tmp_path / "outside"
@@ -119,7 +115,6 @@ class TestSyncLogin:
         assert not local.is_symlink() and local.read_text() == "shared"
         assert outside.read_text() == "do not touch"
 
-    @requires_posix
     def test_a_symlinked_shared_copy_counts_as_missing(self, tmp_path):
         outside = tmp_path / "outside"
         outside.write_text("elsewhere")
@@ -147,7 +142,6 @@ class TestHostileCopies:
         assert sync_login(shared, local) == "to-local"
         assert "9000000000000000" not in shared.read_text()
 
-    @requires_posix
     def test_a_symlink_to_a_host_file_is_never_copied(self, tmp_path):
         secret = tmp_path / "aws-credentials"
         secret.write_text('{"claudeAiOauth": {"accessToken": "a", "expiresAt": 1}}')

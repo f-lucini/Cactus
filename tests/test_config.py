@@ -26,8 +26,6 @@ from cactus.config import (
     split_profile_prefix,
 )
 
-from .conftest import requires_posix
-
 
 class TestDefaults:
     def test_values(self):
@@ -403,7 +401,6 @@ class TestAnalysis:
         assert config.analysis.level == "low"
 
 
-
 class TestClaudePermAndCli:
     def test_cli_flag_overrides_the_file(self, tmp_path):
         f = tmp_path / "c.yaml"
@@ -642,7 +639,6 @@ class TestLayout:
             assert d.is_dir()
         assert layout.ensure("h", "claude-1") is layout  # idempotent
 
-    @requires_posix
     def test_directories_are_owner_only(self, tmp_path):
         """Credentials and login tokens live here - no group or world access."""
         layout = Layout(tmp_path / "base").ensure("h", "claude-1")

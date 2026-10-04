@@ -21,7 +21,7 @@ from cactus.credentials import (
     write_credential_file,
 )
 
-from .conftest import assume_role_response, requires_posix
+from .conftest import assume_role_response
 
 EXPIRATION = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 CREDS = SessionCredentials("AKIATEST", "testsecret", "testtoken", EXPIRATION)
@@ -68,8 +68,7 @@ class TestAtomicWrite:
         target = tmp_path / "f"
         atomic_write(target, "hello", 0o600)
         assert target.read_text() == "hello"
-        if os.name == "posix":
-            assert os.stat(target).st_mode & 0o777 == 0o600
+        assert os.stat(target).st_mode & 0o777 == 0o600
 
     def test_replaces_and_leaves_no_temp_file(self, tmp_path):
         target = tmp_path / "f"
@@ -98,7 +97,6 @@ class TestCredentialFiles:
             "Expiration": "2024-01-01T12:00:00+00:00",
         }
 
-    @requires_posix
     def test_credential_file_is_owner_only(self, tmp_path):
         path = tmp_path / "default.json"
         write_credential_file(CREDS, path)

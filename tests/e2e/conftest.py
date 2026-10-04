@@ -21,7 +21,6 @@ their own session and workspace records afterwards.
 
 import json
 import os
-import secrets
 import shutil
 import subprocess
 import sys
@@ -140,7 +139,6 @@ def docker_env() -> dict:
         pytest.skip("set CACTUS_E2E=1 to run the end-to-end tests")
     if shutil.which("docker") is None or run(["docker", "info"], check=False).returncode != 0:
         pytest.skip("Docker is not reachable")
-    # Full paths: on Windows these are .cmd files, found only with their extension.
     if shutil.which("devcontainer"):
         cli = [shutil.which("devcontainer")]
     elif shutil.which("npx"):
@@ -162,14 +160,7 @@ def aws_env(docker_env) -> dict:
 
 
 def new_workspace(tmp_path_factory, name: str) -> Path:
-    if os.name == "nt":
-        # Not under pytest's directories: their mode 0o700 becomes, with Python 3.13 on Windows, an
-        # inherited owner-only ACL, and files the container writes there (through Podman's machine)
-        # are then unreadable to the user. A plain directory, as a user's workspace is.
-        workspace = Path.home() / "cactus-e2e" / f"{name}-{secrets.token_hex(4)}"
-        workspace.mkdir(parents=True)
-    else:
-        workspace = tmp_path_factory.mktemp(name)
+    workspace = tmp_path_factory.mktemp(name)
     run(["git", "init", "-q", str(workspace)], check=False)  # exercises the .git read-only mounts
     (workspace / "README.md").write_text("e2e\n")
     return workspace

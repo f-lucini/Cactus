@@ -24,8 +24,6 @@ from cactus.devcontainer import (
 )
 from cactus.credentials import AWS_MOUNT
 
-from .conftest import requires_posix
-
 
 def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="cactus-s1", **flags):
     return devcontainer.generate_devcontainer_json(workspace, ws_hash, session_id, network, **flags)
@@ -233,7 +231,6 @@ class TestWrite:
         write_devcontainer_json(tmp_path, "h")
         assert "stale" not in (tmp_path / ".devcontainer" / "devcontainer.json").read_text()
 
-    @requires_posix
     def test_refuses_symlinked_devcontainer_dir(self, tmp_path):
         """A symlinked .devcontainer would turn a write into an arbitrary write."""
         (tmp_path / "elsewhere").mkdir()
@@ -243,7 +240,6 @@ class TestWrite:
         with pytest.raises(WorkspaceSafetyError):
             write_devcontainer_json(workspace, "h")
 
-    @requires_posix
     def test_refuses_symlinked_devcontainer_file(self, tmp_path):
         (tmp_path / "target.json").write_text("{}")
         (tmp_path / ".devcontainer").mkdir()
