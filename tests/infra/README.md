@@ -134,7 +134,7 @@ What runs where:
 | `test-suite.sh` | The four suites on Linux, WSL and macOS, as the machine's user; uploads `results.tgz` (`wsl-cactus.ps1` starts it in WSL, after the extension's tests from Windows) |
 | `ubuntu-agents.sh`, `wsl-agents.ps1`, `mac-agents.sh` | The desktop checks, one `PASS` or `FAIL` line per agent and editor |
 | `logins.sh`, `ubuntu-logins.sh`, `wsl-logins.ps1`, `agents-prompt.sh` | The [logins](#signed-in-agents-and-editors): packed and uploaded, installed on each machine, and one prompt per agent in the desktop checks |
-| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `wsl-setup.ps1` + `windows-editors.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup. Cursor and Kiro are installed there, before the suites: the end-to-end suite checks Kiro's way in when Kiro is installed |
+| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `wsl-setup.ps1` + `windows-editors.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup. On Ubuntu and in WSL, what a user installs comes from the repository's `install.sh` (`--yes`), and its `--check` must then find nothing missing: the setup tests the install script. Cursor and Kiro are installed there, before the suites: the end-to-end suite checks Kiro's way in when Kiro is installed |
 | `run.sh`, `linux-job.sh`, `win-job.sh`, `mac-job.sh`, `scaleway-mac.sh job` | Run a script on a machine ([Step by step](#step-by-step)) |
 | `push.sh`, `put-url.sh`, `get.sh` | The working tree up, results down |
 
@@ -292,14 +292,14 @@ Every later `plan` or `apply` must pass **all** the `enable_*` flags in use, or 
 Presigned URLs carry the profile's temporary credentials for as long as they last (4 hours at most). Never print them in logs, and remember that SSM keeps the commands it ran.
 
 - **Ubuntu**:
-  1. `run.sh <id> linux ubuntu-setup.sh`;
+  1. `linux-job.sh <id> ubuntu-setup.sh` (a job: it needs the working tree, for `install.sh`);
   2. `RESULTS_NAME=ubuntu linux-job.sh <id> ubuntu-cactus.sh` (the suites);
   3. `linux-job.sh <id> ubuntu-agents.sh` (the desktop checks).
 - **Windows, WSL**:
   1. `run.sh <id> windows windows-setup.ps1`;
   2. reboot: `shutdown.exe /r /t 5 /f` through `run.sh`;
   3. `run.sh <id> windows windows-setup-2.ps1`, which checks that `tester` is logged on;
-  4. `win-job.sh <id> wsl-setup.ps1`, which imports Ubuntu's WSL image (checked against its SHA256SUMS) as `tester`'s distribution, with systemd, Docker Engine and the tools;
+  4. `win-job.sh <id> wsl-setup.ps1`, which imports Ubuntu's WSL image (checked against its SHA256SUMS) as `tester`'s distribution, with systemd and the tests' tools, then runs `install.sh` there as `tester` (Docker Engine, the AWS CLI, VS Code's Dev Containers extension) and its `--check`;
   5. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro on Windows);
   6. `RESULTS_NAME=wsl win-job.sh <id> wsl-cactus.ps1`;
   7. `win-job.sh <id> wsl-agents.ps1`.

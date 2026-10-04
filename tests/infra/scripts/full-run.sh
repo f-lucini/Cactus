@@ -145,7 +145,7 @@ windows_base() {  # the WSL machine's Windows side
 run_ubuntu() {
   local id; id=$(id_of ubuntu); local rc=0
   step online online "$id" linux || return 1
-  step setup "$here/run.sh" "$id" linux "$here/ubuntu-setup.sh" 3600 || return 1
+  step setup "$here/linux-job.sh" "$id" "$here/ubuntu-setup.sh" 3600 || return 1   # needs $CODE_URL: install.sh
   [ -n "${TEST_LOGINS:-}" ] && { WANT_LOGINS=1 step logins "$here/linux-job.sh" "$id" "$here/ubuntu-logins.sh" || return 1; }
   RESULTS_NAME=ubuntu step suites "$here/linux-job.sh" "$id" "$here/ubuntu-cactus.sh" || rc=1
   [ $desktop = 1 ] && { RESULTS_NAME=ubuntu-desktop step desktop "$here/linux-job.sh" "$id" "$here/ubuntu-agents.sh" || rc=1; }
