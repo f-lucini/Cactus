@@ -73,6 +73,26 @@ ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*"]
 ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
 ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
 
+# The role a session runs on, kept as it is: rewriting its policies would drop
+# the role's own denies (sts:AssumeRole* among them) or the revocation entries
+# (CactusRevokedSessions, revoke.py). `iam:*RolePolicy` is Put/Delete/Attach/
+# Detach/GetRolePolicy, the boundary pattern Put/Delete. Added to a session
+# whose role allows IAM changes (session.py), on that role's ARN only; the
+# role template carries the same deny (iam/cactus-agent-role.yaml).
+ROLE_PROTECTION_ACTIONS = ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy",
+                           "iam:DeleteRole"]
+ROLE_PROTECTION_SID = f"{DENY_SID_PREFIX}RoleChange"
+# The concrete actions those patterns stand for, as the policy simulator asks them.
+ROLE_PROTECTION_CHECKED = ["iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy",
+                           "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary",
+                           "iam:DeleteRolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"]
+
+
+def role_protection_deny(role_arn: str) -> dict[str, Any]:
+    """The deny on changing the session's own role (ROLE_PROTECTION_ACTIONS), for that role only."""
+    return {"Sid": ROLE_PROTECTION_SID, "Effect": "Deny", "Action": list(ROLE_PROTECTION_ACTIONS), "Resource": role_arn}
+
+
 # --- level low --------------------------------------------------------------
 # Identities or credentials that outlive the session's hour, and the two audit
 # actions that matter most (the rest of the audit surface is left to SCPs).

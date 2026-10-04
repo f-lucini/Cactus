@@ -223,7 +223,7 @@ aws iam attach-role-policy --role-name CactusAgentRole \
   --policy-arn arn:aws:iam::<ACCOUNT_ID>:policy/CactusAgentRole-DenyPrivilegeEscalation
 ```
 
-Keep the boundary and the deny policy: they are what keeps a session from widening the role or hopping to another one.
+Replace `<ACCOUNT_ID>` in `deny-privilege-escalation.json` too. Keep the boundary and the deny policy: they are what keeps a session from widening the role, changing it, or hopping to another one. A role deployed before the deny on changing the role was added gets it when you run `cactus setup` again; until then, sessions carry the role-assumption deny themselves.
 
 **Client settings.** Whichever way you deploy, the client needs to know the role when it is not `CactusAgentRole`. In `~/.cactus/cactus.yaml` or an organization file (**Settings → AWS** in the Web UI):
 

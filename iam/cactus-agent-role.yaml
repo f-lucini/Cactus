@@ -212,11 +212,16 @@ Resources:
       Description: Ceiling of the cactus sessions on this role (its policy and permissions boundary)
       PolicyDocument: !Ref CeilingPolicyDocument
 
-  # The one deny fixed on the role, whatever RolePolicyArn is: a session cannot
-  # hop to another role and leave its session policy behind. PowerUserAccess
+  # The denies fixed on the role, whatever RolePolicyArn is: a session cannot
+  # hop to another role and leave its session policy behind (PowerUserAccess
   # does not exclude STS, so without it any role trusting the account would be
-  # reachable. Everything else about privilege escalation is decided per
-  # session (the escalation_guard levels in src/escalation.py, added to
+  # reachable), nor change this role: rewriting its policies would drop these
+  # denies or the revocation entries (CactusRevokedSessions), and a ceiling
+  # that allows IAM would otherwise allow that. The users' own revocations run
+  # with their credentials, not the role's, so they are not affected. With
+  # both, cactus leaves the AssumeRole deny out of the session policy (one
+  # statement less in its 2048 characters). Everything else about privilege
+  # escalation is decided per session (the escalation_guard levels in src/escalation.py, added to
   # the inline session policy), so a role deny never gets in the way of a
   # session that legitimately needs iam:PassRole. A managed policy rather than
   # an inline one: the users' iam:PutRolePolicy on this role (see above)
@@ -236,6 +241,14 @@ Resources:
               - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity, AssumeRoot
               - sts:GetFederationToken
             Resource: '*'
+          - Sid: DenyChangingThisRole
+            Effect: Deny
+            Action:
+              - iam:*RolePolicy          # Put/Delete/Attach/Detach/GetRolePolicy
+              - iam:*RolePermissionsBoundary
+              - iam:UpdateAssumeRolePolicy
+              - iam:DeleteRole
+            Resource: !GetAtt CactusAgentRole.Arn
 
 Outputs:
   RoleArn:

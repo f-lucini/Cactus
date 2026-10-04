@@ -19,9 +19,11 @@ A session may do what both the role and its session policies allow, minus the de
 |---|---|---|
 | Role policy (the ceiling) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
 | Session policies | You: up to 10 managed policies (stored in AWS), one inline JSON document | `ReadOnlyAccess` (the default) |
-| Denies | Cactus: role assumption, and the escalation guard when on | `sts:AssumeRole*` |
+| Denies | The role, and Cactus: role assumption, changes to the session's own role, and the escalation guard when on | `sts:AssumeRole*` |
 
 Granted [permission requests](permission-requests.md) join the inline policy, under the same ceiling and denies.
+
+**Role assumption is always denied**, so a session cannot assume another role and leave its policies behind. The role deployed by `cactus setup` denies it itself, together with any change to the role (its policies, boundary, trust, deletion). At start, Cactus checks what the role denies with IAM's policy simulator: when the role denies both, the session policy leaves the deny out and keeps its room for your statements. Otherwise (another role, an older deployment of the Cactus role, a profile's [own role](cli.md#without-the-cactus-role), or a check the host profile is not allowed to run), the session policy carries the deny. The table before the start shows which: `(deny sts:AssumeRole* only)` or `(none: the role denies sts:AssumeRole*)`.
 
 ## Choosing a session policy
 
@@ -71,7 +73,7 @@ The guard adds denies against privilege escalation (using access to gain more) t
 
 Set the default with `escalation_guard:`, per session with `--escalation-guard` or the slider under *Advanced* in the Web UI.
 
-**Automatic `medium`.** When a profile's session policy *and* its role both allow IAM escalation (typically `AdministratorAccess`), Cactus raises that profile to `medium`. The terminal asks first (Enter means yes); the Web UI marks the session with a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it.
+**Automatic `medium`.** When a profile's session policy *and* its role both allow IAM escalation (typically `AdministratorAccess`), Cactus raises that profile to `medium`. The terminal asks first (Enter means yes); the Web UI marks the session with a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Whatever the answer, and even with a level chosen for the session, such a session also gets a deny on changing its own role, unless the role already denies it: rewriting the role's policies would drop its denies, or the [revocation](permission-requests.md) of the session's credentials.
 
 Turning off Config, GuardDuty or Security Hub is left to your organization's service control policies (SCPs).
 

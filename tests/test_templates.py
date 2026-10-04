@@ -179,13 +179,20 @@ class TestAgentRoleCeiling:
             assert "${RoleName}" in properties["ManagedPolicyName"]["Fn::Sub"]
             assert all(st["Effect"] == "Deny" for st in properties["PolicyDocument"]["Statement"])
 
-    def test_the_role_denies_only_role_assumption_and_always(self, agent_role):
-        """No escalation level on the role: the rest is per session, so PassRole stays possible."""
+    def test_the_role_denies_role_assumption_and_changes_to_itself_always(self, agent_role):
+        """
+        No escalation level on the role: the rest is per session, so PassRole
+        stays possible. Changes to the role itself are denied on its ARN only,
+        with the actions the session's own protection names (escalation.py).
+        """
+        from cactus.escalation import ROLE_PROTECTION_ACTIONS
         assert "EscalationGuardLevel" not in agent_role["Parameters"]
         policy = agent_role["Resources"]["DenyPrivilegeEscalationPolicy"]
         assert "Condition" not in policy
-        [statement] = policy["Properties"]["PolicyDocument"]["Statement"]
-        assert statement["Action"] == ["sts:AssumeRole*", "sts:GetFederationToken"]
+        assume, itself = policy["Properties"]["PolicyDocument"]["Statement"]
+        assert assume["Action"] == ["sts:AssumeRole*", "sts:GetFederationToken"] and assume["Resource"] == "*"
+        assert itself["Action"] == ROLE_PROTECTION_ACTIONS
+        assert itself["Resource"] == {"Fn::GetAtt": "CactusAgentRole.Arn"}
 
 
 class TestAthenaAuditTemplate:

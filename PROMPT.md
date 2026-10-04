@@ -100,7 +100,7 @@ Credentials are per session and agent state is per workspace, so the same projec
 - The container cannot change its own confinement (`.devcontainer/`, `.git/config` and `.git/hooks` are read-only) and gets no Docker socket, gpg-agent or X11 socket; git uses neither the host's git credentials nor an SSH agent VS Code may forward (only tokens named in `git.credentials`).
 - The tool never uses the agent's credentials for its own operations.
 - Every model call on session data (report, request review, live monitoring) runs in the analysis sandbox (4.7) or as one tool-less Bedrock call, and only when the user enabled it. The Web UI's help assistant (on by default) runs the same way and is sent no session data: the question, the last turns and documentation sections picked on the host.
-- The role always denies `sts:AssumeRole*`; every other escalation deny is per session.
+- The role always denies `sts:AssumeRole*` and changes to itself; every other escalation deny is per session. The session policy repeats the AssumeRole deny unless the policy simulator shows the role denies both; a session that the role and its policy allow IAM escalation gets a deny on changing its own role, whatever the guard level.
 
 ### 4.7 Analysis sandbox
 

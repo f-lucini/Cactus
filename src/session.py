@@ -64,7 +64,8 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
-from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
+from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, guard_level,
+                         inline_deny_statements, role_protection_deny)
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitguard import describe_findings, snapshot_git_state
 from .host import detached, process_alive
@@ -107,6 +108,7 @@ from .policies import (
     load_grants,
     load_inline_file,
     resolve_policy,
+    role_self_denies,
     save_grant,
     select_spec,
 )
@@ -1011,7 +1013,7 @@ class Session:
             role_arn=role_arn,
             session_name=session_role_name(self.session_id),
             policy_arns=policy.managed_arns,
-            inline_policy=policy.inline_document,
+            inline_policy=policy.inline_document or None,
             source_identity=source_identity_for(identity["Arn"]),
             external_id=external_id,
         )
@@ -1037,56 +1039,78 @@ class Session:
 
     def _guard_broad_profiles(self) -> None:
         """
-        Raise the escalation guard to `medium` on the profiles whose effective
-        permissions - session policy AND role - include IAM escalation actions
-        (iam:PassRole, iam:CreateRole, policy rewrites): an AdministratorAccess
-        session on an AdministratorAccess role, typically.
+        What each profile's role allows and denies on its own, read before any
+        credentials are issued, and the session's denies that follow:
 
-        On the terminal the user is asked (default yes); without one (the Web
-        UI, --yes) it is applied, and recorded in meta.json so the UI can show
-        it. A check that cannot run (no IAM permission on the host profile) is
-        reported and changes nothing: the guard is a safety net, not a gate.
+        - a role whose effective permissions (session policy AND role) include
+          IAM escalation actions (iam:PassRole, iam:CreateRole, policy
+          rewrites; an AdministratorAccess session on an AdministratorAccess
+          role, typically) gets the `medium` guard offered, and in any case a
+          deny on changing that same role (escalation.role_protection_deny):
+          rewriting it would drop its own denies or the revocation entries;
+        - the `sts:AssumeRole*` deny is left out only where the role denies
+          both assuming roles and changes to itself (the role template does:
+          iam/cactus-agent-role.yaml), so it costs no room in the session
+          policy for nothing. A profile's own role (`no_role`) always keeps it.
 
-        A level chosen for this session (`-g`, or the Web UI's slider) is the
-        user's own decision and is left alone: they were told what the session
-        can do before it started, and `-g off` means off.
+        On the terminal the user is asked about `medium` (default yes);
+        without one (the Web UI, --yes) it is applied, and recorded in
+        meta.json so the UI can show it. A level chosen for this session (`-g`,
+        or the Web UI's slider) is the user's own decision and is left alone:
+        they were told what the session can do before it started, and `-g off`
+        means off; the role's protection is added all the same. A check that
+        cannot run (no IAM permission on the host profile) is reported and
+        changes nothing: every session keeps the AssumeRole deny then.
         """
-        if (self.metadata.start_options or {}).get("escalation_guard"):
-            return
-        if ESCALATION_LEVELS_ORDER.index(self.config.escalation_guard.session_level) >= \
-                ESCALATION_LEVELS_ORDER.index("medium"):
-            return
+        chosen = bool((self.metadata.start_options or {}).get("escalation_guard"))
+        level = self.config.escalation_guard.session_level
         broad: dict[str, list[str]] = {}
+        self_denies: dict[str, set[str]] = {}
         for state in self._states:
+            # Two checks, each a safety net on its own: neither may stop a start.
+            try:
+                self_denies[state.name] = role_self_denies(self._iam_client(state), state.params.role_arn)
+            except Exception as e:
+                print(f"  [{state.name}] could not read what the role denies on its own ({e!r}); "
+                      f"the sts:AssumeRole* deny stays in the session policy.")
             try:
                 actions = effective_escalation_actions(self._iam_client(state), state.policy, state.params.role_arn)
-            except Exception as e:  # a safety net: never let the check stop a start
+            except Exception as e:
                 print(f"  [{state.name}] could not check the effective IAM permissions ({e!r}); "
-                      f"the escalation guard stays {self.config.escalation_guard.session_level}.")
+                      f"the escalation guard stays {level}.")
                 continue
             if actions:
                 broad[state.name] = actions
-        if not broad:
-            return
-        print("\nThese profiles can escalate their own privileges (allowed by both the session policy and the role):")
-        for profile, actions in broad.items():
-            print(f"  {profile}: {', '.join(actions)}")
-        if not self._confirm("Enable escalation guard medium on them (no iam:PassRole, no role creation, "
-                             "no policy rewrite)?", default=True):
-            print("Escalation guard left as configured.")
-            return
+        raised = False
+        if broad and not chosen and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium"):
+            print("\nThese profiles can escalate their own privileges (allowed by both the session policy and the role):")
+            for profile, actions in broad.items():
+                print(f"  {profile}: {', '.join(actions)}")
+            raised = self._confirm("Enable escalation guard medium on them (no iam:PassRole, no role creation, "
+                                   "no policy rewrite)?", default=True)
+            if not raised:
+                print("Escalation guard left as configured; the roles themselves cannot be changed by the session.")
         medium = inline_deny_statements("medium", enabled=True)
         for state in self._states:
-            if state.name not in broad:
+            deny = medium if raised and state.name in broad else list(state.policy.deny_statements)
+            denied = self_denies.get(state.name)
+            role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
+            if denied is not None and "sts:AssumeRole" in denied and role_kept \
+                    and not self.config.uses_profile_role(state.name):
+                deny = [d for d in deny if d.get("Sid") != ASSUME_ROLE_DENY_SID]
+            if state.name in broad and not role_kept and guard_level(deny) != "medium" and guard_level(deny) != "high":
+                deny = [*deny, role_protection_deny(state.params.role_arn)]
+            if deny == state.policy.deny_statements:
                 continue
             try:
-                state.policy = replace(state.policy, deny_statements=medium).with_grants(state.policy.grants)
+                state.policy = replace(state.policy, deny_statements=deny).with_grants(state.policy.grants)
             except PolicyError as e:
-                raise SessionError(f"profile {state.name!r}: escalation guard medium does not fit ({e})") from e
-            state.params.inline_policy = state.policy.inline_document
+                raise SessionError(f"profile {state.name!r}: the session's denies do not fit ({e})") from e
+            state.params.inline_policy = state.policy.inline_document or None
             self.metadata.session_policies[state.name] = state.policy.to_dict()
-        self.metadata.guard_raised = broad
-        print(f"Escalation guard medium enabled on: {', '.join(broad)}")
+        if raised:
+            self.metadata.guard_raised = broad
+            print(f"Escalation guard medium enabled on: {', '.join(broad)}")
 
     def _confirm(self, question: str, default: bool = False) -> bool:
         if self.assume_yes:

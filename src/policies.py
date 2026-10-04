@@ -19,7 +19,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import atomic_write
-from .escalation import ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, broad_iam_actions, guard_level, reserved_sid
+from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, ROLE_PROTECTION_CHECKED,
+                         ROLE_PROTECTION_SID, broad_iam_actions, guard_level, reserved_sid)
 
 
 # The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
@@ -52,7 +53,7 @@ class ResolvedPolicy:
     """What is passed to AssumeRole for one profile."""
 
     managed_arns: list[str]
-    inline_document: str  # compact JSON, always ends with the tool's deny statements
+    inline_document: str  # compact JSON ending with the tool's deny statements; "" when there is none
     inline_file: Optional[str] = None
     warnings: list[str] = field(default_factory=list)
     # The parsed inline file, kept so the document can be recomposed when a
@@ -70,7 +71,7 @@ class ResolvedPolicy:
         """For meta.json."""
         return {
             "managed": list(self.managed_arns),
-            "inline": json.loads(self.inline_document),
+            "inline": json.loads(self.inline_document) if self.inline_document else None,
             "inline_file": self.inline_file,
             "grants": [s.get("Sid", "") for s in self.grants],
         }
@@ -338,6 +339,8 @@ def compose_inline(
         statements.extend(_statements(custom))
     statements.extend(grants or [])
     statements.extend(deny)
+    if not statements:  # nothing to add to the managed policies: AssumeRole gets no Policy at all
+        return "", []
     document = json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))
 
     warnings = []
@@ -397,7 +400,13 @@ def describe_inline(policy: ResolvedPolicy) -> str:
     level = guard_level(policy.deny_statements)
     if level != "off":
         parts.append(f"escalation guard {level}")
-    return " + ".join(parts) or "(deny sts:AssumeRole* only)"
+    if any(s.get("Sid") == ROLE_PROTECTION_SID for s in policy.deny_statements):
+        parts.append("no change to its role")
+    if parts:
+        return " + ".join(parts)
+    if any(s.get("Sid") == ASSUME_ROLE_DENY_SID for s in policy.deny_statements):
+        return "(deny sts:AssumeRole* only)"
+    return "(none: the role denies sts:AssumeRole*)"
 
 
 def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_arn: str) -> list[str]:
@@ -415,7 +424,7 @@ def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_a
     Raises:
         ClientError / BotoCoreError: an IAM call failed.
     """
-    documents = [json.loads(policy.inline_document)]
+    documents = [json.loads(policy.inline_document)] if policy.inline_document else []
     for arn in policy.managed_arns:
         version = iam_client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
         document = iam_client.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"]["Document"]
@@ -425,6 +434,22 @@ def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_a
         return []
     results = iam_client.simulate_principal_policy(PolicySourceArn=role_arn, ActionNames=wanted)["EvaluationResults"]
     return [r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"]
+
+
+def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
+    """
+    Which of sts:AssumeRole and the changes to the role itself
+    (escalation.ROLE_PROTECTION_CHECKED) the role's own policies deny, as
+    IAM's policy simulator evaluates them on that role: an explicit deny, so
+    no session policy can grant them back. Host credentials only.
+
+    Raises:
+        ClientError / BotoCoreError: an IAM call failed.
+    """
+    results = iam_client.simulate_principal_policy(
+        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_PROTECTION_CHECKED], ResourceArns=[role_arn],
+    )["EvaluationResults"]
+    return {r["EvalActionName"] for r in results if r.get("EvalDecision") == "explicitDeny"}
 
 
 def describe_managed(arn: str) -> str:

@@ -6,6 +6,12 @@
       "Effect": "Deny",
       "Action": ["sts:AssumeRole*", "sts:GetFederationToken"],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyChangingThisRole",
+      "Effect": "Deny",
+      "Action": ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/CactusAgentRole"
     }
   ]
 }

@@ -35,6 +35,7 @@ from cactus.devcontainer import (
 from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
 from cactus.permissions import EditorError, read_log
+from cactus.escalation import ROLE_PROTECTION_CHECKED
 from cactus.policies import ASSUME_ROLE_DENY_SID
 from cactus.session import (
     Session,
@@ -55,6 +56,7 @@ from cactus.session import (
 from .conftest import assume_role_response, stubbed_sts
 
 RO = DEFAULT_SESSION_POLICY_ARN
+ROLE_SELF_DENIES = {"sts:AssumeRole", *ROLE_PROTECTION_CHECKED}
 
 
 @pytest.fixture
@@ -377,8 +379,53 @@ class TestLifecycle:
         try:
             assert "iam:PassRole" not in session._states[0].params.inline_policy
             assert load_metadata(session.session_dir).guard_raised == {}
+            # Declined or not, the role itself cannot be changed by the session.
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyRoleChange"]
+            assert inline[1]["Resource"] == "arn:aws:iam::123456789012:role/CactusAgentRole"
+            assert "iam:*RolePolicy" in inline[1]["Action"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
+            session.stop()
+
+    @pytest.mark.parametrize("self_denies, broad, no_role, sids", [
+        # The role template: it denies AssumeRole and changes to itself; nothing to add.
+        (ROLE_SELF_DENIES, [], False, []),
+        (ROLE_SELF_DENIES, ["iam:PassRole"], False, []),
+        # A role that denies AssumeRole but can be changed: the session keeps its own deny.
+        ({"sts:AssumeRole"}, [], False, ["CactusDenyAssumeRole"]),
+        ({"sts:AssumeRole"}, ["iam:PassRole"], False, ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
+        # A profile's own role (no_role) always keeps it.
+        (ROLE_SELF_DENIES, [], True, ["CactusDenyAssumeRole"]),
+        # Nothing could be read: the deny stays.
+        (None, [], False, ["CactusDenyAssumeRole"]),
+    ])
+    def test_the_assume_role_deny_follows_the_role(self, monkeypatch, quiet_host, layout, workspace, capsys,
+                                                    self_denies, broad, no_role, sids):
+        """`-g off` chosen: the session's denies are only what its role does not already deny."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: broad)
+        def denies(iam, role_arn):
+            if self_denies is None:
+                raise RuntimeError("AccessDenied: iam:SimulatePrincipalPolicy")
+            return set(self_denies)
+        monkeypatch.setattr(session_module, "role_self_denies", denies)
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        if no_role:
+            monkeypatch.setattr(session_module, "profile_role",
+                                lambda p: ("arn:aws:iam::123456789012:role/OrganizationAccountAccessRole", "src", None))
+        config = Config(no_role=["*"] if no_role else [])
+        session = make_session(config, workspace, layout, options=start_options(str(workspace), escalation_guard="off"))
+        session.start()
+        try:
+            inline = session._states[0].params.inline_policy
+            assert [st["Sid"] for st in json.loads(inline)["Statement"]] == sids if sids else inline is None
+            if not sids:
+                assert "(none: the role denies sts:AssumeRole*)" in capsys.readouterr().out
+                assert load_metadata(session.session_dir).session_policies["default"]["inline"] is None
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000011")
             session.stop()
 
     def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):

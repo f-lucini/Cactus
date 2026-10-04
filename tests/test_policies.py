@@ -409,3 +409,33 @@ class TestEffectiveEscalationActions:
         iam = self.Iam({arn: read_only}, role_allows={"iam:PassRole"})
         assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == []
         assert iam.simulated == []
+
+
+class TestRoleSelfDenies:
+    def test_explicit_denies_only(self):
+        from cactus.escalation import ROLE_PROTECTION_CHECKED
+        from cactus.policies import role_self_denies
+        seen = {}
+
+        class Iam:
+            def simulate_principal_policy(self, **kwargs):
+                seen.update(kwargs)
+                decisions = {"sts:AssumeRole": "explicitDeny", "iam:PutRolePolicy": "explicitDeny",
+                             "iam:DeleteRole": "implicitDeny"}
+                return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": decisions.get(a, "allowed")}
+                                              for a in kwargs["ActionNames"]]}
+
+        role = "arn:aws:iam::123456789012:role/CactusAgentRole"
+        assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy"}
+        assert seen["PolicySourceArn"] == role and seen["ResourceArns"] == [role]
+        assert seen["ActionNames"] == ["sts:AssumeRole", *ROLE_PROTECTION_CHECKED]
+
+    def test_no_statement_is_no_inline_policy(self):
+        from cactus.policies import compose_inline
+        assert compose_inline(None, [], []) == ("", [])
+
+    def test_the_role_protection_names_its_role_only(self):
+        from cactus.escalation import role_protection_deny
+        deny = role_protection_deny("arn:aws:iam::1:role/R")
+        assert deny["Effect"] == "Deny" and deny["Resource"] == "arn:aws:iam::1:role/R"
+        assert len(json.dumps(deny, separators=(",", ":"))) < 220
