@@ -546,9 +546,9 @@ class TestOriginAndHost:
 
         r = client.post("/api/sessions", json={
             "workspace": str(ws), "create_workspace": True,
-            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
             "policy_files": [f"prod={tmp_path / 'inline.json'}"],
-            "roles": ["MyRole", "prod=ProdRole"],
+            "roles": ["MyRole"],
             "region": "eu-west-1", "ask_access": False, "launch_ide": False,
             "escalation_guard": "medium", "extensions": ["ms-python.python"], "tools": ["jq"],
         })
@@ -567,14 +567,16 @@ class TestOriginAndHost:
         # What "start again" will post: the options as given, nothing the config decided
         assert seen["options"] == r.json()["options"] == {
             "workspace": str(ws), "launch_ide": False,
-            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
-            "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole", "prod=ProdRole"],
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
+            "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole"],
             "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium",
             "extensions": ["ms-python.python"], "tools": ["jq"],
         }
 
         r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["bad role!"]})
         assert r.status_code == 400 and "not a valid IAM role name" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["prod=ProdRole"]})
+        assert r.status_code == 400 and "-p prod:ProdRole" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
         assert r.status_code == 400 and "escalation_guard.level must be" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "tools": ["jq; rm -rf /"]})
@@ -936,8 +938,19 @@ class TestOriginAndHost:
         r = client.post("/api/sessions/cactus-0000000000000002/restart", json={"create_workspace": False})
         assert r.status_code == 202, r.text
         assert r.json()["reconstructed"] is True
-        assert seen[-1]["permissions"] == ["dev=arn:aws:iam::aws:policy/PowerUserAccess", "prod"]
-        assert seen[-1]["roles"] == ["dev=DevRole", "prod=CactusAgentRole"]
+        assert seen[-1]["permissions"] == ["dev:DevRole=arn:aws:iam::aws:policy/PowerUserAccess", "prod:CactusAgentRole"]
+        assert "roles" not in seen[-1]
+
+        # A record from before -p PROFILE:ROLE: its -r PROFILE=ROLE becomes the profile's :ROLE.
+        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly", "dev=poweruser", "prod"],
+                 "roles": ["Everyone", "dev=DevRole"]}
+        save_metadata(SessionMetadata(session_id="cactus-0000000000000004", start_time="2026-01-04T00:00:00+00:00",
+                                      workspace_path=str(ws), start_options=older),
+                      layout.session_dir("cactus-0000000000000004"))
+        r = client.post("/api/sessions/cactus-0000000000000004/restart")
+        assert r.status_code == 202, r.text
+        assert seen[-1]["permissions"] == ["dev:DevRole=readonly", "dev:DevRole=poweruser", "prod"]
+        assert seen[-1]["roles"] == ["Everyone"]
 
         # A workspace that is gone is created only on request, like --yes.
         gone = {**recorded, "workspace": str(tmp_path / "gone")}

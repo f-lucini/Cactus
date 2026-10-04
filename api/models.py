@@ -90,7 +90,7 @@ class StartSessionRequest(BaseModel):
     )
     roles: list[str] = Field(
         default_factory=list,
-        description="--role [PROFILE=]ROLE: IAM role name to assume, for every profile or the matching ones",
+        description="--role ROLE: IAM role name to assume in every profile (one profile's: PROFILE:ROLE in permissions)",
     )
     no_role: Optional[bool] = Field(
         None, description="--no-role: every profile assumes its own role (role_arn from source_profile), "

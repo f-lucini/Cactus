@@ -948,7 +948,7 @@ def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     """
     `PROFILE=VALUE` -> (profile glob, value); a bare VALUE -> (None, value).
 
-    Used by --role, --policy and --policy-file. The prefix is only taken as a
+    Used by --policy-file (and by --role, to refuse a profile there). The prefix is only taken as a
     profile when it is a valid profile name or glob, so a value that happens
     to contain '=' (IAM allows it in policy and role names) is left alone.
     """
@@ -958,26 +958,21 @@ def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     return None, value
 
 
-def parse_role_args(values: list[str]) -> tuple[Optional[str], dict[str, str]]:
-    """
-    `--role NAME` -> (role_name for every profile, per-profile roles). The
-    per-profile form is `-p PROFILE:NAME`; `--role PROFILE=NAME`, its earlier
-    spelling, is still read (recorded sessions, the Web UI).
-    """
+def parse_role_args(values: list[str]) -> Optional[str]:
+    """`--role NAME` -> the role of every profile; one profile's is `-p PROFILE:NAME`."""
     role_name: Optional[str] = None
-    roles: dict[str, str] = {}
     for value in values:
         profile, role = split_profile_prefix(value)
+        if profile is not None:
+            raise ValueError(f"--role {value!r}: -r names the role of every profile; for one profile, "
+                             f"-p {profile}:{role}")
         if not ROLE_NAME_PATTERN.match(role):
             raise ValueError(f"--role: {role!r} is not a valid IAM role name")
-        if profile is None:
-            if role_name is not None and role_name != role:
-                raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; "
-                                 f"use -p PROFILE:NAME for one profile")
-            role_name = role
-        else:
-            roles[profile] = role
-    return role_name, roles
+        if role_name is not None and role_name != role:
+            raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; "
+                             f"use -p PROFILE:NAME for one profile")
+        role_name = role
+    return role_name
 
 
 # `-p PROFILE/n`: the profile assumes its own role, not the cactus role. '/' is
@@ -1072,12 +1067,12 @@ def session_roles(role_values: list[str], permission_values: list[str], no_role:
     Raises:
         ValueError: a role named together with -n, or an invalid one.
     """
-    role_name, roles = parse_role_args(role_values)
+    role_name = parse_role_args(role_values)
     named, own = permission_roles(permission_values)
-    if no_role and (role_name or roles or named):
+    if no_role and (role_name or named):
         raise ValueError("-n assumes each profile's own role: a role named with -r or -p PROFILE:ROLE "
                          "does not apply; give one or the other")
-    return role_name, {**named, **roles}, (["*"] if no_role else own) or None
+    return role_name, named, (["*"] if no_role else own) or None
 
 
 def apply_cli_policies(

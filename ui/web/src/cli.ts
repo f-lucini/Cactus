@@ -20,6 +20,7 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.no_aws) parts.push('-p', 'none');
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
   for (const r of options.roles || []) parts.push('-r', shellQuote(r));
+  if (options.no_role) parts.push('-n');
   if (options.ask_access != null) parts.push('-a', String(options.ask_access));
   if (options.escalation_guard) parts.push('-g', options.escalation_guard);
   group('-b', [item('tokens', options.token_budget), item('aws', options.aws_budget)]);

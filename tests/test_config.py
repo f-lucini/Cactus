@@ -214,16 +214,17 @@ class TestSplitProfilePrefix:
 
 class TestParseRoleArgs:
     def test_bare_and_prefixed(self):
-        assert parse_role_args([]) == (None, {})
-        assert parse_role_args(["R"]) == ("R", {})
-        assert parse_role_args(["R", "prod-*=P", "dev=D"]) == ("R", {"prod-*": "P", "dev": "D"})
-        assert parse_role_args(["R", "R"]) == ("R", {})
+        assert parse_role_args([]) is None
+        assert parse_role_args(["R"]) == "R"
+        assert parse_role_args(["R", "R"]) == "R"
 
     def test_rejects_conflicts_and_bad_names(self):
         with pytest.raises(ValueError, match="-p PROFILE:NAME"):
             parse_role_args(["A", "B"])
         with pytest.raises(ValueError, match="not a valid IAM role name"):
-            parse_role_args(["prod=bad role"])
+            parse_role_args(["bad role"])
+        with pytest.raises(ValueError, match="for one profile, -p prod:P"):
+            parse_role_args(["prod=P"])  # -r is every profile's: one profile's is -p PROFILE:ROLE
 
 
 class TestPermissionRoles:
@@ -260,7 +261,7 @@ class TestPermissionRoles:
 
     def test_session_roles(self):
         assert session_roles([], []) == (None, {}, None)
-        assert session_roles(["All", "prod=P"], ["dev:D", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, ["mgmt"])
+        assert session_roles(["All"], ["dev:D", "prod:P", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, ["mgmt"])
         assert session_roles([], ["dev"], no_role=True) == (None, {}, ["*"])
         with pytest.raises(ValueError, match="-n assumes"):
             session_roles([], ["dev:D"], no_role=True)

@@ -137,7 +137,7 @@ export interface StartSessionOptions {
   permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
-  roles?: string[];         // ROLE (every profile); [PROFILE=]ROLE from earlier sessions
+  roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
   no_role?: boolean | null; // -n: every profile assumes its own role
   region?: string | null;
   ask_access?: boolean | null;

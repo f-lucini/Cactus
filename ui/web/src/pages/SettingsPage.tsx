@@ -415,6 +415,20 @@ function ConfigForm({ config, data, org, set }: {
             <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
               valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
           </Field>
+          <Field label="no_role" hint="Profiles that assume their own role (role_arn, from their source_profile) with the session policy, instead of the cactus role: no ceiling but that role's own policy. Not recommended, and not for SSO profiles (docs: Using the terminal, Without the cactus role).">
+            {(id) => (
+              <>
+                <label style={{ ...s.checkbox, marginBottom: 8 }}>
+                  <input type="checkbox" checked={data.no_role === true} onChange={(e) => set(['no_role'], e.target.checked ? true : undefined)} />
+                  Every profile
+                </label>
+                {data.no_role !== true && (
+                  <textarea id={id} style={{ ...s.input, ...s.mono, minHeight: 60 }} placeholder={'acme-*-admin\n(one profile name or glob per line)'}
+                    value={asList(data.no_role).join('\n')} onChange={(e) => { const v = parseList(e.target.value); set(['no_role'], v.length ? v : undefined); }} />
+                )}
+              </>
+            )}
+          </Field>
         </More>
       </Section>
 

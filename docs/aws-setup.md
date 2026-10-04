@@ -57,7 +57,7 @@ Setup reads the rest from the deploying profile and prints it above the plan: it
 
 Only a setup file sets several team roles, single accounts of an OU, source identity, and `profiles:`.
 
-**No role at all.** With administrator access from the management account, a session can assume the role a profile switches to (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`) with `cactus start -n`, with no role deployed. Not recommended: there is no ceiling but that role. See [Without the cactus role](cli.md#without-the-cactus-role).
+**No role at all.** With administrator access from the management account, a session can assume the role a profile switches to (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`) with `cactus start -n` (or `-p <profile>/n`, or the Web UI's *Each profile's own role* and *The profile's own role*), with no role deployed. Not recommended: there is no ceiling but that role. See [Without the cactus role](cli.md#without-the-cactus-role).
 
 ## Deploying from a setup file
 

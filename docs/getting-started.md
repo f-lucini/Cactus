@@ -83,6 +83,8 @@ Run one of these. Cactus shows the CloudFormation stack it will deploy and asks 
 
 To deploy a StackSet for the whole organization, and for other options, see [Setting up AWS](aws-setup.md#deploying-with-flags). An administrator can also deploy the role [from the AWS console](aws-setup.md#deploying-from-the-aws-console-or-by-hand), without Cactus.
 
+**Without deploying a role.** If your profiles switch from the management account to a role in each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`), a session can assume that role instead, with `-n` or `-p <profile>/n`, or the matching checkboxes in the Web UI, and you can skip this step. It is not recommended: no ceiling limits what the session can be granted. See [Without the cactus role](cli.md#without-the-cactus-role).
+
 ## Step 4: Start a session
 
 Run one of these:

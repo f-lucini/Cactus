@@ -255,13 +255,13 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   // Role
   const role = await vscode.window.showInputBox({
     title: 'Customize (2/7): IAM role (-r)',
-    prompt: `Role name assumed in every account; empty keeps the config's (${config?.role_name || 'CactusAgentRole'}). Use PROFILE=ROLE for one profile.`,
+    prompt: ROLE_PROMPT(config?.role_name),
     placeHolder: config?.role_name || 'CactusAgentRole',
   });
   if (role === undefined) {
     return undefined;
   }
-  options.roles = role.trim() ? [role.trim()] : [];
+  setRole(options, role);
 
   // Region
   const region = await vscode.window.showInputBox({
@@ -401,12 +401,26 @@ async function pickAgentAndEditor(
   return { agent, ide: ide.value };
 }
 
+/** The role step's prompt: a role for every profile, or -n for each profile's own (one profile's: PROFILE:ROLE or PROFILE/n with its profile). */
+function ROLE_PROMPT(roleName: string | undefined): string {
+  return `Role name assumed in every account; empty keeps the config's (${roleName || 'CactusAgentRole'}). `
+    + "-n: each profile's own role (its role_arn), no cactus role: not recommended, not for SSO profiles.";
+}
+
+/** The answer to the role step: -n, a role name, or nothing (the config's). */
+function setRole(options: StartSessionOptions, answer: string): void {
+  const value = answer.trim();
+  options.no_role = value === '-n' ? true : null;
+  options.roles = value && value !== '-n' ? [value] : [];
+}
+
 /** The equivalent terminal command, shown while starting: the options this wizard sets, in the order cactus start -h lists them. */
 export function describeOptions(o: StartSessionOptions): string {
   const parts = ['cactus start'];
   if (o.no_aws) parts.push('-p', 'none');
   else for (const p of o.permissions || []) parts.push('-p', p);
   for (const r of o.roles || []) parts.push('-r', r);
+  if (o.no_role) parts.push('-n');
   if (o.ask_access != null) parts.push('-a', String(o.ask_access));
   if (o.config_path) parts.push('-c', o.config_path);
   if (o.create_workspace) parts.push('-y');
@@ -481,7 +495,7 @@ export async function editSessionOptions(
   }
 
   // Edit role
-  const rolesDesc = (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
+  const rolesDesc = options.no_role ? "each profile's own role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
   const rolePick = await vscode.window.showQuickPick([
     { label: `$(check) Keep current: ${rolesDesc}`, value: 'keep' },
     { label: '$(edit) Change role…', value: 'edit' },
@@ -492,14 +506,14 @@ export async function editSessionOptions(
   if (rolePick.value === 'edit') {
     const role = await vscode.window.showInputBox({
       title: 'IAM role (-r)',
-      prompt: `Role name assumed in every account; empty keeps the config's (${config?.role_name || 'CactusAgentRole'}). Use PROFILE=ROLE for one profile.`,
+      prompt: ROLE_PROMPT(config?.role_name),
       placeHolder: config?.role_name || 'CactusAgentRole',
-      value: (options.roles || [])[0] || '',
+      value: options.no_role ? '-n' : (options.roles || [])[0] || '',
     });
     if (role === undefined) {
       return undefined;
     }
-    options.roles = role.trim() ? [role.trim()] : [];
+    setRole(options, role);
   }
 
   // Edit region

@@ -301,7 +301,7 @@ class TestCommands:
         assert not (tmp_path / "nope").exists()
 
     def test_role_flags_reach_the_config(self, monkeypatch, tmp_path):
-        """-r is the IAM role name; PROFILE=NAME limits it to matching profiles."""
+        """-r is the IAM role of every profile; -p PROFILE:NAME one profile's, before the file's roles."""
         configs = []
 
         class FakeSession:
@@ -318,7 +318,7 @@ class TestCommands:
         cfg = tmp_path / "c.yaml"
         cfg.write_text("role_name: FileRole\nroles:\n  'prod-*': FileProdRole\n  sandbox: FileSandboxRole\n")
 
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-r", "CliRole", "-r", "prod-*=CliProdRole", "-r", "dev-*=CliDevRole"]) == 1
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-r", "CliRole", "-p", "prod-*:CliProdRole", "-p", "dev-*:CliDevRole"]) == 1
         config = configs[0]
         assert config.role_name == "CliRole"
         assert config.roles == {"prod-*": "CliProdRole", "dev-*": "CliDevRole", "sandbox": "FileSandboxRole"}

@@ -1,7 +1,7 @@
 /**
  * Start a session with the options `cactus start` takes:
  *
- *   workspace, -p PROFILE[=POLICY] (repeatable, -p none), -r [PROFILE=]ROLE, -a, -g,
+ *   workspace, -p PROFILE[:ROLE][=POLICY][/n] (repeatable, -p none), -r ROLE, -n, -a, -g,
  *   -b tokens=,aws=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide,
  *   --egress MODE,allow=,deny=,undeny=,packages=, --git token=,identity=,ssh_key=,host_config=,
  *   --scan after=,every=, --policy-file [PROFILE=]PATH, --region, --no-ide.
@@ -146,9 +146,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           existing.role = existing.role || named;
           existing.ownRole = existing.ownRole || ownRole;
         } else {
-          // Find role (-p PROFILE:ROLE, or the earlier -r PROFILE=ROLE) and inline file for this profile
-          const roleEntry = roles.find((r) => r.startsWith(`${profile}=`));
-          const role = named || (roleEntry ? roleEntry.slice(profile.length + 1) : '');
+          // The inline file for this profile (its role is in -p PROFILE:ROLE)
+          const role = named;
           const fileEntry = policyFiles.find((f) => f.startsWith(`${profile}=`));
           const inlineFile = fileEntry ? fileEntry.split('=', 2)[1] : '';
           
@@ -164,8 +163,8 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
         }
       }
       
-      // Handle global role (without profile=)
-      const globalRole = roles.find((r) => !r.includes('='));
+      // The role of every profile (-r)
+      const globalRole = roles[0];
       if (globalRole) {
         setRoleName(globalRole);
       }

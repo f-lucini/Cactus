@@ -82,10 +82,11 @@ export interface SessionDetail {
 /** The options of `cactus start`, spelled as on the command line. */
 export interface StartSessionOptions {
   workspace: string;
-  permissions?: string[];   // PROFILE[=POLICY]
+  permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
-  roles?: string[];         // [PROFILE=]ROLE
+  roles?: string[];         // ROLE, every profile's
+  no_role?: boolean | null; // -n: every profile assumes its own role
   region?: string | null;
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)

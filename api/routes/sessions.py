@@ -20,6 +20,7 @@ from cactus.config import (
     parse_permission_args,
     read_active_org,
     session_roles,
+    split_profile_prefix,
 )
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
@@ -181,16 +182,34 @@ def restart_options(meta: SessionMetadata) -> tuple[dict[str, Any], bool]:
         (options, reconstructed).
     """
     if meta.start_options and meta.start_options.get("workspace"):
-        return dict(meta.start_options), False
+        return with_profile_roles(dict(meta.start_options)), False
     permissions: list[str] = []
-    roles: list[str] = []
     for profile in meta.profiles:
         managed = (meta.session_policies.get(profile) or {}).get("managed") or []
-        permissions += [f"{profile}={arn}" for arn in managed] or [profile]
         role_arn = meta.roles.get(profile)
-        if role_arn:
-            roles.append(f"{profile}={role_arn.rsplit('/', 1)[-1]}")
-    return start_options(meta.workspace_path or "", permissions=permissions, roles=roles), True
+        head = f"{profile}:{role_arn.rsplit('/', 1)[-1]}" if role_arn else profile
+        permissions += [f"{head}={arn}" for arn in managed] or [head]
+    return start_options(meta.workspace_path or "", permissions=permissions), True
+
+
+def with_profile_roles(options: dict[str, Any]) -> dict[str, Any]:
+    """
+    A record from before `-p PROFILE:ROLE`: its `-r PROFILE=ROLE` entries,
+    which -r no longer takes, become that profile's `:ROLE` in `permissions`.
+    """
+    roles = options.get("roles") or []
+    named = dict(split_profile_prefix(r) for r in roles if split_profile_prefix(r)[0] is not None)
+    if not named:
+        return options
+    def with_role(permission: str) -> str:
+        head, sep, rest = permission.partition("=")
+        role = named.get(head)
+        return f"{head}:{role}{sep}{rest}" if role and ":" not in head and not permission.endswith("/n") else permission
+    options["permissions"] = [with_role(p) for p in options.get("permissions") or []]
+    options["roles"] = [r for r in roles if split_profile_prefix(r)[0] is None]
+    if not options["roles"]:
+        del options["roles"]
+    return options
 
 
 @router.post(
