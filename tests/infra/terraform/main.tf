@@ -1,4 +1,4 @@
-# Optional test machines for cactus on native Ubuntu, Windows (native and WSL)
+# Optional test machines for cactus on native Ubuntu, Windows (cactus in WSL)
 # and macOS. Never applied without the user asking for it: see ../README.md and
 # ../../README.md (what to know before changing this).
 #
@@ -46,13 +46,8 @@ variable "enable_ubuntu" {
   type    = bool
   default = false
 }
-variable "enable_windows" {
-  description = "Native Windows: cactus from PowerShell, Podman on WSL 2"
-  type        = bool
-  default     = false
-}
 variable "enable_wsl" {
-  description = "Windows with cactus inside a WSL 2 Ubuntu (Docker Engine in WSL, the editor on Windows): its own machine, so it runs alongside native Windows"
+  description = "Windows with cactus inside a WSL 2 Ubuntu (Docker Engine in WSL, the editor on Windows)"
   type        = bool
   default     = false
 }
@@ -71,7 +66,7 @@ variable "ubuntu_instance_type" {
   default = "m8i.large"
 }
 variable "windows_instance_type" {
-  description = "Windows and WSL machines: nested virtualization (WSL 2) is offered only on 8th-generation Intel types (c8i, m8i, r8i). xlarge: WSL 2's virtual machine, the container builds and the editors need its 16 GiB"
+  description = "The WSL machine (Windows): nested virtualization (WSL 2) is offered only on 8th-generation Intel types (c8i, m8i, r8i). xlarge: WSL 2's virtual machine, the container builds and the editors need its 16 GiB"
   type        = string
   default     = "m8i.xlarge"
 }
@@ -131,11 +126,8 @@ data "aws_ami" "macos" {
 }
 
 locals {
-  # Windows and WSL machines are the same image and type; only their jobs differ.
-  windows = merge(
-    var.enable_windows ? { windows = "cactus-test-windows" } : {},
-    var.enable_wsl ? { wsl = "cactus-test-wsl" } : {},
-  )
+  # The Windows machines, by platform: the WSL one only (native Windows is not supported).
+  windows = var.enable_wsl ? { wsl = "cactus-test-wsl" } : {}
   # IMDSv2 only, one hop: a process on the machine reads the instance role's
   # credentials, a container on it (one hop further) cannot.
   metadata = { http_tokens = "required", http_put_response_hop_limit = 1 }
@@ -192,7 +184,7 @@ resource "aws_instance" "windows" {
     }
   }
   vpc_security_group_ids = [aws_security_group.instances.id]
-  # WSL 2 (under Podman, or the WSL Ubuntu itself) needs a hypervisor: nested virtualization.
+  # WSL 2 needs a hypervisor: nested virtualization.
   cpu_options {
     nested_virtualization = "enabled"
   }
@@ -252,9 +244,6 @@ output "bucket" {
 }
 output "ubuntu_id" {
   value = one(aws_instance.ubuntu[*].id)
-}
-output "windows_id" {
-  value = try(aws_instance.windows["windows"].id, null)
 }
 output "wsl_id" {
   value = try(aws_instance.windows["wsl"].id, null)

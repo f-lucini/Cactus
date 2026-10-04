@@ -1,5 +1,5 @@
 # Stage 2, as SYSTEM through run.sh after the reboot: WSL itself (the Store package is not on
-# Windows Server: the release MSI from GitHub). Then, as tester (win-job.sh), windows-podman.ps1.
+# Windows Server: the release MSI from GitHub). Then, as tester (win-job.sh), wsl-setup.ps1.
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 query user 2>&1 | Out-String   # tester must be logged on at the console
 $rel = Invoke-RestMethod https://api.github.com/repos/microsoft/WSL/releases/latest

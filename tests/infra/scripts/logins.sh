@@ -5,7 +5,7 @@
 # upload: packs the files found in $CACTUS_TEST_LOGINS (a folder in your home, never in a git
 # repository) as a home folder lays them out, uploads it to s3://<bucket>/logins.tgz (deleted by
 # `delete`, and with the bucket) and prints nothing. The jobs that install it (ubuntu-logins.sh,
-# windows-logins.ps1) get a presigned URL valid 15 minutes (env.sh, WANT_LOGINS=1).
+# wsl-logins.ps1) get a presigned URL valid 15 minutes (env.sh, WANT_LOGINS=1).
 #   claude-credentials.json   Claude Code's .credentials.json          -> .claude/.credentials.json
 #   codex/auth.json           Codex's auth.json                        -> .codex/auth.json
 #   kiro/token.json           an AWS SSO-OIDC token (Builder ID or IAM Identity Center), with

@@ -3,13 +3,13 @@
 #   win-job.sh <instance-id> <job.ps1> [shot-names...]
 # The job gets env.sh's job_vars ($CODE_URL, $RESULTS_URL, ...; results in <RESULTS_NAME>.tgz,
 # default <job>-<instance-id>), one $SHOT_<name> PUT URL per shot name (fetched afterwards as
-# <name>.png), the helpers of win-helpers.ps1, and a PATH with podman and npm.
+# <name>.png), the helpers of win-helpers.ps1, and a PATH with npm.
 source "$(dirname "$0")/env.sh"
 here=$(dirname "$0"); id=$1; job=$2; shift 2
 wrapped=$(mktemp --suffix .ps1); inner=$(mktemp --suffix .ps1)
 {
   echo "\$ErrorActionPreference = 'Continue'; \$ProgressPreference = 'SilentlyContinue'"
-  echo "\$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + \";\$env:LOCALAPPDATA\\Programs\\Podman;\$env:APPDATA\\npm\""
+  echo "\$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + \";\$env:APPDATA\\npm\""
   job_vars ps1 "${RESULTS_NAME:-$(basename "$job" .ps1)-$id}"
   for n in "$@"; do echo "\$SHOT_$n = '$("$here/put-url.sh" "$n.png")'"; done
   cat "$here/win-helpers.ps1" "$job"

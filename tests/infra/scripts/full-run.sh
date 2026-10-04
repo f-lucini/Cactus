@@ -4,10 +4,10 @@
 # everything. Run it only after the user agreed on the profile, the platforms and the cost
 # (../README.md); `--estimate` prints the current prices and stops.
 #
-#   full-run.sh [--platforms ubuntu,windows,wsl] [--aws [--aws-write] [--slow] [--model]]
+#   full-run.sh [--platforms ubuntu,wsl] [--aws [--aws-write] [--slow] [--model]]
 #               [--suites "unit e2e ui ext ext-editors"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
 #
-#   --platforms     any of ubuntu, windows, wsl, scaleway, mac. Default: ubuntu,windows,wsl.
+#   --platforms     any of ubuntu, wsl, scaleway, mac. Default: ubuntu,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
 #                   while they last); mac = an EC2 Mac dedicated host (24 hours at least, dearer)
 #   --aws           also the `aws` scenarios: a test cactus role is deployed in the machines'
@@ -32,7 +32,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 INFRA=$(cd "$here/.." && pwd)
 export AWS_PROFILE=$CACTUS_TEST_PROFILE
 
-platforms=ubuntu,windows,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=()
+platforms=ubuntu,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=()
 while [ $# -gt 0 ]; do
   case $1 in
     --platforms) platforms=$2; shift ;;
@@ -68,14 +68,14 @@ if [ $estimate = 1 ]; then
   done
   echo "Plus about 0.005 \$/h per public IPv4 address and the EBS volumes while they exist."
   case " ${extra[*]} " in *enable_nat=true*) echo "enable_nat: plus the NAT gateway, about 0.05 \$/h and its traffic." ;; esac
-  echo "A full run (setup + suites + desktop checks) takes about 2-3 hours on Windows, 1-1.5 on Ubuntu."
+  echo "A full run (setup + suites + desktop checks) takes about 2-3 hours on WSL, 1-1.5 on Ubuntu."
   has mac && echo "mac: an EC2 Mac dedicated host is billed 24 hours at least (see ../README.md)."
   has scaleway && echo "scaleway: a Mac mini is billed 24 hours at least (see ../README.md, macOS on Scaleway)."
   exit 0
 fi
 
 flags=(-var "profile=$CACTUS_TEST_PROFILE")
-for p in ubuntu windows wsl mac; do
+for p in ubuntu wsl mac; do
   if has $p; then flags+=(-var "enable_$p=true"); else flags+=(-var "enable_$p=false"); fi
 done
 flags+=(-var "aws_scenarios=$([ $aws = 1 ] && echo true || echo false)")
@@ -134,7 +134,7 @@ reboot_windows() {
   local cmd; cmd=$(mktemp); echo 'shutdown.exe /r /t 5 /f' > "$cmd"
   "$here/run.sh" "$1" windows "$cmd" 120; rm -f "$cmd"; sleep 120; online "$1" windows
 }
-windows_base() {  # setup stages shared by the Windows and WSL machines
+windows_base() {  # the WSL machine's Windows side
   local id=$1
   step setup online "$id" windows || return 1
   step stage-1 "$here/run.sh" "$id" windows "$here/windows-setup.ps1" 3600 || return 1
@@ -151,31 +151,14 @@ run_ubuntu() {
   [ $desktop = 1 ] && { RESULTS_NAME=ubuntu-desktop step desktop "$here/linux-job.sh" "$id" "$here/ubuntu-agents.sh" || rc=1; }
   return $rc
 }
-run_windows() {
-  local id; id=$(id_of windows); local rc=0 w
-  windows_base "$id" || return 1
-  w=$(mktemp --suffix .ps1); python3 "$here/as-tester.py" "$here/windows-podman.ps1" --elevated > "$w"
-  step podman "$here/run.sh" "$id" windows "$w" 3600; rm -f "$w"
-  RESULTS_NAME=windows-editors step editors "$here/win-job.sh" "$id" "$here/windows-editors.ps1" || rc=1
-  [ -n "${TEST_LOGINS:-}" ] && { WANT_LOGINS=1 step logins "$here/win-job.sh" "$id" "$here/windows-logins.ps1" || return 1; }
-  RESULTS_NAME=windows step suites "$here/win-job.sh" "$id" "$here/windows-cactus.ps1" || rc=1
-  [ $desktop = 1 ] && { RESULTS_NAME=windows-desktop step desktop "$here/win-job.sh" "$id" "$here/windows-agents.ps1" || rc=1; }
-  return $rc
-}
 run_wsl() {
-  local id; id=$(id_of wsl); local rc=0 j
+  local id; id=$(id_of wsl); local rc=0
   windows_base "$id" || return 1
   RESULTS_NAME=wsl-setup step wsl-setup "$here/win-job.sh" "$id" "$here/wsl-setup.ps1" || return 1
   RESULTS_NAME=wsl-editors step editors "$here/win-job.sh" "$id" "$here/windows-editors.ps1" || rc=1
-  if [ -n "${TEST_LOGINS:-}" ]; then
-    j=$(mktemp --suffix .ps1); cat "$here/wsl-agents.ps1" "$here/windows-logins.ps1" > "$j"
-    WANT_LOGINS=1 step logins "$here/win-job.sh" "$id" "$j"; local lrc=$?; rm -f "$j"; [ $lrc = 0 ] || return 1
-  fi
+  [ -n "${TEST_LOGINS:-}" ] && { WANT_LOGINS=1 step logins "$here/win-job.sh" "$id" "$here/wsl-logins.ps1" || return 1; }
   RESULTS_NAME=wsl step suites "$here/win-job.sh" "$id" "$here/wsl-cactus.ps1" || rc=1
-  if [ $desktop = 1 ]; then
-    j=$(mktemp --suffix .ps1); cat "$here/wsl-agents.ps1" "$here/windows-agents.ps1" > "$j"
-    RESULTS_NAME=wsl-desktop step desktop "$here/win-job.sh" "$id" "$j" || rc=1; rm -f "$j"
-  fi
+  [ $desktop = 1 ] && { RESULTS_NAME=wsl-desktop step desktop "$here/win-job.sh" "$id" "$here/wsl-agents.ps1" || rc=1; }
   return $rc
 }
 run_mac() {
@@ -207,7 +190,7 @@ run_scaleway() {
 }
 
 pids=""
-for p in ubuntu windows wsl mac scaleway; do
+for p in ubuntu wsl mac scaleway; do
   has $p || continue
   ( run_$p > "$OUT/$p.log" 2>&1; echo $? > "$OUT/$p.rc" ) &
   pids="$pids $!"
@@ -223,7 +206,7 @@ status=0
   echo "| Platform | Result | Suites |"
   echo "|---|---|---|"
 } > "$OUT/SUMMARY.md"
-for p in ubuntu windows wsl mac scaleway; do
+for p in ubuntu wsl mac scaleway; do
   has $p || continue
   rc=$(cat "$OUT/$p.rc" 2>/dev/null || echo 1); [ "$rc" = 0 ] || status=1
   mkdir -p "$OUT/$p"

@@ -1,6 +1,6 @@
 # Platform tests on AWS Spot
 
-Throwaway machines that run every Cactus test on every platform: native Ubuntu, native Windows (PowerShell, Podman), Windows from a WSL shell (Docker Engine in WSL) and, on request, macOS. On each one:
+Throwaway machines that run every Cactus test on every platform: native Ubuntu, Windows with Cactus in WSL (Docker Engine in WSL, the editors on Windows) and, on request, macOS. On each one:
 
 - the unit tests;
 - the end-to-end scenarios, real Docker included (the AWS scenarios too, with `--aws`: [below](#the-aws-scenarios));
@@ -35,10 +35,10 @@ They are the only place these tests run. A developer machine runs the unit tests
 
 - the network ([below](#network));
 - an S3 bucket for the code, the results and the logs, emptied after 7 days;
-- one instance per platform turned on with `enable_ubuntu`, `enable_windows`, `enable_wsl`, `enable_mac`, all off by default;
+- one instance per platform turned on with `enable_ubuntu`, `enable_wsl`, `enable_mac`, all off by default;
 - the instances' role, `cactus-platform-tests-instance` (SSM, and the [AWS scenarios](#the-aws-scenarios) with `aws_scenarios`).
 
-Ubuntu, Windows and WSL run on **Spot** (`use_spot`, on by default). AWS may take a Spot instance back at any time: it is then terminated, `full-run.sh` reports it, and the run starts over.
+Ubuntu and WSL run on **Spot** (`use_spot`, on by default). AWS may take a Spot instance back at any time: it is then terminated, `full-run.sh` reports it, and the run starts over.
 
 > **Cost warning: macOS.** `enable_mac=true` allocates an EC2 Mac dedicated host, which AWS bills for **at least 24 hours** from its allocation, even if you destroy it after ten minutes (about 17 $ in eu-west-1 in September 2026). It stays off unless the user agrees to that cost. A [Scaleway Mac mini](#macos-on-scaleway) costs about a quarter of that for the same 24 hours. To reuse an EC2 Mac host that is already allocated, pass `-var mac_host_id=h-...`.
 
@@ -65,8 +65,7 @@ In an existing subnet, the way out is yours. The machines must reach:
 | Platform | Instance | Notes |
 |---|---|---|
 | Ubuntu 24.04 | m8i.large (`ubuntu_instance_type`), Spot | Xvfb and openbox as the desktop |
-| Windows Server 2025, native | m8i.xlarge (`windows_instance_type`), Spot | Podman on WSL 2; nested virtualization on, which only 8th-generation Intel types offer (c8i, m8i, r8i) |
-| Windows Server 2025, WSL | m8i.xlarge, Spot | Ubuntu 24.04 in WSL 2 with Docker Engine; VS Code, Cursor and Kiro on Windows. Its own machine, so it runs alongside native Windows |
+| Windows Server 2025, WSL | m8i.xlarge (`windows_instance_type`), Spot | Ubuntu 24.04 in WSL 2 with Docker Engine; VS Code, Cursor and Kiro on Windows. Nested virtualization on, which only 8th-generation Intel types offer (c8i, m8i, r8i) |
 | macOS 26 | mac2.metal on a dedicated host (`mac_instance_type`) | off by default; billed **24 hours at least** |
 
 ## Expected cost
@@ -75,7 +74,7 @@ Prices change: before every run, look up the Spot prices and give the user the t
 
 ```bash
 export CACTUS_TEST_PROFILE=<the profile the user named>
-tests/infra/scripts/full-run.sh --platforms ubuntu,windows,wsl --estimate
+tests/infra/scripts/full-run.sh --platforms ubuntu,wsl --estimate
 ```
 
 `--estimate` prints the current Spot prices of the types used, and nothing is created. For the on-demand prices, or another region:
@@ -88,7 +87,7 @@ aws pricing get-products --region us-east-1 --service-code AmazonEC2 --filters \
   --query 'PriceList[0]' --output text | python3 -c "import json,sys; t=json.load(sys.stdin)['terms']['OnDemand']; print([d['pricePerUnit'] for x in t.values() for d in x['priceDimensions'].values()])"
 ```
 
-For reference only (eu-west-1, on-demand, September 2026): Ubuntu m8i.large 0.118 $/h; Windows m8i.large 0.210 $/h, so about twice that for m8i.xlarge. A full run lasts about 1-1.5 hours on Ubuntu and 2-3 hours on each Windows machine. At on-demand prices the three platforms cost at most about 3 $, and less on Spot. On top of that:
+For reference only (eu-west-1, on-demand, September 2026): Ubuntu m8i.large 0.118 $/h; Windows m8i.large 0.210 $/h, so about twice that for m8i.xlarge. A full run lasts about 1-1.5 hours on Ubuntu and 2-3 hours on the WSL machine. At on-demand prices the two platforms cost at most about 2 $, and less on Spot. On top of that:
 
 - each public IPv4 address, about 0.005 $/h;
 - the EBS volumes while they exist, a few cents;
@@ -100,7 +99,7 @@ For reference only (eu-west-1, on-demand, September 2026): Ubuntu m8i.large 0.11
 
 ```bash
 export CACTUS_TEST_PROFILE=<the profile the user named>
-tests/infra/scripts/full-run.sh                              # ubuntu, windows, wsl: the platforms, no AWS scenarios
+tests/infra/scripts/full-run.sh                              # ubuntu, wsl: the platforms, no AWS scenarios
 tests/infra/scripts/full-run.sh --aws                        # with the AWS scenarios
 tests/infra/scripts/full-run.sh --var enable_nat=true        # instances behind a NAT gateway
 tests/infra/scripts/full-run.sh --var existing_subnet_id=subnet-0abc   # in your own network
@@ -109,7 +108,7 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 
 | Option | Effect |
 |---|---|
-| `--platforms` | Any of `ubuntu`, `windows`, `wsl`, `scaleway`, `mac`. Default `ubuntu,windows,wsl` |
+| `--platforms` | Any of `ubuntu`, `wsl`, `scaleway`, `mac`. Default `ubuntu,wsl` |
 | `--suites` | Any of `unit e2e ui ext ext-editors` (default: all). `ext-editors`: the extension's tests again in Cursor and in Kiro |
 | `--no-desktop` | Leaves out the desktop checks |
 | `--aws` | The [AWS scenarios](#the-aws-scenarios), on every AWS machine (not on Scaleway) |
@@ -132,11 +131,10 @@ What runs where:
 
 | Script | What for |
 |---|---|
-| `test-suite.sh` | The four suites on Linux, WSL and macOS, as the machine's user; uploads `results.tgz` |
-| `windows-cactus.ps1` | The same on native Windows |
-| `ubuntu-agents.sh`, `windows-agents.ps1`, `wsl-agents.ps1`, `mac-agents.sh` | The desktop checks, one `PASS` or `FAIL` line per agent and editor |
-| `logins.sh`, `ubuntu-logins.sh`, `windows-logins.ps1`, `agents-prompt.sh` | The [logins](#signed-in-agents-and-editors): packed and uploaded, installed on each machine, and one prompt per agent in the desktop checks |
-| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `windows-podman.ps1` + `windows-editors.ps1`, `wsl-setup.ps1` + `windows-editors.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup. Cursor and Kiro are installed there, before the suites: the end-to-end suite checks Kiro's way in when Kiro is installed |
+| `test-suite.sh` | The four suites on Linux, WSL and macOS, as the machine's user; uploads `results.tgz` (`wsl-cactus.ps1` starts it in WSL, after the extension's tests from Windows) |
+| `ubuntu-agents.sh`, `wsl-agents.ps1`, `mac-agents.sh` | The desktop checks, one `PASS` or `FAIL` line per agent and editor |
+| `logins.sh`, `ubuntu-logins.sh`, `wsl-logins.ps1`, `agents-prompt.sh` | The [logins](#signed-in-agents-and-editors): packed and uploaded, installed on each machine, and one prompt per agent in the desktop checks |
+| `ubuntu-setup.sh`, `windows-setup.ps1` + `windows-setup-2.ps1` + `wsl-setup.ps1` + `windows-editors.ps1`, `mac-setup.sh` + `mac-install.sh` | Each machine's setup. Cursor and Kiro are installed there, before the suites: the end-to-end suite checks Kiro's way in when Kiro is installed |
 | `run.sh`, `linux-job.sh`, `win-job.sh`, `mac-job.sh`, `scaleway-mac.sh job` | Run a script on a machine ([Step by step](#step-by-step)) |
 | `push.sh`, `put-url.sh`, `get.sh` | The working tree up, results down |
 
@@ -252,7 +250,7 @@ What limits the damage if the key leaks is the key itself:
 ```bash
 export CACTUS_TEST_PROFILE=<the profile of the test machines>
 tests/infra/scripts/full-run.sh --platforms scaleway     # alone (the bucket is still created on AWS)
-tests/infra/scripts/full-run.sh --platforms ubuntu,windows,wsl,scaleway
+tests/infra/scripts/full-run.sh --platforms ubuntu,wsl,scaleway
 ```
 
 By hand, `scaleway-mac.sh` takes these commands:
@@ -277,7 +275,7 @@ The same as `full-run.sh`, one step at a time, for example after a failure with 
 export CACTUS_TEST_PROFILE=<the profile the user named>
 cd tests/infra/terraform
 terraform init
-terraform plan -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -out plan.tfplan   # add enable_windows / enable_wsl / enable_mac
+terraform plan -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -out plan.tfplan   # add enable_wsl / enable_mac
 terraform apply plan.tfplan
 ```
 
@@ -297,21 +295,16 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
   1. `run.sh <id> linux ubuntu-setup.sh`;
   2. `RESULTS_NAME=ubuntu linux-job.sh <id> ubuntu-cactus.sh` (the suites);
   3. `linux-job.sh <id> ubuntu-agents.sh` (the desktop checks).
-- **Windows, native**:
+- **Windows, WSL**:
   1. `run.sh <id> windows windows-setup.ps1`;
   2. reboot: `shutdown.exe /r /t 5 /f` through `run.sh`;
   3. `run.sh <id> windows windows-setup-2.ps1`, which checks that `tester` is logged on;
-  4. `as-tester.py windows-podman.ps1 --elevated`, its output run with `run.sh`;
-  5. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro);
-  6. `RESULTS_NAME=windows win-job.sh <id> windows-cactus.ps1`;
-  7. `win-job.sh <id> windows-agents.ps1`.
+  4. `win-job.sh <id> wsl-setup.ps1`, which imports Ubuntu's WSL image (checked against its SHA256SUMS) as `tester`'s distribution, with systemd, Docker Engine and the tools;
+  5. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro on Windows);
+  6. `RESULTS_NAME=wsl win-job.sh <id> wsl-cactus.ps1`;
+  7. `win-job.sh <id> wsl-agents.ps1`.
 
   The first VS Code start shows its welcome and trust dialogs. Take a screenshot (`Shot $SHOT_<name>`) and click them away (`[Mouse]::Click(x, y)`).
-- **Windows, WSL**: steps 1-3 of native Windows, then:
-  1. `win-job.sh <id> wsl-setup.ps1`, which imports Ubuntu's WSL image (checked against its SHA256SUMS) as `tester`'s distribution, with systemd, Docker Engine and the tools;
-  2. `win-job.sh <id> windows-editors.ps1` (Cursor and Kiro on Windows);
-  3. `RESULTS_NAME=wsl win-job.sh <id> wsl-cactus.ps1`;
-  4. `wsl-agents.ps1` followed by `windows-agents.ps1`, concatenated into one job.
 - **macOS on EC2**:
   1. Wait until no SSM command is in progress on the instance (`aws ssm list-commands --instance-id <id> --query "Commands[?Status=='InProgress'].DocumentName"`). An account's SSM Quick Setup may run `AWS-UpdateSSMAgent` as soon as the instance registers. A reboot in the middle of it leaves the Mac without its agent: unreachable, and not recovered by a root volume replacement.
   2. `run.sh <id> linux mac-setup.sh`: a random password for `ec2-user`, kept on the instance, autologin, reboot.
@@ -327,7 +320,7 @@ Presigned URLs carry the profile's temporary credentials for as long as they las
 
 ```bash
 cd tests/infra/terraform
-terraform destroy -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -var enable_windows=true -var enable_wsl=true -var enable_mac=true
+terraform destroy -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -var enable_wsl=true -var enable_mac=true
 ```
 
 A Mac dedicated host cannot be released before 24 hours from its allocation. After its instance is terminated, it is also scrubbed for up to a couple of hours, during which `destroy` fails on the host. Release it later and run `destroy` again. A host passed with `mac_host_id` is not Terraform's: release it yourself.
@@ -350,6 +343,6 @@ A Scaleway Mac mini deletes itself at its `deletable_at` (`scaleway-mac.sh info`
 Once the repository is public, GitHub's hosted runners are free for it. They can take over every suite except two:
 
 - the end-to-end scenarios on macOS: the macOS runners have no nested virtualization, so no colima;
-- those on Windows: the Windows runners have no WSL 2, so no Podman.
+- those on Windows: the Windows runners have no WSL 2, which Cactus needs there.
 
 Those two would stay here, or move to these machines registered as self-hosted runners. Not set up yet.

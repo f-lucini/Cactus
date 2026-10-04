@@ -1,4 +1,4 @@
-# A win-job.sh job, before the suites (native Windows and the WSL machine): Cursor and Kiro from
+# A win-job.sh job on the WSL machine, before the suites: Cursor and Kiro on Windows, from
 # their own user installers, each checked with Authenticode before it runs; not signed in, with
 # their remote extensions and settings without the trust and welcome prompts. Before the suites:
 # the end-to-end suite checks Kiro's way in when Kiro is installed (in WSL through interop, which
@@ -29,7 +29,7 @@ foreach ($app in 'Cursor', 'Kiro') {
   '{ "security.workspace.trust.enabled": false, "workbench.startupEditor": "none", "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none" }' | Set-Content "$env:APPDATA\$app\User\settings.json"
 }
 cursor --install-extension anysphere.remote-containers 2>&1 | Select-Object -Last 1
-cursor --install-extension anysphere.remote-wsl 2>&1 | Select-Object -Last 1   # the WSL machine's sessions
+cursor --install-extension anysphere.remote-wsl 2>&1 | Select-Object -Last 1   # the sessions in WSL
 kiro --install-extension jeanp413.open-remote-ssh 2>&1 | Select-Object -Last 1
 "cursor $(cursor --version | Select-Object -First 1); kiro $(kiro --version | Select-Object -First 1)"
 $global:LASTEXITCODE = [int](-not ((Get-Command cursor -ErrorAction SilentlyContinue) -and (Get-Command kiro -ErrorAction SilentlyContinue)))

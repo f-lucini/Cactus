@@ -1,11 +1,13 @@
-# Windows Server 2025 test machine, stage 1, as SYSTEM through run.sh. Then reboot
-# (`shutdown.exe /r /t 5 /f`) and run windows-setup-2.ps1.
+# The Windows side of the WSL test machine (Windows Server 2025), stage 1, as SYSTEM through
+# run.sh. Then reboot (`shutdown.exe /r /t 5 /f`) and run windows-setup-2.ps1. Cactus, Docker Engine
+# and the AWS CLI go into WSL later (wsl-setup.ps1): only what runs on Windows is installed here.
 # - a local user `tester` with a random password generated here (it never leaves the machine),
 #   logged on at the console (autologon), so GUI apps and WSL run in a real session; its password
 #   is the LSA secret Winlogon reads (as Sysinternals Autologon keeps it), a registry value only
 #   if LSA refuses it;
 # - the Authenticode signature of every .exe and .msi checked before it runs;
-# - Python, Git, Node, VS Code, the static Docker CLI, the WSL features.
+# - Git, Node (the extension's tests run from Windows), VS Code, the static Docker CLI, the WSL
+#   features.
 # Versions: bump the URLs below to the current releases before a run.
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force C:\setup, C:\tests | Out-Null
@@ -56,20 +58,15 @@ function Test-Signature([string]$file) {
   "$(Split-Path $file -Leaf): $($s.Status) $($s.SignerCertificate.Subject)"
 }
 $downloads = @{
-  'python.exe' = 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-amd64.exe'
   'git.exe'    = 'https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.5/Git-2.55.0.5-64-bit.exe'
   'node.msi'   = 'https://nodejs.org/dist/latest-v22.x/node-v22.23.3-x64.msi'
   'vscode.exe' = 'https://update.code.visualstudio.com/latest/win32-x64/stable'
-  'podman.msi' = 'https://github.com/podman-container-tools/podman/releases/download/v6.1.2/podman-installer-windows-amd64.msi'
   'docker.zip' = 'https://download.docker.com/win/static/stable/x86_64/docker-29.8.1.zip'
-  'awscli.msi' = 'https://awscli.amazonaws.com/AWSCLIV2.msi'   # the e2e suite checks the host profile with it
 }
 foreach ($k in $downloads.Keys) { Invoke-WebRequest -UseBasicParsing $downloads[$k] -OutFile "C:\setup\$k" }
 foreach ($k in $downloads.Keys) { if ($k -match '\.(exe|msi)$') { Test-Signature "C:\setup\$k" } }
-Start-Process C:\setup\python.exe -Wait -ArgumentList '/quiet','InstallAllUsers=1','PrependPath=1','Include_test=0'
 Start-Process C:\setup\git.exe -Wait -ArgumentList '/VERYSILENT','/NORESTART','/NOCANCEL','/SP-','/SUPPRESSMSGBOXES'
 Start-Process msiexec.exe -Wait -ArgumentList '/i','C:\setup\node.msi','/qn'
-Start-Process msiexec.exe -Wait -ArgumentList '/i','C:\setup\awscli.msi','/qn'
 Start-Process C:\setup\vscode.exe -Wait -ArgumentList '/VERYSILENT','/NORESTART','/MERGETASKS=!runcode,addtopath'
 Expand-Archive C:\setup\docker.zip -DestinationPath 'C:\Program Files' -Force
 [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','Machine') + ';C:\Program Files\docker', 'Machine')

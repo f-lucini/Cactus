@@ -56,8 +56,8 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
 - **Local state**, in `tests/infra/terraform/terraform.tfstate`, git-ignored: it names the account and the resources. Lost state: everything carries the tag `Project=cactus-platform-tests` ([Cleanup](infra/README.md#cleanup)).
 - **Pass every flag on every `plan` and `apply`.** An `enable_*` left out defaults to false, and Terraform destroys that machine. `full-run.sh` always passes all of them. By hand, write them in a `terraform.tfvars`, which is git-ignored like the state.
 - **Spot instances are one-time.** An interruption terminates the machine. `full-run.sh` notices, and that platform fails. Nothing resumes: run again.
-- **Nested virtualization** (WSL 2, Podman) exists only on 8th-generation Intel types (c8i, m8i, r8i) and is set with `cpu_options`. On another type, WSL 2 fails to start with no clear error.
-- **Windows needs `m8i.xlarge`**: WSL 2's virtual machine, the image builds and three editors do not fit in 8 GiB.
+- **Nested virtualization** (WSL 2) exists only on 8th-generation Intel types (c8i, m8i, r8i) and is set with `cpu_options`. On another type, WSL 2 fails to start with no clear error.
+- **The WSL machine needs `m8i.xlarge`**: WSL 2's virtual machine, the image builds and three editors do not fit in 8 GiB.
 - **The instance profile is new at every apply.** EC2 may refuse it for a few seconds after its creation ("Invalid IAM Instance Profile"). The AWS provider retries; if an apply still fails on it, apply again.
 - **A trust policy change takes about 2 minutes** to apply in IAM. Until then, AssumeRole on the new test role may be refused. The machines' setup lasts longer than that, so `full-run.sh` does not wait. A quick manual run right after `apply` may hit it.
 - **The test role is the product's template** (`iam/cactus-agent-role.yaml`), deployed as a CloudFormation stack. A template change is therefore tested by the next `--aws` run. Never fork it into Terraform.
