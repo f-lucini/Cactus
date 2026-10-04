@@ -8,6 +8,7 @@ When the agent needs an AWS permission the session lacks, or a host the [network
 - [Answering a request](#answering-a-request)
 - [Checks before you answer](#checks-before-you-answer)
 - [Requests for a host](#requests-for-a-host)
+- [Requests to push a branch](#requests-to-push-a-branch)
 - [What the agent receives](#what-the-agent-receives)
 - [Taking permissions back](#taking-permissions-back)
 - [Turning requests off](#turning-requests-off)
@@ -92,6 +93,10 @@ Allow these hosts? [y] yes, this session  [a] always on this workspace  [N] no:
 | `n` Deny | Denied; the agent is told not to ask again |
 
 A request names up to 10 host names, or `*.domain` patterns (warned about). There is nothing to edit: deny, and the agent can ask for a narrower host. A request goes back to the agent, unasked, when its host is on the deny list (only `egress.undeny` in your configuration lifts it), when every host is already allowed (the proxy's `403` said why: a private address, a port other than 443), or when the session's network is open. Approved hosts never reach private addresses; for those, use `egress.allow`.
+
+## Requests to push a branch
+
+In [clone mode](git.md#clone-mode), the agent asks with the same command for a branch of its copy to be pushed to your repository. You see its commits and diff and answer `y` or `n`; there is nothing to edit or save for later.
 
 ## What the agent receives
 

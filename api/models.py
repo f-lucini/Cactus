@@ -341,13 +341,17 @@ class SessionSummary(BaseModel):
 
 
 class PermissionRequestInfo(BaseModel):
-    """A pending permission request: an AWS permission, or hosts for the egress allowlist (type "network")."""
+    """A pending request: an AWS permission, hosts for the egress allowlist ("network"), or a branch ("git-push")."""
     id: str
     type: str = "aws-policy"
     profile: str
     reason: str
     statements: list[dict[str, Any]]
     hosts: list[str] = []
+    # type "git-push" (git clone mode): the branch, its commits and its diff (stat first).
+    branch: str = ""
+    commits: list[str] = []
+    diff: str = ""
     expected_calls: list[str] = []
     warnings: list[str] = []
     # Permissions granted earlier that the agent gives back with this request.

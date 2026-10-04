@@ -88,7 +88,8 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     item.request = p.request;
     const analysing = p.request.analysis?.status === 'running' ? ' · analysing…' : '';
     const giving = p.request.remove?.length ? ` · gives back ${p.request.remove.length}` : '';
-    const what = p.request.type === 'network' ? `network: ${(p.request.hosts || []).join(', ')}` : p.request.profile;
+    const what = p.request.type === 'network' ? `network: ${(p.request.hosts || []).join(', ')}`
+      : p.request.type === 'git-push' ? `push: ${p.request.branch}` : p.request.profile;
     item.description = `${truncate(what, 40)} - ${truncate(p.request.reason, 40)}${giving}${analysing}`;
     item.tooltip = this.buildTooltip(p);
     item.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
@@ -139,6 +140,8 @@ export class PermissionTreeProvider implements vscode.TreeDataProvider<Permissio
     md.appendMarkdown(`**Session:** ${p.sessionId}\n\n`);
     if (p.request.type === 'network') {
       md.appendMarkdown(`**Hosts:** `).appendText((p.request.hosts || []).join(', ')).appendMarkdown(`\n\n`);
+    } else if (p.request.type === 'git-push') {
+      md.appendMarkdown(`**Branch:** `).appendText(p.request.branch || '').appendMarkdown(`\n\n`);
     } else {
       md.appendMarkdown(`**Profile:** `).appendText(p.request.profile).appendMarkdown(`\n\n`);
     }

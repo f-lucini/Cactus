@@ -64,6 +64,7 @@ SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
 # `type` of a request: an AWS permission (the default), or hosts to reach.
 TYPE_AWS = "aws-policy"
 TYPE_NETWORK = "network"
+TYPE_GIT_PUSH = "git-push"  # git.clone: a branch of the session's copy, for the user's repository
 MAX_HOSTS = 10
 
 STATUS_APPROVED = "approved"
@@ -120,9 +121,24 @@ class NetworkRequest:
                 "expected_calls": self.expected_calls}
 
 
+@dataclass
+class PushRequest:
+    """A validated `git-push` request: a branch of the session's copy (git.clone)."""
+
+    id: str
+    reason: str
+    branch: str
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "type": TYPE_GIT_PUSH, "reason": self.reason, "branch": self.branch}
+
+
 def request_type(data: Any) -> str:
     """The `type` a request names; anything unreadable is left to the AWS parser to reject."""
-    return TYPE_NETWORK if isinstance(data, dict) and data.get("type") == TYPE_NETWORK else TYPE_AWS
+    if isinstance(data, dict) and data.get("type") in (TYPE_NETWORK, TYPE_GIT_PUSH):
+        return data["type"]
+    return TYPE_AWS
 
 
 @dataclass
@@ -214,7 +230,8 @@ class RequestChannel:
         )
         _unlink(self.requests_dir / f"req-{request_id}.json")
 
-    def log(self, request_id: str, status: str, message: str, request: Optional["PermissionRequest | NetworkRequest"] = None,
+    def log(self, request_id: str, status: str, message: str,
+            request: Optional["PermissionRequest | NetworkRequest | PushRequest"] = None,
             warnings: Optional[list[str]] = None, answer: Optional[str] = None, extra: Optional[dict[str, Any]] = None) -> None:
         entry: dict[str, Any] = {
             "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -280,7 +297,8 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
     if unknown:
         notes.append(f"fields ignored: {', '.join(unknown)}")
     if data.get("type", TYPE_AWS) != TYPE_AWS:
-        raise RequestError(f"'type' must be {TYPE_AWS!r} (an AWS permission, the default) or {TYPE_NETWORK!r} (hosts to reach)")
+        raise RequestError(f"'type' must be {TYPE_AWS!r} (an AWS permission, the default), {TYPE_NETWORK!r} "
+                           f"(hosts to reach) or {TYPE_GIT_PUSH!r} (a branch to push, in git clone mode)")
 
     profile = data.get("profile")
     if profile is None and len(profiles) == 1:
@@ -367,6 +385,66 @@ def parse_network_request(request_id: str, data: Any) -> NetworkRequest:
         expected_calls=[clean_text(c[:MAX_CALL_CHARS]) for c in calls[:MAX_EXPECTED_CALLS]],
         notes=notes,
     )
+
+
+def parse_push_request(request_id: str, data: Any) -> PushRequest:
+    """Turn an untrusted `git-push` request into a PushRequest: one branch name, and why."""
+    if not isinstance(data, dict):
+        raise RequestError("the request must be a JSON object")
+    _check_depth(data, 0)
+    notes: list[str] = []
+    unknown = sorted(set(data) - {"type", "reason", "branch"})
+    if unknown:
+        notes.append(f"fields ignored: {', '.join(unknown)}")
+    branch = data.get("branch")
+    if not isinstance(branch, str) or not branch:
+        raise RequestError("'branch' must name the branch of your copy to push")
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        notes.append("no reason given")
+        reason = "(no reason given)"
+    return PushRequest(id=request_id, reason=clean_text(reason[:MAX_REASON_CHARS]), branch=branch[:200], notes=notes)
+
+
+def format_push_request(request: PushRequest, target: str, commits: list[str], stat: str, diff: str,
+                        truncated: bool, incoming_ref: str) -> str:
+    """What the user sees before answering a `git-push` request: the commits, the files, the diff."""
+    bar = "=" * 60
+    out = [
+        "",
+        bar,
+        f"PUSH REQUEST {request.id}  (branch {clean_text(request.branch)} -> your repository, {target})",
+        bar,
+        "Reason:",
+        *(f"  {line}" for line in request.reason.splitlines()),
+        f"Commits ({len(commits)}):",
+        *([f"  {clean_text(c)[:200]}" for c in commits] or ["  (none: the branch is where it was)"]),
+        "Files:",
+        *(f"  {_printable(line)}" for line in stat.splitlines()),
+        "Diff:",
+        *(_printable(line) for line in diff.splitlines()),
+    ]
+    if truncated:
+        out.append(f"  ... (cut: the whole diff is `git diff <base> {incoming_ref}` in your repository)")
+    out += ["Warnings:", *(f"  ! {w}" for w in request.notes)] if request.notes else []
+    return "\n".join(out)
+
+
+def _printable(line: str) -> str:
+    """A line the agent wrote (its diff), for the terminal: no control characters, indentation kept."""
+    return "".join(ch if ch.isprintable() else " " for ch in line)[:500]
+
+
+PUSH_PROMPT = "Push it to your repository? [y] yes  [N] no: "
+
+
+def ask_push(prompt_input=input) -> str:
+    """'session' (push it), 'deny' or 'no-terminal'."""
+    try:
+        answer = prompt_input(PUSH_PROMPT).strip().lower()
+    except EOFError:
+        return "no-terminal"
+    return "session" if answer in ("y", "yes", "a", "always") else "deny"
 
 
 def check_network_request(request: NetworkRequest) -> list[str]:

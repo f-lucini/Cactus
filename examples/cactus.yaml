@@ -172,6 +172,9 @@ git:
   #     remotes: ["acme/*"]
   # ssh_key: ~/.cactus/git/deploy_key   # off by default; only for SSH-only remotes.
   #                                     # The container can read it: a deploy key, never yours.
+  clone: false              # true: the container gets a copy of the repository, never the
+                            # workspace; the agent asks for a branch to be pushed back
+  # push_branches: ["agent/*"]          # the branches it may have pushed (default agent/*)
 
 # ============================================================================
 # 6. Reports and monitoring                                     docs/reports.md

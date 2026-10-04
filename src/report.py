@@ -869,7 +869,8 @@ def _brief_request(entry: dict[str, Any]) -> dict[str, Any]:
         "answer": str(entry.get("answer") or ""),
         "profile": str(request.get("profile", "")),
         # A `network` request asks for hosts on the egress allowlist instead of statements.
-        "type": "network" if request.get("type") == "network" else "aws-policy",
+        "type": request.get("type") if request.get("type") in ("network", "git-push") else "aws-policy",
+        "branch": _clip(str(request.get("branch", "")), 200),
         "hosts": [_clip(str(h), 253) for h in request.get("hosts", [])][:20]
         if isinstance(request.get("hosts"), list) else [],
         "reason": _clip(str(request.get("reason", "")), MAX_TEXT_CHARS),
@@ -1124,6 +1125,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
             actions = "; ".join(", ".join(s.get("Action", [])) for s in r["statements"] if isinstance(s, dict))
             if r["type"] == "network":
                 actions = "network: " + ", ".join(r["hosts"])
+            elif r["type"] == "git-push":
+                actions = "git push: " + r["branch"]
             outcome = r["status"] + (f" ({r['answer']})" if r["answer"] else "")
             if r["edited"]:
                 granted = "; ".join(", ".join(s.get("Action", [])) for s in r["edited_statements"] if isinstance(s, dict))

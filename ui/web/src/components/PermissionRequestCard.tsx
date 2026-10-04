@@ -22,6 +22,7 @@ export function PermissionRequestCard({
   const [text, setText] = useState(() => JSON.stringify(request.statements, null, 2));
   const [error, setError] = useState<string | null>(null);
   const network = request.type === 'network';
+  const push = request.type === 'git-push';
 
   const parseEdited = (): PermissionStatement[] | null => {
     try {
@@ -55,8 +56,8 @@ export function PermissionRequestCard({
   return (
     <div data-testid="permission-request" style={{ border: `2px solid ${colors.warning}`, borderRadius: 8, backgroundColor: colors.warningBg, padding: 14, marginBottom: 12 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 8 }}>
-        <strong>{network ? 'Network request' : 'Request'} #{request.id}</strong>
-        <span style={s.muted}>{network ? 'egress allowlist' : `profile ${request.profile}`} · {new Date(request.received_at).toLocaleTimeString()}</span>
+        <strong>{network ? 'Network request' : push ? 'Push request' : 'Request'} #{request.id}</strong>
+        <span style={s.muted}>{network ? 'egress allowlist' : push ? `branch ${request.branch} → your repository` : `profile ${request.profile}`} · {new Date(request.received_at).toLocaleTimeString()}</span>
       </div>
 
       <p style={{ marginBottom: 10, fontSize: 14, whiteSpace: 'pre-wrap' }}>{request.reason}</p>
@@ -122,6 +123,17 @@ export function PermissionRequestCard({
         </div>
       )}
 
+      {push && (
+        <div style={{ fontSize: 13, marginBottom: 10 }}>
+          <strong>Commits ({(request.commits || []).length})</strong>
+          <ul style={{ margin: '4px 0 8px 20px' }}>
+            {(request.commits || []).map((c, i) => <li key={i} style={s.mono}>{c}</li>)}
+          </ul>
+          <strong>Diff</strong>
+          <pre style={{ ...s.pre, maxHeight: 400, overflow: 'auto' }}>{request.diff}</pre>
+        </div>
+      )}
+
       {request.statements.length > 0 && <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 4 }}>
         <strong style={{ fontSize: 13 }}>Statements ({request.statements.length})</strong>
         <Button kind="link" small onClick={() => setEditing((v) => !v)}>
@@ -145,11 +157,11 @@ export function PermissionRequestCard({
 
       <div style={{ ...s.row, marginTop: 10 }}>
         <Button kind="success" onClick={() => respond('approve')} disabled={loading || disabled}>
-          {editing ? 'Approve edited (this session)' : 'Approve (this session)'}
+          {push ? `Push ${request.branch}` : editing ? 'Approve edited (this session)' : 'Approve (this session)'}
         </Button>
-        <Button kind="primary" onClick={() => respond('always')} disabled={loading || disabled}>
+        {!push && <Button kind="primary" onClick={() => respond('always')} disabled={loading || disabled}>
           {editing ? 'Always (edited)' : 'Always (this workspace)'}
-        </Button>
+        </Button>}
         <Button kind="danger" onClick={() => respond('deny')} disabled={loading || disabled}>
           Deny
         </Button>

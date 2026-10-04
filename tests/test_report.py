@@ -315,7 +315,7 @@ class TestFindings:
         assert first["warnings"] == ["statement 1: Resource * without a condition"]
         assert first["edited"] is False and first["edited_statements"] == []
         assert second == {"time": "t2", "id": "2", "status": "rejected", "answer": "", "profile": "", "reason": "",
-                          "type": "aws-policy", "hosts": [],
+                          "type": "aws-policy", "hosts": [], "branch": "",
                           "statements": [], "expected_calls": [], "warnings": [], "message": "not valid JSON",
                           "edited": False, "edited_statements": []}
         # An edited request keeps the agent's statements and adds the user's.

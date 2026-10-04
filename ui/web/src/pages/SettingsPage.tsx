@@ -27,6 +27,8 @@ type Data = Record<string, unknown>;
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
+// git.push_branches: a branch name or glob (config.py, PUSH_BRANCH_PATTERN).
+const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
 // allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
 const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
 // What switching the list on starts from: Claude Code's file and shell tools.
@@ -633,6 +635,17 @@ function ConfigForm({ config, data, org, set }: {
             <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
               onChange={(v) => set(['git', 'credentials'], v)} />
           </Field>
+          <div style={GRID}>
+            <Field label="git.clone" hint="The container gets a copy of the repository, never the workspace; the agent asks for a branch to be pushed back, and you see its diff first.">
+              {bool(['git', 'clone'], !!config.git.clone)}
+            </Field>
+            <Field label="git.push_branches" hint="The branches the agent may have pushed back (globs); a branch is created or fast-forwarded, never the one checked out.">
+              {(id) => <ListEditor id={id} fixed={[]} value={asList(getPath(data, ['git', 'push_branches']))}
+                onChange={(v) => set(['git', 'push_branches'], v.length ? v : undefined)}
+                placeholder="agent/*" emptyLabel={`not set here: ${(config.git.push_branches || []).join(', ')}`}
+                pattern={BRANCH_GLOB} hint="a branch name or glob" />}
+            </Field>
+          </div>
           <More>
             <Field label="git.host_config" hint="Keys of your global git config to carry over. Keys that run a command or hand out credentials are refused.">
               {(id) => <ListEditor id={id} fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host"

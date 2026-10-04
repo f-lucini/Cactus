@@ -20,7 +20,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
                    egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
                    agent_title: str = "Claude Code", budget: Optional[list[str]] = None,
-                   allowed_tools: Optional[list[str]] = None) -> str:
+                   allowed_tools: Optional[list[str]] = None, push_branches: Optional[list[str]] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -39,6 +39,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         agent_title: the agent's name, as the text calls it.
         budget: the section on the session's budget (budget.context_lines), if it has one.
         allowed_tools: the tools the user allows (config `allowed_tools`), or None for all.
+        push_branches: in git clone mode, the branches the agent may ask to push; None otherwise.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -147,7 +148,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "- The statements should be `Allow` statements with `Action` and `Resource` (optional `Condition`), "
         "up to 10 per request. Anything else is shown to the user as a warning.",
         "",
-    ] + _network_request_lines(egress_hosts) + _granted_lines(grants) + [
+    ] + _network_request_lines(egress_hosts) + _push_request_lines(push_branches) + _granted_lines(grants) + [
         "## Session policy size limits",
         "",
         "- The inline session policy (your granted statements plus the tool's denies) is passed to AWS STS as the "
@@ -259,6 +260,33 @@ def _tool_lines(allowed_tools: Optional[list[str]]) -> list[str]:
             f"- The user allows only these tools (names or patterns): {names}. The host refuses any other tool "
             "call before it runs, with a message that says so. Do not try to reach the same result with another "
             "tool; tell the user which tool the task needs.", ""]
+
+
+def _push_request_lines(push_branches: Optional[list[str]]) -> list[str]:
+    """Git clone mode: how work gets back to the user's repository."""
+    if push_branches is None:
+        return []
+    names = ", ".join(f"`{b}`" for b in push_branches) or "none"
+    return [
+        "### Delivering your work (git clone mode)",
+        "",
+        "This workspace is a copy of the user's repository made for this session, with no remote: the user's "
+        "repository is not reachable from here, and the copy is deleted when the session ends. Commit your "
+        f"work on a branch whose name matches {names}, then ask for it to be pushed to the user's repository:",
+        "",
+        "```json",
+        '{"type": "git-push", "branch": "agent/fix-login", "reason": "Task: fix the login bug. Two commits, tests pass."}',
+        "```",
+        "",
+        f"- Sent and awaited like the other requests (`{PERM_COMMAND} request`, `{PERM_COMMAND} wait <id>`). "
+        "The user sees the commits and the diff before answering.",
+        "- `approved`: the user's branch of that name now points at your commit; pushing it on to a server is "
+        "the user's. A branch that already exists there is only fast-forwarded: if the answer says it is not "
+        "a fast-forward, rebase on the commit it names, or use a new branch. `denied` is final for that change.",
+        "- Ask before the session ends: branches never pushed are kept for the user under `refs/cactus/`, "
+        "unreviewed.",
+        "",
+    ]
 
 
 def _network_request_lines(egress_hosts: Optional[list[str]]) -> list[str]:

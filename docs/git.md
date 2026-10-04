@@ -11,6 +11,7 @@ Git works in the container for everyday use and, with a token you give it, for p
 - [What VS Code would otherwise bring in](#what-vs-code-would-otherwise-bring-in)
 - [Settings from your own git config](#settings-from-your-own-git-config)
 - [Protecting your machine's git](#protecting-your-machines-git)
+- [Clone mode](#clone-mode)
 - [Limits](#limits)
 - [How it works](#how-it-works)
 
@@ -113,6 +114,50 @@ Git on your machine runs the hooks and some settings of its repositories. So tha
   ```
 
 Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
+
+## Clone mode
+
+By default the container works in your workspace itself. With clone mode it gets a copy of the repository instead, and the agent's work reaches your repository only as branches you approve:
+
+```yaml
+git:
+  clone: true
+  push_branches: ["agent/*"]   # default
+```
+
+For one session: `-s git.clone=true`, or **Settings → Network and git** in the Web UI.
+
+1. **At start**, Cactus copies the repository's last commit, with its history, to `~/cactus-clones/<id>/<name>`, and the editor opens that copy. Uncommitted changes and untracked files (`.env`, `node_modules`, build output) stay behind; the start says so. The copy has no remote.
+2. **The agent commits on a branch** such as `agent/fix-login` and asks for it with `cactus-perm` (the agent is told how).
+3. **You see the commits and the diff** where the session runs, and answer:
+
+   ```
+   ============================================================
+   PUSH REQUEST 1726560000789  (branch agent/fix-login -> your repository, creates agent/fix-login)
+   ============================================================
+   Reason:
+     Task: fix the login bug. Two commits, tests pass.
+   Commits (2):
+     3f2a9c1 Check the session's expiry before the redirect
+     b81e004 Add a test for an expired session
+   Files:
+     src/login.py       | 6 ++++--
+     tests/test_login.py | 14 ++++++++++++++
+   Diff:
+   ...
+   Push it to your repository? [y] yes  [N] no:
+   ```
+
+4. **On `y`**, your repository's branch of that name points at the agent's commit: created if it does not exist, fast-forwarded if it does. Pushing it on to your server is yours to do, with your own credentials.
+
+What a push cannot do:
+
+- move a branch that is not in `push_branches`, or one checked out in your repository (`main` while you work on it): your working tree never changes;
+- rewrite a branch's history: a branch that is not a fast-forward is refused, and the agent is told to rebase or use a new branch.
+
+**At the end** of the session the copy is deleted. Branches the agent never had pushed are kept, unreviewed, under `refs/cactus/<session id>/` in your repository (the stop line names them): `git log refs/cactus/<session id>/agent/wip` to look, `git update-ref -d <ref>` to delete. After a crash, `cactus stop <workspace>` does the same.
+
+The copy costs the size of `.git` once per session. Requests need `cactus-perm`, so a session with no AWS access (`-p none`) or with `ask_access: false` cannot ask: its branches are kept at the end as above.
 
 ## Limits
 

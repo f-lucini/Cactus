@@ -51,8 +51,12 @@ export interface PermissionStatement {
 export interface PermissionRequestInfo {
   id: string;
   /** 'network': hosts for the egress allowlist (`hosts`), no profile or statements. */
-  type?: 'aws-policy' | 'network';
+  type?: 'aws-policy' | 'network' | 'git-push';
   hosts?: string[];
+  /** 'git-push' (git clone mode): the branch, its commits and its diff (stat first). */
+  branch?: string;
+  commits?: string[];
+  diff?: string;
   profile: string;
   reason: string;
   statements: PermissionStatement[];
@@ -373,6 +377,10 @@ export interface GitConfig {
   ssh_key?: string | null;
   /** Keys of the host's git config carried into the session. */
   host_config?: string[];
+  /** Clone mode: the container gets a copy of the repository; branches come back on approval. */
+  clone?: boolean;
+  /** The branches (globs) the agent may have pushed back in clone mode. */
+  push_branches?: string[];
 }
 
 export interface ConfigResponse {

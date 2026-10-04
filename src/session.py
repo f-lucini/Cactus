@@ -71,6 +71,18 @@ from .egress import (
 from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, guard_level,
                          inline_deny_statements, role_protection_deny)
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
+from .gitclone import (
+    CloneError,
+    GitClone,
+    allowed as push_allowed,
+    create as create_clone,
+    drop as drop_incoming,
+    fetch as fetch_branch,
+    finish as finish_clone,
+    push as push_branch,
+    remove as gitclone_remove,
+    valid_branch,
+)
 from .gitguard import describe_findings, snapshot_git_state
 from .host import detached, process_alive
 from .monitor import Monitor
@@ -84,21 +96,26 @@ from .permissions import (
     STATUS_APPROVED,
     STATUS_DENIED,
     STATUS_REJECTED,
+    TYPE_GIT_PUSH,
     TYPE_NETWORK,
     Incoming,
     NetworkRequest,
+    PushRequest,
     RequestChannel,
     RequestError,
     ask,
     ask_fix,
     ask_network,
+    ask_push,
     check_network_request,
     check_request,
     clean_text,
     edit_statements,
     format_network_request,
+    format_push_request,
     format_request,
     parse_network_request,
+    parse_push_request,
     parse_request,
     parse_statements,
     request_type,
@@ -536,6 +553,12 @@ class Session:
         # Passed to the detached auto-analysis so it reads the same config file.
         self.config_path = config_path
         self.workspace_path = os.path.abspath(workspace_path)
+        # The folder the container and the editor open: the workspace, or with
+        # git.clone the session's copy of its repository (gitclone.py).
+        self.folder = self.workspace_path
+        self.clone: Optional[GitClone] = None
+        # git-push requests already fetched into the repository (prepare_push_request), by request id.
+        self._pushes: dict[str, tuple[PushRequest, Any]] = {}
         self.launch_ide = launch_ide
         self.assume_yes = assume_yes
         self.session_id = generate_session_id()
@@ -633,6 +656,8 @@ class Session:
 
         print(f"Starting session {self.session_id}")
         print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
+        if self.config.git.clone:
+            self._prepare_clone()
 
         moved = migrate_shared_auth(self.layout.claude_auth) if CLAUDE_CODE in self.agents else []
         if moved:
@@ -818,7 +843,7 @@ class Session:
             except (sshremote.SSHRemoteError, OSError) as e:
                 raise SessionError(f"{self.editor.name}: {e}") from e
         protected = write_devcontainer_json(
-            Path(self.workspace_path), self.ws_hash, self.session_id, self.network,
+            Path(self.folder), self.ws_hash, self.session_id, self.network,
             ask_access=self.config.ask_access and aws_credentials,
             agent_cli=self.config.agent_cli,
             extensions=self.config.extensions,
@@ -851,7 +876,7 @@ class Session:
         if self.editor.attach == ATTACH_SSH:
             self._start_ssh_container()
         if self.launch_ide:
-            opened, message = open_in_devcontainer(self.workspace_path, self.editor, self.ws_hash)
+            opened, message = open_in_devcontainer(self.folder, self.editor, self.ws_hash)
             print(message)
             if not opened:
                 # Said where the user looks, not only on a terminal nobody may be watching (the Web UI's server).
@@ -868,7 +893,7 @@ class Session:
                   f"or later (Open Remote - SSH, shipped with cactus), which it needs to attach: "
                   f"{install_extension_command(editor)}")
         try:
-            container = sshremote.start_container(Path(self.workspace_path))
+            container = sshremote.start_container(Path(self.folder))
             print(sshremote.prepare_editor_server(container, editor,
                                                   session_extensions(self.agents, editor, self.config.extensions),
                                                   self._ssh_editor_settings()))
@@ -884,7 +909,7 @@ class Session:
         with the Dev Containers extensions' portsAttributes: the user forwards
         what they need from the editor's Ports view.
         """
-        generated = json.loads((Path(self.workspace_path) / ".devcontainer" / "devcontainer.json")
+        generated = json.loads((Path(self.folder) / ".devcontainer" / "devcontainer.json")
                                .read_text(encoding="utf-8"))
         return {**generated["customizations"]["vscode"]["settings"],
                 "remote.portsAttributes": generated.get("portsAttributes", {}),
@@ -942,10 +967,11 @@ class Session:
             self._report_git_findings()
             teardown_container(self.workspace_path, self.ws_hash, self.session_dir,
                                recreated=self.editor.recreates_container)
-            close_editor_window(self.workspace_path, self.ws_hash, self.editor)
+            close_editor_window(self.folder, self.ws_hash, self.editor)
             # Last, with the container gone: nothing can write to the
             # transcripts any more, and everything copied is checked once more.
             self._stop_journal()
+            self._finish_clone()
             if self.budget:
                 self.budget.final()  # the session's last count, for the UI
         finally:
@@ -1394,7 +1420,8 @@ class Session:
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
                 agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget,
-                allowed_tools=self.config.allowed_tools)
+                allowed_tools=self.config.allowed_tools,
+                push_branches=self.config.git.push_branches if self.clone else None)
         elif self.config.no_aws and budget:
             # No AWS rules to give, but the token budget is checked all the
             # same: the agents are told it. Only theirs: without AWS the
@@ -1596,6 +1623,44 @@ class Session:
               f"{', ' + ', '.join(self.config.egress.allow + self.config.git.hosts) if self.config.egress.allow or self.config.git.hosts else ''}. "
               f"Refusals are logged to {self.egress.log_file}")
 
+    def _prepare_clone(self) -> None:
+        """
+        git.clone: copy the workspace's repository for the session; the copy
+        is the folder the container and the editor open (gitclone.py).
+        """
+        destination = self.layout.clones / f"{self.ws_hash}-{self.session_id}" / Path(self.workspace_path).name
+        try:
+            self.clone = create_clone(Path(self.workspace_path), destination)
+        except CloneError as e:
+            raise SessionError(f"git.clone: {e}") from e
+        self.folder = str(destination)
+        check_workspace_location(destination.resolve(), Path.home().resolve())
+        print(f"Git clone mode: the container works on a copy, {destination} (at {self.clone.head[:12]}"
+              f"{', branch ' + self.clone.branch if self.clone.branch else ''}); your workspace is not mounted. "
+              f"Branches come back only when you approve them: {', '.join(self.config.git.push_branches)}.")
+        for note in self.clone.notes:
+            print(f"  Note: {note}")
+        if not self.config.ask_access or self.config.no_aws:
+            print("  Warning: without cactus-perm in the container (ask_access, AWS access) the agent cannot ask "
+                  "for a push; its branches are saved in your repository when the session ends.")
+
+    def _finish_clone(self) -> None:
+        """The copy's branches saved under refs/cactus/<session id>/ in the workspace's repository; the copy deleted."""
+        if self.clone is None:
+            return
+        clone, self.clone = self.clone, None
+        for _request, fetched in self._pushes.values():  # asked for, never answered
+            drop_incoming(clone, fetched)
+        try:
+            saved = finish_clone(clone, self.session_id)
+        except CloneError as e:
+            print(f"Warning: the branches of the copy could not be saved ({e}); the copy was deleted.")
+            return
+        if saved:
+            print(f"Git clone mode: {len(saved)} branch(es) of the session saved in {clone.source}: "
+                  f"{', '.join(saved)} (git log <ref>; delete with git update-ref -d <ref>).")
+        self.metadata.git = {**(self.metadata.git or {}), "saved_refs": saved}
+
     def _prepare_git(self) -> None:
         """
         The container's git config, and its HTTPS tokens when `git.credentials`
@@ -1606,7 +1671,7 @@ class Session:
             self.git = prepare_git(self.config.git, self.layout.git_dir(self.session_id))
         except (GitAccessError, OSError) as e:
             raise SessionError(f"git: {e}") from e
-        self.metadata.git = self.git.to_dict()
+        self.metadata.git = {**self.git.to_dict(), **({"clone": self.clone.to_dict()} if self.clone else {})}
         print(self.git.describe())
         self._note_extensions()
 
@@ -1727,6 +1792,9 @@ class Session:
         """
         if request_type(incoming.data) == TYPE_NETWORK:
             self._handle_network_request(incoming, prompt_input)
+            return
+        if request_type(incoming.data) == TYPE_GIT_PUSH:
+            self._handle_push_request(incoming, prompt_input)
             return
         channel = self._channel
         # `e` opens the configured editor (config `editor`, e.g. vim), else the
@@ -1899,6 +1967,81 @@ class Session:
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {}),
                                **({"removed": [g.id for g in removed]} if removed else {})})
+
+    def prepare_push_request(self, incoming: Incoming) -> tuple[PushRequest, Any]:
+        """
+        Read a `git-push` request and bring the branch from the session's copy
+        into a ref of its own in the workspace's repository, with its diff
+        (gitclone.fetch). Done once per request; the user's branches do not move.
+
+        Raises:
+            RequestError: not in clone mode, a branch the user does not allow,
+                or one the copy does not have.
+        """
+        if incoming.id in self._pushes:
+            return self._pushes[incoming.id]
+        if incoming.error:
+            raise RequestError(incoming.error)
+        if self.clone is None:
+            raise RequestError("this session works on the workspace itself (git.clone is off): commit there, "
+                               "there is nothing to push")
+        request = parse_push_request(incoming.id, incoming.data)
+        if not valid_branch(request.branch):
+            raise RequestError(f"{request.branch!r} is not a branch name")
+        patterns = self.config.git.push_branches
+        if not push_allowed(request.branch, patterns):
+            raise RequestError(f"{request.branch} is not a branch you may push: the user allows "
+                               f"{', '.join(patterns) or 'none'}. Commit on a branch with such a name")
+        try:
+            fetched = fetch_branch(self.clone, request.branch, request.id)
+        except CloneError as e:
+            raise RequestError(f"{request.branch}: {e}") from e
+        self._pushes[incoming.id] = (request, fetched)
+        return request, fetched
+
+    def _handle_push_request(self, incoming: Incoming, prompt_input) -> None:
+        """
+        A `git-push` request: show the commits and the diff, and on approval
+        move the user's branch to the agent's commit (gitclone.push: a new
+        branch, or a fast-forward of one that is not checked out).
+        """
+        channel = self._channel
+        try:
+            request, fetched = self.prepare_push_request(incoming)
+        except RequestError as e:
+            print(f"\nPush request {incoming.id} returned to the agent: {e}")
+            channel.log(incoming.id, STATUS_REJECTED, str(e), extra={"raw": _clip_raw(incoming.data)})
+            channel.respond(incoming.id, STATUS_REJECTED, f"could not be applied as sent: {e}. Fix it and send it again.")
+            return
+        self._pushes.pop(incoming.id, None)
+        target = (f"fast-forwards {request.branch} from {fetched.current[:12]}" if fetched.current
+                  else f"creates {request.branch}")
+        print(format_push_request(request, target, fetched.commits, fetched.stat, fetched.diff, fetched.truncated,
+                                  fetched.ref))
+        record = {"commit": fetched.commit, "base": fetched.base, "commits": fetched.commits[:MAX_PUSH_LOGGED],
+                  "stat": fetched.stat[-4000:]}
+        try:
+            answer = ask_push(prompt_input)
+            if answer in ("deny", "no-terminal"):
+                message = "denied by the user" if answer == "deny" else "denied: no terminal on the host to answer on"
+                print(f"Request {request.id}: {message}.")
+                channel.log(request.id, STATUS_DENIED, message, request, request.notes, answer, extra=record)
+                channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
+                return
+            try:
+                push_branch(self.clone, request.branch, fetched)
+            except CloneError as e:
+                print(f"Request {request.id}: not pushed: {e}.")
+                channel.log(request.id, STATUS_REJECTED, str(e), request, request.notes, answer, extra=record)
+                channel.respond(request.id, STATUS_REJECTED, f"not pushed: {e}")
+                return
+        finally:
+            drop_incoming(self.clone, fetched)
+        message = (f"approved: {request.branch} in the user's repository is now {fetched.commit[:12]} "
+                   f"({len(fetched.commits)} commit(s)). The user pushes it on from there.")
+        print(f"Request {request.id}: pushed; {request.branch} is {fetched.commit[:12]} in {self.clone.source}.")
+        channel.log(request.id, STATUS_APPROVED, message, request, request.notes, answer, extra=record)
+        channel.respond(request.id, STATUS_APPROVED, message, extra={"branch": request.branch, "commit": fetched.commit})
 
     def _handle_network_request(self, incoming: Incoming, prompt_input) -> None:
         """
@@ -2394,6 +2537,8 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
         except Exception as e:  # the workspace's copy was written by the container
             print(f"Warning: cannot sync the {agent.title} login: {e}")
 
+    recover_clones(workspace_path, ws_hash, layout)
+
     if active:
         session_dir = layout.session_dir(active["session_id"])
         delete_credential_files(layout.aws_dir(active["session_id"]))
@@ -2415,6 +2560,33 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
 
     print("No active session on this workspace.")
     return False
+
+
+MAX_PUSH_LOGGED = 50
+
+
+def recover_clones(workspace_path: str, ws_hash: str, layout: Layout) -> None:
+    """
+    git.clone: the copies a session that died left of this workspace, its
+    branches saved and the copy deleted, as its own stop would have. Called
+    with no session alive on the workspace.
+    """
+    try:
+        leftovers = sorted(p for p in layout.clones.glob(f"{ws_hash}-cactus-*") if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return
+    for directory in leftovers:
+        session_id = directory.name[len(ws_hash) + 1:]
+        meta = load_metadata(layout.session_dir(session_id))
+        head = ((meta.git or {}).get("clone") or {}).get("head", "") if meta else ""
+        clone = GitClone(source=Path(workspace_path), path=directory / Path(workspace_path).name, head=head)
+        try:
+            saved = finish_clone(clone, session_id)
+            if saved:
+                print(f"Saved the branches of session {session_id}'s copy: {', '.join(saved)}")
+        except CloneError as e:
+            print(f"Warning: the branches of session {session_id}'s copy could not be saved ({e}); it was deleted.")
+        gitclone_remove(directory)
 
 
 def clean_up_orphans(layout: Optional[Layout] = None) -> list[Notification]:

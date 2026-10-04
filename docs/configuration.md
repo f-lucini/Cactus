@@ -73,6 +73,8 @@ See [Network access](egress.md) and [Git security](git.md).
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
 | `git.ssh_key` | none | A private key for SSH remotes; anything in the container can read it. See [SSH keys](git.md#ssh-keys). CLI: `--git ssh_key=false` |
+| `git.clone` | `false` | [Clone mode](git.md#clone-mode): the container works on a copy of the repository; branches come back to yours only when you approve them. `-s git.clone=true` for one session |
+| `git.push_branches` | `["agent/*"]` | In clone mode, the branches (globs) the agent may have pushed back |
 | `git.host_config` | `[]` | Keys of your global git config to [carry over](git.md#settings-from-your-own-git-config) (`pull.rebase`, `core.autocrlf`); keys that run commands or give credentials are refused. CLI: `--git host_config=` |
 
 ## 6. Reports and monitoring

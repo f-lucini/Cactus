@@ -37,8 +37,12 @@ export interface PermissionStatement {
 export interface PermissionRequestInfo {
   id: string;
   /** 'network': hosts for the egress allowlist (`hosts`), no profile or statements. */
-  type?: 'aws-policy' | 'network';
+  type?: 'aws-policy' | 'network' | 'git-push';
   hosts?: string[];
+  /** 'git-push' (git clone mode): the branch, its commits and its diff (stat first). */
+  branch?: string;
+  commits?: string[];
+  diff?: string;
   profile: string;
   reason: string;
   statements: PermissionStatement[];

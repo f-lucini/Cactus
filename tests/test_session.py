@@ -2,6 +2,7 @@
 
 import builtins
 import json
+import subprocess as subprocess_module
 import os
 import signal
 import time
@@ -1742,6 +1743,97 @@ class TestNetworkRequests:
             assert answer["status"] == "rejected" and reason in answer["message"]
         finally:
             session.stop()
+
+
+REAL_POPEN = subprocess_module.Popen
+
+
+class TestGitClone:
+    """git.clone: the container gets a copy of the repository; a branch comes back only when the user says so."""
+
+    @pytest.fixture(autouse=True)
+    def git_repo(self, monkeypatch, workspace, quiet_host):
+        import subprocess
+
+        # quiet_host fakes Popen (the automatic report's spawn), which git needs; no report runs here.
+        monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
+        for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+                           "GIT_COMMITTER_EMAIL": "t@example.com"}.items():
+            monkeypatch.setenv(key, value)
+        self.run = lambda cwd, *args: subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                                                     text=True).stdout.strip()
+        self.run(workspace, "init", "-q", "-b", "main")
+        (workspace / "app.py").write_text("v1\n")
+        self.run(workspace, "add", ".")
+        self.run(workspace, "commit", "-qm", "v1")
+
+    def start(self, monkeypatch, layout, workspace):
+        from cactus.config import GitConfig
+
+        sts, _ = stubbed_sts(assume_role_responses=1)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(git=GitConfig(clone=True)), workspace, layout)
+        session.start()
+        return session
+
+    def test_the_container_works_on_a_copy_and_a_push_needs_the_user(self, monkeypatch, quiet_host, layout,
+                                                                      workspace, capsys):
+        session = self.start(monkeypatch, layout, workspace)
+        folder = Path(session.folder)
+        try:
+            assert folder.parent.parent == layout.clones and folder.name == workspace.name
+            assert (folder / ".devcontainer" / "devcontainer.json").exists()
+            assert not (workspace / ".devcontainer").exists()  # the workspace is never mounted
+            context = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert '"type": "git-push"' in context and "`agent/*`" in context
+            # The agent's work, in the copy.
+            self.run(folder, "checkout", "-q", "-b", "agent/fix")
+            (folder / "app.py").write_text("v2\n")
+            self.run(folder, "commit", "-qam", "v2")
+            commit = self.run(folder, "rev-parse", "HEAD")
+
+            drop_request(session, "400", {"type": "git-push", "branch": "main", "reason": "x"})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("a branch the user does not allow is not asked"))
+            assert read_response(session, "400")["status"] == "rejected"
+            assert "not a branch you may push" in read_response(session, "400")["message"]
+
+            drop_request(session, "401", {"type": "git-push", "branch": "agent/fix", "reason": "Task: fix"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            out = capsys.readouterr().out
+            assert "PUSH REQUEST 401" in out and "+v2" in out
+            answer = read_response(session, "401")
+            assert answer["status"] == "approved" and answer["commit"] == commit
+            assert self.run(workspace, "rev-parse", "agent/fix") == commit
+            assert (workspace / "app.py").read_text() == "v1\n"
+        finally:
+            session.stop()
+        assert not folder.exists()
+        assert load_metadata(session.session_dir).git["clone"]["source"] == str(workspace.resolve())
+
+    def test_unpushed_work_is_kept_under_refs_cactus(self, monkeypatch, quiet_host, layout, workspace):
+        session = self.start(monkeypatch, layout, workspace)
+        folder = Path(session.folder)
+        self.run(folder, "checkout", "-q", "-b", "agent/wip")
+        (folder / "app.py").write_text("wip\n")
+        self.run(folder, "commit", "-qam", "wip")
+        session.stop()
+        assert self.run(workspace, "for-each-ref", "--format=%(refname)", "refs/cactus") == \
+            f"refs/cactus/{session.session_id}/agent/wip"
+        assert self.run(workspace, "branch", "--list", "agent/*") == ""
+
+    def test_a_dead_sessions_copy_is_saved_and_removed_by_cactus_stop(self, monkeypatch, quiet_host, layout,
+                                                                       workspace):
+        from cactus.session import stop_workspace
+
+        session = self.start(monkeypatch, layout, workspace)
+        folder = Path(session.folder)
+        self.run(folder, "checkout", "-q", "-b", "agent/crash")
+        (folder / "app.py").write_text("crash\n")
+        self.run(folder, "commit", "-qam", "crash")
+        layout.active_file(session.ws_hash).unlink()  # the process died
+        stop_workspace(str(workspace), layout)
+        assert not folder.exists()
+        assert f"refs/cactus/{session.session_id}/agent/crash" in self.run(workspace, "for-each-ref")
 
 
 class TestRemovingPermissions:

@@ -659,3 +659,21 @@ class TestAllowedTools:
         with pytest.raises(ValueError, match="allowed_tools"):
             Config._from_dict({"allowed_tools": value})
 
+
+
+class TestGitClone:
+    def test_off_by_default_with_agent_branches(self):
+        git = Config._from_dict({}).git
+        assert git.clone is False and git.push_branches == ["agent/*"]
+        git = Config._from_dict({"git": {"clone": True, "push_branches": "wip/*"}}).git
+        assert git.clone is True and git.push_branches == ["wip/*"]
+
+    @pytest.mark.parametrize("git, message", [
+        ({"clone": "yes"}, "git.clone"),
+        ({"push_branches": ["a..b"]}, "push_branches"),
+        ({"push_branches": ["-f"]}, "push_branches"),
+        ({"push_branches": ["/x"]}, "push_branches"),
+    ])
+    def test_rejects(self, git, message):
+        with pytest.raises(ValueError, match=message):
+            Config._from_dict({"git": git})

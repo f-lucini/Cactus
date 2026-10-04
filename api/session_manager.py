@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 from cactus.budget import load_usage
 from cactus.config import Config, Layout
 from cactus.permissions import (
+    TYPE_GIT_PUSH,
     TYPE_NETWORK,
     Incoming,
     RequestError,
@@ -251,6 +252,9 @@ class SessionManager:
             if request_type(item.data) == TYPE_NETWORK:
                 self._poll_network_request(managed, item)
                 continue
+            if request_type(item.data) == TYPE_GIT_PUSH:
+                self._poll_push_request(managed, item)
+                continue
             try:
                 request, state, removed, _candidate = session.prepare_request(item)
             except (RequestError, PolicyError):
@@ -304,6 +308,28 @@ class SessionManager:
             id=request.id, type=TYPE_NETWORK, profile="", reason=request.reason, statements=[],
             hosts=request.hosts, expected_calls=request.expected_calls,
             warnings=check_network_request(request), analysis={"status": "off"}, received_at=_now(),
+        )
+        managed.pending_requests[item.id] = info
+        managed.incoming[item.id] = item
+        self._broadcast(WSEvent(type=WSEventType.PERMISSION_REQUEST, session_id=managed.session_id,
+                                data=info.model_dump()))
+
+    def _poll_push_request(self, managed: ManagedSession, item: Incoming) -> None:
+        """A `git-push` request (git clone mode): fetched into the repository and shown with its diff."""
+        session = managed.session
+        try:
+            request, fetched = session.prepare_push_request(item)
+        except RequestError:
+            try:
+                session._handle_request(item, _unexpected_prompt)  # rejected, never asked
+            except Exception:  # the next poll answers it again  # nosec B110
+                pass
+            return
+        info = PermissionRequestInfo(
+            id=request.id, type=TYPE_GIT_PUSH, profile="", reason=request.reason, statements=[],
+            branch=request.branch, commits=fetched.commits, diff=fetched.stat + "\n\n" + fetched.diff
+            + ("\n... (cut)" if fetched.truncated else ""),
+            warnings=list(request.notes), analysis={"status": "off"}, received_at=_now(),
         )
         managed.pending_requests[item.id] = info
         managed.incoming[item.id] = item
@@ -773,9 +799,9 @@ class SessionManager:
             if item is None:
                 return False
 
-            network = info.type == TYPE_NETWORK
+            network = info.type in (TYPE_NETWORK, TYPE_GIT_PUSH)
             if network:
-                # Hosts: nothing to edit or analyse; the core applies the answer.
+                # Hosts or a branch: nothing to edit or analyse; the core applies the answer.
                 del managed.pending_requests[request_id]
                 del managed.incoming[request_id]
                 managed.answering.add(request_id)
@@ -811,7 +837,7 @@ class SessionManager:
             try:
                 session._handle_request(item, lambda _prompt: answer_key[action])
             except Exception as e:
-                raise SessionError(f"Failed to apply the network request: {e}") from e
+                raise SessionError(f"Failed to apply the {info.type} request: {e}") from e
             finally:
                 with self._lock:
                     managed.answering.discard(request_id)

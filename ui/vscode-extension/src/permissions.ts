@@ -25,11 +25,12 @@ export function describeStatement(s: PermissionStatement): string {
 export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   const r = ref.request;
   const network = r.type === 'network';
+  const push = r.type === 'git-push';
   const lines = [
-    `# ${network ? 'Network' : 'Permission'} request #${r.id}`,
+    `# ${network ? 'Network' : push ? 'Push' : 'Permission'} request #${r.id}`,
     '',
     `- Session: ${ref.sessionId}`,
-    network ? '- Egress allowlist: HTTPS on port 443' : `- Profile: ${r.profile}`,
+    network ? '- Egress allowlist: HTTPS on port 443' : push ? `- Branch: ${r.branch} → your repository` : `- Profile: ${r.profile}`,
     `- Received: ${new Date(r.received_at).toLocaleString()}`,
     '',
     '## Reason',
@@ -59,6 +60,9 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   if (network) {
     lines.push('## Hosts to allow', '', ...(r.hosts || []).map((h) => `- \`${h}\``), '');
   }
+  if (push) {
+    lines.push('## Commits', '', ...(r.commits || []).map((c) => `- \`${c}\``), '', '## Diff', '', '```diff', r.diff || '', '```', '');
+  }
   if (r.statements.length > 0) {
     lines.push('## Statements', '', '```json', JSON.stringify(r.statements, null, 2), '```', '');
   }
@@ -73,6 +77,7 @@ export async function answerRequest(api: ApiClient, ref: PermissionRef, preset?:
   const r = ref.request;
   let action: PermissionAction | 'edit' | undefined = preset;
   const network = r.type === 'network';
+  const push = r.type === 'git-push';
   if (!action) {
     const answers = [
       { label: '$(check) Approve for this session', description: 'y', value: 'approve' as const },
@@ -81,10 +86,11 @@ export async function answerRequest(api: ApiClient, ref: PermissionRef, preset?:
       { label: '$(close) Deny', description: 'n', value: 'deny' as const },
     ];
     const pick = await vscode.window.showQuickPick(
-      network ? answers.filter((a) => a.value !== 'edit') : answers,
+      push ? answers.filter((a) => a.value === 'approve' || a.value === 'deny')
+        : network ? answers.filter((a) => a.value !== 'edit') : answers,
       {
-        title: network ? `Network request #${r.id}: ${(r.hosts || []).join(', ')}` : `Permission request #${r.id} (${r.profile})`,
-        placeHolder: `${r.reason.slice(0, 80)} — ${network ? `${(r.hosts || []).length} host(s)` : `${r.statements.length} statement(s)`}${r.warnings.length ? `, ${r.warnings.length} warning(s)` : ''}`,
+        title: push ? `Push request #${r.id}: ${r.branch}` : network ? `Network request #${r.id}: ${(r.hosts || []).join(', ')}` : `Permission request #${r.id} (${r.profile})`,
+        placeHolder: `${r.reason.slice(0, 80)} — ${push ? `${(r.commits || []).length} commit(s)` : network ? `${(r.hosts || []).length} host(s)` : `${r.statements.length} statement(s)`}${r.warnings.length ? `, ${r.warnings.length} warning(s)` : ''}`,
       }
     );
     if (!pick) {

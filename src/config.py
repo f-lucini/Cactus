@@ -158,6 +158,10 @@ GIT_IDENTITY_HOST = "host"
 GIT_IDENTITY_NONE = "none"
 GIT_IDENTITY_SET = "set"
 DEFAULT_GIT_USERNAME = "x-access-token"
+# git.clone: the branches the agent may have pushed back, by default.
+DEFAULT_PUSH_BRANCHES = ("agent/*",)
+# A branch glob of git.push_branches: what a branch name may hold, plus * and ?.
+PUSH_BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$")
 GIT_HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+(:\d{1,5})?$")
 # owner/repo globs; no whitespace (the helper splits on it) and no leading '/'.
 GIT_REMOTE_PATTERN = re.compile(r"^[A-Za-z0-9*?._\[\]!-][A-Za-z0-9*?._/\[\]!-]{0,199}$")
@@ -476,6 +480,11 @@ class GitConfig:
     keys of your global git config to carry into the session (empty by
     default), for the settings you actually work with; keys that would let a
     repository run a command or redirect credentials are refused.
+
+    `clone` (off by default): the container gets a copy of the repository
+    (gitclone.py) instead of the workspace itself; the agent asks for a
+    branch to be pushed back, and only branches matching `push_branches`
+    can be.
     """
 
     identity: str = GIT_IDENTITY_HOST
@@ -484,6 +493,8 @@ class GitConfig:
     credentials: list[GitCredential] = field(default_factory=list)
     ssh_key: Optional[Path] = None
     host_config: list[str] = field(default_factory=list)
+    clone: bool = False
+    push_branches: list[str] = field(default_factory=lambda: list(DEFAULT_PUSH_BRANCHES))
 
     @property
     def hosts(self) -> list[str]:
@@ -1431,7 +1442,7 @@ def parse_git(value: Any) -> GitConfig:
         return GitConfig()
     if not isinstance(value, dict):
         raise ValueError("git must be a mapping with 'identity' and/or 'credentials'")
-    unknown = sorted(set(value) - {"identity", "credentials", "ssh_key", "host_config"})
+    unknown = sorted(set(value) - {"identity", "credentials", "ssh_key", "host_config", "clone", "push_branches"})
     if unknown:
         raise ValueError(f"git: unknown keys {', '.join(unknown)}")
 
@@ -1459,6 +1470,19 @@ def parse_git(value: Any) -> GitConfig:
     if not isinstance(host_config, list) or not all(isinstance(k, str) for k in host_config):
         raise ValueError("git.host_config must be a list of git config keys (pull.rebase, core.autocrlf)")
     git.host_config = [_git_config_key(k) for k in dict.fromkeys(host_config)]
+
+    if "clone" in value:
+        if not isinstance(value["clone"], bool):
+            raise ValueError("git.clone must be true or false")
+        git.clone = value["clone"]
+    if value.get("push_branches") is not None:
+        branches = value["push_branches"]
+        if isinstance(branches, str):
+            branches = [branches]
+        if not isinstance(branches, list) or not all(isinstance(b, str) and PUSH_BRANCH_PATTERN.match(b)
+                                                      and ".." not in b for b in branches):
+            raise ValueError("git.push_branches must be a list of branch names or globs (agent/*)")
+        git.push_branches = list(dict.fromkeys(branches))
 
     if value.get("ssh_key") is not None:
         key = value["ssh_key"]
@@ -2007,6 +2031,15 @@ class Layout:
 
     def workspace_policy_file(self, workspace_hash: str, profile: str) -> Path:
         return self.workspace_dir(workspace_hash) / "policies" / f"{profile}.json"
+
+    @property
+    def clones(self) -> Path:
+        """
+        git.clone: the sessions' copies of their repositories. Next to the
+        base, not in it: the copy is the folder the container mounts, and
+        nothing under the base is ever mounted whole.
+        """
+        return self.base.parent / "cactus-clones"
 
     def workspace_egress_file(self, workspace_hash: str) -> Path:
         """The hosts the user approved with `a` for this workspace (egress allowlist)."""
