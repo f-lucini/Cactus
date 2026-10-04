@@ -1,6 +1,6 @@
 # Platforms and container engines
 
-Cactus runs on Windows (from a WSL shell or from PowerShell), macOS and Linux. Every platform needs:
+Cactus runs on Windows (inside WSL), macOS and Linux. Every platform needs:
 
 - A container engine that the `docker` command reaches ([Container engines](#container-engines)).
 - An editor on the same machine (VS Code with the Dev Containers extension, or experimental Cursor or Kiro), with its command (`code`, `cursor`, `kiro`) on the `PATH` ([Agents and editors](agents-and-editors.md)).
@@ -24,12 +24,11 @@ Cactus, like VS Code, uses the `docker` command, so any engine it reaches works:
 
 | Platform | Recommended (tested, no subscription) | Alternative |
 |---|---|---|
-| Windows, from a WSL shell | Docker Engine inside WSL | Docker Desktop |
-| Windows, natively from PowerShell | Podman with the Docker CLI (`docker.exe`) on `PATH` | Docker Desktop |
+| Windows (inside WSL) | Docker Engine inside WSL | Docker Desktop, with its WSL integration |
 | macOS | colima with the Docker CLI | Docker Desktop |
 | Linux | Docker Engine | Docker Desktop |
 
-Podman and colima run containers in a small Linux virtual machine. Docker Engine, the Docker CLI and Podman are Apache-2.0, colima is MIT; **Docker Desktop** needs a paid subscription in larger organizations ([Docker's licence terms](https://www.docker.com/pricing/)).
+colima runs containers in a small Linux virtual machine. Other engines reached with the `docker` command, Podman for one, work too. Docker Engine and the Docker CLI are Apache-2.0, colima is MIT; **Docker Desktop** needs a paid subscription in larger organizations ([Docker's licence terms](https://www.docker.com/pricing/)).
 
 ### Checking the engine
 
@@ -40,48 +39,36 @@ docker version                 # both a Client and a Server section
 docker run --rm hello-world    # pulls and runs a container
 ```
 
-If `docker version` shows only the client, start the engine (`colima start`, `podman machine start`, Docker Desktop, or `sudo systemctl start docker`); with several engines, check `docker context ls`. `permission denied` on the Docker socket (Linux, WSL): your user is not in the `docker` group yet.
+If `docker version` shows only the client, start the engine (`colima start`, Docker Desktop, or `sudo systemctl start docker`); with several engines, check `docker context ls`. `permission denied` on the Docker socket (Linux, WSL): your user is not in the `docker` group yet.
 
 ## Windows
 
-WSL 2 (Windows Subsystem for Linux) runs Linux inside Windows. Every Windows engine runs its containers in it, so you need it in both setups:
+On Windows, Cactus runs inside WSL 2 (Windows Subsystem for Linux), and the editor runs on Windows:
 
-| | From a WSL shell | Natively from PowerShell |
-|---|---|---|
-| Cactus, Python, the AWS CLI, git | The Linux ones, inside WSL | The Windows ones |
-| Container engine | Docker Engine inside WSL, or Docker Desktop | Podman with the Docker CLI, or Docker Desktop |
-| Projects | The WSL file system (`/home/...`) | Your user profile folder (`C:\Users\<you>`) |
+| | Where |
+|---|---|
+| Cactus, Python, the AWS CLI, git | Inside WSL: the Linux ones |
+| Container engine | Docker Engine inside WSL, or Docker Desktop with its WSL integration turned on for your distribution |
+| Projects | The WSL file system (`/home/...`), not under `/mnt/c` |
+| Editor (VS Code, Cursor, Kiro) and browser | Windows |
 
-For both setups:
+Cactus does not run in Windows' own Python, from PowerShell: it stops with a message pointing here.
+
+Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), WSL 2 with Ubuntu 24.04, Docker Engine inside WSL, VS Code on Windows.
 
 - Enable WSL 2: `wsl --install` from an elevated PowerShell, then restart. In a virtual machine, turn on nested virtualization.
-- Install the editor on Windows. Cactus opens the Windows editor, with its Windows settings.
-- The desktop shortcut is a `.lnk` on your Desktop (OneDrive's too).
-
-### From a WSL shell
-
-Tested on: WSL 2 with Ubuntu, Docker Engine inside WSL, VS Code on Windows.
-
 - Enable systemd: `[boot]` and `systemd=true` in `/etc/wsl.conf`, then `wsl --shutdown` from PowerShell.
-- Install Docker Engine inside WSL (`sudo apt-get install docker.io`, and add yourself to the `docker` group), or use Docker Desktop.
-- Keep projects on the WSL file system, not under `/mnt/c`.
-- Sign in to AWS (`aws sso login`, with IAM Identity Center) and run `cactus` from the WSL shell. An editor installed after WSL started is on the `PATH` only in a new WSL terminal.
+- Install Docker Engine inside WSL (`sudo apt-get install docker.io`, and add yourself to the `docker` group), or use Docker Desktop with its WSL integration.
+- Install the editor on Windows. Cactus opens the Windows editor, with its Windows settings. An editor installed after WSL started is on the `PATH` only in a new WSL terminal.
+- Install Cactus inside WSL ([Getting started, step 1](getting-started.md#step-1-install-cactus)), sign in to AWS there (`aws sso login`, with IAM Identity Center) and run `cactus` from the WSL shell.
 - Agent logins made on Windows also work in WSL ([Agent sign-in](sign-in.md)).
+- The desktop shortcut is a `.lnk` on your Windows Desktop (OneDrive's too) that starts the Web UI's server in WSL.
 
-### Natively from PowerShell
+### The Web UI and the extension from Windows
 
-Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), Python 3.13.15, Git for Windows 2.55, Node.js 22, VS Code 1.139.1 with Dev Containers 0.469.0, Podman 6.1.2 with the Docker CLI 29.8.1.
+The browser and the VS Code extension run on Windows and reach the Web UI's server in WSL at `http://127.0.0.1:8420`, through WSL's localhost forwarding. It is on by default (NAT networking); WSL's mirrored networking (`networkingMode=mirrored`) works too. The extension reads the server's token through `\\wsl.localhost\<distro>`, and runs **Start API Server** and **Stop API Server** in a terminal of that distribution.
 
-- Install [Podman](https://podman.io) for your user (on Windows Server, run the installer elevated). Create and start its machine, the Linux virtual machine that runs the containers, and start it again after every restart:
-
-  ```powershell
-  podman machine init --rootful
-  podman machine start
-  ```
-
-- Put the Docker CLI on your `PATH`, since Cactus and VS Code call `docker`: the static `docker.exe` from [download.docker.com](https://download.docker.com/win/static/stable/x86_64/) is enough. `docker version` must show a client and a server. Where licensed, Docker Desktop replaces both.
-- Install Cactus in a virtual environment ([Getting started, step 1](getting-started.md#step-1-install-cactus)). Sign in to AWS and run `cactus` from PowerShell. `~` in this guide is `C:\Users\<you>`, so the configuration is in `C:\Users\<you>\.cactus`.
-- For git, use `git.credentials`, not `git.ssh_key` ([Known differences](#known-differences)).
+If the browser cannot reach the server while `cactus-ui --status` in WSL says it runs, the forwarding is off. In `%UserProfile%\.wslconfig` on Windows, remove `localhostForwarding=false` from the `[wsl2]` section (or set it to `true`), or switch to mirrored networking, then run `wsl --shutdown` from PowerShell and start the server again.
 
 ## macOS
 
@@ -134,7 +121,7 @@ Start sessions again with Cactus (`cactus start`, or **Start again** in the Web 
 
 The file is `<folder>/Code/User/settings.json` (`Cursor`, `Kiro` or `Code - Insiders` in place of `Code` for those editors), where `<folder>` is:
 
-- Windows, native and from WSL: `%APPDATA%`. From WSL, that is `/mnt/c/Users/<you>/AppData/Roaming`, not the WSL remote's settings.
+- Windows: `%APPDATA%`. From WSL, that is `/mnt/c/Users/<you>/AppData/Roaming`, not the WSL remote's settings.
 - macOS: `~/Library/Application Support`.
 - Linux: `~/.config`.
 
@@ -160,10 +147,9 @@ docker rm <id>
 ## Known differences
 
 - **Capabilities**: Docker shows `ALL` dropped, Podman lists what it removed. The enforced set is the same.
-- **File modes on native Windows**: mounted files show mode `0777`. Read-only mounts stay read-only, so the container still cannot change the credentials, session files, `.git/config` or `.git/hooks`. But SSH refuses such a private key: use `git.credentials`, not `git.ssh_key` ([Git security](git.md)).
-- **Resource limits with Podman on Windows**: Podman's machine on WSL hands its containers no cgroup controller, so no container there can be limited in memory, processes or CPU. Cactus warns once and runs its own helpers (the egress proxy, the analysis sandbox) without those limits. Their isolation is unchanged: no capabilities, a read-only root, their own network.
+- **Resource limits**: an engine that hands its containers no cgroup controller (Podman without systemd, for one) cannot limit them in memory, processes or CPU. Cactus warns once and runs its own helpers (the egress proxy, the analysis sandbox) without those limits. Their isolation is unchanged: no capabilities, a read-only root, their own network.
 - **File ownership on macOS with colima**: any container user can write shared files, except read-only mounts. Nothing to set up.
-- **Reaching the host**: on Docker Desktop and colima (as `host.lima.internal` or `host.docker.internal`), containers can reach your machine's `127.0.0.1`, where the Web UI's API listens. Its token keeps them out ([The Web UI server](design/overview.md#the-web-ui-and-its-tokens)). With Podman on Windows, containers cannot reach the API.
+- **Reaching the host**: on Docker Desktop and colima (as `host.lima.internal` or `host.docker.internal`), containers can reach your machine's `127.0.0.1`, where the Web UI's API listens. Its token keeps them out ([The Web UI server](design/overview.md#the-web-ui-and-its-tokens)).
 
 ## How it works
 

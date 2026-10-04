@@ -16,19 +16,9 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 **`permission denied while trying to connect to the Docker daemon socket` (Linux, WSL)**: `sudo usermod -aG docker $USER`, then sign out and in again (on WSL, `wsl --shutdown` from PowerShell).
 
-**`failed to connect to the docker API at npipe:////./pipe/docker_engine` (Windows)**: Start the engine: `podman machine start` (after every restart), or Docker Desktop.
-
-**`docker` is not recognized as the name of a cmdlet (Windows)**: Put the static `docker.exe` in a folder on your `PATH` ([Platforms](platforms.md#natively-from-powershell)), then open a new PowerShell.
-
-**`podman machine start` fails with "machine is not listening on ssh port" (Windows)**: `wsl --shutdown`, then `podman machine start` again.
-
-**The Podman installer fails with error 1625 (Windows Server)**: Run it as administrator.
-
-**`podman machine init` fails (Windows)**: It needs WSL 2 ([Windows](platforms.md#windows)).
+**`native Windows is not supported` (Windows)**: Cactus runs inside WSL, not from PowerShell: install it there ([Windows](platforms.md#windows)).
 
 **"An error occurred setting up the container" in VS Code (Windows)**: If *Show Log* has `Copy ...\.ssh\known_hosts` failing with `Aborted`, that file in `%USERPROFILE%\.ssh` is empty: delete it, or put a host in it.
-
-**`WARNING: UNPROTECTED PRIVATE KEY FILE!` on `git push` (Windows)**: Use `git.credentials`, not `git.ssh_key` ([Known differences](platforms.md#known-differences)).
 
 **`failed to connect to the docker API at unix:///var/run/docker.sock` (macOS)**: `colima start --vm-type vz --mount-type virtiofs`. In VS Code's log with colima running, VS Code used the wrong Docker context: start the session with Cactus.
 
@@ -134,7 +124,7 @@ Which login an analysis needs: [Which model runs the analyses](reports.md#which-
 
 ## Web UI
 
-**`cactus-ui: command not found`**, or **`No module named 'cactus'` in `~/.cactus/api.log`**: Run `venv/bin/pip install -e '.[ui]'` (on Windows `venv\Scripts\pip`) again from the repository root, and check that `cactus-ui` is linked onto your `PATH` ([Install Cactus](getting-started.md#step-1-install-cactus)).
+**`cactus-ui: command not found`**, or **`No module named 'cactus'` in `~/.cactus/api.log`**: Run `venv/bin/pip install -e '.[ui]'` again from the repository root, and check that `cactus-ui` is linked onto your `PATH` ([Install Cactus](getting-started.md#step-1-install-cactus)).
 
 **The browser shows JSON with `"web_ui": "not built"`**, or **"This Web UI build is older than the Cactus server"** (options described here are missing): `cd ui/web && npm install && npm run build`, then reload the page. Reinstall the VS Code extension too ([Updating](ui.md#updating)).
 
@@ -144,7 +134,7 @@ Which login an analysis needs: [Which model runs the analyses](reports.md#which-
 
 **Port already in use**: `cactus-ui --port 9000` (and `--ui-port` if you fixed the Web UI's).
 
-**The desktop shortcut does nothing (WSL, Windows)**: Run `cactus-ui --create-shortcut` again (from the virtual environment Cactus is installed in). If the server still does not start, see the end of `~/.cactus/api.log` (on WSL, also the shortcut's minimized console window).
+**The desktop shortcut does nothing (WSL)**: Run `cactus-ui --create-shortcut` again (from the virtual environment Cactus is installed in). If the server still does not start, see the end of `~/.cactus/api.log` (on WSL, also the shortcut's minimized console window).
 
 **The browser does not open (WSL)**: Install `wslu` (`sudo apt install wslu`), or open the address `cactus-ui --url` prints.
 

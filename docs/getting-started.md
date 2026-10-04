@@ -20,20 +20,20 @@ From nothing to a working session in one AWS account, in about 5 minutes plus th
 | AWS CLI v2 | `aws --version` shows `aws-cli/2.x` |
 | A container engine reached with the `docker` CLI: Docker Engine, colima, Podman or Docker Desktop ([Container engines](platforms.md#container-engines)) | `docker run --rm hello-world` |
 | VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), or Cursor, or Kiro | `code --version` (or `cursor --version`, `kiro --version`), from the shell you will use |
-| Python 3.10 or later, with its `venv` module (on Debian and Ubuntu, WSL included: `sudo apt install python3-venv`) | `python3 -m venv --help` (on Windows, `python -m venv --help`) |
+| Python 3.10 or later, with its `venv` module (on Debian and Ubuntu, WSL included: `sudo apt install python3-venv`) | `python3 -m venv --help` |
 
 You also need:
 
 - A configured AWS CLI profile for the account, allowed to deploy a CloudFormation stack that creates an IAM role (or an administrator who [deploys the role for you](aws-setup.md#deploying-from-the-aws-console-or-by-hand)).
 - `"window.restoreWindows": "none"` in your editor's user settings, so it does not reopen ended sessions ([why](platforms.md#keep-the-editor-from-reopening-a-finished-session)).
 
-What your platform needs: [Platforms](platforms.md).
+On Windows, all of these but the editor go inside WSL, and so does Cactus: it does not run from PowerShell. What your platform needs: [Platforms](platforms.md).
 
 ## Step 1: Install Cactus
 
 Cactus installs in a Python virtual environment, on every platform: most systems refuse `pip install` outside one. Linking its two commands onto your `PATH` makes them work in every terminal, without activating the environment.
 
-On Linux, WSL and macOS:
+On Linux, macOS and, on Windows, in a WSL shell:
 
 ```bash
 git clone <this repository> cactus
@@ -42,18 +42,6 @@ python3 -m venv venv
 venv/bin/pip install -e '.[ui]'
 mkdir -p ~/.local/bin && ln -sf "$PWD/venv/bin/cactus" "$PWD/venv/bin/cactus-ui" ~/.local/bin/
 cactus --help                  # not found? open a new terminal; on macOS, add ~/.local/bin to PATH in ~/.zshrc
-```
-
-On Windows, in PowerShell:
-
-```powershell
-git clone <this repository> cactus
-cd cactus
-python -m venv venv
-venv\Scripts\pip install -e ".[ui]"
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-[Environment]::SetEnvironmentVariable("Path", "$userPath;$PWD\venv\Scripts", "User")
-cactus --help                  # in a new terminal
 ```
 
 `[ui]` also installs the [Web UI](ui.md)'s server. To update Cactus later, `git pull` and run the `pip install` line again.

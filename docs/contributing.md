@@ -12,7 +12,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 
 ## What is tested where
 
-Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu, Windows with Podman and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
+Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
 
 ## Issues and pull requests
 

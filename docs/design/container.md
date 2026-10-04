@@ -57,17 +57,15 @@ Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each wo
 
 ## The same session everywhere
 
-Policies, container, mounts, journal and requests are the same on WSL, Linux, native Windows and macOS. Platform specifics live in one module, and every platform runs both test suites. Three choices make this possible:
+Policies, container, mounts, journal and requests are the same on WSL, Linux and macOS. Platform specifics live in one module, and every platform runs both test suites. Three choices make this possible:
 
 - **Only the `docker` CLI**, so any engine it reaches works: Docker Engine, colima, Podman, Docker Desktop.
 - **Files between host and container**: no port, socket or firewall, which differ most between engines.
-- **Paths written by the host**, absolute and in a form every engine accepts (`C:/Users/you/.cactus`), not variables each editor expands its own way.
+- **Paths written by the host**, absolute, not variables each editor expands its own way.
 
 | What differs | What Cactus does |
 |---|---|
-| File ownership: mapped on Linux and WSL, anyone's on colima, `0777` on native Windows | Read-only mounts stay read-only. On Windows, where a key cannot look private, git uses HTTPS tokens |
-| Windows: the "is it alive" signal ends a process | Processes are checked without signals, and a session stops through a request file |
-| Time zone names on Windows | The container gets the host's zone in standard naming |
+| File ownership: mapped on Linux and WSL, anyone's on colima | Read-only mounts stay read-only |
 | Docker contexts (colima, Docker Desktop) | The editor opens on the context the Docker CLI uses |
 | Containers reaching the host's loopback (Docker Desktop, colima) | The Web UI's API requires [its token](overview.md#the-web-ui-and-its-tokens) |
 | Logins on the Windows side of WSL, the macOS Keychain | Windows `~/.claude` and `~/.codex` are read from WSL, the Keychain is not |

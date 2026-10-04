@@ -32,10 +32,10 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 
 | | Status | Tested on |
 |---|---|---|
-| Claude Code in VS Code | Supported | WSL, Ubuntu, Windows (Podman), macOS (colima): every feature |
-| Codex | Experimental | CLI: WSL, Ubuntu, Windows. Extension: VS Code on WSL, Ubuntu, Windows; Cursor and Kiro on WSL |
-| Cursor | Experimental | WSL: works. Ubuntu, Windows: works, but the window can stay open at stop |
-| Kiro | Experimental | With Open Remote - SSH 0.3.2 (shipped with Cactus). WSL: works. Ubuntu, Windows: works, but the window can stay open at stop |
+| Claude Code in VS Code | Supported | WSL, Ubuntu, macOS (colima): every feature |
+| Codex | Experimental | CLI: WSL, Ubuntu. Extension: VS Code on WSL, Ubuntu; Cursor and Kiro on WSL |
+| Cursor | Experimental | WSL: works. Ubuntu: works, but the window can stay open at stop |
+| Kiro | Experimental | With Open Remote - SSH 0.3.2 (shipped with Cactus). WSL: works. Ubuntu: works, but the window can stay open at stop |
 | Both agents together | Experimental | WSL (CLIs) |
 
 Known limits:

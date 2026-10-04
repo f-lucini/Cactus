@@ -19,13 +19,7 @@ python3 -m venv venv && . venv/bin/activate
 pip install -e '.[dev,ui]'          # the package `cactus` is the src/ directory itself
 ```
 
-On Windows, from PowerShell:
-
-```powershell
-python -m venv venv
-venv\Scripts\activate
-pip install -e ".[dev,ui]"
-```
+On Windows, inside WSL, as on Linux.
 
 Working from a Cactus session: [Cactus in Cactus](contributing.md#cactus-in-cactus). What a pull request needs: [Contributing](contributing.md).
 
@@ -47,13 +41,6 @@ CACTUS_E2E=1 pytest tests/e2e -m "not aws" -v -s           # without an AWS logi
 CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 ```
 
-On Windows, set the variable in PowerShell first:
-
-```powershell
-$env:CACTUS_E2E = "1"
-pytest tests/e2e -m "not aws" -v -s
-```
-
 | File | Checks | Needs |
 |---|---|---|
 | `test_platform_e2e.py` | The platform's basics, with `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable in a container, the time zone exists. On WSL, UNC paths and PowerShell | Docker |
@@ -72,14 +59,13 @@ pytest tests/e2e -m "not aws" -v -s
 | `test_multi_profile_aws_e2e.py` | Two profiles in one session: both delivered, each the session role, `default_profile` honoured, a grant widens only its profile | `aws` |
 | `test_scan_e2e.py` | `cactus scan` finds the session's calls in CloudTrail (waits up to 20 minutes for delivery). With `model`: the analysis on Bedrock (`CACTUS_E2E_BEDROCK_PROFILE`) | `aws`, `slow` |
 
-`CACTUS_E2E_PROFILE` sets the profile (default `default`), `CACTUS_E2E_ROLE` the role (default: the one your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`). AWS calls are `sts:GetCallerIdentity` and `sts:AssumeRole`, EC2 calls with `--dry-run`, IAM calls that are refused or read, and IAM Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (the latter billed per call): nothing is created. With `CACTUS_E2E_AWS_WRITE=1` (marker `aws_write`), the tests that take credentials back also put an inline policy on the cactus role, and remove it afterwards. `CACTUS_E2E_SLOW=1` (marker `slow`) runs the tests that wait for CloudTrail. The markers `wsl`, `macos` and `linux` select platform-specific tests, and native Windows runs the platform-neutral ones. The tests use the real `~/.cactus`, and remove what they create. Run the whole set on each platform you ship to.
+`CACTUS_E2E_PROFILE` sets the profile (default `default`), `CACTUS_E2E_ROLE` the role (default: the one your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`). AWS calls are `sts:GetCallerIdentity` and `sts:AssumeRole`, EC2 calls with `--dry-run`, IAM calls that are refused or read, and IAM Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (the latter billed per call): nothing is created. With `CACTUS_E2E_AWS_WRITE=1` (marker `aws_write`), the tests that take credentials back also put an inline policy on the cactus role, and remove it afterwards. `CACTUS_E2E_SLOW=1` (marker `slow`) runs the tests that wait for CloudTrail. The markers `wsl`, `macos` and `linux` select platform-specific tests. The tests use the real `~/.cactus`, and remove what they create. Run the whole set on each platform you ship to.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
 | Platform | Tested on |
 |---|---|
-| Windows, WSL shell | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
-| Windows, native | Windows Server 2025 (build 26100), Podman 6.1.2 with the Docker CLI 29.8.1, Python 3.13 |
+| Windows, inside WSL | Windows with WSL 2 and Ubuntu, Docker Engine inside WSL |
 | macOS | macOS 26.7 (Apple M1), colima 0.10.3 (Docker Engine 29.5.2) with the Docker CLI 29.8.1, Python 3.13 |
 | Linux | Ubuntu 24.04 LTS, Docker Engine 29.8.1, Python 3.12 |
 
@@ -122,11 +108,11 @@ cd ui/vscode-extension && npm ci
 CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/ext xvfb-run -a npm test
 ```
 
-On Windows, with VS Code on Windows and Cactus in WSL, also set `CACTUS_WSL_DISTRO`. To run the same tests in Cursor or Kiro, set `CACTUS_EXT_EDITOR` to the editor's executable. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
+On Windows (VS Code on Windows, Cactus in WSL), also set `CACTUS_WSL_DISTRO` to the distribution, and `CACTUS_PYTHON` to the Python path inside it. To run the same tests in Cursor or Kiro, set `CACTUS_EXT_EDITOR` to the editor's executable. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
 
 ## Platform test runs
 
-These suites (the extension's in VS Code, Cursor and Kiro), the end-to-end set and the desktop checks (every agent in every editor, no agent in Cursor and Kiro, both agents in VS Code) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, native Windows, Windows from WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
+These suites (the extension's in VS Code, Cursor and Kiro), the end-to-end set and the desktop checks (every agent in every editor, no agent in Cursor and Kiro, both agents in VS Code) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, Windows with Cactus in WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
 
 It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac (EC2, or the cheaper Scaleway) is billed 24 hours at least.
 

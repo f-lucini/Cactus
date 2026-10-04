@@ -93,7 +93,7 @@ code --install-extension cactus-*.vsix          # or: cursor / kiro --install-ex
 
 With Node older than 20 (Ubuntu 24.04 ships 18), package it with a newer one: `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`. The same file installs in Cursor and Kiro, which are built on VS Code; the extension is tested in VS Code only.
 
-It calls the API at the `cactus.apiUrl` user setting (default `http://127.0.0.1:8420`, loopback only), with the token in `~/.cactus/api-token`. **Cactus: Start API Server** starts the server. With VS Code on Windows and the server in WSL, it reads the token through `\\wsl.localhost`.
+It calls the API at the `cactus.apiUrl` user setting (default `http://127.0.0.1:8420`, loopback only), with the token in `~/.cactus/api-token`. **Cactus: Start API Server** starts the server. With VS Code on Windows and the server in WSL, it reads the token through `\\wsl.localhost`, and starts and stops the server in a terminal of the WSL distribution ([The Web UI and the extension from Windows](platforms.md#the-web-ui-and-the-extension-from-windows)).
 
 | View | What it does |
 |---|---|
@@ -108,7 +108,7 @@ Alerts are VS Code notifications, with **Revoke AWS session** or **Stop session*
 After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources:
 
 ```bash
-venv/bin/pip install -e '.[ui]'                         # on Windows: venv\Scripts\pip
+venv/bin/pip install -e '.[ui]'
 (cd ui/web && npm install && npm run build)             # then reload the page
 (cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
 cactus-ui --stop && cactus-ui                           # if the page asks for a server restart

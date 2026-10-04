@@ -71,7 +71,7 @@ git:
   ssh_key: ~/.cactus/git/deploy_key      # the private key, not the .pub
 ```
 
-It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it on any host that accepts it: use a deploy key for the one repository that needs it, never your personal key. On native Windows, mounted files have mode `0777` and SSH refuses the key: use `credentials` there.
+It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it on any host that accepts it: use a deploy key for the one repository that needs it, never your personal key.
 
 ## What VS Code would otherwise bring in
 
