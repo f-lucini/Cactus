@@ -215,6 +215,12 @@ class TestAthenaAuditTemplate:
         assert parameters["projection.enabled"] == "true"
         assert parameters["projection.account_id.type"] == "injected"
 
+    def test_the_stack_can_be_deleted_after_use_and_created_again_after_a_failure(self):
+        """A workgroup that ran a query fails to delete without the option; a bucket kept by a failed create blocks the next."""
+        resources = load(ATHENA_AUDIT)["Resources"]
+        assert resources["AthenaWorkgroup"]["Properties"]["RecursiveDeleteOption"] is True
+        assert resources["ResultsBucket"]["DeletionPolicy"] == "RetainExceptOnCreate"
+
     def test_query_results_expire(self):
         """They hold excerpts of CloudTrail records."""
         bucket = load(ATHENA_AUDIT)["Resources"]["ResultsBucket"]["Properties"]

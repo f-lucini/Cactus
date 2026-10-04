@@ -132,6 +132,8 @@ Resources:
       Name: !Ref WorkgroupName
       Description: cactus session audit queries
       State: ENABLED
+      # Without it, deleting the stack fails once the workgroup has run a query.
+      RecursiveDeleteOption: true
       WorkGroupConfiguration:
         # The query cannot send its results anywhere else.
         EnforceWorkGroupConfiguration: true
