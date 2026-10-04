@@ -15,6 +15,20 @@ From nothing to a working session in one AWS account, in about 5 minutes plus th
 
 ## Prerequisites
 
+**The install script** checks every prerequisite below, installs what is missing (it asks first) and then installs Cactus (Step 1). From a clone of this repository, on Linux, macOS or, on Windows, in a WSL shell:
+
+```bash
+git clone <this repository> cactus && cd cactus
+./install.sh                     # VS Code
+# ./install.sh --ide cursor      # or Cursor, or Kiro (--ide kiro)
+# ./install.sh --check           # only say what is missing
+# ./install.sh --yes             # install without asking
+```
+
+It uses apt on Debian and Ubuntu (WSL included) and Homebrew on macOS. The AWS CLI comes from AWS's own installer on Linux; on WSL the editor is installed on Windows with `winget`. What needs a permission the script does not have (no `sudo`) or a step on Windows' side is printed at the end, for you to run. It also puts `cactus` and `cactus-ui` on your `PATH`, adding `~/.local/bin` to your shell's startup file when it is missing. Run it again at any time: what is there is left alone. On another Linux distribution, `--check` lists what to install yourself.
+
+Or check them by hand:
+
 | Tool | Check |
 |---|---|
 | AWS CLI v2 | `aws --version` shows `aws-cli/2.x` |
@@ -31,7 +45,7 @@ On Windows, all of these but the editor go inside WSL, and so does Cactus: it do
 
 ## Step 1: Install Cactus
 
-Cactus installs in a Python virtual environment, on every platform: most systems refuse `pip install` outside one. Linking its two commands onto your `PATH` makes them work in every terminal, without activating the environment.
+`./install.sh` does this step. By hand: Cactus installs in a Python virtual environment, on every platform: most systems refuse `pip install` outside one. Linking its two commands onto your `PATH` makes them work in every terminal, without activating the environment.
 
 On Linux, macOS and, on Windows, in a WSL shell:
 
