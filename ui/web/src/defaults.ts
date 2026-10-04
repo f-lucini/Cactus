@@ -68,6 +68,8 @@ export function analysisEngineFor(config: ConfigResponse | null | undefined, age
  * included, as the proxy's matching does.
  */
 export function deniedBy(host: string, deny: string[]): boolean {
+  // The deny entries are the user's own config, escaped; host names are at most 253 characters.
+  // nosemgrep: detect-non-literal-regexp
   return deny.some((d) => d === host || new RegExp(`^${d.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i').test(host));
 }
 

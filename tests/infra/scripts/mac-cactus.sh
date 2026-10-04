@@ -4,9 +4,11 @@
 rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL "$CODE_URL" | tar -xz
 [ -d ~/venv ] || python3.13 -m venv ~/venv
 bash tests/infra/scripts/test-suite.sh; suites=$?
+# shellcheck source=/dev/null
 . ~/venv/bin/activate
-mkdir -p ~/ws/demo && cd ~/ws/demo && { [ -d .git ] || { git init -q; echo demo > README.md; git add .; git -c user.name=t -c user.email=t@t commit -qm init; }; }
-cd ~; pkill -f "Visual Studio Code.app/Contents/MacOS/Code"; sleep 3
+mkdir -p ~/ws/demo && cd ~/ws/demo || exit 1
+{ [ -d .git ] || { git init -q; echo demo > README.md; git add .; git -c user.name=t -c user.email=t@t commit -qm init; }; }
+cd ~ || exit 1; pkill -f "Visual Studio Code.app/Contents/MacOS/Code"; sleep 3
 PYTHONUNBUFFERED=1 nohup cactus start -p none --yes ~/ws/demo > ~/start.log 2>&1 &
 for i in $(seq 1 120); do code --status 2>/dev/null | grep -q "Dev Container" && break; sleep 5; done
 C=$(docker ps -q --filter label=cactus.workspace)

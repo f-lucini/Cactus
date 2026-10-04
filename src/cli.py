@@ -64,7 +64,7 @@ GROUPED_OPTIONS: dict[str, tuple[str, Optional[str], dict[str, str]]] = {
     "--with": ("with_items", None, {"tool": "tools", "ext": "extensions"}),
     "--egress": ("egress", "egress", {"allow": "egress_allow", "deny": "egress_deny", "undeny": "egress_undeny",
                                       "packages": "egress_packages"}),
-    "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",
+    "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",  # an option name  # nosec B105
                              "host_config": "git_host_config"}),
     "--scan": ("scan", "analysis", {"after": "report_after", "every": "monitor_every"}),
 }
@@ -194,7 +194,7 @@ def first_positional(argv: list[str]) -> Optional[int]:
     for index, token in enumerate(argv):
         if value_next:  # the option's value
             value_next = False
-        elif token == "--":
+        elif token == "--":  # an argument separator  # nosec B105
             return index + 1 if index + 1 < len(argv) else None
         elif token in START_VALUE_OPTIONS:
             value_next = True

@@ -37,7 +37,7 @@ def _validate_session_id(session_id: str) -> str:
     try:
         return validate_session_id(session_id)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.get(
@@ -99,7 +99,7 @@ def get_report(session_id: str, include_evidence: bool = False) -> ReportContent
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Cannot read report: {e}",
-        )
+        ) from e
 
     evidence = None
     if include_evidence and evidence_path.exists() and not evidence_path.is_symlink():

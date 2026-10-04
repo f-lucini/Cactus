@@ -275,10 +275,10 @@ def option_settings(options: dict[str, Any]) -> list[str]:
     The values are JSON, which is YAML.
     """
     items = list(options.get("settings") or [])
-    for key, field in (("egress.allow", "egress_allow"), ("egress.deny", "egress_deny"),
-                       ("egress.undeny", "egress_undeny"), ("git.host_config", "git_host_config")):
-        if options.get(field):
-            items.append(f"{key}+={json.dumps(list(options[field]))}")
+    for key, option in (("egress.allow", "egress_allow"), ("egress.deny", "egress_deny"),
+                        ("egress.undeny", "egress_undeny"), ("git.host_config", "git_host_config")):
+        if options.get(option):
+            items.append(f"{key}+={json.dumps(list(options[option]))}")
     if options.get("egress_packages") is not None:
         items.append(f"egress.packages={json.dumps(options['egress_packages'])}")
     if options.get("git_identity") is not None:
@@ -497,7 +497,7 @@ def format_policy_table(states: list[ProfileState]) -> list[str]:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = []
     for i, row in enumerate(rows):
-        lines.append("  ".join([*(cell.ljust(w) for cell, w in zip(row, widths)), row[-1]]))
+        lines.append("  ".join([*(cell.ljust(w) for cell, w in zip(row, widths, strict=False)), row[-1]]))
         if i == 0:
             lines.append("-" * len(lines[0]))
     return lines
@@ -1673,7 +1673,8 @@ class Session:
         # `e` opens the configured editor (config `editor`, e.g. vim), else the
         # $VISUAL/$EDITOR/nano/vi fallback; tests inject their own open_editor.
         if open_editor is None:
-            open_editor = lambda path: run_editor(path, self.config.editor)
+            def open_editor(path):
+                return run_editor(path, self.config.editor)
         try:
             request, state, removed, candidate = self.prepare_request(incoming)
         except (RequestError, PolicyError) as e:

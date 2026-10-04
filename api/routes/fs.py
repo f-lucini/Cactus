@@ -38,7 +38,7 @@ def stat_path(path: str = Query(..., description="Absolute path")) -> PathStat:
         resolved = target.resolve()
         return PathStat(path=str(resolved), exists=resolved.exists(), is_dir=resolved.is_dir())
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"cannot check {target}: {e.strerror}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"cannot check {target}: {e.strerror}") from e
 
 
 @router.get(
@@ -62,7 +62,7 @@ def list_directory(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{directory} is not a directory")
         names = sorted(os.listdir(directory), key=str.lower)
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"cannot read {directory}: {e.strerror}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"cannot read {directory}: {e.strerror}") from e
 
     entries: list[DirEntry] = []
     for name in names:

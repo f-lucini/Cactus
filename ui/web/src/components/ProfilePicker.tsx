@@ -48,6 +48,8 @@ const GLOB_PATTERN = /^[A-Za-z0-9*?[\]!][A-Za-z0-9._@*?[\]!-]{0,63}$/;
 export function globMatch(pattern: string, name: string): boolean {
   const re = '^' + pattern.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
   try {
+    // A pattern of the user's own config, escaped and at most 64 characters.
+    // nosemgrep: detect-non-literal-regexp
     return new RegExp(re).test(name);
   } catch {
     return false;

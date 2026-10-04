@@ -50,5 +50,5 @@ def acknowledge(request: NotificationsReadRequest) -> NotificationsResponse:
         mark_read(path, request.ids)
     except OSError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail=f"Cannot update {path}: {e}")
+                            detail=f"Cannot update {path}: {e}") from e
     return get_notifications()

@@ -27,7 +27,6 @@ import os
 import shutil
 import signal
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -253,7 +252,7 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         name = f"cactus-{state['ws_hash']}"
         # cactus started the container itself, under its SSH host's name, and installs Kiro's server in it.
         assert state["container"].inspect()["Name"] == f"/{name}"
-        wait_for(lambda: state["container"].sh(f"ls ~/.kiro-server/extensions | grep -q anthropic.claude-code",
+        wait_for(lambda: state["container"].sh("ls ~/.kiro-server/extensions | grep -q anthropic.claude-code",
                                                check=False).returncode == 0,
                  timeout=900, what="Kiro's server and the extensions in the container")
         key = state["layout"].base / "ssh" / "id_ed25519"
@@ -263,7 +262,7 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         config = tmp_path / "ssh_config"
         config.write_text(sshremote.host_entry(key) + "  LogLevel ERROR\n")
         ssh = ["ssh", "-F", str(config), name]
-        out = run([*ssh, f"id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
+        out = run([*ssh, "id -un; ls ~/.kiro-server/bin; ls ~/.kiro-server/extensions"], timeout=60).stdout
         assert out.splitlines()[0] == "vscode" and commit in out and "anthropic.claude-code" in out
         # The session gets the container's environment, as the Dev Containers extension's would.
         env = run([*ssh, "echo $CLAUDE_CONFIG_DIR $GIT_CONFIG_GLOBAL $GIT_TERMINAL_PROMPT"], timeout=60).stdout.split()

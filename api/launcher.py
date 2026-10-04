@@ -231,7 +231,6 @@ def start_server_background(port: int, ui_port: int = 0) -> int:
     
     Returns the PID of the background process.
     """
-    system = platform.system()
     python = sys.executable
     command = [python, "-m", SERVER_MODULE, "--port", str(port), "--ui-port", str(ui_port)]
 

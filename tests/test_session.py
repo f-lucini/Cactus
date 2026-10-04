@@ -59,31 +59,6 @@ RO = DEFAULT_SESSION_POLICY_ARN
 ROLE_SELF_DENIES = {"sts:AssumeRole", *ROLE_PROTECTION_CHECKED}
 
 
-@pytest.fixture
-def quiet_host(monkeypatch, fake_docker):
-    """No VS Code, fake Docker, no host ~/.aws lookup."""
-    monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))
-    monkeypatch.setattr(session_module, "close_editor_window", lambda *_: False)
-    monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
-    # Renewal is driven by hand in these tests; the thread must not race them.
-    monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
-    # The automatic analysis (analysis.auto_minutes) would otherwise spawn a real detached
-    # report process; record the command instead of running it.
-    fake_docker.auto_report_cmds = []
-    monkeypatch.setattr(
-        session_module.subprocess, "Popen",
-        lambda cmd, **kwargs: fake_docker.auto_report_cmds.append(cmd) or SimpleNamespace(pid=4321),
-    )
-    return fake_docker
-
-
-@pytest.fixture
-def workspace(tmp_path):
-    ws = tmp_path / "project"
-    ws.mkdir()
-    return ws
-
-
 def use_sts(monkeypatch, sts, region="us-east-1"):
     """Every host profile gets the same (stubbed) STS client; IAM is never reached."""
     use_aws(monkeypatch, lambda profile: {"sts": sts}, region)
@@ -994,7 +969,7 @@ class TestPermissionChecks:
         try:
             drop_request(session, "903", REQUEST)
             session.handle_requests(prompt_input=answers("n", "n"))
-            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            [entry] = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             check = entry["policy_check"]
             assert check["findings"][0]["issue_code"] == "INVALID_ACTION"
             assert check["errors"] == []
@@ -1405,7 +1380,7 @@ class TestPermissionRequests:
             assert "Grant100" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text() or "1 granted statement(s)" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
             # Not persisted: `y` is for this session only.
             assert not layout.workspace_policy_file(session.ws_hash, "default").exists()
-            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert log[0]["status"] == "approved" and log[0]["answer"] == "session" and log[0]["request"]["id"] == "100"
             stubber.assert_no_pending_responses()
         finally:
@@ -1490,7 +1465,7 @@ class TestPermissionRequests:
             assert response["diff"] in response["message"]
 
             # The log keeps both: the agent's request and what the user granted.
-            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            [entry] = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert entry["status"] == "approved" and entry["answer"] == "session" and entry["edited"] is True
             assert entry["request"]["statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
             assert entry["edited_statements"] == inline[:1] and entry["diff"] == response["diff"]
@@ -1527,7 +1502,7 @@ class TestPermissionRequests:
             assert response["status"] == "approved" and response["edited"] is False and "statements" not in response
             assert "WITH CHANGES" not in response["message"]
             assert json.loads(session._states[0].params.inline_policy)["Statement"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
-            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            [entry] = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert "edited" not in entry
             stubber.assert_no_pending_responses()
         finally:
@@ -1541,7 +1516,7 @@ class TestPermissionRequests:
             session.handle_requests(prompt_input=answers("e", "n"), open_editor=editor)
             response = read_response(session, "803")
             assert response["status"] == "denied" and "edited" not in response
-            [entry] = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            [entry] = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert entry["status"] == "denied" and entry["edited"] is True
             assert entry["edited_statements"][0]["Action"] == ["s3:GetObject"]
             assert entry["warnings"] == [] and entry["edited_warnings"] == ["statement 1: Resource * without a condition"]
@@ -1591,7 +1566,7 @@ class TestPermissionRequests:
             assert "'profile' must be one of the session profiles: default" in read_response(session, "401")["message"]
             assert "exactly one of Action or NotAction" in read_response(session, "402")["message"]
             assert all("send it again" in read_response(session, i)["message"] for i in ("400", "401", "402"))
-            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert [e["status"] for e in log] == ["rejected"] * 3
             assert log[2]["raw"].startswith("{")
             stubber.assert_no_pending_responses()
@@ -1719,7 +1694,7 @@ class TestRemovingPermissions:
             assert deny["Condition"]["StringLike"]["aws:userid"] == f"*:{session._states[0].params.session_name}"
             assert "aws:TokenIssueTime" in deny["Condition"]["DateLessThan"]
 
-            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert log[-1]["id"] == "100" and log[-1]["status"] == "revoked"
             with pytest.raises(SessionError, match="no granted permission"):
                 session.remove_grants(["nope"])
@@ -1780,7 +1755,7 @@ class TestRemovingPermissions:
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == ["Grant200", ASSUME_ROLE_DENY_SID]
             assert iam.calls  # the credentials issued before were revoked
-            log = [json.loads(l) for l in layout.permission_log(session.session_id).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert any("remove: no granted permission 999" in w for w in log[-1]["warnings"])
 
             drop_request(session, "300", {"reason": "done with the reports", "remove": ["200"]})

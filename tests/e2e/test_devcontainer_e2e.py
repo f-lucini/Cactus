@@ -246,7 +246,7 @@ class TestSandboxContextAndPermissionRequests:
         assert "no terminal" in answer["message"]
 
         assert container.sh(f"touch {RESPONSES_MOUNT}/x", check=False).returncode != 0  # responses are read-only
-        log = [json.loads(l) for l in session["layout"].permission_log(session["session_id"]).read_text().splitlines()]
+        log = [json.loads(line) for line in session["layout"].permission_log(session["session_id"]).read_text().splitlines()]
         assert [e["id"] for e in log] == [request_id] and log[0]["status"] == "denied"
         assert not (session["layout"].requests_dir(session["session_id"]) / f"req-{request_id}.json").exists()
 

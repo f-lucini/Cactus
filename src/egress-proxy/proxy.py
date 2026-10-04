@@ -277,7 +277,7 @@ def _close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
-async def start(policy: Policy, log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT) -> asyncio.AbstractServer:
+async def start(policy: Policy, log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT) -> asyncio.AbstractServer:  # inside its container, on the session's internal network  # nosec B104
     proxy = Proxy(policy, log)
     return await asyncio.start_server(proxy.handle, host=host, port=port, limit=HEADER_LIMIT)
 

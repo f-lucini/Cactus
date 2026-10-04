@@ -41,8 +41,8 @@ case "${1:-}" in
     src="${2:--}"
     id="$(date +%s)$RANDOM"
     tmp="$REQUESTS/req-$id.json.tmp"
-    if [ "$src" = "-" ]; then cat > "$tmp"; else cat -- "$src" > "$tmp"; fi
-    if [ $? -ne 0 ]; then rm -f -- "$tmp"; echo "cactus-perm: cannot read the request" >&2; exit 1; fi
+    if [ "$src" = "-" ]; then cat > "$tmp"; else cat -- "$src" > "$tmp"; fi \
+      || { rm -f -- "$tmp"; echo "cactus-perm: cannot read the request" >&2; exit 1; }
     size=$(wc -c < "$tmp")
     if [ "$size" -eq 0 ] || [ "$size" -gt "$MAX_BYTES" ]; then
       rm -f -- "$tmp"

@@ -1,11 +1,13 @@
 """Shared fixtures."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import boto3
 import pytest
 from botocore.stub import Stubber
 
+from cactus import session as session_module
 from cactus.config import Layout
 
 
@@ -61,9 +63,8 @@ def no_host_active_org(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def no_window_close_wait(monkeypatch):
     """The grace the session window gets to close itself is real time: none in tests."""
-    from cactus import session
-    monkeypatch.setattr(session, "WINDOW_CLOSE_GRACE", 0)
-    monkeypatch.setattr(session, "RECREATE_GRACE", 0)
+    monkeypatch.setattr(session_module, "WINDOW_CLOSE_GRACE", 0)
+    monkeypatch.setattr(session_module, "RECREATE_GRACE", 0)
 
 
 @pytest.fixture(autouse=True)
@@ -217,3 +218,28 @@ def no_review_sandbox(monkeypatch):
 
     monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (None, None))
     monkeypatch.setattr(Session, "_prepare_review_sandbox", lambda self: None)
+
+
+@pytest.fixture
+def quiet_host(monkeypatch, fake_docker):
+    """No VS Code, fake Docker, no host ~/.aws lookup."""
+    monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))
+    monkeypatch.setattr(session_module, "close_editor_window", lambda *_: False)
+    monkeypatch.setattr(session_module.Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
+    # Renewal is driven by hand in these tests; the thread must not race them.
+    monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
+    # The automatic analysis (analysis.auto_minutes) would otherwise spawn a real detached
+    # report process; record the command instead of running it.
+    fake_docker.auto_report_cmds = []
+    monkeypatch.setattr(
+        session_module.subprocess, "Popen",
+        lambda cmd, **kwargs: fake_docker.auto_report_cmds.append(cmd) or SimpleNamespace(pid=4321),
+    )
+    return fake_docker
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    ws = tmp_path / "project"
+    ws.mkdir()
+    return ws

@@ -13,7 +13,7 @@ from cactus.devcontainer import generate_devcontainer_json
 from cactus.session import load_metadata
 
 from .conftest import stubbed_sts
-from .test_session import make_session, quiet_host, use_aws, workspace  # noqa: F401 (fixtures)
+from .test_session import make_session, use_aws
 
 
 BEDROCK = {"mode": "bedrock", "claude_profile": "claude"}

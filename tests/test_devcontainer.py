@@ -345,7 +345,7 @@ class TestDocker:
                     return subprocess.CompletedProcess(args, 1, "", "No such image")
                 return subprocess.CompletedProcess(args, 0, stored + "\n", "")
             if args[0] == "build":
-                label["cactus-devcontainer"] = dict(zip(args, args[1:]))["--label"].split("=", 1)[1]
+                label["cactus-devcontainer"] = dict(zip(args, args[1:], strict=False))["--label"].split("=", 1)[1]
                 return subprocess.CompletedProcess(args, 0, "built", "")
             return subprocess.CompletedProcess(args, 1, "", "")
 

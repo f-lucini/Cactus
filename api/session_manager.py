@@ -177,7 +177,7 @@ class SessionManager:
         for callback in self._event_callbacks:
             try:
                 callback(event)
-            except Exception:
+            except Exception:  # one bad callback must not stop the others  # nosec B110
                 pass  # Don't let one bad callback break others
 
     async def start_polling(self) -> None:
@@ -204,7 +204,7 @@ class SessionManager:
                 await asyncio.to_thread(self._poll_sessions)
             except asyncio.CancelledError:
                 break
-            except Exception:
+            except Exception:  # the poll loop must keep running  # nosec B110
                 pass  # Keep polling even on errors
 
     def _poll_sessions(self) -> None:
@@ -254,7 +254,7 @@ class SessionManager:
                 # agent (fix and send again) without ever prompting.
                 try:
                     session._handle_request(item, _unexpected_prompt)
-                except Exception:
+                except Exception:  # the next poll answers it again  # nosec B110
                     pass
                 continue
 
@@ -760,7 +760,7 @@ class SessionManager:
                     base = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
                     state.policy.with_grants(base + statements)
                 except (RequestError, PolicyError) as e:
-                    raise SessionError(f"Invalid edited statements: {e}")
+                    raise SessionError(f"Invalid edited statements: {e}") from e
                 if statements == info.statements:
                     statements = None  # nothing changed
 
@@ -789,7 +789,7 @@ class SessionManager:
         try:
             session._handle_request(item, prompt_input, open_editor, checks=checks)
         except Exception as e:
-            raise SessionError(f"Failed to apply permission: {e}")
+            raise SessionError(f"Failed to apply permission: {e}") from e
         finally:
             with self._lock:
                 managed.answering.discard(request_id)

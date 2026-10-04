@@ -40,14 +40,14 @@ httpx = pytest.importorskip("httpx", reason="the API scenarios need httpx: pip i
 pytest.importorskip("fastapi", reason="the API scenarios need the ui extra: pip install -e '.[dev,ui]'")
 ws_client = pytest.importorskip("websockets.sync.client", reason="the API scenarios need websockets (the ui extra)")
 
-from cactus.config import Layout
-from cactus.credentials import AWS_MOUNT
-from cactus.devcontainer import network_name, workspace_hash
-from cactus.egress import outbound_network, proxy_name
-from cactus.revoke import REVOKE_POLICY_NAME, statement_id
-from cactus.session import session_role_name
+from cactus.config import Layout  # noqa: E402 (after the importorskip above)
+from cactus.credentials import AWS_MOUNT  # noqa: E402 (after the importorskip above)
+from cactus.devcontainer import network_name, workspace_hash  # noqa: E402 (after the importorskip above)
+from cactus.egress import outbound_network, proxy_name  # noqa: E402 (after the importorskip above)
+from cactus.revoke import REVOKE_POLICY_NAME, statement_id  # noqa: E402 (after the importorskip above)
+from cactus.session import session_role_name  # noqa: E402 (after the importorskip above)
 
-from .conftest import CONTAINER_USER, PROFILE, Container, run, wait_for
+from .conftest import CONTAINER_USER, PROFILE, Container, run, wait_for  # noqa: E402 (after the importorskip above)
 
 READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 LIVE = ("starting", "running", "stopping")
@@ -281,7 +281,7 @@ class ApiSession:
         for session_id in self.session_ids:
             try:
                 self.server.call("DELETE", f"/sessions/{session_id}", expect=(204, 404))
-                wait_for(lambda: self._finished(session_id), timeout=180, what=f"session {session_id} to stop")
+                wait_for(lambda session_id=session_id: self._finished(session_id), timeout=180, what=f"session {session_id} to stop")
             except Exception as e:  # the cleanup below still runs; the server's own stop is the last resort
                 print(f"cleanup: session {session_id}: {e!r}")
         end_scheduled_scans(self.session_ids)

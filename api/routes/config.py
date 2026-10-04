@@ -194,7 +194,7 @@ def _read_file_data(path: Path) -> tuple[dict[str, Any], bool]:
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except (OSError, yaml.YAMLError) as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}") from e
     if not isinstance(data, dict):
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"{path} must be a YAML mapping")
     return data, True
@@ -228,7 +228,7 @@ def _validate_mapping(data: Any, org: Optional[str] = None) -> dict[str, Any]:
     try:
         Config._from_dict(overlay(_read_file_data(DEFAULT_CONFIG_PATH)[0], data) if org else data)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return data
 
 
@@ -237,7 +237,7 @@ def _write_file(path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write(path, text, 0o600)
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}") from e
 
 
 def _spec_to_dict(spec) -> dict[str, Any]:
@@ -265,7 +265,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         # A new organization (no file yet) amounts to the main config.
         config = Config.load(org=org if exists else None)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"config file is invalid: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"config file is invalid: {e}") from e
 
     return ConfigResponse(
         profiles=config.profiles,
@@ -380,7 +380,7 @@ def get_config_file(org: Optional[str] = ORG_QUERY) -> ConfigFileResponse:
         try:
             content = path.read_text(encoding="utf-8")
         except OSError as e:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}") from e
     return ConfigFileResponse(path=str(path), exists=exists, content=content)
 
 
@@ -398,7 +398,7 @@ def update_config_file(request: ConfigFileRequest, org: Optional[str] = ORG_QUER
     try:
         data = yaml.safe_load(request.content) or {}
     except yaml.YAMLError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid YAML: {e}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid YAML: {e}") from e
     _validate_mapping(data, org)
     _write_file(_target(org), request.content if request.content.endswith("\n") else request.content + "\n")
     return get_config_file(org)
@@ -416,11 +416,11 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
     try:
         document = json.loads(request.content)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid JSON: {e}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"not valid JSON: {e}") from e
     try:
         validate_inline_document(document, "policy")
     except PolicyError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     text = json.dumps(document, indent=2) + "\n"
     name = request.name or "inline-" + hashlib.sha256(text.encode()).hexdigest()[:8]
     path = POLICIES_DIR / f"{name}.json"
@@ -428,7 +428,7 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
         POLICIES_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write(path, text, 0o600)
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}") from e
     statements = document["Statement"]
     return PolicyFileResponse(path=str(path), statements=len(statements) if isinstance(statements, list) else 1)
 
@@ -497,10 +497,10 @@ def select_org(request: OrgSelectRequest) -> OrgListResponse:
     try:
         write_active_org(request.name)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except OSError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail=f"Cannot remember the selection: {e}")
+                            detail=f"Cannot remember the selection: {e}") from e
     return get_orgs()
 
 
@@ -515,7 +515,7 @@ def delete_org(name: str) -> OrgListResponse:
     try:
         path.unlink(missing_ok=True)
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot delete {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot delete {path}: {e}") from e
     if read_active_org() == name:  # do not leave the UI pointing at a file that is gone
         try:
             write_active_org(None)
@@ -529,7 +529,7 @@ def _checked_org_path(name: str) -> Path:
     try:
         return org_config_path(name, _orgs_dir())
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.get(

@@ -82,7 +82,9 @@ def sso_login(profile: str, full_config: dict[str, Any], cache_dir: Optional[Pat
 
 def _cached_token(cache_dir: Path, key: str) -> Optional[dict[str, Any]]:
     """The cache file botocore and the AWS CLI write for this key (sha1 of it, as JSON)."""
-    path = cache_dir / (hashlib.sha1(key.encode("utf-8")).hexdigest() + ".json")
+    # The name botocore gives the file, not a security use of SHA-1.
+    # nosemgrep: insecure-hash-algorithm-sha1
+    path = cache_dir / (hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest() + ".json")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -122,7 +124,7 @@ def refresh_early(botocore_session: Any, profile: str) -> None:
         token = EarlyRefresh(botocore_session, profile_name=profile).load_token()
         if token is not None:
             token.get_frozen_token()
-    except Exception:
+    except Exception:  # best effort: the renewal reports an expired login itself  # nosec B110
         pass
 
 

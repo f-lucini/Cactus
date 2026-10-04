@@ -8,7 +8,9 @@ result is its $LASTEXITCODE: a job reports a failure with
 `$global:LASTEXITCODE = 1` as its last statement. It travels in a file
 (job-<id>.rc): the task's own result is conhost's, always 0.
 """
-import base64, sys, uuid
+import base64
+import sys
+import uuid
 
 src = open(sys.argv[1], encoding="utf-8").read()
 elevated = "--elevated" in sys.argv

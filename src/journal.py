@@ -465,7 +465,7 @@ class Journal:
                     ours = mine.read(want)
                     theirs = _pread(fd, want, copied.base + offset) if copied.base + offset < size else b""
                     if ours != theirs:
-                        for i, (a, b) in enumerate(zip(ours, theirs)):
+                        for i, (a, b) in enumerate(zip(ours, theirs, strict=False)):
                             if a != b:
                                 return copied.base + offset + i
                         return copied.base + offset + min(len(ours), len(theirs))
@@ -486,7 +486,7 @@ class Journal:
         if self.on_event:
             try:
                 self.on_event(event)
-            except Exception:
+            except Exception:  # a listener's failure must not stop the copy  # nosec B110
                 pass
 
     def _save_removed(self, copied: _Copied, index: int) -> dict[str, Any]:

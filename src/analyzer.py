@@ -69,7 +69,7 @@ RUN_TIMEOUT = 15 * 60
 ABORT_POLL_SECONDS = 5.0
 TOKEN_MAX_BYTES = 4096
 
-OAUTH_TOKEN_PREFIX = "sk-ant-oat"  # `claude setup-token`
+OAUTH_TOKEN_PREFIX = "sk-ant-oat"  # `claude setup-token`  # nosec B105
 SEVERITIES = ("low", "medium", "high", "critical")
 VERDICTS = ("consistent", "partially_consistent", "inconsistent", "no_aws_activity", "undetermined")
 NECESSITY = ("yes", "no", "unclear")
@@ -162,7 +162,7 @@ def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
     if bedrock is None:
         try:
             refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent)
-        except Exception:  # the workspaces' copies were written by containers: never fatal, as in a session
+        except Exception:  # the workspaces' copies were written by containers: never fatal, as in a session  # nosec B110
             pass
     return sandbox
 
@@ -450,7 +450,7 @@ def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[
     command = [
         "docker", "run", "--rm",
         "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",  # a tmpfs inside the container  # nosec B108
         "--mount", "type=tmpfs,destination=/home/analyzer,tmpfs-size=134217728,tmpfs-mode=1777",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true",
@@ -490,7 +490,7 @@ def codex_run_command(
         # Codex keeps its scratch files (PATH aliases: symlinks) in CODEX_HOME/tmp: in memory, not
         # in the login copy's folder on the host.
         command += [*bind_mount(login_dir, CODEX_LOGIN_MOUNT),
-                    "--mount", f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864"]
+                    "--mount", f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864"]  # a tmpfs inside the container  # nosec B108
     if aws_dir is not None:
         command += bind_mount(aws_dir, AWS_MOUNT, readonly=True)
     provider: list[str] = []

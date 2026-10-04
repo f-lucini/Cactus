@@ -322,6 +322,7 @@ case ":$PATH:" in
   *)
     rc="$HOME/.bashrc"
     case "${SHELL:-}" in */zsh) rc="$HOME/.zshrc" ;; esac
+    # shellcheck disable=SC2016  # written as is, for the shell to expand at login
     line='export PATH="$HOME/.local/bin:$PATH"'
     if [ "$CHECK_ONLY" = 1 ]; then
       MISSING+=("$BIN_DIR on the PATH")

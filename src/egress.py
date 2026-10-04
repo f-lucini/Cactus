@@ -233,7 +233,7 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
             "run", "-d", "--name", name, "--network", internal_network,
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
             *resource_limits(128, "256m", 1),
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",  # a tmpfs inside the container  # nosec B108
             "--label", f"cactus.egress={key}",
             *devcontainer.bind_mount(config_dir / CONFIG_FILE, CONFIG_MOUNT, readonly=True),
             *devcontainer.bind_mount(log_dir, LOG_MOUNT),

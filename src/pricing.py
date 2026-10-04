@@ -596,7 +596,7 @@ class PriceBook:
                 try:
                     self._client = self.client_factory(profile)
                     break
-                except Exception:
+                except Exception:  # the next profile is tried  # nosec B112
                     continue
             else:
                 self._no_api = True
@@ -631,8 +631,11 @@ def _fetch(url: str) -> bytes:
     """The public price data: gzip-compressed JSON, bounded in size."""
     import gzip
 
+    if not url.startswith("https://"):
+        raise ValueError(f"not an https URL: {url}")
     request = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:  # noqa: S310 (a fixed https URL)
+    # nosemgrep: dynamic-urllib-use-detected (https only, checked above)
+    with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:  # https only, checked above  # nosec B310
         raw = response.read(MAX_PUBLIC_BYTES + 1)
     if len(raw) > MAX_PUBLIC_BYTES:
         raise ValueError("the price data is larger than expected")

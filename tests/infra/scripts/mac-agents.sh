@@ -8,6 +8,8 @@
 command -v cursor >/dev/null && command -v kiro >/dev/null || { echo "FAIL: Cursor or Kiro is not installed (mac-install.sh)"; exit 1; }
 cursor --version | head -1; kiro --version | head -1
 
+# shellcheck source=/dev/null
+
 . ~/venv/bin/activate
 # Kiro attaches with the Open Remote - SSH build cactus ships (src/editor-extensions).
 kiro --install-extension ~/cactus/src/editor-extensions/open-remote-ssh-0.3.3.vsix 2>&1 | tail -1
@@ -22,7 +24,7 @@ check() {
   docker ps -aq --filter label=cactus.workspace | xargs docker rm -f >/dev/null 2>&1
   PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   for i in $(seq 1 120); do "$cli" --status 2>/dev/null | grep -q "$marker" && break; sleep 5; done
-  attached=$("$cli" --status 2>/dev/null | grep -o "\[$marker[^]]*\]" | head -1)
+  attached=$("$cli" --status 2>/dev/null | grep -o "\[${marker}[^]]*\]" | head -1)
   echo "attached: $attached"
   # The container, which may come up after a window (one the editor restored, or still attaching).
   for i in $(seq 1 60); do C=$(docker ps -q --filter label=cactus.workspace | head -1); [ -n "$C" ] && break; sleep 5; done

@@ -115,7 +115,7 @@ def build_query(
         who.append(f"useridentity.arn LIKE '%/{name}'")
     read_clause = "" if include_read else "\n      AND (readonly IS NULL OR lower(readonly) <> 'true')"
     return (
-        f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"
+        f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"  # every value is checked by _safe first  # nosec B608
         f"       errorcode, errormessage, requestparameters, useragent, readonly, recipientaccountid,\n"
         f"       useridentity.arn AS useridentity_arn,\n"
         f"       COALESCE(useridentity.sessioncontext.sourceidentity, useridentity.sourceidentity) AS source_identity,\n"
@@ -152,7 +152,7 @@ def build_assume_role_query(
     table = _safe(athena.table, IDENTIFIER_PATTERN, "athena.table")
     name = _safe(session_name, SESSION_NAME_PATTERN, "role session name")
     return (
-        f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"
+        f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"  # every value is checked by _safe first  # nosec B608
         f"       errorcode, errormessage, requestparameters, responseelements, useragent, readonly,\n"
         f"       recipientaccountid, useridentity.arn AS useridentity_arn,\n"
         f"       useridentity.principalid AS principal_id,\n"
@@ -231,7 +231,7 @@ def run_query(
         if now() >= deadline:
             try:
                 client.stop_query_execution(QueryExecutionId=execution_id)
-            except Exception:
+            except Exception:  # best effort: the timeout below is raised either way  # nosec B110
                 pass
             raise AthenaError(f"the Athena query {execution_id} did not finish within "
                               f"{athena.timeout_seconds}s (state {state}); it has been cancelled")
@@ -265,7 +265,7 @@ def _fetch_rows(client: Any, execution_id: str, max_rows: int = MAX_ROWS) -> lis
             data_rows = data_rows[1:]
         for row in data_rows:
             values = [cell.get("VarCharValue", "") for cell in row.get("Data", [])]
-            rows.append(dict(zip(columns, values)))
+            rows.append(dict(zip(columns, values, strict=False)))
             if len(rows) >= max_rows:
                 break
         token = response.get("NextToken")

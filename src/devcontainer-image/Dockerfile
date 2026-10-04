@@ -31,7 +31,7 @@ RUN set -eux; \
     case " ${WITHOUT_TOOLS} " in *" aws-cli "*) exit 0;; esac; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o /tmp/awscliv2.zip; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip.sig" -o /tmp/awscliv2.sig; \
-    export GNUPGHOME="$(mktemp -d)"; \
+    GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
     ( gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${AWSCLI_KEY_FINGERPRINT}" \
       || gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "${AWSCLI_KEY_FINGERPRINT}" ); \
     gpg --batch --verify /tmp/awscliv2.sig /tmp/awscliv2.zip; \
@@ -48,7 +48,7 @@ RUN set -eux; \
     chmod a+r /etc/apt/keyrings/hashicorp.gpg; \
     echo "deb [signed-by=/etc/apt/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
       > /etc/apt/sources.list.d/hashicorp.list; \
-    apt-get update; apt-get install -y --no-install-recommends terraform; \
+    apt-get update; apt-get install -y --no-install-recommends terraform; rm -rf /var/lib/apt/lists/*; \
     ln -sf /usr/bin/terraform /usr/local/bin/terraform; \
     terraform version
 
@@ -61,6 +61,8 @@ RUN set -eux; \
 # still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a user's
 # `npm install` inside the container cannot run lifecycle scripts.
 ARG AGENT_CLI_PACKAGE=""
+# The CLI's current release on purpose, as the extension installs it: not pinned.
+# hadolint ignore=DL3016
 RUN set -eux; \
     if [ -n "${AGENT_CLI_PACKAGE}" ]; then \
       curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; \
@@ -79,6 +81,7 @@ RUN set -eux; \
     if [ -n "${EXTRA_APT_PACKAGES}" ]; then \
       apt-get update; \
       apt-get install -y --no-install-recommends ${EXTRA_APT_PACKAGES}; \
+      rm -rf /var/lib/apt/lists/*; \
     fi
 
 # --- Python, pip, and IAM Policy Autopilot (awslabs, Apache-2.0) -------------

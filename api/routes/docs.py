@@ -129,7 +129,7 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{path} is too large to show")
         text = target.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}") from e
     # Shown as text by a link from the page: never as anything that runs.
     return PlainTextResponse(text, headers={"Content-Security-Policy": "default-src 'none'; sandbox"})
 
@@ -191,7 +191,7 @@ def get_doc(name: str) -> DocPage:
     try:
         markdown = path.read_text(encoding="utf-8")
     except OSError as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot read {path}: {e}") from e
     base = path.parent.relative_to(REPO_ROOT).as_posix()
     names = list(PAGES)
     index = names.index(name)

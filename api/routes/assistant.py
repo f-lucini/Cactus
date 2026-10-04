@@ -82,7 +82,7 @@ def post_question(request: Question) -> Answer:
     try:
         config = _config()
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"config file is invalid: {e}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"config file is invalid: {e}") from e
     if not config.assistant:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="The help assistant is off (assistant: false in Settings)")
@@ -90,6 +90,6 @@ def post_question(request: Question) -> Answer:
     try:
         return Answer(**ask(config, pages, request.question, request.history))
     except AssistantBusy as e:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e)) from e
     except AssistantError as e:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e)) from e

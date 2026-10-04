@@ -29,7 +29,7 @@ def validate_workspace_path(workspace: str) -> str:
     try:
         resolved = path.resolve()
     except (OSError, ValueError):
-        raise ValueError("Invalid workspace path")
+        raise ValueError("Invalid workspace path") from None
     if resolved.exists() and not resolved.is_dir():
         raise ValueError("Workspace must be a directory")
     return str(resolved)

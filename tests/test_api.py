@@ -23,14 +23,12 @@ from cactus.host import detached
 from .conftest import api_headers
 
 from .conftest import stubbed_sts
-from .test_session import (  # noqa: F401  (fixtures)
+from .test_session import (
     REQUEST,
     drop_request,
     perm_config,
-    quiet_host,
     read_response,
     use_sts,
-    workspace,
 )
 
 
@@ -1168,7 +1166,7 @@ class TestSessionManager:
             creds = json.loads((session.aws_dir / "default.json").read_text())
             assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
             assert "Grant100" in session._states[0].params.inline_policy
-            log = [json.loads(l) for l in layout.permission_log(sid).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(sid).read_text().splitlines()]
             assert log[0]["status"] == "approved" and log[0]["answer"] == "session"
             assert [e.type for e in events][-2:] == [WSEventType.PERMISSION_RESPONDED, WSEventType.CREDENTIALS_RENEWED]
             stubber.assert_no_pending_responses()
@@ -1210,7 +1208,7 @@ class TestSessionManager:
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
             assert inline[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
             # The log keeps what the agent asked next to what the user granted.
-            log = [json.loads(l) for l in layout.permission_log(sid).read_text().splitlines()]
+            log = [json.loads(line) for line in layout.permission_log(sid).read_text().splitlines()]
             assert log[0]["edited"] is True
             assert log[0]["request"]["statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
             assert log[0]["edited_statements"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]

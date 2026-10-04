@@ -367,7 +367,7 @@ class BudgetWatch:
         """The session's last count, once the journal has copied everything (no alert, nothing done)."""
         try:
             self.check(act=False)
-        except Exception:  # the count is a convenience at this point
+        except Exception:  # the count is a convenience at this point  # nosec B110
             pass
 
     def _run(self) -> None:

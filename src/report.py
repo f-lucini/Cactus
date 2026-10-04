@@ -705,7 +705,7 @@ def collect_athena(
                                                session_name=session_name, include_read=include_read), athena)
         # One query covers every account, so each event is attributed back to
         # the session profile that reached it, as on the LookupEvents path.
-        profile_by_account = dict(zip(meta.accounts, meta.profiles))
+        profile_by_account = dict(zip(meta.accounts, meta.profiles, strict=False))
         events = rows_to_events(result.rows, logging_account.profile or "logging",
                                 _clip, MAX_REQUEST_PARAMS_CHARS, MAX_TOOL_RESULT_CHARS,
                                 profile_by_account=profile_by_account)
@@ -1026,7 +1026,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         f"- User: {escape_md(identity.get('user') or 'unknown')}"
         + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else ""),
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
-        f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'])))}",
+        f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'], strict=False)))}",
         f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
         f"{escape_md(evidence['cloudtrail']['lookup_window']['end'])}",
         f"- Report level: {escape_md(f.get('report_level', 'critical'))}",

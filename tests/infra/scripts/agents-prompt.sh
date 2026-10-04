@@ -2,7 +2,7 @@
 # checks with the logins installed: each agent, from its editor extension's own CLI, answers one
 # tiny prompt on the login the session shared. Prints "<agent> answered: ..." or "<agent> failed: ...".
 server=$1
-cd /workspaces/* 2>/dev/null || cd
+cd /workspaces/* 2>/dev/null || cd || exit 1
 ask() {  # ask <agent> <command...>
   name=$1; shift
   out=$(timeout 180 "$@" 2>&1 < /dev/null); rc=$?

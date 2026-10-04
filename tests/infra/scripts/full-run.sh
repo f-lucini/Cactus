@@ -113,9 +113,9 @@ fi
 
 # Online in SSM and answering a command; after a reboot the old status lingers for a while.
 online() {
-  local id=$1 kind=$2 i st probe
+  local id=$1 kind=$2 st probe
   probe=$(mktemp); echo 'echo ready' > "$probe"
-  for i in $(seq 1 120); do
+  for _ in $(seq 1 120); do
     st=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$id" \
          --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)
     if [ "$st" = Online ] && "$here/run.sh" "$id" "$kind" "$probe" 120 >/dev/null 2>&1; then rm -f "$probe"; return 0; fi
@@ -183,7 +183,7 @@ run_scaleway() {
     step setup "$here/scaleway-mac.sh" setup && date > "$INFRA/out/scaleway-mac.setup" || return 1
   fi
   # No instance role on Scaleway: the AWS scenarios are left out there.
-  CACTUS_E2E_AWS= RESULTS_NAME=scaleway step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
+  CACTUS_E2E_AWS='' RESULTS_NAME=scaleway step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
   [ $desktop = 1 ] && { RESULTS_NAME=scaleway-desktop step desktop "$here/scaleway-mac.sh" job "$here/mac-agents.sh" || rc=1; }
   step info "$here/scaleway-mac.sh" info
   return $rc

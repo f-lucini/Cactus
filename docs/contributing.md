@@ -7,6 +7,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 - [What is tested where](#what-is-tested-where)
 - [Issues and pull requests](#issues-and-pull-requests)
 - [Tests for a change](#tests-for-a-change)
+- [Static analysis](#static-analysis)
 - [Adding a sign-in mode, an agent or an editor](#adding-a-sign-in-mode-an-agent-or-an-editor)
 - [Cactus in Cactus](#cactus-in-cactus)
 
@@ -24,8 +25,32 @@ Claude Code in VS Code is tested with every feature on every platform: WSL, Ubun
 
 - **Unit tests** for every change: they run in seconds with no Docker, AWS or model ([Unit tests](development.md#unit-tests)).
 - **An end-to-end test** for anything that touches the container, an agent, an editor or a platform, run on the platforms you have, listed in the pull request ([End-to-end tests](development.md#end-to-end-tests)).
-- **The type checks** for the Web UI and the extension.
+- **The type checks** for the Web UI and the extension, and the [static analysis](#static-analysis).
 - Tests that need AWS create nothing and use only `sts:GetCallerIdentity` and `sts:AssumeRole`; tests on paid infrastructure run only on purpose.
+
+## Static analysis
+
+Standard open-source analysers, configured in the repository (`pyproject.toml`, `.hadolint.yaml`). Install them in a virtual environment of their own, apart from Cactus's (semgrep pins libraries the Web UI's server also uses):
+
+```bash
+python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit semgrep cfn-lint shellcheck-py hadolint-py
+export PATH=~/venv-lint/bin:$PATH
+```
+
+Then, from the repository's root, each should report nothing:
+
+| What | Command |
+|---|---|
+| Python bugs (pyflakes, bugbear) | `ruff check .` |
+| Python security | `bandit -c pyproject.toml -r src api` |
+| Python dependencies | `pip-audit .` |
+| Security patterns, Python and TypeScript | `semgrep scan --config p/default --metrics off --exclude-rule python.lang.compatibility.python36.python36-compatibility-Popen1 --exclude-rule python.lang.compatibility.python36.python36-compatibility-Popen2 .` |
+| CloudFormation | `cfn-lint iam/*.yaml` |
+| Shell scripts | `shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd` and `shellcheck -s bash -S warning tests/infra/scripts/*.sh` |
+| Dockerfiles | `hadolint` on each `Dockerfile` (`git ls-files '*Dockerfile'`) |
+| npm dependencies | `npm audit` in `ui/web` and `ui/vscode-extension` |
+
+A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
 
 ## Adding a sign-in mode, an agent or an editor
 

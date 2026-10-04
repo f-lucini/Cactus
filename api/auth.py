@@ -56,7 +56,7 @@ from typing import Optional
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-TOKEN_FILE_NAME = "api-token"
+TOKEN_FILE_NAME = "api-token"  # a file name, not a secret  # nosec B105
 TOKEN_BYTES = 32
 # Long enough for a browser to start and load the page (a first start can
 # show its own welcome pages before loading it), short enough that a code read
@@ -64,7 +64,7 @@ TOKEN_BYTES = 32
 LOGIN_CODE_TTL = 300
 LOGIN_CODE_RE = re.compile(r"[0-9]{1,12}\.[0-9a-f]{32}\.[0-9a-f]{64}")
 WS_PROTOCOL = "cactus"
-WS_TOKEN_PREFIX = "cactus.token."
+WS_TOKEN_PREFIX = "cactus.token."  # a prefix, not a secret  # nosec B105
 
 # Paths answered without the token: the health check (clients use it to find
 # the server, and it says whether the caller is signed in), the code exchange

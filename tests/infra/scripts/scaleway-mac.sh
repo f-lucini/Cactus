@@ -91,8 +91,8 @@ remote() {  # remote <command>: over SSH as the Mac's user (stdin passed through
       "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" "$@"
 }
 wait_ready() {
-  local i st
-  for i in $(seq 1 120); do
+  local st
+  for _ in $(seq 1 120); do
     st=$(server | get status); [ "$st" = ready ] && return 0
     echo "status: $st"; sleep 30
   done
@@ -125,7 +125,7 @@ os.write(fd, bytes(b ^ key[i % len(key)] for i, b in enumerate(pw))); os.close(f
       (sleep 5; sudo shutdown -r now) >/dev/null 2>&1 &
       echo "rebooting"'
     sleep 120
-    for i in $(seq 1 40); do remote 'stat -f %Su /dev/console' 2>/dev/null && break; sleep 15; done
+    for _ in $(seq 1 40); do remote 'stat -f %Su /dev/console' 2>/dev/null && break; sleep 15; done
     "$0" job "$here/mac-install.sh" ;;
   job)
     # As mac-job.sh: the job runs in the user's desktop session (launchctl asuser), so the editors

@@ -68,7 +68,7 @@ CONTAINER_BIN_DIR = Path(__file__).resolve().parent / "container-bin"
 # so cactus takes the paths away: an empty read-only file is bind-mounted where
 # the relay wants to create its socket, and the bind fails. The parent
 # directories stay writable, so nothing else in the container is affected.
-FORWARDED_SOCKETS = ("/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent")
+FORWARDED_SOCKETS = ("/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent")  # paths inside the container  # nosec B108
 SOCKET_BLOCK_FILE = "blocked-socket"
 
 # The tools image is built once by the tool from this Dockerfile (aws + terraform,

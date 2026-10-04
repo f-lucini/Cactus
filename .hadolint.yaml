@@ -1,0 +1,8 @@
+# hadolint (docs/contributing.md#static-analysis)
+failure-threshold: warning
+ignored:
+  # apt packages come from the distribution at its current, patched version: a
+  # pinned version disappears from the archive and the build breaks.
+  - DL3008
+  # USER by name in the analysis images: cactus runs them with --user <uid>:<gid> anyway.
+  - DL3066

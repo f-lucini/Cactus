@@ -46,7 +46,7 @@ def _validate_session_id(session_id: str) -> str:
     try:
         return validate_session_id(session_id)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.get(
@@ -136,12 +136,12 @@ def _start(request: StartSessionRequest) -> dict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e),
-        )
+        ) from e
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
-        )
+        ) from e
 
 
 def session_settings(request: StartSessionRequest) -> list[str]:
@@ -238,7 +238,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
     try:
         start_request = StartSessionRequest(**options)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
     return {**_start(start_request), "restarted_from": session_id, "reconstructed": reconstructed}
 
 
@@ -340,7 +340,7 @@ def respond_to_permission(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
-        )
+        ) from e
 
 
 # Grant ids are request ids (digits) or `saved-<profile>`; profiles may carry '.' and '@'.
@@ -351,7 +351,7 @@ def _remove(session_id: str, grant_ids: Optional[list[str]]) -> RevocationResult
     try:
         warnings = get_session_manager().remove_grants(session_id, grant_ids)
     except SessionError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if warnings is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} is not running")
     return RevocationResult(warnings=warnings)
