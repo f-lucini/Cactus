@@ -77,7 +77,9 @@ Resources:
   # write access to the audit log itself.
   ResultsBucket:
     Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
+    # Kept when the stack is deleted (it may hold results), but not when its
+    # first creation rolls back: a retained empty bucket would block the next try.
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Sub 'cactus-athena-results-${AWS::AccountId}-${AWS::Region}'

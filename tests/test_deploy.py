@@ -379,6 +379,13 @@ class FakeCfn:
         self.calls.append(("update_stack", kwargs["StackName"], kwargs))
         raise error("ValidationError", "No updates are to be performed.")
 
+    def delete_stack(self, StackName):
+        self.calls.append(("delete_stack", StackName))
+        del self.stacks[StackName]
+
+    def get_waiter(self, name):
+        return SimpleNamespace(wait=lambda **kwargs: self.calls.append(("wait", name, kwargs["StackName"])))
+
     def describe_stack_set(self, StackSetName, CallAs):
         if StackSetName not in self.stack_sets:
             raise error("StackSetNotFoundException")
@@ -486,6 +493,15 @@ class TestDeploy:
         # Running setup again is safe: nothing to update is a success.
         deploy.deploy(plan, factory({"my-sandbox": cfn}), sleep=lambda _: None)
         assert "already up to date" in capsys.readouterr().out
+
+    def test_a_stack_whose_first_creation_failed_is_created_again(self):
+        # CloudFormation refuses to update a stack in ROLLBACK_COMPLETE: setup deletes it first.
+        plan = load_setup(EXAMPLES / "developer.yaml")
+        cfn = FakeCfn(stacks={"cactus-CactusAgentRole": "ROLLBACK_COMPLETE"})
+        deploy.deploy(plan, factory({"my-sandbox": cfn}), sleep=lambda _: None)
+        assert [c[:2] for c in cfn.calls] == [("delete_stack", "cactus-CactusAgentRole"),
+                                              ("wait", "stack_delete_complete"),
+                                              ("create_stack", "cactus-CactusAgentRole")]
 
 
 class TestCli:

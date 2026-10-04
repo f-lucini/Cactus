@@ -908,6 +908,14 @@ def deploy_stack(cfn: Any, stack_name: str, template: str, parameters: dict[str,
         status = cfn.describe_stacks(StackName=stack_name)["Stacks"][0]["StackStatus"]
     except ClientError:
         status = None
+    if status == "ROLLBACK_COMPLETE":
+        # A first create that failed: CloudFormation can only delete such a
+        # stack, and it holds nothing, so running setup again starts over.
+        print(f"{stack_name}: its first creation failed; deleting it to create it again...")
+        cfn.delete_stack(StackName=stack_name)
+        cfn.get_waiter("stack_delete_complete").wait(
+            StackName=stack_name, WaiterConfig={"Delay": POLL_SECONDS, "MaxAttempts": TIMEOUT_SECONDS // POLL_SECONDS})
+        status = None
     try:
         if status and status not in ("REVIEW_IN_PROGRESS", "DELETE_COMPLETE"):
             cfn.update_stack(**request)
