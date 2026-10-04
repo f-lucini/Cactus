@@ -17,7 +17,7 @@ pgrep -x openbox >/dev/null || { openbox >/dev/null 2>&1 & sleep 1; }
 echo "cursor $(cursor --version | head -1); kiro $(kiro --version | head -1)"
 . ~/venv/bin/activate
 # Kiro attaches with the Open Remote - SSH build cactus ships (src/editor-extensions).
-kiro --install-extension ~/cactus/src/editor-extensions/open-remote-ssh-0.3.2.vsix 2>&1 | tail -1
+kiro --install-extension ~/cactus/src/editor-extensions/open-remote-ssh-0.3.3.vsix 2>&1 | tail -1
 mkdir -p ~/ws/demo && cd ~/ws/demo && { [ -d .git ] || { git init -q; echo demo > README.md; git add .; git -c user.name=t -c user.email=t@t commit -qm init; }; }
 cd ~
 # check <agent> <ide> <window marker> <server dir> <expected...>: each expected item is a file in

@@ -126,20 +126,25 @@ class TestContainer:
 
     def test_the_editors_ssh_extension(self, monkeypatch):
         """The build cactus ships, or a later one; the upstream 0.3.1 is not enough."""
-        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.2\nother.ext@1.0.0\n")
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.3\nother.ext@1.0.0\n")
         assert sshremote.editor_has_extension(KIRO) is True
         self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.4.0\n")
         assert sshremote.editor_has_extension(KIRO) is True
         self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.1\n")
         assert sshremote.editor_has_extension(KIRO) is False
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.2\n")  # the earlier cactus build
+        assert sshremote.editor_has_extension(KIRO) is False
         self.run_returning(monkeypatch, "other.ext@1.0.0\n")
         assert sshremote.editor_has_extension(KIRO) is False
+        # The same build under cactus's own id (Kiro then needs it in argv.json's enable-proposed-api).
+        self.run_returning(monkeypatch, "jeanp413.open-remote-ssh@0.3.1\ncactus.open-remote-ssh@0.3.3\n")
+        assert sshremote.editor_has_extension(KIRO) is True
 
     def test_the_install_command_names_the_shipped_file(self, monkeypatch):
         from cactus import launcher
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         command = launcher.install_extension_command(KIRO)
-        assert command.startswith("kiro --install-extension ") and command.endswith('open-remote-ssh-0.3.2.vsix"')
+        assert command.startswith("kiro --install-extension ") and command.endswith('open-remote-ssh-0.3.3.vsix"')
         assert (launcher.EDITOR_EXTENSIONS_DIR / KIRO.remote_extension_vsix).is_file()
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
         from cactus import host

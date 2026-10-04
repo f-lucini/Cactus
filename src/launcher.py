@@ -77,9 +77,11 @@ class Editor:
     # under a window still closing: the stop then removes that one too.
     recreates_container: bool = False
     # The attach extension ships with cactus (editor-extensions/): its file,
-    # and the lowest version of remote_extension that is that build.
+    # and the lowest version of remote_extension that is that build; and the
+    # other ids the same build may be installed under (editor-extensions/README.md).
     remote_extension_vsix: str = ""
     remote_extension_min: str = ""
+    remote_extension_aliases: tuple[str, ...] = ()
 
 
 VSCODE = Editor(
@@ -107,8 +109,9 @@ KIRO = Editor(
     # Open Remote - SSH with hardening fixes (editor-extensions/README.md),
     # under the upstream id, the one Kiro lets use the remote resolver API.
     remote_extension="jeanp413.open-remote-ssh",
-    remote_extension_vsix="open-remote-ssh-0.3.2.vsix",
-    remote_extension_min="0.3.2",
+    remote_extension_vsix="open-remote-ssh-0.3.3.vsix",
+    remote_extension_min="0.3.3",
+    remote_extension_aliases=("cactus.open-remote-ssh",),
     # Its server and extensions; and Kiro's own AI, which runs in the container:
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
     # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).

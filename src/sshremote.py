@@ -296,10 +296,11 @@ def editor_has_extension(editor: Editor) -> Optional[bool]:
         return None
     if result.returncode != 0:
         return None
+    ids = {i.lower() for i in (editor.remote_extension, *editor.remote_extension_aliases)}
     for line in result.stdout.splitlines():
         name, _, version = line.strip().partition("@")
-        if name.lower() == editor.remote_extension.lower():
-            return _version(version) >= _version(editor.remote_extension_min)
+        if name.lower() in ids and _version(version) >= _version(editor.remote_extension_min):
+            return True
     return False
 
 

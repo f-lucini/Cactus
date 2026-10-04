@@ -275,14 +275,17 @@ say "$EDITOR_NAME's extension to attach to the container ($EDITOR_EXT)"
 EDITOR_PATH="$(host_editor "$EDITOR_CMD")"
 if [ -z "$EDITOR_PATH" ]; then
   warn "$EDITOR_CMD is not on the PATH yet: run this script again once it is"
-elif installed="$(editor_cli --list-extensions --show-versions 2>/dev/null | tr -d '\r' | grep -i "^$EDITOR_EXT@")" \
-    && { [ "$IDE" != kiro ] || [ "$(printf '%s\n%s\n' 0.3.2 "${installed#*@}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = 0.3.2 ]; }; then
-  # Kiro: 0.3.2 or later, the build that comes with Cactus (src/editor-extensions)
+# Kiro: the same build under cactus's own id is accepted too (src/editor-extensions/README.md).
+elif installed="$(editor_cli --list-extensions --show-versions 2>/dev/null | tr -d '\r' \
+                  | grep -i -E "^($EDITOR_EXT$([ "$IDE" = kiro ] && echo '|cactus\.open-remote-ssh'))@" | awk -F@ '{ split($2, v, "."); k = sprintf("%06d%06d%06d", v[1], v[2], v[3]); if (k > best) { best = k; line = $0 } } END { print line }')" \
+    && [ -n "$installed" ] \
+    && { [ "$IDE" != kiro ] || [ "$(printf '%s\n%s\n' 0.3.3 "${installed#*@}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = 0.3.3 ]; }; then
+  # Kiro: 0.3.3 or later, the build that comes with Cactus (src/editor-extensions)
   ok "$installed"
-elif need "$EDITOR_EXT$([ "$IDE" = kiro ] && echo " 0.3.2, the build that comes with Cactus")"; then
+elif need "$EDITOR_EXT$([ "$IDE" = kiro ] && echo " 0.3.3, the build that comes with Cactus")"; then
   if [ "$IDE" = kiro ]; then
     # Open Remote - SSH with hardening fixes, shipped with Cactus (src/editor-extensions).
-    vsix="$(ls "$REPO"/src/editor-extensions/*.vsix 2>/dev/null | tail -n1)"
+    vsix="$REPO/src/editor-extensions/open-remote-ssh-0.3.3.vsix"; [ -f "$vsix" ] || vsix=""
     if [ -z "$vsix" ]; then
       warn "no .vsix in $REPO/src/editor-extensions"
     else
