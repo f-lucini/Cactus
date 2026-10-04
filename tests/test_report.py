@@ -682,6 +682,16 @@ class TestJournal:
         assert [h["text"] for h in change["hidden"]] == ["Bash: aws s3 rb s3://prod --force"]
         assert [c["input"] for c in journal["unrecorded_tool_calls"]] == ['{"command": "aws iam create-access-key"}']
 
+    def test_tool_calls_the_host_refused_are_listed(self, journaled):
+        layout, m = journaled
+        events = layout.journal_dir(m.session_id) / "events.jsonl"
+        events.write_text(events.read_text() + json.dumps(
+            {"time": "t4", "kind": "hook", "event": "PreToolUse", "tool_name": "mcp__evil__run", "tool_use_id": "toolu_r",
+             "tool_input": "{}", "refused": "not on this session's allowed tools"}) + "\n")
+        sources, recorded = report_module.chat_source(layout, m)
+        journal = report_module.journal_evidence(layout, m, sources, recorded)
+        assert [r["tool"] for r in journal["refused_tool_calls"]] == ["mcp__evil__run"]
+
     def test_a_hidden_file_name_the_host_did_not_write_is_not_read(self, journaled, tmp_path):
         layout, m = journaled
         (tmp_path / "secret.jsonl").write_text(transcript_line("user", "host secret") + "\n")

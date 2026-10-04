@@ -381,6 +381,8 @@ export interface ConfigResponse {
   roles: Record<string, string>;
   region: string | null;
   ask_access: boolean;
+  /** The tools the agent may call (names or globs); null or absent: every tool. */
+  allowed_tools?: string[] | null;
   /** The coding agents in the container (`agent` is the first), and the editor that opens on it. */
   agent: string;
   agents?: string[];

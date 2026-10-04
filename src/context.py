@@ -19,7 +19,8 @@ from .policies import describe_inline, describe_managed
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
                    egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
-                   agent_title: str = "Claude Code", budget: Optional[list[str]] = None) -> str:
+                   agent_title: str = "Claude Code", budget: Optional[list[str]] = None,
+                   allowed_tools: Optional[list[str]] = None) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -37,6 +38,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             of the session's AWS access.
         agent_title: the agent's name, as the text calls it.
         budget: the section on the session's budget (budget.context_lines), if it has one.
+        allowed_tools: the tools the user allows (config `allowed_tools`), or None for all.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -95,7 +97,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "refused with `cactus: the host did not record this` did not run: tell the user, do not retry it another "
         "way.",
         "",
-    ] + (budget or []) + container_lines(git_remotes or {}, egress_hosts) + [
+    ] + (budget or []) + _tool_lines(allowed_tools) + container_lines(git_remotes or {}, egress_hosts) + [
         "## Requesting an additional permission",
         "",
         "If the user's task strictly requires an action the session policy denies, ask the user for it with "
@@ -246,6 +248,17 @@ def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[li
                      "network has no route out except the proxy, so a `403` means the host is not on the list, "
                      "never that a tool is misconfigured.")
     return lines + [""]
+
+
+def _tool_lines(allowed_tools: Optional[list[str]]) -> list[str]:
+    """The tools the user allows, when they limited them."""
+    if allowed_tools is None:
+        return []
+    names = ", ".join(f"`{name}`" for name in allowed_tools) or "none"
+    return ["## Tools", "",
+            f"- The user allows only these tools (names or patterns): {names}. The host refuses any other tool "
+            "call before it runs, with a message that says so. Do not try to reach the same result with another "
+            "tool; tell the user which tool the task needs.", ""]
 
 
 def _network_request_lines(egress_hosts: Optional[list[str]]) -> list[str]:

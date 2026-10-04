@@ -232,7 +232,7 @@ KNOWN_KEYS = {
     "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
-    "assistant",
+    "assistant", "allowed_tools",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -589,6 +589,10 @@ class Config:
     # the command the agent uses to ask you for an extra AWS permission. One
     # switch, on by default.
     ask_access: bool = True
+    # The tools the agent may call (`Read`, `Bash`, `mcp__github__*`; globs),
+    # or None for every tool. The host refuses any other tool call when the
+    # agent's hook hands it in (journal.py), before it runs.
+    allowed_tools: Optional[list[str]] = None
     # The coding agents in the container (agents.py), usually one, the first
     # being the primary; and the editor that attaches to it (launcher.py).
     # `editor` below is something else: the text editor for the `e` answer to
@@ -821,6 +825,9 @@ class Config:
             if not isinstance(data["ask_access"], bool):
                 raise ValueError("ask_access must be true or false")
             config.ask_access = data["ask_access"]
+
+        if "allowed_tools" in data:
+            config.allowed_tools = _parse_allowed_tools(data["allowed_tools"])
 
         for key in ("claude_cli", "agent_cli"):  # agent_cli wins when both are set
             if key in data:
@@ -1364,6 +1371,25 @@ def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     if config.auth.bedrock and analysis.profile == config.auth.agent_profile:
         raise ValueError("auth.agent_profile must be a profile dedicated to the agent, not analysis.profile: "
                          "it is copied into the container")
+
+
+# A tool name as the agents' hooks give it (`Bash`, `mcp__server__tool`), or a glob of them (`allowed_tools`).
+AGENT_TOOL_PATTERN = re.compile(r"^[A-Za-z0-9_.:*?\[\]-]{1,128}$")
+MAX_ALLOWED_TOOLS = 100
+
+
+def _parse_allowed_tools(value: Any) -> Optional[list[str]]:
+    """`allowed_tools:` - null for every tool, else the list (possibly empty) of tool names or globs."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("allowed_tools must be a list of tool names (Read, Bash, mcp__github__*), or null for all")
+    if len(value) > MAX_ALLOWED_TOOLS:
+        raise ValueError(f"allowed_tools: at most {MAX_ALLOWED_TOOLS} entries")
+    for name in value:
+        if not AGENT_TOOL_PATTERN.match(name):
+            raise ValueError(f"allowed_tools: {name!r} is not a tool name or glob (letters, digits, _ . : - and * ?)")
+    return list(dict.fromkeys(value))
 
 
 def _plain_text(value: Any, where: str, limit: int = 128) -> str:

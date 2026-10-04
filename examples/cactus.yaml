@@ -230,5 +230,10 @@ budget:
 # no session data.
 assistant: true
 
+# The only tools the agent may call, by the agent's own names or globs; MCP
+# tools are mcp__<server>__<tool>. Not set: every tool. Any other call is
+# refused by the host before it runs (docs/agents-and-editors.md).
+# allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"]
+
 # Testing only: renew credentials when fewer than N seconds remain (default 1200).
 # debug_renewal_seconds: 3590

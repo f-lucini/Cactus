@@ -503,3 +503,23 @@ def test_an_editor_that_did_not_open_is_said_where_the_user_looks(monkeypatch, q
         assert "code --folder-uri x" in note["reasons"]
     finally:
         session.stop()
+
+
+class TestAllowedToolsSettings:
+    """allowed_tools: Claude Code starts only the MCP servers the list names; the host checks every call anyway."""
+
+    def settings(self, allowed):
+        from cactus.agents import CLAUDE_CODE, managed_files
+
+        return json.loads(managed_files(CLAUDE_CODE, allowed_tools=allowed)[CLAUDE_CODE.managed_settings_file])
+
+    def test_the_servers_named_exactly_are_the_only_ones_started(self):
+        settings = self.settings(["Read", "mcp__github__*", "mcp__jira__get_issue"])
+        assert settings["allowManagedMcpServersOnly"] is True
+        assert settings["allowedMcpServers"] == [{"serverName": "github"}, {"serverName": "jira"}]
+        assert self.settings(["Read", "Bash"])["allowedMcpServers"] == []  # no MCP tool: no server
+
+    @pytest.mark.parametrize("allowed", [None, ["*"], ["mcp__*"], ["mcp__git*__*"]])
+    def test_no_server_limit_when_a_pattern_could_name_any(self, allowed):
+        assert "allowedMcpServers" not in self.settings(allowed)
+

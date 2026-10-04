@@ -509,8 +509,13 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
                for e in calls if e["tool_use_id"] not in in_transcript]
     unhooked = [{"time": _clip(when, 40), "tool": _clip(tool, 100), "id": _clip(call_id, 100)}
                 for call_id, (tool, when) in in_transcript.items() if call_id not in hooked] if hooks else []
+    # Tool calls the host refused before they ran (allowed_tools).
+    refused = [{"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "") or "(unnamed)"), 100),
+                "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)}
+               for e in events if e.get("kind") == "hook" and e.get("refused")]
     return {"source": "journal", "recorded": True, "records": len(hooks), "changes": changes[:50],
-            "unrecorded_tool_calls": missing[:50], "unhooked_tool_calls": unhooked[:50]}
+            "unrecorded_tool_calls": missing[:50], "unhooked_tool_calls": unhooked[:50],
+            "refused_tool_calls": refused[:50]}
 
 
 # --- CloudTrail -------------------------------------------------------------
@@ -1074,6 +1079,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
            f"prompt(s) and tool call(s) recorded before they ran)" if journal.get("recorded") else
            ", from the agent's own transcript: this session has no journal, so the agent could have changed it"
            if journal else ""),
+        *([f"- Tool calls refused by allowed_tools: **{len(journal['refused_tool_calls'])}** ("
+           + escape_md(", ".join(dict.fromkeys(r["tool"] for r in journal["refused_tool_calls"]))) + ")"]
+          if journal.get("refused_tool_calls") else []),
     ]
     for warning in f["cloudtrail_warnings"]:
         out.append(f"- Warning: {escape_md(warning)}")

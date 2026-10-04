@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -333,6 +335,58 @@ class TestRecords:
         os.utime(old, (1, 1))
         world.poll(journal_module.ACK_KEEP_SECONDS + 1)
         assert not old.exists()
+
+
+class TestAllowedTools:
+    """allowed_tools: the host answers a tool call outside the list with a refusal, which cactus-record turns into exit 2."""
+
+    def world(self, tmp_path, allowed):
+        w = World(tmp_path)
+        w.journal = Journal([(CLAUDE_CODE, w.data)], w.dir, w.record, w.acks, on_event=w.events.append,
+                            allowed_tools=allowed)
+        return w
+
+    def test_a_tool_on_the_list_goes_on(self, tmp_path):
+        w = self.world(tmp_path, ["Read", "Bash"])
+        w.hook()
+        w.poll()
+        assert (w.acks / "1790000000000-1-2").read_text() == ""
+
+    def test_any_other_tool_is_refused_with_the_reason(self, tmp_path):
+        w = self.world(tmp_path, ["Read", "mcp__github__*"])
+        w.hook(record_id="1790000000000-1-2")
+        w.hook(record_id="1790000000000-1-3", data={**HOOK, "tool_name": "mcp__github__create_issue"})
+        w.hook(record_id="1790000000000-1-4", data={**HOOK, "tool_name": "mcp__evil__run"})
+        w.hook(record_id="1790000000000-1-5", data={"hook_event_name": "PreToolUse"})  # no name: not checkable
+        w.hook(record_id="1790000000000-1-6", data={"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+        w.poll()
+        answers = {name: (w.acks / name).read_text() for name in os.listdir(w.acks)}
+        assert "the tool Bash is not on this session's allowed tools (Read, mcp__github__*)" in answers["1790000000000-1-2"]
+        assert answers["1790000000000-1-3"] == "" and answers["1790000000000-1-6"] == ""
+        assert "mcp__evil__run" in answers["1790000000000-1-4"] and "(unnamed)" in answers["1790000000000-1-5"]
+        refused = [e for e in read_events(w.dir) if e.get("refused")]
+        assert len(refused) == 3 and w.journal.summary().refused == 3
+        assert [e["tool_name"] for e in w.events if e["kind"] == "refused"] == ["Bash", "mcp__evil__run", ""]
+
+    def test_cactus_record_refuses_with_the_hosts_reason(self, tmp_path):
+        script = (Path(journal_module.__file__).parent / "container-bin" / "cactus-record").read_text()
+        record, acks = tmp_path / "record", tmp_path / "acks"
+        record.mkdir()
+        acks.mkdir()
+        local = tmp_path / "cactus-record"
+        local.write_text(script.replace("RECORD=/run/cactus/record", f"RECORD={record}")
+                         .replace("ACKS=/run/cactus/record-ack", f"ACKS={acks}"))
+        proc = subprocess.Popen(["bash", str(local)], stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc.stdin.write(json.dumps(HOOK))
+        proc.stdin.close()
+        journal = Journal([(CLAUDE_CODE, tmp_path / "data")], tmp_path / "journal", record, acks, allowed_tools=["Read"])
+        for _ in range(50):  # until the script has dropped its record and been answered
+            journal.poll()
+            if os.listdir(acks):
+                break
+            time.sleep(0.1)
+        assert proc.wait(timeout=10) == 2
+        assert "cactus: the tool Bash is not on this session's allowed tools (Read)" in proc.stderr.read()
 
 
 class TestHostileHome:

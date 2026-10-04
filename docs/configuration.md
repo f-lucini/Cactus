@@ -112,6 +112,7 @@ See [Network access](egress.md) and [Git security](git.md).
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine; sends no session data |
+| `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](agents-and-editors.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain; for testing only |
 
 ## Files on your machine

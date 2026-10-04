@@ -27,6 +27,10 @@ type Data = Record<string, unknown>;
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
+// allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
+const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
+// What switching the list on starts from: Claude Code's file and shell tools.
+const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
 const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$/;
@@ -754,6 +758,30 @@ function ConfigForm({ config, data, org, set }: {
             {text(['debug_renewal_seconds'], config.debug_renewal_seconds ?? 'default (1200)', { type: 'number' })}
           </Field>
         </div>
+        <Field label="allowed_tools" hint="Off: the agent may call any tool. On: only these, by the agent's own names or globs (MCP tools are mcp__<server>__<tool>, e.g. mcp__github__*); the host refuses any other call before it runs.">
+          {(id) => (
+            <div>
+              <label style={{ ...s.checkbox, fontSize: 13, marginBottom: 6 }}>
+                <input type="checkbox" checked={Array.isArray(data.allowed_tools)}
+                  onChange={(e) => set(['allowed_tools'], e.target.checked ? [...(config.allowed_tools || STARTER_TOOLS)] : undefined)} />
+                Limit the agent's tools
+              </label>
+              {Array.isArray(data.allowed_tools) && <ListEditor
+                id={id}
+                fixed={[]}
+                value={asList(data.allowed_tools)}
+                onChange={(v) => set(['allowed_tools'], v)}
+                placeholder="e.g. Read, Bash, mcp__github__*"
+                emptyLabel="none: every tool call is refused"
+                pattern={TOOL_NAME}
+                hint="a tool name or glob"
+              />}
+              {!Array.isArray(data.allowed_tools) && Array.isArray(config.allowed_tools) && (
+                <div style={s.hint}>Limited by the main configuration: {config.allowed_tools.join(', ') || 'none'}.</div>
+              )}
+            </div>
+          )}
+        </Field>
       </Section>
     </>
   );

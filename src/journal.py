@@ -42,6 +42,11 @@ under `transcripts/<agent name>/`, since their files can share a name
 (both keep a `history.jsonl`); with one agent the copies are laid out as
 its home, as they always were (see `chat_sources`).
 
+With `allowed_tools` the answer can also be a refusal: a tool call whose
+name matches none of the user's patterns gets an answer carrying the reason,
+and cactus-record refuses the call with it. The decision is the host's; the
+container only learns it.
+
 What it cannot do: tell a record written by the agent's hook from one the
 agent forged by writing into `record/` itself. The agent can add to the record
 (a forged prompt would stand out against the transcript), not take anything
@@ -121,22 +126,30 @@ class JournalSummary:
     records: int = 0
     tamper: int = 0
     notes: list[str] = field(default_factory=list)
+    refused: int = 0  # tool calls refused by allowed_tools
 
     def to_dict(self) -> dict[str, Any]:
-        return {"files": self.files, "records": self.records, "tamper": self.tamper, "notes": self.notes}
+        return {"files": self.files, "records": self.records, "tamper": self.tamper, "notes": self.notes,
+                **({"refused": self.refused} if self.refused else {})}
 
 
 class Journal:
     """The host's copy of the agents' transcripts for one session, and the hooks' answers."""
 
     def __init__(self, sources: Sequence[tuple[Agent, Path]], journal_dir: Path, record_dir: Path, ack_dir: Path,
-                 on_event: Optional[Callable[[dict[str, Any]], None]] = None):
+                 on_event: Optional[Callable[[dict[str, Any]], None]] = None,
+                 allowed_tools: Optional[Sequence[str]] = None):
         """
         Args:
             sources: (agent, its home on the host: the container's ~/.claude
                 or ~/.codex) for each agent of the session.
-            on_event: called with each tamper event, for the terminal and the UI.
+            on_event: called with each tamper event and each refused tool
+                call, for the terminal and the UI.
+            allowed_tools: the tool names or globs a call may name (config
+                `allowed_tools`); None lets every tool through.
         """
+        self.allowed_tools = list(allowed_tools) if allowed_tools is not None else None
+        self._refused = 0
         self.sources = list(sources)
         self.agents = [agent for agent, _ in self.sources]
         self.dir = journal_dir
@@ -202,7 +215,7 @@ class Journal:
     def summary(self) -> JournalSummary:
         return JournalSummary(
             files=sorted(rel for rel, f in self._files.items() if f.copied > f.base or f.changed),
-            records=self._records, tamper=self._tamper, notes=list(self._notes))
+            records=self._records, tamper=self._tamper, notes=list(self._notes), refused=self._refused)
 
     def poll(self, now: Optional[float] = None) -> None:
         """One pass: answer the hooks, and copy or check the transcripts when it is time."""
@@ -249,12 +262,23 @@ class Journal:
         names = names[:MAX_RECORDS_PER_PASS]
         if not names:
             return 0
-        readable = []
+        readable, refusals = [], {}
         for name in names:
             event = self._read_record(self.record_dir / name)
+            refusal = self._refusal(event) if "error" not in event else None
+            if refusal:
+                event["refused"] = refusal
+                refusals[name] = refusal
             self._event(event)
             if "error" not in event:
                 readable.append(name)
+            if refusal:
+                self._refused += 1
+                if self.on_event:
+                    try:
+                        self.on_event({"kind": "refused", "tool_name": event.get("tool_name", ""), "reason": refusal})
+                    except Exception:  # a listener's failure must not stop the copy  # nosec B110
+                        pass
         # The transcript already holds the tool call (both agents write it
         # before the hook runs): on the host before the answer.
         self._mirror()
@@ -262,7 +286,7 @@ class Journal:
             record_id = RECORD_NAME.match(name).group(1)
             if name in readable:
                 try:
-                    atomic_write(self.ack_dir / record_id, "", 0o644)
+                    atomic_write(self.ack_dir / record_id, refusals.get(name, ""), 0o644)
                 except OSError as e:
                     self._note(f"cannot answer record {record_id}: {e}")
             try:
@@ -271,6 +295,22 @@ class Journal:
                 self._done_records.add(name)
         self._records += len(readable)
         return len(readable)
+
+    def _refusal(self, event: dict[str, Any]) -> Optional[str]:
+        """
+        Why a tool call must not run (allowed_tools), or None. A prompt is
+        never refused; a tool call with no readable name is, while there is
+        a list: what cannot be checked does not run.
+        """
+        if self.allowed_tools is None or event.get("event") == "UserPromptSubmit" or (
+                "prompt" in event and "tool_name" not in event):
+            return None
+        tool = event.get("tool_name", "")
+        if tool and any(fnmatch.fnmatchcase(tool, pattern) for pattern in self.allowed_tools):
+            return None
+        return (f"the tool {tool or '(unnamed)'} is not on this session's allowed tools ({', '.join(self.allowed_tools) or 'none'}), "
+                "set by the user on the host, so it was not run. Do not try to reach the same result another way: "
+                "tell the user which tool the task needs.")
 
     def _read_record(self, path: Path) -> dict[str, Any]:
         """A hook's input as an event, keeping only fields of the expected types, each bounded."""

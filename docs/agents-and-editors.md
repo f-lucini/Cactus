@@ -24,6 +24,7 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 - [Both agents in one session](#both-agents-in-one-session)
 - [The editor's own AI](#the-editors-own-ai)
 - [What each agent is told](#what-each-agent-is-told)
+- [Limiting the agent's tools](#limiting-the-agents-tools)
 - [How it works](#how-it-works)
 
 ## Support status
@@ -120,6 +121,19 @@ The session's rules, including how to ask for more (`ask_access`), go in each ve
 | Rules | `/etc/claude-code/CLAUDE.md` | `/etc/codex/requirements.toml` (readable copy: `/etc/codex/AGENTS.md`) |
 | Journal hooks, Bedrock | `/etc/claude-code/managed-settings.json` | `/etc/codex/requirements.toml` |
 | Defaults | | `/etc/codex/config.toml`: full access |
+
+## Limiting the agent's tools
+
+By default the agent may call any tool, MCP servers' included. To allow only some, list them in **Settings → Advanced → allowed_tools**, or in the configuration:
+
+```yaml
+allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"]
+```
+
+- **Names** are the agent's own, as its hook gives them and the report's chat shows them: Claude Code's `Read`, `Bash`, `WebFetch`; an MCP tool is `mcp__<server>__<tool>`. `*` and `?` match any characters, so `mcp__github__*` is every tool of the `github` server. An empty list allows no tool at all.
+- **Any other call is refused before it runs.** The agent's hook hands every tool call to the host, which answers with a refusal instead of letting it go on; the agent reads why, and the terminal or the Web UI says `Tool call refused (allowed_tools)`. The agent is told the list, and the report counts the refusals.
+- **Claude Code also starts only the MCP servers the list names** (`mcp__github__...` allows the server `github`), unless an entry such as `*` or `mcp__*` could name any of them. A server's name is only a label, so this is a convenience; the check of each call is what enforces the list.
+- It applies to Codex and to the editor's own AI the same way, with their own tool names. A tool the agent runs without a hook is not covered: Claude Code and Codex hand every call to the hook.
 
 ## How it works
 

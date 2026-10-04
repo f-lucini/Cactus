@@ -70,7 +70,9 @@ read-only, and the hooks run `cactus-record` naming the editor, so the
 journal keeps their prompts and tool calls apart from an agent's.
 """
 
+import fnmatch
 import json
+import re
 from dataclasses import dataclass
 from typing import Iterable, Optional, Union
 
@@ -242,7 +244,8 @@ class BedrockAccess:
 
 
 def managed_files(agent: Agent, instructions: Optional[str] = None,
-                  bedrock: Optional[BedrockAccess] = None, record: bool = True) -> dict[str, str]:
+                  bedrock: Optional[BedrockAccess] = None, record: bool = True,
+                  allowed_tools: Optional[list[str]] = None) -> dict[str, str]:
     """
     The files of the agent's managed directory for one session, by name.
 
@@ -251,6 +254,9 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             without `ask_access`.
         bedrock: the model access for auth `bedrock`.
         record: the journal hooks (journal.py); off only in tests.
+        allowed_tools: config `allowed_tools`. The host refuses other tool
+            calls (journal.py); for Claude Code the MCP servers they name
+            are also the only ones it starts (mcp_servers_allowed).
     """
     if agent is CODEX:
         return _codex_files(instructions, bedrock, record)
@@ -265,12 +271,40 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             "UserPromptSubmit": [{"hooks": [_claude_hook()]}],
             "PreToolUse": [{"matcher": "*", "hooks": [_claude_hook()]}],
         }
+    servers = mcp_servers_allowed(allowed_tools)
+    if servers is not None:
+        settings["allowManagedMcpServersOnly"] = True
+        settings["allowedMcpServers"] = [{"serverName": name} for name in servers]
     if settings:
         files[agent.managed_settings_file] = json.dumps(settings, indent=2) + "\n"
     return files
 
 
 # --- Claude Code ----------------------------------------------------------------
+
+MCP_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def mcp_servers_allowed(allowed_tools: Optional[list[str]]) -> Optional[list[str]]:
+    """
+    The MCP servers Claude Code may start under `allowed_tools`: those named
+    exactly by a `mcp__<server>__...` entry. None (no limit) without a list,
+    or when an entry could match any server's tools (`*`, `mcp__*`). A
+    server name is only a label, so this keeps unlisted servers from starting;
+    the host's check of each tool call is what enforces the list.
+    """
+    if allowed_tools is None:
+        return None
+    servers = []
+    for pattern in allowed_tools:
+        if fnmatch.fnmatchcase("mcp__cactus-probe__tool", pattern):
+            return None
+        if pattern.startswith("mcp__"):
+            name = pattern[len("mcp__"):].split("__", 1)[0]
+            if not MCP_SERVER_NAME.match(name):
+                return None  # a glob in the server part: leave it to the host's check
+            servers.append(name)
+    return list(dict.fromkeys(servers))
 
 
 def bedrock_env(profile: str, region: str, model: Optional[str] = None) -> dict[str, str]:

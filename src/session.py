@@ -94,6 +94,7 @@ from .permissions import (
     ask_network,
     check_network_request,
     check_request,
+    clean_text,
     edit_statements,
     format_network_request,
     format_request,
@@ -1392,7 +1393,8 @@ class Session:
             instructions = editor_instructions = render_context(
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
-                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget)
+                agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget,
+                allowed_tools=self.config.allowed_tools)
         elif self.config.no_aws and budget:
             # No AWS rules to give, but the token budget is checked all the
             # same: the agents are told it. Only theirs: without AWS the
@@ -1407,12 +1409,19 @@ class Session:
         # One directory for every agent, mounted as each one's managed directory:
         # their files have different names (agents.py).
         for agent in self.agents:
-            for name, content in managed_files(agent, instructions, bedrock).items():
+            for name, content in managed_files(agent, instructions, bedrock,
+                                               allowed_tools=self.config.allowed_tools).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
         # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it.
         for name, content in editor_ai_files(self.editor.key, editor_instructions).values():
             atomic_write(context_dir / name, content, 0o600)
+
+    @staticmethod
+    def _journal_event(event: dict[str, Any]) -> None:
+        """A tool call refused by allowed_tools: said where the session runs (tamper events are the analysis's)."""
+        if event.get("kind") == "refused":
+            print(f"\nTool call refused (allowed_tools): {clean_text(str(event.get('tool_name') or '(unnamed)'))[:200]}")
 
     def _open_record_channel(self) -> None:
         """cactus-record, the agents' hook command, copied where the container mounts it read-only."""
@@ -1430,7 +1439,11 @@ class Session:
         self.journal = Journal(
             [(agent, self.layout.agent_data_dir(self.ws_hash, agent)) for agent in self.agents],
             self.layout.journal_dir(self.session_id),
-            self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id))
+            self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id),
+            on_event=self._journal_event, allowed_tools=self.config.allowed_tools)
+        if self.config.allowed_tools is not None:
+            print(f"Allowed tools: {', '.join(self.config.allowed_tools) or 'none'}; any other tool call is "
+                  "refused before it runs.")
         self.journal.baseline()
         self.journal.start()
         print(f"Chat journal: every prompt and tool call is recorded on the host before it runs, and the "

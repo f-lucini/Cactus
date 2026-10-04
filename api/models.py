@@ -434,6 +434,8 @@ class ConfigResponse(BaseModel):
     roles: dict[str, str]
     region: Optional[str]
     ask_access: bool
+    # The tools the agent may call (names or globs); None: every tool.
+    allowed_tools: Optional[list[str]] = None
     # The coding agents (claude-code, codex; usually one), `agent` the first
     # of them, and the editor (vscode, cursor, kiro); `editor` is the text
     # editor for editing a permission request.

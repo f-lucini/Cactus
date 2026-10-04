@@ -8,7 +8,8 @@
 # host watches. The host copies the agent's transcript up to this point to a
 # place the container cannot reach, and answers in a read-only directory; only
 # then does the call go on. No answer in time and the call is refused (exit 2):
-# nothing runs unrecorded. Files only, no network; needs nothing but bash and
+# nothing runs unrecorded. An answer with text is a refusal the host decided
+# (a tool outside the session's allowed tools), and the text says why. Files only, no network; needs nothing but bash and
 # coreutils. The host validates everything.
 #
 # `cactus-record kiro` (or cursor): the hook of the editor's own AI, whose
@@ -46,6 +47,10 @@ mv -f -- "$tmp" "$RECORD/$id$source.json" || refuse "cannot write the record, so
 
 for ((i = 0; i < WAIT_TENTHS; i++)); do
   if [ -e "$ACKS/$id" ]; then
+    # An answer with text is the host's refusal (allowed_tools): its reason.
+    if [ -s "$ACKS/$id" ]; then
+      refuse "$(head -c 1000 -- "$ACKS/$id")"
+    fi
     exit 0
   fi
   sleep 0.1

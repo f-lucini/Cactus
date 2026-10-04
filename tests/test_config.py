@@ -645,3 +645,17 @@ class TestLayout:
         layout = Layout(tmp_path / "base").ensure("h", "claude-1")
         for d in (layout.base, layout.claude_auth, layout.aws_dir("claude-1"), layout.claude_data_dir("h")):
             assert os.stat(d).st_mode & 0o777 == 0o700, d
+
+
+class TestAllowedTools:
+    def test_unset_is_every_tool_and_a_list_is_kept(self):
+        assert Config._from_dict({}).allowed_tools is None
+        assert Config._from_dict({"allowed_tools": ["Read", "mcp__github__*", "Read"]}).allowed_tools == [
+            "Read", "mcp__github__*"]
+        assert Config._from_dict({"allowed_tools": []}).allowed_tools == []
+
+    @pytest.mark.parametrize("value", ["Bash", ["rm -rf"], ["a" * 129], [5]])
+    def test_rejects_what_is_not_a_tool_name(self, value):
+        with pytest.raises(ValueError, match="allowed_tools"):
+            Config._from_dict({"allowed_tools": value})
+
