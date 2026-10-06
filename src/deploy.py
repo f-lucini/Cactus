@@ -22,14 +22,14 @@ IAM Identity Center permission set, and where:
 - `target: account`: one stack per role in the profile's own account.
 
 Optionally it also deploys the Athena table over the organizational trail into
-the log archive account (iam/cactus-athena-audit.yaml), and writes the matching
+the log archive account (templates/cactus-athena-audit.yaml), and writes the matching
 client settings: an organization file under ~/.cactus/orgs with the role name
 and the logging account, so a new user only has to select it in Settings. It
 writes no host profiles and no default session policy: profile names are each
 user's own, and a session starts with the client config's policy (read-only)
 and asks for more.
 
-Nothing here is clever on purpose: every role is iam/cactus-agent-role.yaml
+Nothing here is clever on purpose: every role is templates/cactus-agent-role.yaml
 with its parameters filled in, deployed with plain CloudFormation calls that
 are idempotent, so running setup again after editing the file is the way to
 change anything. OUs removed from the file are reported, not undeployed.
@@ -60,9 +60,9 @@ from .config import (
     split_profile_prefix,
 )
 
-IAM_DIR = Path(__file__).resolve().parents[1] / "iam"
-ROLE_TEMPLATE = IAM_DIR / "cactus-agent-role.yaml"
-ATHENA_TEMPLATE = IAM_DIR / "cactus-athena-audit.yaml"
+TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
+ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
+ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -125,7 +125,7 @@ class RoleSpec:
     profiles: list[str] = field(default_factory=list)
 
     def parameters(self) -> dict[str, str]:
-        """The parameters of iam/cactus-agent-role.yaml."""
+        """The parameters of templates/cactus-agent-role.yaml."""
         return {
             "RoleName": self.name,
             "PermissionSetName": self.permission_set or "none",
@@ -162,7 +162,7 @@ class AthenaSpec:
     workgroup: str = DEFAULT_ATHENA_WORKGROUP
 
     def parameters(self) -> dict[str, str]:
-        """The parameters of iam/cactus-athena-audit.yaml."""
+        """The parameters of templates/cactus-athena-audit.yaml."""
         return {
             "CloudTrailBucket": self.cloudtrail_bucket,
             "CloudTrailPrefix": self.cloudtrail_prefix,
@@ -992,7 +992,7 @@ def deploy_stack_set(cfn: Any, role: RoleSpec, template: str, plan: SetupPlan,
             _wait_operation(cfn, role.stack_name, operation, plan.call_as, sleep)
         else:
             print(f"{role.stack_name}: creating the StackSet...")
-            cfn.create_stack_set(**definition, Description=f"cactus role {role.name} (iam/cactus-agent-role.yaml)")
+            cfn.create_stack_set(**definition, Description=f"cactus role {role.name} (templates/cactus-agent-role.yaml)")
         targets: dict[str, Any] = {"OrganizationalUnitIds": role.ous}
         if role.accounts:  # only these accounts of the OUs
             targets.update(Accounts=role.accounts, AccountFilterType="INTERSECTION")

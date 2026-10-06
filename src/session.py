@@ -330,7 +330,7 @@ def username_from_arn(caller_arn: str) -> str:
     For an IAM Identity Center session this is the SSO user name, and it is also
     the part of `aws:userid` after the colon - which is what lets a trust policy
     check that a declared source identity really is the caller's
-    (`iam/cactus-agent-role.yaml`). It is returned unaltered for exactly that
+    (`templates/cactus-agent-role.yaml`). It is returned unaltered for exactly that
     reason: see `source_identity_for`.
     """
     return caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
@@ -818,7 +818,7 @@ class Session:
                 raise SessionError(
                     f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
                     f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
-                    f"(iam/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
+                    f"(templates/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
                     f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or `policies:`."
                 ) from e
 
@@ -1195,7 +1195,7 @@ class Session:
           rewriting it would drop its own denies or the revocation entries;
         - the `sts:AssumeRole*` deny is left out only where the role denies
           both assuming roles and changes to itself (the role template does:
-          iam/cactus-agent-role.yaml), so it costs no room in the session
+          templates/cactus-agent-role.yaml), so it costs no room in the session
           policy for nothing. A profile's own role (`no_role`) always keeps it.
 
         On the terminal the user is asked about `medium` (default yes);
@@ -1295,7 +1295,7 @@ class Session:
                       f"sts:SetSourceIdentity in a statement conditioned on sts:RoleSessionName: that key is "
                       f"absent when AWS authorises SetSourceIdentity, so the condition is false and the grant "
                       f"does not apply - while plain AssumeRole, where the key is present, keeps working. "
-                      f"Put sts:SetSourceIdentity in its own statement (iam/cactus-agent-role.yaml does; "
+                      f"Put sts:SetSourceIdentity in its own statement (templates/cactus-agent-role.yaml does; "
                       f"see docs/aws-setup.md, Design notes).")
             state.params.source_identity = None
             state.credentials = assume_role(state.sts, state.params)

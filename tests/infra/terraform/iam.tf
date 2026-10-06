@@ -5,7 +5,7 @@
 #   Default Host Management Configuration.
 # - With aws_scenarios, the same role is the "host profile" of the AWS
 #   end-to-end scenarios: a cactus role, cactus-platform-tests-agent, is deployed
-#   from the product's own template (iam/cactus-agent-role.yaml, as `cactus
+#   from the product's own template (templates/cactus-agent-role.yaml, as `cactus
 #   setup -t <instance role ARN>` would) and trusts that instance role only.
 #   On the machines, the profile cactus-e2e takes its credentials from the
 #   instance metadata (see test-suite.sh). The instance role may assume the
@@ -81,7 +81,7 @@ locals {
 resource "aws_cloudformation_stack" "agent_role" {
   count         = var.aws_scenarios ? 1 : 0
   name          = "cactus-platform-tests-agent-role"
-  template_body = file("${path.module}/../../../iam/cactus-agent-role.yaml")
+  template_body = file("${path.module}/../../../templates/cactus-agent-role.yaml")
   capabilities  = ["CAPABILITY_NAMED_IAM"]
   parameters = {
     RoleName            = local.agent_role_name

@@ -212,7 +212,7 @@ src/                   the host tool: package `cactus` (Python 3, boto3, pyyaml)
   egress-proxy/        the egress allowlist proxy: Dockerfile, a standard-library CONNECT proxy
 api/                   local API for the Web UI and the VS Code extension
 ui/web, ui/vscode-extension
-iam/                   CloudFormation: the cactus role, the Athena audit table
+templates/             CloudFormation: the cactus role, the Athena audit table
 examples/              annotated cactus.yaml, setup files, policies
 docs/                  user guide: getting started, AWS setup, CLI, UI, sign-in, the features (policies, requests, reports with monitoring, budget and the journal, container, network, git), reference (configuration, agents and editors, platforms and engines, troubleshooting); development.md, contributing.md
   design/              architecture and design: how each part works and why (no code details)

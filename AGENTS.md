@@ -21,7 +21,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | Activity report, live monitoring | `report.py`, `monitor.py`, `analyzer.py` + `sandbox/` (locked-down Claude CLI), `identity.py`, `athena.py`, `bedrock.py`, `notify.py` |
 | Session budget (tokens from the journal, AWS spend from the monitor's review, alerts, `enforce`) | `budget.py`; wired in `session.py`, `monitor.py`, `context.py` |
 | Help assistant (Web UI): documentation sections picked on the host, the analyses' cheapest model | `assistant.py`, `sandbox/assistant-*`, `api/routes/assistant.py`, `ui/web/src/components/AssistantPanel.tsx` |
-| AWS side (roles, Athena) | `deploy.py`, `iam/*.yaml`, `examples/setup/` |
+| AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Network allowlist (egress proxy container) | `egress.py`, `egress-proxy/` |
 | Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `auth.py` the token, `security.py` the browser guards; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |

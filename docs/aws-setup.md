@@ -158,7 +158,7 @@ The policy matches roles named `Cactus*`: keep that prefix, or edit it. For IAM 
 
 ## Setup file reference
 
-The last column gives the matching parameter of the role template, [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml), and its default.
+The last column gives the matching parameter of the role template, [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml), and its default.
 
 | Key | Required | Meaning | Template parameter |
 |---|---|---|---|
@@ -182,7 +182,7 @@ The last column gives the matching parameter of the role template, [iam/cactus-a
 
 ## The Athena table
 
-With `athena:` (or `-a`), setup also deploys [iam/cactus-athena-audit.yaml](../iam/cactus-athena-audit.yaml) in the log archive account: a Glue database, a CloudTrail table over the organization trail, an Athena workgroup, a results bucket whose objects expire after a week, and the `-reader` policy. The trail and its bucket must already exist ([Reports and monitoring](reports.md#events-from-athena)).
+With `athena:` (or `-a`), setup also deploys [templates/cactus-athena-audit.yaml](../templates/cactus-athena-audit.yaml) in the log archive account: a Glue database, a CloudTrail table over the organization trail, an Athena workgroup, a results bucket whose objects expire after a week, and the `-reader` policy. The trail and its bucket must already exist ([Reports and monitoring](reports.md#events-from-athena)).
 
 ## Deploying from the AWS console, or by hand
 
@@ -190,7 +190,7 @@ With `athena:` (or `-a`), setup also deploys [iam/cactus-athena-audit.yaml](../i
 
 **The StackSet, from the console.** In the management account, open CloudFormation > StackSets > Create StackSet:
 
-1. **Prerequisite**: upload [iam/cactus-agent-role.yaml](../iam/cactus-agent-role.yaml).
+1. **Prerequisite**: upload [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml).
 2. **Permissions**: service-managed. Acknowledge `CAPABILITY_NAMED_IAM`.
 3. **Parameters**: see the last column of the [Setup file reference](#setup-file-reference).
 4. **Deployment targets**: the OUs, with automatic deployment on.
@@ -202,7 +202,7 @@ Create one StackSet per policy. The same screen updates an existing one. Trusted
 
 ```bash
 aws cloudformation deploy \
-  --template-file iam/cactus-agent-role.yaml \
+  --template-file templates/cactus-agent-role.yaml \
   --stack-name cactus-agent \
   --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides PermissionSetName=<PermissionSet>

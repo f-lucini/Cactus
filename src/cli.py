@@ -321,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup = _command(
         sub, "setup", help=COMMAND_HELP["setup"][1],
         usage="cactus setup [options] [<file>]",
-        description="Deploy the IAM role the agent assumes (iam/cactus-agent-role.yaml): a CloudFormation\n"
+        description="Deploy the IAM role the agent assumes (templates/cactus-agent-role.yaml): a CloudFormation\n"
                     "stack in one account (-p), or StackSets on organizational units (-m and -o), and\n"
                     "optionally the Athena table over the organization trail (-a). A setup file says the\n"
                     "same and more (several roles, single accounts of an OU, source identity).",

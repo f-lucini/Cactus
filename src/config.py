@@ -386,7 +386,7 @@ class AthenaConfig:
 
     The trail and its bucket are assumed to exist already (an organization
     trail delivering to the log archive account). The Glue database, table and
-    Athena workgroup are deployed by `cactus setup` (iam/cactus-athena-audit.yaml),
+    Athena workgroup are deployed by `cactus setup` (templates/cactus-athena-audit.yaml),
     which writes these names into the organization file it creates.
     """
 

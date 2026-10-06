@@ -9,7 +9,7 @@ cheapest, most fundamental audit actions are kept here.
 
 Where they live:
 
-- the CloudFormation role template (`iam/cactus-agent-role.yaml`) carries ONLY
+- the CloudFormation role template (`templates/cactus-agent-role.yaml`) carries ONLY
   the role-assumption deny, always: it cannot be lifted by any session policy,
   and nothing else is fixed on the role;
 - the inline session policy carries the levels below (`escalation_guard` in the
@@ -78,7 +78,7 @@ ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
 # (CactusRevokedSessions, revoke.py). `iam:*RolePolicy` is Put/Delete/Attach/
 # Detach/GetRolePolicy, the boundary pattern Put/Delete. Added to a session
 # whose role allows IAM changes (session.py), on that role's ARN only; the
-# role template carries the same deny (iam/cactus-agent-role.yaml).
+# role template carries the same deny (templates/cactus-agent-role.yaml).
 ROLE_PROTECTION_ACTIONS = ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy",
                            "iam:DeleteRole"]
 ROLE_PROTECTION_SID = f"{DENY_SID_PREFIX}RoleChange"

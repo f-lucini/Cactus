@@ -12,7 +12,7 @@
 #     (route, NAT, proxy, endpoints) is yours too.
 # Every instance gets a role of its own (iam.tf): SSM through it, and, with
 # aws_scenarios, the AWS end-to-end scenarios through a cactus role deployed
-# from iam/cactus-agent-role.yaml that trusts only that instance role. No
+# from templates/cactus-agent-role.yaml that trusts only that instance role. No
 # user's credentials ever reach the machines. Ubuntu and Windows on Spot.
 
 provider "aws" {

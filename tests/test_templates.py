@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 
-TEMPLATES = Path(__file__).resolve().parent.parent / "iam"
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 AGENT_ROLE = TEMPLATES / "cactus-agent-role.yaml"
 ATHENA_AUDIT = TEMPLATES / "cactus-athena-audit.yaml"
 
