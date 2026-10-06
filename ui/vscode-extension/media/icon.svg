@@ -2,7 +2,7 @@
 <!-- The cactus logo: a cactus on a cloud, in a shield. The source of the extension's icon.png and the launcher's cactus.png/.ico (128 px and up) -->
 <path d="M50,5 L14,17 V45 C14,70 30,86 50,95 Z" fill="#FDB51D"/>
 <path d="M50,5 L86,17 V45 C86,70 70,86 50,95 Z" fill="#FD9122"/>
-<g transform="translate(50,49) scale(0.62) translate(-50,-51.5)">
+<g transform="translate(50,48) scale(0.76) translate(-50,-51.5)">
 <path d="M41,50 H36 Q30,50 30,44 V34" fill="none" stroke="#14643F" stroke-width="9" stroke-linecap="round"/>
 <path d="M59,42 H64 Q70,42 70,36 V25" fill="none" stroke="#54A242" stroke-width="9" stroke-linecap="round"/>
 <path d="M50,12 A9,9 0 0 0 41,21 V84 H50 Z" fill="#14643F"/>

@@ -34,7 +34,7 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 
 In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md).
 
-## Is this vibe coded?
+## Is it vibe coded?
 
 Coding agents write the code; architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation make the result reviewable by its behaviour and design, without reading every line, so what is wrong or missing is found and fixed. Every change also gets a security review, with static analysis of the code and its dependencies, and agents check the implementation against the threat model of the container that keeps the agent isolated from your machine.
 
