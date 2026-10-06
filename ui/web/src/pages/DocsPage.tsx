@@ -9,7 +9,7 @@
  * site (src/docs-site), which passes its own `source` in place of the API.
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
 import type { DocHit, DocPage, DocSummary } from '../types';
 import { colors, s } from '../ui';
@@ -154,7 +154,12 @@ function useCurrentHeading(headings: Heading[]): string {
   return current;
 }
 
-export function DocsPage({ source = apiSource }: { source?: DocSource } = {}) {
+/**
+ * `source`: where the pages come from (the API by default). The static site
+ * also passes `wide` (wider side columns, the page as wide as the window) and
+ * a `toolbar` shown beside the search; the Web UI passes neither.
+ */
+export function DocsPage({ source = apiSource, wide = false, toolbar }: { source?: DocSource; wide?: boolean; toolbar?: ReactNode } = {}) {
   const [pages, setPages] = useState<DocSummary[]>([]);
   const [page, setPage] = useState<DocPage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -246,9 +251,9 @@ export function DocsPage({ source = apiSource }: { source?: DocSource } = {}) {
   const file = page ? [page.base, page.path.split(/[\\/]/).pop()].filter(Boolean).join('/') : '';
 
   return (
-    <div className="docs-grid" style={styles.grid}>
+    <div className="docs-grid" style={wide ? { ...styles.grid, ...styles.gridWide } : styles.grid}>
       <nav className="docs-nav" style={styles.nav} aria-label="Documentation pages">
-        <div style={styles.filterSticky}>
+        <div style={toolbar ? { ...styles.filterSticky, ...styles.filterRow } : styles.filterSticky}>
         <div className="docs-filter" style={styles.filterBox}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={colors.faint} strokeWidth={2} strokeLinecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
@@ -262,6 +267,7 @@ export function DocsPage({ source = apiSource }: { source?: DocSource } = {}) {
             style={styles.filterInput}
           />
         </div>
+        {toolbar}
         </div>
         {index.map(([section, items]) => (
           <div key={section} style={{ marginBottom: 16 }}>
@@ -302,7 +308,7 @@ export function DocsPage({ source = apiSource }: { source?: DocSource } = {}) {
         {index.length === 0 && hits.length === 0 && <div style={{ ...s.muted, padding: '4px 10px' }}>Nothing matches.</div>}
       </nav>
 
-      <article style={styles.article}>
+      <article style={wide ? { ...styles.article, maxWidth: 'none' } : styles.article}>
         {error && <div style={s.error}>{error}</div>}
         {pageLoading && !page ? (
           <div style={s.empty}>Loading page…</div>
@@ -379,9 +385,11 @@ const styles: Record<string, CSSProperties> = {
   // pushes the page past the window; this way those scroll inside the page.
   // The narrow-window layouts are in index.html (.docs-grid, .docs-nav, .docs-rail).
   grid: { display: 'grid', gridTemplateColumns: '210px minmax(0, 1fr) 180px', gap: 32, alignItems: 'start' },
+  gridWide: { gridTemplateColumns: '280px minmax(0, 1fr) 260px', gap: 40 },
   nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', fontSize: 13, paddingBottom: 16 },
   // The search stays at the top of the index while it scrolls; its width is the column's, never more.
   filterSticky: { position: 'sticky', top: 0, zIndex: 1, paddingBottom: 14, marginBottom: 4, backgroundColor: colors.bg },
+  filterRow: { display: 'flex', alignItems: 'center', gap: 8 },
   filterBox: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0, height: 36, padding: '0 10px', border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface },
   filterInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '8px 0', fontFamily: 'inherit' },
   sectionLabel: { fontSize: 10.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', color: colors.faint, padding: '0 10px 6px' },

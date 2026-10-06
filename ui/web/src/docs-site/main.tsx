@@ -1,15 +1,14 @@
 /**
  * The documentation as a static site (GitHub Pages): the Web UI's
- * Documentation page on its own, under a slim header (logo, a link to the
- * repository, the theme), reading the files api/docs_site.py writes instead
- * of the API. Built by vite.docs.config.ts from the same index.html; nothing
+ * Documentation page on its own, as wide as the window, with the theme
+ * beside its search in place of a header; it reads the files
+ * api/docs_site.py writes instead of the API. Built by vite.docs.config.ts from the same index.html; nothing
  * here runs in the local Web UI.
  */
 
 import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import ReactDOM from 'react-dom/client';
 import { DocsPage } from '../pages/DocsPage';
-import { Logo } from '../components/Logo';
 import { applyTheme, colors, loadThemeMode, resolveTheme, s, saveThemeMode } from '../ui';
 import { load, staticSource, type Site } from './source';
 
@@ -45,35 +44,16 @@ function DocsSite() {
   }, []);
   const source = useMemo(() => (site ? staticSource(site) : null), [site]);
   return (
-    <>
-      <header style={styles.header}>
-        <a href="#/docs" style={styles.brand}>
-          <Logo size={30} />
-          <span style={styles.brandTitle}>Cactus</span>
-          <span style={styles.brandSub}>Documentation</span>
-        </a>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {site?.repository && <a href={site.repository} target="_blank" rel="noopener" style={styles.repoLink}>GitHub</a>}
-          <ThemeToggle />
-        </div>
-      </header>
-      <main style={styles.main}>
-        {error ? <div style={s.error}>{error}</div> : source ? <DocsPage source={source} /> : <div style={s.empty}>Loading documentation…</div>}
-      </main>
-    </>
+    <main style={styles.main}>
+      {error ? <div style={s.error}>{error}</div> : source ? <DocsPage source={source} wide toolbar={<ThemeToggle />} /> : <div style={s.empty}>Loading documentation…</div>}
+    </main>
   );
 }
 
 const styles: Record<string, CSSProperties> = {
-  // Not sticky: the page's index and headings columns stick to the top of the window.
-  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, height: 56, padding: '0 clamp(16px, 4vw, 36px)', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.sidebar },
-  brand: { display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: colors.text },
-  brandTitle: { fontSize: 18, fontWeight: 700, letterSpacing: 0.2 },
-  brandSub: { fontSize: 13, color: colors.muted },
-  repoLink: { fontSize: 13, fontWeight: 600, color: colors.muted, textDecoration: 'none' },
-  iconButton: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 30, border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.surface, color: colors.muted, cursor: 'pointer' },
-  // The Web UI's main column, without the sidebar.
-  main: { maxWidth: 1320, margin: '0 auto', padding: '28px clamp(16px, 4vw, 36px)', width: '100%' },
+  iconButton: { display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 36, height: 36, border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface, color: colors.muted, cursor: 'pointer', textDecoration: 'none' },
+  // The Web UI's main column without the sidebar, as wide as the window.
+  main: { padding: '24px clamp(16px, 2vw, 32px)', width: '100%' },
 };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
