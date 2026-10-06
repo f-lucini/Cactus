@@ -12,6 +12,7 @@ from cactus.config import (
     Config,
     EscalationConfig,
     Layout,
+    OwnRole,
     PoliciesConfig,
     PolicyRule,
     PolicySpec,
@@ -229,22 +230,33 @@ class TestParseRoleArgs:
 
 class TestPermissionRoles:
     @pytest.mark.parametrize("value, parts", [
-        ("dev", ("dev", None, None, False)),
-        ("dev=readonly", ("dev", None, "readonly", False)),
-        ("dev:TeamRole", ("dev", "TeamRole", None, False)),
-        ("dev:TeamRole=readonly", ("dev", "TeamRole", "readonly", False)),
-        ("dev/n", ("dev", None, None, True)),
-        ("dev=readonly/n", ("dev", None, "readonly", True)),
-        ("dev-*=arn:aws:iam::aws:policy/ReadOnlyAccess/n", ("dev-*", None, "arn:aws:iam::aws:policy/ReadOnlyAccess", True)),
-        ("dev=arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", ("dev", None, "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", False)),
-        ("dev=Name=With=Equals", ("dev", None, "Name=With=Equals", False)),
+        ("dev", ("dev", None, None, False, None)),
+        ("dev=readonly", ("dev", None, "readonly", False, None)),
+        ("dev:TeamRole", ("dev", "TeamRole", None, False, None)),
+        ("dev:TeamRole=readonly", ("dev", "TeamRole", "readonly", False, None)),
+        ("dev/n", ("dev", None, None, True, None)),
+        ("dev=readonly/n", ("dev", None, "readonly", True, None)),
+        ("dev-*=arn:aws:iam::aws:policy/ReadOnlyAccess/n", ("dev-*", None, "arn:aws:iam::aws:policy/ReadOnlyAccess", True, None)),
+        ("dev=arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", ("dev", None, "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess", False, None)),
+        ("dev=Name=With=Equals", ("dev", None, "Name=With=Equals", False, None)),
+        # A role of the profile's account, and the profile that assumes it.
+        ("dev:Role/n", ("dev", "Role", None, True, None)),
+        ("acme-*:OrgRole=readonly/n@mgmt", ("acme-*", "OrgRole", "readonly", True, "mgmt")),
+        ("dev/n@jane@acme", ("dev", None, None, True, "jane@acme")),
+        # The suffix comes off the end first: '@' and '/n' in a policy stay in it.
+        ("dev=team@policy/n@mgmt", ("dev", None, "team@policy", True, "mgmt")),
+        ("dev=team@policy", ("dev", None, "team@policy", False, None)),
+        ("dev=path/n@x/Name/n", ("dev", None, "path/n@x/Name", True, None)),
+        ("dev=arn:aws:iam::123456789012:policy/a@b/n@mgmt", ("dev", None, "arn:aws:iam::123456789012:policy/a@b", True, "mgmt")),
     ])
     def test_parts(self, value, parts):
         arg = parse_permission_arg(value)
-        assert (arg.profile, arg.role, arg.policy, arg.no_role) == parts
+        assert (arg.profile, arg.role, arg.policy, arg.no_role, arg.source) == parts
 
     @pytest.mark.parametrize("value, message", [
-        ("dev:Role/n", "give one of them"),
+        ("dev/n@", "not a host profile name"),
+        ("dev/n@acme-*", "not a host profile name"),
+        ("dev/n@../x", "not a valid profile name"),  # '/' ends no suffix: all of it is the profile
         ("dev:bad role", "not a valid IAM role name"),
         ("dev:", "not a valid IAM role name"),
         ("../evil", "not a valid profile name"),
@@ -255,28 +267,63 @@ class TestPermissionRoles:
             parse_permission_arg(value)
 
     def test_roles_and_no_role(self):
-        assert permission_roles(["dev:A=readonly", "dev:A=poweruser", "mgmt/n", "x"]) == ({"dev": "A"}, ["mgmt"])
+        assert permission_roles(["dev:A=readonly", "dev:A=poweruser", "mgmt/n", "x"]) == ({"dev": "A"}, [OwnRole("mgmt")])
         with pytest.raises(ValueError, match="two roles"):
             permission_roles(["dev:A", "dev:B"])
+        # :ROLE with /n is the no_role entry's role, not a cactus role.
+        assert permission_roles(["acme-*:Org=readonly/n@mgmt", "acme-*:Org=poweruser/n@mgmt"]) == (
+            {}, [OwnRole("acme-*", "Org", "mgmt")])
+        with pytest.raises(ValueError, match="two different /n"):
+            permission_roles(["dev/n@a", "dev/n@b"])
 
     def test_session_roles(self):
         assert session_roles([], []) == (None, {}, None)
-        assert session_roles(["All"], ["dev:D", "prod:P", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, ["mgmt"])
-        assert session_roles([], ["dev"], no_role=True) == (None, {}, ["*"])
+        assert session_roles(["All"], ["dev:D", "prod:P", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, [OwnRole("mgmt")])
+        assert session_roles([], ["dev"], no_role=True) == (None, {}, [OwnRole("*")])
+        assert session_roles([], ["dev:D/n@m"], no_role=True) == (None, {}, [OwnRole("dev", "D", "m"), OwnRole("*")])
         with pytest.raises(ValueError, match="-n assumes"):
             session_roles([], ["dev:D"], no_role=True)
 
     def test_no_role_in_the_file_and_from_the_cli(self, tmp_path):
         cfg = tmp_path / "c.yaml"
         cfg.write_text("no_role: [mgmt]\n")
-        assert Config.load(config_path=cfg).no_role == ["mgmt"]
-        assert Config.load(config_path=cfg, cli_overrides={"no_role": ["sbx", "mgmt"]}).no_role == ["mgmt", "sbx"]
+        assert Config.load(config_path=cfg).no_role == [OwnRole("mgmt")]
+        # -p PROFILE/n first (first match wins), the file's after.
+        assert Config.load(config_path=cfg, cli_overrides={"no_role": [OwnRole("sbx"), OwnRole("mgmt")]}).no_role == [
+            OwnRole("sbx"), OwnRole("mgmt")]
         cfg.write_text("no_role: true\n")
         assert Config.load(config_path=cfg).uses_profile_role("anything")
         cfg.write_text("no_role: false\n")
         assert Config.load(config_path=cfg).no_role == []
         cfg.write_text("no_role: [../x]\n")
         with pytest.raises(ValueError, match="no_role"):
+            Config.load(config_path=cfg)
+
+    def test_no_role_entries_with_a_role_and_a_source(self, tmp_path):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("no_role:\n  - mgmt-admin\n  - {profile: 'acme-*', role: OrganizationAccountAccessRole, source: acme-mgmt}\n")
+        config = Config.load(config_path=cfg)
+        assert config.no_role == [OwnRole("mgmt-admin"), OwnRole("acme-*", "OrganizationAccountAccessRole", "acme-mgmt")]
+        assert config.own_role("acme-dev") == OwnRole("acme-*", "OrganizationAccountAccessRole", "acme-mgmt")
+        assert config.own_role("other") is None
+        assert [r.to_data() for r in config.no_role] == [
+            "mgmt-admin", {"profile": "acme-*", "role": "OrganizationAccountAccessRole", "source": "acme-mgmt"}]
+        # -n's "*" goes after the file's entries: it leaves their role and source.
+        config = Config.load(config_path=cfg, cli_overrides={"no_role": [OwnRole("acme-dev"), OwnRole("*")]})
+        assert config.no_role == [OwnRole("acme-dev"), OwnRole("mgmt-admin"),
+                                  OwnRole("acme-*", "OrganizationAccountAccessRole", "acme-mgmt"), OwnRole("*")]
+        assert config.own_role("acme-test").source == "acme-mgmt" and config.own_role("acme-dev").source is None
+
+    @pytest.mark.parametrize("entry, message", [
+        ("{profile: dev, source: 'acme-*'}", "not a host profile name"),
+        ("{profile: dev, role: 'bad role'}", "not a valid IAM role name"),
+        ("{profile: dev, account: '123456789012'}", "unknown key 'account'"),
+        ("{role: R}", "each entry is a profile name or glob"),
+    ])
+    def test_no_role_entries_refused(self, tmp_path, entry, message):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"no_role: [{entry}]\n")
+        with pytest.raises(ValueError, match=message):
             Config.load(config_path=cfg)
 
 

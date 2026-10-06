@@ -421,7 +421,7 @@ function ConfigForm({ config, data, org, set }: {
             <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
               valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
           </Field>
-          <Field label="no_role" hint="Profiles that assume their own role (role_arn, from their source_profile) with the session policy, instead of the cactus role: no ceiling but that role's own policy. Not recommended, and not for SSO profiles (docs: Using the terminal, Without the cactus role).">
+          <Field label="no_role" hint="Profiles that assume a role of their own account with the session policy, instead of the cactus role: the one they switch to (role_arn, from their source_profile), or the role named here, assumed from the source profile named here (an SSO profile then stands for its account). First match wins. No ceiling but that role's own policy: not recommended (docs: Using the terminal, Without the cactus role).">
             {(id) => (
               <>
                 <label style={{ ...s.checkbox, marginBottom: 8 }}>
@@ -429,8 +429,7 @@ function ConfigForm({ config, data, org, set }: {
                   Every profile
                 </label>
                 {data.no_role !== true && (
-                  <textarea id={id} style={{ ...s.input, ...s.mono, minHeight: 60 }} placeholder={'acme-*-admin\n(one profile name or glob per line)'}
-                    value={asList(data.no_role).join('\n')} onChange={(e) => { const v = parseList(e.target.value); set(['no_role'], v.length ? v : undefined); }} />
+                  <NoRoleEditor id={id} value={data.no_role} onChange={(v) => set(['no_role'], v.length ? v : undefined)} />
                 )}
               </>
             )}
@@ -892,6 +891,66 @@ function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec
       <div>
         <label htmlFor={`${id}inline`} style={s.label}>inline (JSON policy file)</label>
         <InlinePolicyInput id={`${id}inline`} value={value.inline || ''} onChange={(v) => onChange({ ...value, inline: v || null })} title="Inline policy file" />
+      </div>
+    </div>
+  );
+}
+
+type NoRoleEntry = string | { profile: string; role?: string; source?: string };
+
+/** The file's `no_role` list as entries: a glob, or {profile, role, source}. */
+function noRoleEntries(value: unknown): NoRoleEntry[] {
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return list.flatMap((v): NoRoleEntry[] => {
+    if (typeof v === 'string') return [v];
+    const rec = asRecord(v);
+    return typeof rec.profile === 'string'
+      ? [{ profile: rec.profile, ...(typeof rec.role === 'string' ? { role: rec.role } : {}), ...(typeof rec.source === 'string' ? { source: rec.source } : {}) }]
+      : [];
+  });
+}
+
+/** An entry as the file writes it: the glob alone when no role or source is set. */
+function noRoleEntry(profile: string, role: string, source: string): NoRoleEntry {
+  return role || source ? { profile, ...(role ? { role } : {}), ...(source ? { source } : {}) } : profile;
+}
+
+/** `no_role` as rows: the profile glob, and optionally the role and the profile that assumes it. */
+function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onChange: (v: NoRoleEntry[]) => void }) {
+  const entries = noRoleEntries(value);
+  const parts = (e: NoRoleEntry) => (typeof e === 'string' ? { profile: e, role: '', source: '' } : { role: '', source: '', ...e });
+  const [draft, setDraft] = useState({ profile: '', role: '', source: '' });
+  const commit = () => {
+    if (!draft.profile.trim()) return;
+    onChange([...entries, noRoleEntry(draft.profile.trim(), draft.role.trim(), draft.source.trim())]);
+    setDraft({ profile: '', role: '', source: '' });
+  };
+  const change = (i: number, key: 'role' | 'source', v: string) => {
+    const p = parts(entries[i]);
+    const next = { ...p, [key]: v.trim() };
+    onChange(entries.map((e, j) => (j === i ? noRoleEntry(next.profile, next.role, next.source) : e)));
+  };
+  return (
+    <div>
+      {entries.map((e, i) => {
+        const p = parts(e);
+        return (
+          <div key={`${p.profile}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
+            <input style={{ ...s.input, ...s.mono }} value={p.profile} readOnly aria-label="Profile glob" />
+            <input style={s.input} value={p.role} placeholder="the profile's role_arn" aria-label={`Role for ${p.profile}`} onChange={(ev) => change(i, 'role', ev.target.value)} />
+            <input style={{ ...s.input, ...s.mono }} value={p.source} placeholder="its source_profile" aria-label={`Source profile for ${p.profile}`} onChange={(ev) => change(i, 'source', ev.target.value)} />
+            <Button small kind="danger" aria-label={`Remove ${p.profile}`} onClick={() => onChange(entries.filter((_, j) => j !== i))}>✕</Button>
+          </div>
+        );
+      })}
+      <div style={s.row}>
+        <input id={id} style={{ ...s.input, ...s.mono }} value={draft.profile} placeholder="acme-*" aria-label="New profile glob"
+          onChange={(e) => setDraft({ ...draft, profile: e.target.value })} />
+        <input style={s.input} value={draft.role} placeholder="role (optional)" aria-label="New role"
+          onChange={(e) => setDraft({ ...draft, role: e.target.value })} />
+        <input style={{ ...s.input, ...s.mono }} value={draft.source} placeholder="source profile (optional)" aria-label="New source profile"
+          onChange={(e) => setDraft({ ...draft, source: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
+        <Button small onClick={commit} disabled={!draft.profile.trim()}>Add</Button>
       </div>
     </div>
   );

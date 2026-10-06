@@ -23,7 +23,7 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 | `default_profile` | none | A profile also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
-| `no_role` | `false` | `true`, or profile globs: assume the profile's own role (`role_arn`, from its `source_profile`) instead of the cactus role. [Not recommended](cli.md#without-the-cactus-role): no ceiling but that role. CLI: `-n`, `-p PROFILE/n` |
+| `no_role` | `false` | `true`, or a list of profile globs: assume the profile's own role (`role_arn`, from its `source_profile`) instead of the cactus role. An entry `{profile: GLOB, role: ROLE, source: PROFILE}` names the role of the profile's account and the profile that assumes it ([from a management profile](cli.md#from-a-management-profile)). First match wins. [Not recommended](cli.md#without-the-cactus-role): no ceiling but that role. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
 | `region` | each profile's | STS region, and the region of the profiles in the container. CLI: `--region` |
 
 ## 2. Session policies

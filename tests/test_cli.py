@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from cactus import cli
-from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
+from cactus.config import DEFAULT_SESSION_POLICY_ARN, OwnRole, PoliciesConfig, PolicyRule, PolicySpec
 from cactus.cli import agent_args, build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
 from cactus.session import SessionError
 
@@ -73,7 +73,7 @@ class TestArgv:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "--help"])
         out = " ".join(capsys.readouterr().out.split())  # argparse wraps lines
-        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n]" in out
+        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]" in out
         assert "-p dev=poweruser -p prod" in out
         assert "permission level" not in out
 
@@ -95,7 +95,7 @@ class TestArgv:
         out = capsys.readouterr().out
         options = out.split("options:")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
-        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n]" in options  # once, not after each spelling
+        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]" in options  # once, not after each spelling
 
 
 class TestNoAws:
@@ -558,18 +558,24 @@ class TestCommands:
         assert config.profiles == ["dev", "mgmt", "sbx"]
         assert config.role_name == "Everyone" and config.role_for("dev") == "TeamRole"
         assert config.role_for("other") == "FileRole"
-        assert config.no_role == ["mgmt", "sbx"] and config.uses_profile_role("mgmt") and not config.uses_profile_role("dev")
+        assert config.no_role == [OwnRole("mgmt"), OwnRole("sbx")]
+        assert config.uses_profile_role("mgmt") and not config.uses_profile_role("dev")
         assert config.policies.rules[0].match == ["dev"] and config.policies.rules[1].match == ["mgmt"]
         assert options["permissions"] == ["dev:TeamRole=readonly", "mgmt=readonly/n", "sbx/n"]
 
         assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "a", "-p", "b=readonly", "-n"]) == 0
         config, options = seen.pop()
-        assert config.no_role == ["*"] and config.uses_profile_role("b") and options["no_role"] is True
+        assert config.no_role == [OwnRole("*")] and config.uses_profile_role("b") and options["no_role"] is True
+
+        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "acme-*:OrgRole=readonly/n@acme-mgmt"]) == 0
+        config, options = seen.pop()
+        assert config.own_role("acme-dev") == OwnRole("acme-*", "OrgRole", "acme-mgmt") and config.roles == {}
+        assert options["permissions"] == ["acme-*:OrgRole=readonly/n@acme-mgmt"]
 
     def test_start_refuses_a_role_with_no_role(self, monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
-        assert main(["start", str(tmp_path), "-p", "dev:Role/n"]) == 1
-        assert "give one of them" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-p", "dev/n@acme-*"]) == 1
+        assert "not a host profile name" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev", "-r", "Role", "-n"]) == 1
         assert "-n assumes each profile's own role" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1

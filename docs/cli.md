@@ -43,9 +43,9 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[:ROLE][=POLICY][/n]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. `:ROLE`: the IAM role to assume in that profile's account instead of `CactusAgentRole`. `/n` at the end: the profile's own role, [without the cactus role](#without-the-cactus-role). Repeatable. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work |
+| `-p`, `--permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` | A host profile from `~/.aws/config` (name or glob) and the [managed policy](session-policies.md) **this session** gets there: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), a name or an ARN, within the role's policy. Without `=POLICY`, the configuration's. `:ROLE`: the IAM role to assume in that profile's account instead of `CactusAgentRole`. `/n` at the end: the profile's own role, [without the cactus role](#without-the-cactus-role); with `:ROLE`, that role of the profile's account; `/n@SOURCE`, assumed from the host profile `SOURCE` ([from a management profile](#from-a-management-profile)). Repeatable. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work |
 | `-r`, `--role ROLE` | The IAM role to assume in every profile (default `CactusAgentRole`): *which* role, not a permission level. One profile: `-p PROFILE:ROLE` |
-| `-n`, `--no-role` | Every profile assumes its own role, [without the cactus role](#without-the-cactus-role). One profile: `-p PROFILE/n` |
+| `-n`, `--no-role` | Every profile assumes its own role, [without the cactus role](#without-the-cactus-role). One profile: `-p PROFILE/n`; the `no_role` entries of the configuration, and the `-p PROFILE:ROLE/n@SOURCE`, keep their role and source |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | The session's [budget](reports.md#session-budget). `tokens=N`: the agents' tokens (default `budget.agent_tokens`); `aws=USD`: the estimated AWS spend, with live monitoring (default `budget.aws_usd`); `0`: none. `enforce=true`: over a limit the session stops, or loses its AWS credentials, instead of only alerting you |
@@ -151,9 +151,35 @@ Cactus makes the same AssumeRole the profile makes, from its `source_profile`, w
 - **There is no ceiling** but that role's own policy, usually administrator: what the session may do is the session policy alone, and an approved [permission request](permission-requests.md) can grant anything the role can do.
 - The session policy always denies `sts:AssumeRole*`, whatever the [escalation guard](session-policies.md#escalation-guard), so the agent cannot leave it behind by assuming another role. When the role can rewrite IAM, Cactus offers the `medium` guard before the start.
 - Revoking a session's credentials writes the short-lived `CactusRevokedSessions` inline policy on that role, as on a cactus role.
-- It does not work with an IAM Identity Center profile (`sso_session`, `sso_role_name`): its role trusts only SSO, so Cactus stops with an error. Profiles with `mfa_serial` or `credential_source` are not supported either.
+- An IAM Identity Center profile (`sso_session`, `sso_role_name`) has no role of its own to assume: its role trusts only SSO, so Cactus stops with an error unless you name the role and the profile that assumes it ([below](#from-a-management-profile)). Profiles with `mfa_serial` or `credential_source` are not supported either.
 
 In the configuration file: `no_role: true` (every profile) or a list of profile globs (`no_role: ["acme-*-admin"]`).
+
+### From a management profile
+
+You do not need a `role_arn` profile for each account. Name the role to assume in the profile's account with `:ROLE`, and the host profile that assumes it with `@SOURCE` after `/n`:
+
+```bash
+# Every acme-* profile: OrganizationAccountAccessRole in its account, assumed from acme-management
+cactus ~/proj -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
+# One profile
+cactus ~/proj -p 'acme-dev:OrganizationAccountAccessRole=readonly/n@acme-management'
+```
+
+Each matching profile only says **which account**: its `role_arn`'s, its `sso_account_id` (an Identity Center profile, even with only a read-only permission set there), or, for any other kind, the account its credentials answer for. The session is the AssumeRole of `arn:aws:iam::<that account>:role/<ROLE>` made from `SOURCE`, with the session policy added: what a profile with that `role_arn` and `source_profile = SOURCE` would give. The container profile keeps the matching profile's name.
+
+- Either part can be given alone: `-p acme-dev:OtherRole/n` assumes another role of the account from the profile's own `source_profile`; `-p acme-dev/n@acme-management` assumes the profile's `role_arn` from `acme-management`.
+- A glob that also matches `SOURCE` (`-p '*:OrganizationAccountAccessRole/n@acme-management'`) includes it like the others, on the role of its own account assumed from itself, when that account has the role. When it has not (`OrganizationAccountAccessRole` is usually only in the member accounts), Cactus says so and leaves `SOURCE` out: it only assumes the role for the others. Other profiles the glob matches, from other organizations, say, are included like any other: Cactus lists the accounts and their roles before you confirm.
+- `@SOURCE` is read from the end of the option, so a policy name with `@` is not mistaken for it: in `-p dev=team@policy/n@acme-management` the policy is `team@policy`. `SOURCE` is a profile name, not a glob.
+- Cactus makes its own IAM calls on the role (taking back the credentials, its checks before the start) as that role, assumed from `SOURCE` without the session policy, on the host; the container never sees those credentials.
+
+In the configuration file, an entry names the role and the source; the first entry that matches a profile applies:
+
+```yaml
+no_role:
+  - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
+  - "legacy-*-admin"   # the role the profile switches to, as above
+```
 
 ## Settings per organization
 

@@ -1,7 +1,7 @@
 /**
  * Start a session with the options `cactus start` takes:
  *
- *   workspace, -p PROFILE[:ROLE][=POLICY][/n] (repeatable, -p none), -r ROLE, -n, -a, -g,
+ *   workspace, -p PROFILE[:ROLE][=POLICY][/n[@SOURCE]] (repeatable, -p none), -r ROLE, -n, -a, -g,
  *   -b tokens=,aws=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide,
  *   --egress MODE,allow=,deny=,undeny=,packages=, --git token=,identity=,ssh_key=,host_config=,
  *   --scan after=,every=, --policy-file [PROFILE=]PATH, --region, --no-ide.
@@ -135,7 +135,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       const policyFiles = initialOptions.policy_files || [];
       
       for (const perm of initialOptions.permissions) {
-        const { profile, role: named, policy, ownRole } = parsePermission(perm);
+        const { profile, role: named, policy, ownRole, source } = parsePermission(perm);
         // Check if this profile already exists
         const existing = newEntries.find((e) => e.name === profile);
         if (existing) {
@@ -145,6 +145,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           }
           existing.role = existing.role || named;
           existing.ownRole = existing.ownRole || ownRole;
+          existing.source = existing.source || source;
         } else {
           // The inline file for this profile (its role is in -p PROFILE:ROLE)
           const role = named;
@@ -159,6 +160,7 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
             inlineFile,
             role,
             ownRole,
+            source,
           });
         }
       }
@@ -187,8 +189,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     const roles: string[] = [];
     for (const e of entries) {
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
-      const head = !e.ownRole && e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
-      const tail = e.ownRole && !noRole ? '/n' : '';
+      const head = e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
+      // -n already gives every profile its own role: /n only to name a role or a source.
+      const tail = e.ownRole && (!noRole || e.role.trim() || e.source) ? `/n${e.source ? `@${e.source}` : ''}` : '';
       if (policies.length === 0) permissions.push(`${head}${tail}`);
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);

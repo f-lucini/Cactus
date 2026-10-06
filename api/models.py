@@ -80,9 +80,10 @@ class StartSessionRequest(BaseModel):
     workspace: str = Field(..., description="Absolute path to the workspace directory")
     permissions: list[str] = Field(
         default_factory=list,
-        description="-p PROFILE[:ROLE][=POLICY][/n]: host profiles (name or glob) to include, each with an optional "
-                    "role to assume, managed policy (readonly, poweruser, a name or an ARN) and /n for the "
-                    "profile's own role; repeat a profile for several policies",
+        description="-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]: host profiles (name or glob) to include, each with an optional "
+                    "role to assume, managed policy (readonly, poweruser, a name or an ARN) and /n for a "
+                    "role of the profile's account without the cactus role (its role_arn, or ROLE; @SOURCE: "
+                    "the host profile that assumes it); repeat a profile for several policies",
     )
     policy_files: list[str] = Field(
         default_factory=list,

@@ -100,8 +100,11 @@ permissions:
   :ROLE assumes that role instead of {DEFAULT_ROLE_NAME} in this profile (-r: every
   profile). /n at the end assumes the profile's own role (its role_arn, from
   its source_profile) with the session policy and no cactus role: no ceiling
-  but that role's, and not for SSO profiles (-n: every profile). Prefer a
-  deployed cactus role.
+  but that role's (-n: every profile). With :ROLE, that role of the profile's
+  account instead; /n@SOURCE, the host profile that assumes it (an SSO
+  profile then stands for its account):
+    -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
+  Prefer a deployed cactus role.
 
 KEY=VALUE options (-b, -w, --egress, --git, --scan):
   Items separated by commas, or the option repeated. 0 turns a budget or a
@@ -249,7 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=START_EPILOG,
     )
     start.add_argument("workspace", help="the project directory (asks before creating a missing one)")
-    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[:ROLE][=POLICY][/n]",
+    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[:ROLE][=POLICY][/n[@SOURCE]]",
                        help="host AWS profile (name or glob), its role and session policy")
     start.add_argument("-r", "--role", action="append", metavar="ROLE",
                        help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")

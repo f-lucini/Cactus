@@ -31,10 +31,15 @@ roles: {}
 #   "prod-*": ClaudeReadOnly
 
 # Profiles that assume their own role (role_arn, from their source_profile)
-# with the session policy, instead of the cactus role: true, or profile globs.
-# Not recommended: no ceiling but that role's own policy (docs/cli.md,
-# "Without the cactus role"). Not for IAM Identity Center profiles. CLI: -n, -p PROFILE/n
+# with the session policy, instead of the cactus role: true, or a list of
+# profile globs, each optionally with the role of its account to assume and
+# the profile that assumes it (an Identity Center profile then stands for its
+# account). First match wins. Not recommended: no ceiling but that role's own
+# policy (docs/cli.md, "Without the cactus role").
+# CLI: -n, -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE
 no_role: false
+#   - "acme-*-admin"
+#   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
 
 # Region of the STS calls; null: each profile's own. CLI: --region
 region: null

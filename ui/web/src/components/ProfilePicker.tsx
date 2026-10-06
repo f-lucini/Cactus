@@ -21,15 +21,20 @@ export interface ProfileEntry {
   custom: string;
   inlineFile: string;
   role: string;
-  ownRole: boolean; // -p NAME/n: the profile's own role, not the cactus role
+  ownRole: boolean; // -p NAME/n: a role of the profile's account, not the cactus role
+  source: string; // -p NAME/n@SOURCE: the host profile that assumes it ('' the profile's source_profile)
 }
 
 export const CUSTOM = 'custom';
 
-/** `PROFILE[:ROLE][=POLICY][/n]`, the CLI's -p, in its parts. */
-export function parsePermission(perm: string): { profile: string; role: string; policy: string; ownRole: boolean } {
-  const ownRole = perm.endsWith('/n');
-  const rest = ownRole ? perm.slice(0, -2) : perm;
+// The tool's NO_ROLE_SUFFIX_PATTERN: `/n[@SOURCE]` taken off the end first, SOURCE without '/'.
+const NO_ROLE_SUFFIX = /\/n(?:@([^/]*))?$/;
+
+/** `PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`, the CLI's -p, in its parts. */
+export function parsePermission(perm: string): { profile: string; role: string; policy: string; ownRole: boolean; source: string } {
+  const suffix = NO_ROLE_SUFFIX.exec(perm);
+  const ownRole = suffix !== null;
+  const rest = suffix ? perm.slice(0, suffix.index) : perm;
   const eq = rest.indexOf('=');
   const head = eq >= 0 ? rest.slice(0, eq) : rest;
   const colon = head.indexOf(':');
@@ -38,6 +43,7 @@ export function parsePermission(perm: string): { profile: string; role: string; 
     role: colon >= 0 ? head.slice(colon + 1) : '',
     policy: eq >= 0 ? rest.slice(eq + 1) : '',
     ownRole,
+    source: suffix?.[1] ?? '',
   };
 }
 
@@ -76,7 +82,7 @@ export function configPolicyFor(name: string, config: ConfigResponse | null): st
 }
 
 export function newEntry(name: string, pattern = false): ProfileEntry {
-  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '', ownRole: false };
+  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '', ownRole: false, source: '' };
 }
 
 export function ProfilePicker({
@@ -245,11 +251,19 @@ export function ProfilePicker({
                 <div style={styles.entryAdvanced}>
                   <div>
                     <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-p {e.name}:ROLE)</label>
-                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={e.ownRole ? "the profile's own role" : config?.role_name || 'CactusAgentRole'} value={e.role} disabled={e.ownRole} onChange={(ev) => update(e.name, { role: ev.target.value })} />
-                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="Assume the role this profile switches to (role_arn, from its source_profile) with the session policy, without the cactus role: no ceiling but that role's own permissions. Not for SSO profiles.">
-                      <input type="checkbox" checked={e.ownRole} onChange={(ev) => update(e.name, { ownRole: ev.target.checked, role: '' })} />
+                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={e.ownRole ? "the profile's role_arn" : config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
+                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="Assume a role of this profile's account with the session policy, without the cactus role: the role it switches to (role_arn, from its source_profile), or the IAM role named above. No ceiling but that role's own permissions.">
+                      <input type="checkbox" checked={e.ownRole} onChange={(ev) => update(e.name, { ownRole: ev.target.checked, source: '' })} />
                       <span>The profile's own role (<code style={s.mono}>/n</code>)</span>
                     </label>
+                    {e.ownRole && (
+                      <>
+                        <label htmlFor={`${baseId}${e.name}-source`} style={{ ...s.label, marginTop: 6 }}>Assumed from (/n@SOURCE)</label>
+                        <input id={`${baseId}${e.name}-source`} style={{ ...s.input, ...s.mono }} placeholder="the profile's source_profile" value={e.source}
+                          title="The host profile that assumes the role, the management account's typically: with it and a role named above, an SSO profile stands for its account."
+                          onChange={(ev) => update(e.name, { source: ev.target.value.trim() })} />
+                      </>
+                    )}
                   </div>
                   <div>
                     <label htmlFor={`${baseId}${e.name}-inline`} style={s.label}>Inline policy (--policy-file {e.name}=PATH)</label>

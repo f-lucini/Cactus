@@ -53,7 +53,7 @@ The sidebar has five pages, and the [help assistant](#the-help-assistant) at its
 
 - **Workspace**, **coding agents** (none ticked keeps the configuration's) and **editor**.
 - **Organization**: the [organization file](cli.md#settings-per-organization) laid over your configuration for this session (`--org`); empty for your configuration alone.
-- **AWS profiles**, each with a [session policy](session-policies.md). Under *Advanced*, each profile's IAM role, and **The profile's own role** (`/n`); next to the role of every profile, **Each profile's own role** (`-n`): [without the cactus role](cli.md#without-the-cactus-role), not recommended. **Settings** has the same as `no_role`.
+- **AWS profiles**, each with a [session policy](session-policies.md). Under *Advanced*, each profile's IAM role, and **The profile's own role** (`/n`), with **Assumed from** (`/n@SOURCE`) and the IAM role field naming another role of its account ([from a management profile](cli.md#from-a-management-profile)); next to the role of every profile, **Each profile's own role** (`-n`): [without the cactus role](cli.md#without-the-cactus-role), not recommended. **Settings** has the same as `no_role`.
 - *Advanced*: every other option of `cactus start`. Network, git, extension and tool changes apply to this session only. On a built-in entry, ✕ removes it and ↺ restores it, as in **Settings**.
 
 Below the form: the running sessions, then the latest run of each workspace. A session's details show its access, credential expiry, [budget](reports.md#session-budget) use and git review, with *Stop* and *Start again*.

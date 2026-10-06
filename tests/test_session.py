@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import ANY, Stubber
 
 from cactus import session as session_module
@@ -19,6 +20,7 @@ from cactus.config import (
     DEFAULT_SESSION_POLICY_ARN,
     Config,
     Layout,
+    OwnRole,
     PoliciesConfig,
     PolicyCheckConfig,
     PolicyRule,
@@ -389,9 +391,9 @@ class TestLifecycle:
         monkeypatch.setattr(session_module, "role_self_denies", denies)
         monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
         if no_role:
-            monkeypatch.setattr(session_module, "profile_role",
-                                lambda p: ("arn:aws:iam::123456789012:role/OrganizationAccountAccessRole", "src", None))
-        config = Config(no_role=["*"] if no_role else [])
+            monkeypatch.setattr(session_module, "profile_role", lambda p, rule: session_module.ProfileRole(
+                "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole", "src"))
+        config = Config(no_role=[OwnRole("*")] if no_role else [])
         session = make_session(config, workspace, layout, options=start_options(str(workspace), escalation_guard="off"))
         session.start()
         try:
@@ -490,9 +492,11 @@ class TestLifecycle:
         stubber.activate()
         asked = []
         use_aws(monkeypatch, lambda p: asked.append(p) or {"sts": sts})
-        monkeypatch.setattr(session_module, "profile_role", lambda p: (role_arn, "mgmt-sso", "ext-1"))
+        monkeypatch.setattr(session_module, "profile_role",
+                            lambda p, rule: session_module.ProfileRole(role_arn, "mgmt-sso", "ext-1"))
         from cactus.config import EscalationConfig
-        config = Config(profiles=["mgmt-admin"], no_role=["mgmt-*"], escalation_guard=EscalationConfig.for_session("off"))
+        config = Config(profiles=["mgmt-admin"], no_role=[OwnRole("mgmt-*")],
+                        escalation_guard=EscalationConfig.for_session("off"))
         session = make_session(config, workspace, layout)
         monkeypatch.setattr(session, "_guard_broad_profiles", lambda: None)
         session.start()
@@ -505,9 +509,69 @@ class TestLifecycle:
             assert inline[0]["Action"] == ["sts:AssumeRole*"] and inline[0]["Effect"] == "Deny"
             assert load_metadata(session.session_dir).roles == {"mgmt-admin": role_arn}
             assert "no cactus role" in capsys.readouterr().out
+            assert state.host_role is None  # the profile's own credentials are that role
             stubber.assert_no_pending_responses()
         finally:
             session.stop()
+
+    @pytest.mark.parametrize("root_has_role", [True, False])
+    def test_profile_role_from_a_named_source(self, monkeypatch, quiet_host, layout, workspace, capsys, root_has_role):
+        """-p 'acme-*:OrgRole/n@acme-mgmt': the role of each profile's account, assumed from the source; the
+        source, matched by the glob too, is a session profile on its own account's role when it has one, and
+        left out when not; the host's IAM calls go through that role."""
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        profiles = 2 if root_has_role else 1
+        for _ in range(profiles):  # every profile's identity first, then the AssumeRoles
+            stubber.add_response("get_caller_identity", {"Account": "111111111111", "UserId": "u",
+                                                         "Arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_abc/jane"})
+        for i in range(profiles):
+            stubber.add_response("assume_role", assume_role_response(f"ASIAEXAMPLE{i:06d}"))
+        stubber.activate()
+        asked, looked_up = [], []
+
+        def get_role(RoleName):
+            looked_up.append(RoleName)
+            if not root_has_role:
+                raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "no"}}, "GetRole")
+            return {"Role": {}}
+        use_aws(monkeypatch, lambda p: asked.append(p) or {"sts": sts, "iam": SimpleNamespace(get_role=get_role)})
+        accounts = {"acme-dev": "222222222222", "acme-mgmt": "111111111111"}
+        monkeypatch.setattr(session_module, "profile_role", lambda p, rule: session_module.ProfileRole(
+            f"arn:aws:iam::{accounts[p]}:role/OrgRole", rule.source, switched=False))
+        hosts = []
+        monkeypatch.setattr(session_module, "role_session",
+                            lambda role, session_id, region: hosts.append(role) or SimpleNamespace(client=lambda svc: svc))
+        monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["acme-dev", "acme-mgmt"]))
+        config = Config(profiles=["acme-*"], no_role=[OwnRole("acme-*", "OrgRole", "acme-mgmt")])
+        session = make_session(config, workspace, layout)
+        monkeypatch.setattr(session, "_guard_broad_profiles", lambda: None)
+        monkeypatch.setattr(session, "_prune_revocations", lambda state: None)
+        session.start()
+        try:
+            assert looked_up == ["OrgRole"]  # the source's own account only
+            assert [st.name for st in session._states] == (["acme-dev", "acme-mgmt"] if root_has_role else ["acme-dev"])
+            state = session._states[0]
+            assert state.params.role_arn == "arn:aws:iam::222222222222:role/OrgRole" and state.account_id == "222222222222"
+            assert "acme-mgmt" in asked and state.host_role.source == "acme-mgmt"
+            assert session._iam_client(state) == "iam" and hosts == [state.host_role]
+            if root_has_role:
+                root = session._states[1]
+                assert root.params.role_arn == "arn:aws:iam::111111111111:role/OrgRole" and root.host_role.source == "acme-mgmt"
+            out = capsys.readouterr().out
+            assert ("Left out: acme-mgmt" in out) is not root_has_role and "from acme-mgmt" in out
+        finally:
+            session.stop()
+
+    def test_the_source_alone_without_the_role_leaves_no_profile(self, monkeypatch, quiet_host, layout, workspace):
+        def get_role(RoleName):
+            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "no"}}, "GetRole")
+        use_aws(monkeypatch, lambda p: {"iam": SimpleNamespace(get_role=get_role)})
+        config = Config(profiles=["acme-mgmt"], no_role=[OwnRole("acme-*", "OrgRole", "acme-mgmt")])
+        session = make_session(config, workspace, layout)
+        with pytest.raises(SessionError, match="no profile left"):
+            session.start()
+        session.stop()
 
     def test_profile_own_role_needs_a_role_arn(self, monkeypatch, tmp_path):
         """An Identity Center profile has no role of its own to assume with a session policy."""
@@ -518,12 +582,43 @@ class TestLifecycle:
                               "[profile mfa]\nrole_arn = arn:aws:iam::2:role/R\nsource_profile = sso\nmfa_serial = arn:aws:iam::1:mfa/u\n"
                               "[profile instance]\nrole_arn = arn:aws:iam::2:role/R\ncredential_source = Ec2InstanceMetadata\n")
         monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
-        assert session_module.profile_role("switch") == ("arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "sso", "x")
+        own = OwnRole("*")
+        assert session_module.profile_role("switch", own) == session_module.ProfileRole(
+            "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "sso", "x", switched=True)
         with pytest.raises(SessionError, match="Identity Center"):
-            session_module.profile_role("sso")
+            session_module.profile_role("sso", own)
         for profile in ("mfa", "instance"):
             with pytest.raises(SessionError, match="not supported"):
-                session_module.profile_role(profile)
+                session_module.profile_role(profile, own)
+
+    def test_profile_role_named_in_the_entry(self, monkeypatch, tmp_path):
+        """A role and a source named by the no_role entry: the account from role_arn or sso_account_id."""
+        aws_config = tmp_path / "config"
+        aws_config.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Read\n"
+                              "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole\n"
+                              "source_profile = sso\nexternal_id = x\n"
+                              "[profile mfa]\nrole_arn = arn:aws:iam::333333333333:role/R\nsource_profile = sso\n"
+                              "mfa_serial = arn:aws:iam::1:mfa/u\n"
+                              "[profile odd]\nsso_session = org\nsso_account_id = 12\nsso_role_name = Read\n")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
+        role = session_module.profile_role
+        # An Identity Center profile stands for its account.
+        assert role("sso", OwnRole("*", "OrgRole", "mgmt")) == session_module.ProfileRole(
+            "arn:aws:iam::111111111111:role/OrgRole", "mgmt", None, switched=False)
+        with pytest.raises(SessionError, match="Identity Center"):
+            role("sso", OwnRole("*", source="mgmt"))  # no role named, none to switch to
+        with pytest.raises(SessionError, match="/n@SOURCE"):
+            role("sso", OwnRole("*", "OrgRole"))  # no source named, none in the profile
+        # Another role of a switching profile's account, from its own source: not its external id.
+        assert role("switch", OwnRole("*", "Other")) == session_module.ProfileRole(
+            "arn:aws:iam::222222222222:role/Other", "sso", None, switched=False)
+        # Its own role from another source.
+        assert role("switch", OwnRole("*", source="mgmt")) == session_module.ProfileRole(
+            "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "mgmt", "x", switched=False)
+        # The MFA is the profile's own AssumeRole's: a named source does without it.
+        assert role("mfa", OwnRole("*", source="mgmt")).role_arn == "arn:aws:iam::333333333333:role/R"
+        with pytest.raises(SessionError, match="not an AWS account id"):
+            role("odd", OwnRole("*", "OrgRole", "mgmt"))
 
     def test_missing_role_explains_role_versus_policy(self, monkeypatch, quiet_host, layout, workspace):
         """`-r PowerUserAccess` names a role that does not exist: say so, and point to -p."""

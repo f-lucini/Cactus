@@ -21,7 +21,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, added, builtin_extensions, restrict, session_extensions
+from .config import Config, Layout, OwnRole, added, builtin_extensions, restrict, session_extensions
 from .context import render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -376,30 +376,95 @@ def build_role_arn(account_id: str, role_name: str) -> str:
     return f"arn:aws:iam::{account_id}:role/{role_name}"
 
 
-def profile_role(profile: str) -> tuple[str, str, Optional[str]]:
+@dataclass(frozen=True)
+class ProfileRole:
     """
-    (role_arn, source_profile, external_id) of a host profile that switches
-    to a role, for a session that assumes the profile's own role (`no_role`):
-    the session is that same AssumeRole, made from the source profile with
-    the session policy added.
+    The role a `no_role` session assumes, and from which host profile: the
+    profile's own `role_arn` from its `source_profile`, or what its `no_role`
+    entry names instead (`-p PROFILE:ROLE/n@SOURCE`).
+    """
+
+    role_arn: str
+    source: str
+    external_id: Optional[str] = None
+    # True when this is exactly the role the profile switches to: the
+    # profile's own credentials are then that role, and the host's IAM calls
+    # on it (revocation, the escalation checks) are made with them.
+    switched: bool = True
+
+
+def profile_role(profile: str, rule: OwnRole) -> ProfileRole:
+    """
+    The role a session on `profile` assumes without the cactus role
+    (`no_role`): the same AssumeRole the profile would make, with the
+    session policy added. `rule.role` is a role of the profile's account
+    instead of its role_arn (the account then comes from the role_arn, or
+    `sso_account_id`, or the profile's own credentials), `rule.source` the
+    host profile that assumes it instead of its source_profile.
 
     Raises:
-        SessionError: a profile with no role_arn (IAM Identity Center: its role
-            trusts only SSO) or one this cannot reproduce (no source_profile,
-            an MFA prompt).
+        SessionError: a profile with no role_arn and no role named (IAM
+            Identity Center: its role trusts only SSO), or one this cannot
+            reproduce (no source, an MFA prompt).
     """
     config = botocore.session.Session(profile=profile).get_scoped_config()
-    role_arn, source = config.get("role_arn"), config.get("source_profile")
-    if not role_arn:
+    own_arn, own_source = config.get("role_arn"), config.get("source_profile")
+    if not own_arn and not rule.role:
         raise SessionError(
             f"profile {profile!r} has no role_arn, so it has no role of its own to assume with a session policy "
-            f"(-n, -p {profile}/n): an IAM Identity Center profile's role trusts only SSO. Leave /n out to assume "
-            f"the cactus role (cactus setup), or use a profile with role_arn and source_profile.")
-    if not source or config.get("mfa_serial"):
+            f"(-n, -p {profile}/n): an IAM Identity Center profile's role trusts only SSO. Name the role to assume "
+            f"in its account and the profile that assumes it (-p {profile}:ROLE/n@SOURCE, or no_role's role and "
+            f"source), leave /n out to assume the cactus role (cactus setup), or use a profile with role_arn and "
+            f"source_profile.")
+    source = rule.source or own_source
+    if not source or (not rule.source and config.get("mfa_serial")):
         raise SessionError(
             f"profile {profile!r}: -n needs a role_arn reached from a source_profile, without mfa_serial "
-            f"(credential_source and MFA prompts are not supported).")
-    return role_arn, source, config.get("external_id")
+            f"(credential_source and MFA prompts are not supported), or the profile that assumes the role "
+            f"named with -p {profile}/n@SOURCE (no_role's source).")
+    role_arn = own_arn if not rule.role else build_role_arn(profile_account(profile, config), rule.role)
+    return ProfileRole(role_arn=role_arn, source=source,
+                       external_id=config.get("external_id") if not rule.role else None,
+                       switched=role_arn == own_arn and source == own_source)
+
+
+def profile_account(profile: str, config: dict[str, Any]) -> str:
+    """
+    The account of a host profile: its role_arn's, its `sso_account_id`
+    (both read from ~/.aws/config, no AWS call), or its credentials' caller.
+    """
+    if config.get("role_arn"):
+        parts = str(config["role_arn"]).split(":")
+        account = parts[4] if len(parts) > 5 else ""
+    elif config.get("sso_account_id"):
+        account = str(config["sso_account_id"])
+    else:
+        try:
+            account = boto3.Session(profile_name=profile).client("sts").get_caller_identity()["Account"]
+        except (ClientError, BotoCoreError) as e:
+            raise SessionError(f"profile {profile!r}: cannot tell its account (no role_arn or sso_account_id, "
+                               f"and its credentials do not answer: {e})") from e
+    if not re.fullmatch(r"\d{12}", account):
+        raise SessionError(f"profile {profile!r}: {account!r} is not an AWS account id")
+    return account
+
+
+def role_session(role: ProfileRole, session_id: str, region: Optional[str]) -> Any:
+    """
+    A boto3 session on `role`, assumed from its source profile without a
+    session policy: the host's own access to a role the profile's
+    credentials are not (a `no_role` entry naming a role or a source), for
+    the IAM calls a session makes on its role. On the host only, never
+    delivered; a fresh AssumeRole each time, as those calls are few
+    (start, revocation) and hours apart.
+    """
+    sts = boto3.Session(profile_name=role.source, region_name=region).client("sts")
+    extra = {"ExternalId": role.external_id} if role.external_id else {}
+    name = f"cactus-host-{session_id.removeprefix('cactus-')}"
+    credentials = sts.assume_role(RoleArn=role.role_arn, RoleSessionName=name, **extra)["Credentials"]
+    return boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
+                         aws_secret_access_key=credentials["SecretAccessKey"],
+                         aws_session_token=credentials["SessionToken"], region_name=region)
 
 
 def migrate_shared_auth(auth_dir: Path) -> list[str]:
@@ -478,6 +543,9 @@ class ProfileState:
     # sts:SetSourceIdentity was refused for this profile, so the parameter was
     # dropped and the message printed once rather than at every renewal.
     source_identity_refused: bool = False
+    # A `no_role` entry's role that the profile's own credentials are not: the
+    # host's IAM calls on the session's role assume it (`role_session`).
+    host_role: Optional[ProfileRole] = None
 
 
 @dataclass
@@ -706,6 +774,10 @@ class Session:
         if self.config.auth.bedrock and self.config.auth.agent_profile in profiles:
             raise SessionError(f"profile {self.config.auth.agent_profile!r} is auth.agent_profile, copied into "
                                f"the container as it is: it cannot also be a session profile")
+        profiles = [p for p in profiles if not self._source_without_its_role(p)]
+        if not profiles:
+            raise SessionError("no profile left: the role named for the no_role source is not in its own "
+                               "account (-p PROFILE:ROLE/n@SOURCE assumes ROLE in PROFILE's account)")
         self._prepare_git()
         print(f"Profiles: {', '.join(profiles)}")
 
@@ -739,8 +811,9 @@ class Session:
                     raise
                 if self.config.uses_profile_role(state.name):
                     raise SessionError(
-                        f"profile {state.name!r}: cannot assume its own role {state.params.role_arn} ({e}).\n"
-                        f"The source profile must be allowed to assume it, as the profile itself does."
+                        f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
+                        f"The source profile ({state.caller_arn}) must be allowed to assume it: the role must exist "
+                        f"in account {state.account_id} and trust it."
                     ) from e
                 raise SessionError(
                     f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
@@ -1006,6 +1079,32 @@ class Session:
 
     # --- internals ---------------------------------------------------------
 
+    def _source_without_its_role(self, profile: str) -> bool:
+        """
+        True when `profile` is the source of its own `no_role` entry (`-p
+        '*:ROLE/n@SOURCE'` matches SOURCE too) and its account has no such
+        role: it then only assumes the role for the others and is left out,
+        with a message. With the role (an organization that has it in the
+        management account too) it is a session profile like the others, on
+        that role assumed from itself. Read with the profile's own
+        credentials (iam:GetRole) before anything is confirmed; when that
+        cannot tell, the profile stays and the AssumeRole decides.
+        """
+        rule = self.config.own_role(profile)
+        if not rule or rule.source != profile or not rule.role:
+            return False
+        try:
+            boto3.Session(profile_name=profile, region_name=self.config.region).client("iam").get_role(
+                RoleName=rule.role)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "NoSuchEntity":
+                return False
+            print(f"Left out: {profile}, which assumes {rule.role} for the others: its own account has no such role")
+            return True
+        except BotoCoreError:
+            return False
+        return False
+
     @staticmethod
     def _available_profiles() -> list[str]:
         """Host profiles from ~/.aws/config and ~/.aws/credentials (no AWS call)."""
@@ -1016,29 +1115,36 @@ class Session:
 
     def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None) -> ProfileState:
         boto_session = boto3.Session(profile_name=profile, region_name=self.config.region)
-        own_role = self.config.uses_profile_role(profile)
-        if own_role:  # AssumeRole is made where the profile makes it: from its source profile
-            role_arn, source, external_id = profile_role(profile)
-            sts = boto3.Session(profile_name=source, region_name=self.config.region).client("sts")
+        rule = self.config.own_role(profile)
+        own_role = profile_role(profile, rule) if rule else None
+        if own_role:  # AssumeRole is made where the profile makes it, or from the source its entry names
+            sts = boto3.Session(profile_name=own_role.source, region_name=self.config.region).client("sts")
+            external_id = own_role.external_id
         else:
             sts, external_id = boto_session.client("sts"), None
+        caller = own_role.source if own_role else profile
         try:
             identity = sts.get_caller_identity()
         except (ClientError, BotoCoreError) as e:
             if _sso_expired(e):
-                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
+                raise SessionError(f"your AWS SSO session for profile {caller!r} has expired. Run: aws sso login") from e
             raise
         if own_role:
+            role_arn = own_role.role_arn
             account_id = role_arn.split(":")[4]
-            print(f"[{profile}] caller: {identity['Arn']}, assuming the profile's own role {role_arn} (no cactus "
+            which = "the profile's own role" if own_role.switched else f"from {own_role.source}"
+            print(f"[{profile}] caller: {identity['Arn']}, assuming {role_arn} ({which}; no cactus "
                   f"role: the session policy is the only limit within that role's own permissions)")
         else:
             account_id = identity["Account"]
             role_arn = build_role_arn(account_id, self.config.role_for(profile))
             print(f"[{profile}] caller: {identity['Arn']}")
+        host_role = own_role if own_role and not own_role.switched else None
 
         # iam:GetPolicy is needed only to turn policy *names* into ARNs.
-        iam = boto_session.client("iam") if any(not r.startswith("arn:") for r in spec.managed) else None
+        iam = None
+        if any(not r.startswith("arn:") for r in spec.managed):
+            iam = (role_session(host_role, self.session_id, self.config.region) if host_role else boto_session).client("iam")
         try:
             policy = resolve_policy(spec, account_id, iam, grants, self._deny_statements)
         except PolicyError as e:
@@ -1067,6 +1173,7 @@ class Session:
             region=boto_session.region_name or "us-east-1",
             policy=policy,
             params=params,
+            host_role=host_role,
         )
         self.metadata.profiles.append(profile)
         self.metadata.accounts.append(account_id)
@@ -2248,7 +2355,12 @@ class Session:
         IAM with the host profile: the user's own Identity Center credentials,
         never the session's. Revocation and its cleanup are the host's job;
         the container and the cactus role have no IAM permission for them.
+        A `no_role` entry naming a role or a source: that role, assumed from
+        the source on the host without the session policy, as the profile
+        itself would be the role it switches to.
         """
+        if state.host_role:
+            return role_session(state.host_role, self.session_id, self.config.region).client("iam")
         return boto3.Session(profile_name=state.name, region_name=self.config.region).client("iam")
 
     def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:
