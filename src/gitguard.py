@@ -52,6 +52,8 @@ DANGEROUS_CONFIG_PREFIXES = (
 # Bounds so a hostile workspace cannot make the audit expensive.
 MAX_GIT_DIRS = 256
 MAX_HOOK_BYTES = 1024 * 1024
+MAX_POINTER_BYTES = 4096
+MAX_LINKED_WORKTREES = 64
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv"}
 
@@ -109,26 +111,39 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
         "repo:<git-dir>"
         "hook:<path>:<sha256 prefix>"
         "config:<path>:<key>#<sha256 prefix of the value>"
+        "commondir:<path>:<sha256 prefix>"
+
+    Besides `config`, git reads two files of a git directory that the
+    read-only mounts do not cover, because the container cannot be kept from
+    creating them without changing the user's repository: `commondir`, which
+    makes git take the config and hooks from another directory (one the
+    container can fill), and `config.worktree`, read when
+    extensions.worktreeConfig is on. Linked worktrees (`git worktree add`)
+    keep both under `<git-dir>/worktrees/<name>/`, and their working trees,
+    where the user runs git, can be anywhere on the host. A symlink in their
+    place is reported, never followed.
 
     Diffing two snapshots gives exactly what a session introduced or changed.
     """
     state: set[str] = set()
+    workspace = workspace_path.resolve()
 
     for git_dir in find_git_dirs(workspace_path):
         state.add(f"repo:{git_dir}")
 
         hook_dirs = [git_dir / "hooks"]
-        config = git_dir / "config"
-        if config.is_file() and not config.is_symlink():
-            for key, value in _dangerous_config_keys(config):
-                # The value too: rewriting an existing alias or pager is as bad as adding one.
-                state.add(f"config:{config}:{key}#{hashlib.sha256(value.encode()).hexdigest()[:8]}")
+        for config in (git_dir / "config", git_dir / "config.worktree"):
+            for key, value in _config_findings(config, state):
                 if key == "core.hookspath" and value:
                     # Husky, lefthook: hooks in the worktree, which the container can write.
                     hooks_path = Path(value).expanduser()
                     hook_dirs.append(hooks_path if hooks_path.is_absolute() else git_dir.parent / hooks_path)
+        _pointer_finding(git_dir / "commondir", state)
 
-        workspace = workspace_path.resolve()
+        for linked in _linked_worktrees(git_dir):
+            _pointer_finding(linked / "commondir", state)
+            _config_findings(linked / "config.worktree", state)
+
         for hooks_dir in hook_dirs:
             if not hooks_dir.is_dir() or hooks_dir.is_symlink() or not _is_inside(hooks_dir, workspace):
                 continue
@@ -140,13 +155,54 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     return state
 
 
+def _config_findings(config: Path, state: set[str]) -> list[tuple[str, str]]:
+    """Add a config file's risky keys to `state` (a symlink in its place is one finding); return them."""
+    if config.is_symlink():
+        state.add(f"config:{config}:(a symbolic link git follows)#-")
+        return []
+    if not config.is_file():
+        return []
+    found = _dangerous_config_keys(config)
+    for key, value in found:
+        # The value too: rewriting an existing alias or pager is as bad as adding one.
+        state.add(f"config:{config}:{key}#{hashlib.sha256(value.encode()).hexdigest()[:8]}")
+    return found
+
+
+def _pointer_finding(path: Path, state: set[str]) -> None:
+    """A `commondir` file, by its content: a new one, or one that points elsewhere, shows in the diff."""
+    if path.is_symlink():
+        state.add(f"commondir:{path}:symlink")
+    elif path.is_file():
+        try:
+            data = path.read_bytes()[:MAX_POINTER_BYTES]
+        except OSError:
+            data = b"unreadable"
+        state.add(f"commondir:{path}:{hashlib.sha256(data).hexdigest()[:12]}")
+
+
+def _linked_worktrees(git_dir: Path) -> list[Path]:
+    """The per-worktree directories under `<git-dir>/worktrees`, never through a symlink."""
+    root = git_dir / "worktrees"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    try:
+        entries = sorted(root.iterdir())[:MAX_LINKED_WORKTREES]
+    except OSError:
+        return []
+    return [e for e in entries if e.is_dir() and not e.is_symlink()]
+
+
 def describe_findings(findings: set[str]) -> list[str]:
     """Turn snapshot tokens into human-readable lines, most important first."""
-    hooks, configs, repos = [], [], []
+    hooks, pointers, configs, repos = [], [], [], []
 
     for token in sorted(findings):
         kind, _, rest = token.partition(":")
-        if kind == "hook":
+        if kind == "commondir":
+            path = rest.rsplit(":", 1)[0]
+            pointers.append(f"  commondir {path} (git takes this repository's config and hooks from where it points)")
+        elif kind == "hook":
             path = rest.rsplit(":", 1)[0]
             hooks.append(f"  hook      {path}")
         elif kind == "config":
@@ -155,7 +211,7 @@ def describe_findings(findings: set[str]) -> list[str]:
         elif kind == "repo":
             repos.append(f"  new repo  {rest}")
 
-    return hooks + configs + repos
+    return hooks + pointers + configs + repos
 
 
 def _walk(workspace: Path):

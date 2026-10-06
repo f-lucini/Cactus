@@ -102,7 +102,7 @@ Each is read from your global git config at start (unset ones are skipped); the 
 Git on your machine runs the hooks and some settings of its repositories. So that the container cannot plant them:
 
 - the workspace repository's `.git/hooks` and `.git/config` are read-only in the container;
-- at the end of each session, Cactus lists every hook, risky setting (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, …) and new repository the session added anywhere in the workspace, nested ones included:
+- at the end of each session, Cactus lists every hook, risky setting (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, …) and new repository the session added anywhere in the workspace, nested ones included. It also covers the files git reads that the read-only mounts cannot: a `commondir` that sends git to another directory's config and hooks, and `config.worktree`, in the repository and in its [linked worktrees](https://git-scm.com/docs/git-worktree), whose folders may be anywhere on your machine:
 
   ```
   ============================================================
@@ -113,7 +113,7 @@ Git on your machine runs the hooks and some settings of its repositories. So tha
     config    /home/me/project/tool/.git/config -> core.sshcommand
   ```
 
-Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
+Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. The list comes at the end: **while a session runs, do not run git on your machine in that workspace, or in a linked worktree of its repository**; use the editor attached to the container, or [clone mode](#clone-mode). It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
 
 ## Clone mode
 
