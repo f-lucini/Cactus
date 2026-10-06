@@ -61,12 +61,29 @@ RUN set -eux; \
 # still gets NPM_CONFIG_IGNORE_SCRIPTS=true from devcontainer.json, so a user's
 # `npm install` inside the container cannot run lifecycle scripts.
 ARG AGENT_CLI_PACKAGE=""
+# Node.js comes from NodeSource's APT repository, the way Terraform comes from
+# HashiCorp's: APT checks every package against the repository key, and no
+# downloaded script runs as root. The key is kept only if it is the one with
+# this fingerprint (NodeSource's signing key since 2016), so a key swapped on
+# the download server fails the build instead of being trusted.
+ARG NODESOURCE_KEY_FINGERPRINT="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
 # The CLI's current release on purpose, as the extension installs it: not pinned.
 # hadolint ignore=DL3016
 RUN set -eux; \
     if [ -n "${AGENT_CLI_PACKAGE}" ]; then \
-      curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; \
+      install -m 0755 -d /etc/apt/keyrings; \
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /tmp/nodesource.key; \
+      GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
+      gpg --batch --import /tmp/nodesource.key; \
+      gpg --batch --export "${NODESOURCE_KEY_FINGERPRINT}" > /etc/apt/keyrings/nodesource.gpg; \
+      test -s /etc/apt/keyrings/nodesource.gpg; \
+      chmod a+r /etc/apt/keyrings/nodesource.gpg; \
+      rm -rf /tmp/nodesource.key "${GNUPGHOME}"; unset GNUPGHOME; \
+      echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+        > /etc/apt/sources.list.d/nodesource.list; \
+      apt-get update; \
       apt-get install -y --no-install-recommends nodejs; \
+      rm -rf /var/lib/apt/lists/*; \
       npm install -g ${AGENT_CLI_PACKAGE}; \
       npm cache clean --force; \
       npm ls -g --depth=0; \
