@@ -61,7 +61,7 @@ Below the form: the running sessions, then the latest run of each workspace. A s
 **Timeline**, in a session's details, puts on one time axis what happened in it, one lane each:
 
 - **Chat**: your messages, the agent's replies and its tool calls (their output is left out), from the session's [journal](reports.md).
-- **AWS calls**: the session's CloudTrail events, once the session has been [scanned](reports.md): the timeline never calls AWS itself. Denied calls (`AccessDenied` and the like) are red diamonds.
+- **AWS calls**: the session's CloudTrail events, once the session has been [scanned](reports.md): the timeline never calls AWS itself. Until then it says so, with **Scan now** once the session has ended. Denied calls (`AccessDenied` and the like) are red diamonds.
 - **Requests**: [permission requests](permission-requests.md), at the time they were answered (approved, denied, returned, taken back), and those still waiting.
 - **Refused**: hosts the [allowlist](egress.md) refused, and tool calls refused by `allowed_tools`.
 

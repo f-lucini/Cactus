@@ -1066,10 +1066,15 @@ class Session:
                 print(f"Activity report: cactus scan {self.session_id} (in ~5 min)")
         elif self.config.no_aws:
             # No credentials on purpose: the record is kept (the git review and
-            # "start again" need it), but there is no AWS activity to analyse.
+            # "start again" need it). CloudTrail has nothing on the session, but
+            # its chat, requests and refused connections can still be reviewed,
+            # at once: there is no CloudTrail delay to wait for.
             save_metadata(self.metadata, self.session_dir)
             print(f"Session {self.session_id} ended. Metadata: {self.session_dir / 'meta.json'}")
-            print("No activity report: the session had no AWS credentials, so CloudTrail has nothing on it.")
+            if self.config.analysis.auto:
+                self._schedule_auto_report(delay=0)
+            else:
+                print(f"Activity report (the chat and the requests; no AWS credentials): cactus scan {self.session_id}")
         else:  # a start that never got credentials leaves no record
             shutil.rmtree(self.layout.git_dir(self.session_id), ignore_errors=True)
             try:
@@ -2483,16 +2488,17 @@ class Session:
             return None
         return replace(request, statements=statements), candidate
 
-    def _schedule_auto_report(self) -> None:
+    def _schedule_auto_report(self, delay: Optional[int] = None) -> None:
         """
         Optional O1: run `cactus scan` on its own after the session ends.
 
         A detached background process sleeps `analysis.auto_minutes` (to let
-        CloudTrail catch up) and then produces the report, so the foreground
-        command returns at once. Its output goes to auto-report.log in the session
-        directory. If it cannot be launched, the manual command is printed instead.
+        CloudTrail catch up; `delay` minutes instead when given) and then produces
+        the report, so the foreground command returns at once. Its output goes to
+        auto-report.log in the session directory. If it cannot be launched, the
+        manual command is printed instead.
         """
-        delay = self.config.analysis.auto_minutes
+        delay = self.config.analysis.auto_minutes if delay is None else delay
         log_path = self.session_dir / "auto-report.log"
         cmd = [sys.executable, "-m", "cactus", "scan", self.session_id, "--after", str(delay * 60)]
         if self.config_path is not None:
@@ -2515,7 +2521,8 @@ class Session:
         finally:
             if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
                 log.close()
-        print(f"Automatic analysis scheduled in ~{delay} min (analysis.auto_minutes). Result: "
+        when = f"scheduled in ~{delay} min (analysis.auto_minutes)" if delay else "started"
+        print(f"Automatic analysis {when}. Result: "
               f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:

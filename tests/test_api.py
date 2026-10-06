@@ -707,6 +707,9 @@ class TestOriginAndHost:
              "request": {"profile": "dev", "reason": "r", "statements": []}}) + "\n")
         body = client.get(f"/api/sessions/{sid}/timeline").json()
         assert body["running"] is True and [(i["lane"], i["status"]) for i in body["items"]] == [("requests", "denied")]
+        assert (body["aws"], body["scanning"]) == (False, False)
+        (layout.session_dir(sid) / ".report-generating").touch()  # a scan started from Reports
+        assert client.get(f"/api/sessions/{sid}/timeline").json()["scanning"] is True
         assert client.get("/api/sessions/cactus-00000000000000ff/timeline").status_code == 404
         assert client.get("/api/sessions/bad..id/timeline").status_code in (400, 404)
 

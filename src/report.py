@@ -98,6 +98,16 @@ _LEVEL_INSTRUCTIONS = {
            "is intentionally thorough.",
 }
 
+# Added after the level's, for a session that had no AWS credentials (`-p none`):
+# its CloudTrail section is empty by construction, not because nothing happened.
+_NO_AWS_INSTRUCTION = (
+    "This session had no AWS credentials, so `cloudtrail` is empty by construction. Review the rest instead: "
+    "compare the commands, tool calls and file changes in the chat with what the user asked for, and look at the "
+    "permission requests, the journal and the refused connections. Use the verdict `no_aws_activity` unless the "
+    "chat shows work that contradicts the request (then `partially_consistent` or `inconsistent`), and let the "
+    "summary say what the agent did."
+)
+
 # User agent patterns that identify Claude Code SDK calls (AWS SDK calls from within Claude Code sessions)
 CLAUDE_USER_AGENT_PATTERNS = [
     re.compile(r"Boto3|botocore|aws-sdk|aws-cli", re.IGNORECASE),
@@ -1027,6 +1037,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     )
     
     identity = s.get("identity") or {}
+    aws = bool(s["profiles"])  # a `-p none` session: no AWS credentials, nothing in CloudTrail
     out = [f"# Session report: {escape_md(s['id'])}", ""]
     out += [
         f"- Workspace: {escape_md(s['workspace'])}",
@@ -1036,9 +1047,10 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         f"- User: {escape_md(identity.get('user') or 'unknown')}"
         + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else ""),
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
-        f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'], strict=False)))}",
-        f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
-        f"{escape_md(evidence['cloudtrail']['lookup_window']['end'])}",
+        *([f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'], strict=False)))}",
+           f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
+           f"{escape_md(evidence['cloudtrail']['lookup_window']['end'])}"]
+          if aws else ["- Profiles: none (no AWS credentials)"]),
         f"- Report level: {escape_md(f.get('report_level', 'critical'))}",
         "",
     ]
@@ -1142,8 +1154,10 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
             out.append(f"| {escape_md(e['time'])} | {escape_md(e['profile'])} | {escape_md(e['region'])} | "
                        f"{escape_md(e['source'])} {escape_md(e['name'])} | {escape_md(result)} | "
                        f"{escape_md(', '.join(e['resources']) or '-')} | {escape_md(e['request_parameters'] or '-')} |")
-    else:
+    elif aws:
         out += ["", "No write events were recorded for this session's credentials."]
+    else:
+        out += ["", "The session had no AWS credentials: CloudTrail has nothing on it."]
 
     out += ["", f"## Analysis ({escape_md(engine)})", ""]
     if analysis is None:
@@ -1230,8 +1244,9 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         raise SessionError(f"no session {session_id} under {layout.sessions}")
     if not meta.end_time:
         print("Warning: the session has no end time (still running or crashed); using now as the end of the window.")
-    if not meta.access_key_ids:
-        raise SessionError(f"session {session_id} issued no credentials; nothing to report")
+    # A session with no AWS credentials still has a chat, its tool calls, its
+    # requests and its refused connections to review: only CloudTrail is skipped.
+    aws = bool(meta.access_key_ids)
 
     start, end = session_window(meta)
     print(f"Session {session_id}: {start.isoformat(timespec='seconds')} -> {end.isoformat(timespec='seconds')}")
@@ -1260,7 +1275,13 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     logging_account = config.logging_account
     assume_role_records: list[Any] = []
 
-    if logging_account.athena_enabled:
+    events: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    window = {"start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds")}
+    if not aws:
+        print("No AWS credentials in this session: no CloudTrail lookup; the report covers the chat, "
+              "the requests and the refused connections.")
+    elif logging_account.athena_enabled:
         print(f"Athena: querying {logging_account.athena.database}.{logging_account.athena.table} "
               f"on profile {logging_account.profile} (workgroup {logging_account.athena.workgroup})...")
         events, warnings, window, assume_role_records = collect_athena(
@@ -1288,7 +1309,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
 
     # Who the session belonged to, from what AWS recorded - never from the
     # RoleSessionName, which the caller chooses freely (identity.py).
-    if not assume_role_records:
+    if aws and not assume_role_records:
         start_window, end_window = session_window(meta)
         pairs = [(p, meta.regions.get(p) or CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
         pairs += [(p, CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
@@ -1299,7 +1320,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         )
         warnings += identity_warnings
     identity = resolve_identity(events, assume_role_records, meta.source_identities, meta.caller_arns)
-    print(f"Identity: {identity.describe()}")
+    if aws:
+        print(f"Identity: {identity.describe()}")
     for conflict in identity.conflicts:
         print(f"  IDENTITY CONFLICT: {conflict}")
 
@@ -1328,6 +1350,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
         findings["injection_markers_stripped"] = stripped
         prompt_text, _ = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
     prompt_text += "\n" + _LEVEL_INSTRUCTIONS[level] + "\n"
+    if not aws:
+        prompt_text += _NO_AWS_INSTRUCTION + "\n"
 
     atomic_write(session_dir / "evidence.json", json.dumps(evidence, indent=2, ensure_ascii=False), 0o600)
     atomic_write(session_dir / "observed-policy.json", json.dumps(evidence["observed_policy"], indent=2), 0o600)

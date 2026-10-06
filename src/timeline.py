@@ -69,10 +69,10 @@ def build(layout: Layout, meta: SessionMetadata, pending: Sequence[dict[str, Any
         notes.append("This session has no journal: the chat comes from the agent's own transcript, "
                      "which the agent could have changed.")
 
+    # The AWS calls come from the scan's evidence.json, never from AWS here:
+    # `aws` with no `cloudtrail_scanned_at` is a session still to be scanned.
     cloudtrail = _cloudtrail(layout.session_dir(meta.session_id), meta.session_id)
     items += cloudtrail["items"]
-    if meta.access_key_ids and cloudtrail["scanned_at"] is None:
-        notes.append("AWS calls show once the session is scanned (Reports, or cactus scan).")
 
     requests = [_request_item(entry) for entry in read_permission_log(layout.permission_log(meta.session_id))]
     requests += [_pending_item(request) for request in pending]
@@ -87,6 +87,7 @@ def build(layout: Layout, meta: SessionMetadata, pending: Sequence[dict[str, Any
         "start": start.isoformat(timespec="seconds"),
         "end": end.isoformat(timespec="seconds"),
         "running": not meta.end_time,
+        "aws": bool(meta.access_key_ids),
         "cloudtrail_scanned_at": cloudtrail["scanned_at"],
         "items": items,
         "notes": notes,

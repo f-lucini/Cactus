@@ -1,7 +1,8 @@
 """
 The Reports page on finished sessions' records, as sessions leave them on
 disk: one with its report, one without. No scan reaches AWS: the only one
-started is refused by the server first (that session had no credentials).
+started is refused by the server first (a scan of that session is already
+running).
 """
 
 import pytest
@@ -20,10 +21,12 @@ Nothing else stood out.
 """
 
 
-def test_reports_list_and_render_session_records(page, sign_in, expect, watch, finished_session, tmp_path):
+def test_reports_list_and_render_session_records(page, sign_in, expect, watch, server, finished_session, tmp_path):
     with_report = finished_session(workspace=str(tmp_path / "ui-report-alpha"), profiles=("ui-dev",),
                                    access_keys=("ASIAUITESTEXAMPLE001",), report=REPORT)
     without = finished_session(workspace=str(tmp_path / "ui-report-beta"))
+    # The lock a scan in progress keeps: the server refuses a second one.
+    (server.layout.session_dir(without) / ".report-generating").touch()
     sign_in(page, "reports")
 
     alpha = page.get_by_text("📄 ui-report-alpha")
@@ -49,4 +52,4 @@ def test_reports_list_and_render_session_records(page, sign_in, expect, watch, f
     expect(scan).to_be_visible()
     watch.allow(rf"/api/reports/{without}")
     scan.click()
-    expect(page.get_by_text("Session has no credentials to report on")).to_be_visible()
+    expect(page.get_by_text("Report generation already in progress")).to_be_visible()

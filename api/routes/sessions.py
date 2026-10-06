@@ -38,6 +38,7 @@ from ..models import (
     validate_session_id,
 )
 from ..session_manager import get_session_manager
+from .reports import scan_in_progress
 
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -284,7 +285,8 @@ def get_timeline(session_id: str) -> SessionTimeline:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
     detail = manager.get_session(session_id)
     pending = [request.model_dump() for request in detail.pending_permissions] if detail else []
-    return SessionTimeline(**timeline.build(manager.layout, meta, pending))
+    return SessionTimeline(**timeline.build(manager.layout, meta, pending),
+                           scanning=scan_in_progress(manager.layout.session_dir(session_id)))
 
 
 @router.delete(

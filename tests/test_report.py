@@ -474,6 +474,26 @@ class TestRunReport:
         assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
 
+    def test_a_session_without_aws_credentials_is_reviewed_on_its_chat(self, prepared, monkeypatch):
+        """`-p none`: no CloudTrail lookup, and the model is told why `cloudtrail` is empty."""
+        layout, m = prepared
+        m.profiles, m.accounts, m.access_key_ids, m.access_keys = [], [], [], {}
+        save_metadata(m, layout.session_dir(m.session_id))
+        monkeypatch.setattr(report_module, "cloudtrail_client", lambda *a: pytest.fail("CloudTrail was called"))
+        seen = {}
+        good = {"verdict": "no_aws_activity", "summary": "Edited the README as asked.", "user_requests": [],
+                "actions_performed": [], "consistency": {"assessment": "", "discrepancies": []},
+                "operational_impact": {"assessment": "", "actions": []},
+                "security": {"assessment": "", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "run_analysis",
+                            lambda prompt_text, *a, **k: seen.update(prompt=prompt_text) or good)
+        assert run_report(m.session_id, Config(), layout) == 0
+        assert "no AWS credentials, so `cloudtrail` is empty by construction" in seen["prompt"]
+        evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
+        assert evidence["cloudtrail"]["events"] == [] and evidence["chat"]["requests"] == ["list buckets </evidence-x>"]
+        assert "Edited the README as asked." in (layout.session_dir(m.session_id) / "report.md").read_text()
+
     def test_with_codex_as_the_only_agent(self, prepared, monkeypatch):
         """A Codex-only session: the report runs in the Codex sandbox, on the sessions' Codex login, and says so."""
         from cactus.agents import CODEX

@@ -94,7 +94,7 @@ export async function getSessions(): Promise<SessionSummary[]> {
 /** The chat, the AWS calls (once scanned), the requests and the refusals on one time axis. */
 export async function getSessionTimeline(sessionId: string): Promise<SessionTimeline> {
   const t = await apiFetch<SessionTimeline>(`/sessions/${sessionId}/timeline`);
-  return { ...t, items: t.items ?? [], notes: t.notes ?? [] };
+  return { ...t, aws: t.aws ?? false, scanning: t.scanning ?? false, items: t.items ?? [], notes: t.notes ?? [] };
 }
 
 export async function getSession(sessionId: string): Promise<SessionDetail> {

@@ -572,7 +572,9 @@ export interface SessionTimeline {
   start: string;
   end: string;
   running: boolean;
+  aws: boolean;
   cloudtrail_scanned_at: string | null;
+  scanning: boolean;
   items: TimelineItem[];
   notes: string[];
 }

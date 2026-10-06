@@ -21,6 +21,14 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 STALE_LOCK_SECONDS = 2 * 60 * 60
 
 
+def scan_in_progress(session_dir: Path) -> bool:
+    """A scan of the session is running: its lock is there, and not one a dead server left behind."""
+    try:
+        return time.time() - (session_dir / ".report-generating").stat().st_mtime < STALE_LOCK_SECONDS
+    except OSError:
+        return False
+
+
 def _get_layout() -> Layout:
     return get_session_manager().layout
 
@@ -152,19 +160,9 @@ def generate_report(
             detail=f"Session {session_id} not found",
         )
 
-    if not meta.access_key_ids:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Session has no credentials to report on",
-        )
-
     # Check if already generating (simple lock file); a stale one is ignored
     lock_path = layout.session_dir(session_id) / ".report-generating"
-    try:
-        lock_age = time.time() - lock_path.stat().st_mtime
-    except OSError:
-        lock_age = None
-    if lock_age is not None and lock_age < STALE_LOCK_SECONDS:
+    if scan_in_progress(layout.session_dir(session_id)):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Report generation already in progress",

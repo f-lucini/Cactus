@@ -1184,11 +1184,13 @@ class TestWithoutAws:
         meta = load_metadata(session.session_dir)
         assert meta is not None and meta.profiles == [] and meta.end_time
 
-    def test_no_report_is_scheduled(self, started, quiet_host):
+    def test_the_automatic_scan_runs_at_once(self, started, quiet_host):
+        """No CloudTrail to wait for: the chat, the requests and the refusals are reviewed as the session ends."""
         session, _layout = started
         session.config.analysis.auto_minutes = 5
         session.stop()
-        assert quiet_host.auto_report_cmds == []
+        [cmd] = quiet_host.auto_report_cmds
+        assert cmd[cmd.index("--after") + 1] == "0"
 
     def test_git_reads_the_session_config_and_its_tokens_go_at_stop(self, quiet_host, workspace, tmp_path, monkeypatch):
         from cactus.config import GitConfig, GitCredential

@@ -55,25 +55,38 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   const box = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<TimelineItem, HTMLLIElement>());
 
+  const [scanError, setScanError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setTimeline(await api.getSessionTimeline(sessionId));
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load the timeline');
+      setError(explain(e instanceof Error ? e.message : ''));
     } finally {
       setLoading(false);
     }
   }, [sessionId]);
 
   useEffect(() => { load(); }, [load]);
-  // A running session keeps adding points.
+  // A running session keeps adding points, and a scan brings the AWS calls when it ends.
   useEffect(() => {
-    if (!timeline?.running) return;
-    const interval = setInterval(load, 15000);
+    if (!timeline?.running && !timeline?.scanning) return;
+    const interval = setInterval(load, timeline.scanning ? 10000 : 15000);
     return () => clearInterval(interval);
-  }, [timeline?.running, load]);
+  }, [timeline?.running, timeline?.scanning, load]);
+
+  // The scan Reports runs, at its default level: the timeline needs its CloudTrail events.
+  const scan = async () => {
+    setScanError(null);
+    try {
+      await api.generateReport(sessionId);
+      await load();
+    } catch (e) {
+      setScanError(e instanceof Error ? e.message : 'Failed to start the scan');
+    }
+  };
 
   useEffect(() => {
     const el = box.current;
@@ -141,6 +154,19 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
       </div>
 
       {error && <div style={s.error}>{error}</div>}
+      {timeline?.aws && !timeline.cloudtrail_scanned_at && (
+        <div style={{ ...styles.notice, ...s.row, flexWrap: 'wrap', justifyContent: 'space-between' }} data-testid="timeline-scan">
+          <span style={{ flex: 1, minWidth: 240 }}>
+            {timeline.scanning
+              ? 'Scanning the session: its AWS calls show here when the scan ends, in a few minutes.'
+              : timeline.running
+                ? 'No AWS calls yet: they come from the session\'s scan, which reads CloudTrail. Scan once the session has ended (CloudTrail takes about 5 minutes to deliver its events).'
+                : 'No AWS calls yet: this session has not been scanned. The scan reads CloudTrail and writes the activity report; the timeline then shows its AWS calls.'}
+            {scanError && <span style={{ display: 'block', color: colors.danger, marginTop: 4 }}>{scanError}</span>}
+          </span>
+          {!timeline.running && !timeline.scanning && <Button small kind="primary" onClick={scan}>Scan now</Button>}
+        </div>
+      )}
       {timeline?.notes.map((note) => <div key={note} style={{ ...s.muted, marginBottom: 6 }}>{note}</div>)}
 
       <div ref={box} style={{ position: 'relative', margin: '6px 0 4px' }}>
@@ -213,6 +239,20 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   );
 }
 
+/**
+ * What went wrong, said so the user can act on it. "Not found" alone is the
+ * reply of a server that has no timeline route: one started before an update.
+ */
+function explain(message: string): string {
+  if (message === 'Not found') {
+    return 'The Cactus server was started before the timeline existed: restart it (cactus-ui --stop && cactus-ui), then reload the page.';
+  }
+  if (/^Session .* not found$/.test(message)) {
+    return 'This session left no record to draw: it stopped before it got its credentials.';
+  }
+  return message || 'Failed to load the timeline';
+}
+
 function Mark({ x, y, shape, color, ring }: { x: number; y: number; shape: Shape; color: string; ring?: boolean }) {
   // A ring of the background (the dialog's) keeps overlapping marks apart; the selected one gets the text colour.
   const stroke = ring ? colors.text : colors.surfaceRaised;
@@ -259,6 +299,7 @@ function timeLabel(value: string, multiDay: boolean): string {
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  notice: { gap: 10, padding: '8px 12px', marginBottom: 10, borderRadius: 8, fontSize: 13, border: `1px solid ${colors.border}`, backgroundColor: colors.primaryBg },
   chip: { fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', padding: '4px 10px', borderRadius: 14, cursor: 'pointer', border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.muted },
   chipOn: { borderColor: colors.primary, backgroundColor: colors.primaryBg, color: colors.text },
   tooltip: { position: 'absolute', width: 280, zIndex: 2, pointerEvents: 'none', padding: '8px 10px', borderRadius: 8, fontSize: 12.5, backgroundColor: colors.surface, border: `1px solid ${colors.borderStrong}`, boxShadow: colors.shadowRaised, color: colors.text },

@@ -21,7 +21,7 @@ const DEFAULT_API_URL = 'http://127.0.0.1:8420';
 // The API revision this build relies on (api/main.py API_REVISION, as the Web
 // UI's REQUIRED_API_REVISION): a server that reports another one was updated
 // without this extension, or the other way round (see onRevision).
-export const API_REVISION = 8;
+export const API_REVISION = 9;
 // The token goes only to this machine's loopback: a user setting cannot point it elsewhere either.
 const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 

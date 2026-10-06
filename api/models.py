@@ -422,8 +422,12 @@ class SessionTimeline(BaseModel):
     start: str
     end: str
     running: bool
+    # The session had AWS credentials: its AWS calls show once it is scanned.
+    aws: bool = False
     # When the scan that stored the AWS calls ran; None when it has not run.
     cloudtrail_scanned_at: Optional[str] = None
+    # A scan of the session is running now (Reports, or the timeline's own button).
+    scanning: bool = False
     items: list[TimelineItem] = []
     notes: list[str] = []
 

@@ -86,8 +86,8 @@ class TestTimeline:
     def test_an_unscanned_session_says_where_its_aws_calls_are(self, layout):
         result = timeline.build(layout, meta(access_key_ids=["ASIAEXAMPLE"]))
         assert result["items"] == [] and result["cloudtrail_scanned_at"] is None
-        assert any("scanned" in note for note in result["notes"])
-        assert timeline.build(layout, meta())["notes"] == []  # no AWS access: nothing to scan
+        assert result["aws"] is True and result["notes"] == []  # the Web UI offers the scan
+        assert timeline.build(layout, meta())["aws"] is False  # no AWS access: nothing to scan
 
     def test_evidence_of_another_session_or_through_a_symlink_is_ignored(self, layout, tmp_path):
         evidence(layout, [{"time": "2026-10-01T10:02:10Z", "source": "s3.amazonaws.com", "name": "ListBuckets"}],

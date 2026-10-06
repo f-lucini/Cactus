@@ -37,6 +37,8 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 
 CloudTrail is read with your profiles (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 
+A session without AWS credentials (`-p none`) can be scanned too: CloudTrail has nothing on it, so the report covers the chat, the agent's commands and tool calls, its requests and the refused connections, and the model compares them with what you asked for.
+
 ## What a report contains
 
 `~/.cactus/sessions/<id>/report.md` has three parts:
@@ -59,7 +61,7 @@ analysis:
   monitor_minutes: 15    # review a running session every N minutes (5 to 240)
 ```
 
-Per session: `--scan after=5,every=15` (`0` turns either off), or the start form's *Advanced → Scans and budget* in the Web UI. The automatic scan logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
+Per session: `--scan after=5,every=15` (`0` turns either off), or the start form's *Advanced → Scans and budget* in the Web UI. The automatic scan logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. A session without AWS credentials is scanned as soon as it ends: there is no CloudTrail delay to wait for. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
 
 ## Live monitoring
 

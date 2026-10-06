@@ -45,6 +45,8 @@ describe('Reports view', function () {
       };
       await writeHostFile(hostJoin(sessionsDir, id, 'meta.json'), JSON.stringify(meta, null, 2));
     }
+    // The lock a scan in progress keeps: the server refuses another one, so no test scan reaches AWS.
+    await writeHostFile(hostJoin(sessionsDir, unscanned, '.report-generating'), '');
     await writeHostFile(hostJoin(sessionsDir, scanned, 'report.md'),
       `# Activity report\n\nWritten by the VS Code extension tests: ${MARKER}\n`);
   });
@@ -94,11 +96,11 @@ describe('Reports view', function () {
     await ui.waitForMessage(new RegExp(`Failed to load report: Report for session ${unscanned} not found`), 'error');
   });
 
-  it('reports a scan the server refuses (no AWS credentials to look up)', async function () {
+  it('reports a scan the server refuses (one is already running)', async function () {
     await activated();
     ui.pickWith((items) => items.find((i) => i.label === 'critical'));
     ui.pickWith((items) => items.find((i) => i.label.startsWith('Evidence only')));
     await vscode.commands.executeCommand('cactus.generateReport', unscanned);
-    await ui.waitForMessage(/Failed to start the scan: Session has no credentials to report on/, 'error');
+    await ui.waitForMessage(/Failed to start the scan: Report generation already in progress/, 'error');
   });
 });
