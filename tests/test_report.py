@@ -1,13 +1,16 @@
 """Evidence collection: transcript parsing, CloudTrail filtering, findings, rendering."""
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import boto3
 import pytest
+from botocore.exceptions import NoCredentialsError, ProfileNotFound, TokenRetrievalError
 from botocore.stub import Stubber
 
 from cactus import report as report_module
+from cactus.analyzer import AnalysisError
 from cactus.config import Config, Layout
 from cactus.devcontainer import workspace_hash
 from cactus.report import (
@@ -21,6 +24,7 @@ from cactus.report import (
     observed_policy,
     parse_timestamp,
     parse_transcript_line,
+    read_status,
     render_report,
     run_report,
 )
@@ -266,6 +270,30 @@ class TestCloudTrail:
         with pytest.raises(SessionError, match="aws sso login"):
             collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
 
+    @pytest.mark.parametrize("error, says", [
+        (NoCredentialsError(), "no AWS credentials for profile 'default'"),
+        (ProfileNotFound(profile="default"), "not in your AWS configuration"),
+        (TokenRetrievalError(provider="sso", error_msg="expired"), "aws sso login --profile default"),
+    ])
+    def test_a_profile_that_cannot_sign_in_stops_the_scan(self, error, says):
+        """Not a warning: a report with no events would read as a session that did nothing."""
+        def factory(profile, region):
+            raise error
+
+        with pytest.raises(SessionError, match=re.escape(says)):
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+
+    def test_rejected_credentials_stop_the_scan(self):
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            stubber.add_client_error("lookup_events", service_error_code="UnrecognizedClientException")
+            stubber.activate()
+            return client
+
+        with pytest.raises(SessionError, match="refused the credentials of profile 'default'"):
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+
     def test_keys_by_profile_main_group_metadata(self):
         assert keys_by_profile(meta(access_keys={})) == {"default": ["ASIA1", "ASIA2"]}
         assert keys_by_profile(meta(access_keys={}, profiles=["a", "b"])) == {}
@@ -473,6 +501,27 @@ class TestRunReport:
         assert seen["login_file"] == layout.claude_auth / ".credentials.json"  # the sessions' login is the fallback
         assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+    def test_the_outcome_is_recorded_for_the_ui(self, prepared, monkeypatch):
+        """report-status.json: done, with why the analysis failed; failed, with why the scan did."""
+        layout, m = prepared
+        session_dir = layout.session_dir(m.session_id)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+
+        def no_token(*a, **k):
+            raise AnalysisError("token file missing")
+        monkeypatch.setattr(report_module, "run_analysis", no_token)
+        assert run_report(m.session_id, Config(), layout) == 1
+        status = read_status(session_dir)
+        assert status["status"] == "done" and status["analysis_error"] == "token file missing" and not status["error"]
+
+        def expired(*a, **k):
+            raise SessionError("cannot read CloudTrail: the AWS SSO sign-in for profile 'dev' has expired")
+        monkeypatch.setattr(report_module, "collect_cloudtrail", expired)
+        with pytest.raises(SessionError):
+            run_report(m.session_id, Config(), layout, analyze=False)
+        status = read_status(session_dir)
+        assert status["status"] == "failed" and "has expired" in status["error"] and status["finished_at"]
 
     def test_a_session_without_aws_credentials_is_reviewed_on_its_chat(self, prepared, monkeypatch):
         """`-p none`: no CloudTrail lookup, and the model is told why `cloudtrail` is empty."""

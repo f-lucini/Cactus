@@ -159,12 +159,14 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
           <span style={{ flex: 1, minWidth: 240 }}>
             {timeline.scanning
               ? 'Scanning the session: its AWS calls show here when the scan ends, in a few minutes.'
+              : timeline.scan_error
+                ? `The last scan failed, so the AWS calls are missing: ${timeline.scan_error}`
               : timeline.running
                 ? 'No AWS calls yet: they come from the session\'s scan, which reads CloudTrail. Scan once the session has ended (CloudTrail takes about 5 minutes to deliver its events).'
                 : 'No AWS calls yet: this session has not been scanned. The scan reads CloudTrail and writes the activity report; the timeline then shows its AWS calls.'}
             {scanError && <span style={{ display: 'block', color: colors.danger, marginTop: 4 }}>{scanError}</span>}
           </span>
-          {!timeline.running && !timeline.scanning && <Button small kind="primary" onClick={scan}>Scan now</Button>}
+          {!timeline.running && !timeline.scanning && <Button small kind="primary" onClick={scan}>{timeline.scan_error ? 'Scan again' : 'Scan now'}</Button>}
         </div>
       )}
       {timeline?.notes.map((note) => <div key={note} style={{ ...s.muted, marginBottom: 6 }}>{note}</div>)}

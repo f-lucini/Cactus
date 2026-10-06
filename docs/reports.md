@@ -37,6 +37,8 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 
 CloudTrail is read with your profiles (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 
+A scan that cannot finish says why: most often the AWS sign-in of a profile it reads CloudTrail with has expired (`aws sso login --profile <name>`, then scan again). `cactus scan` prints it; a scan started from the Web UI, from VS Code or at the end of a session shows it in **Reports**, in the session's timeline and in VS Code's Reports view. A report whose model analysis failed (the analysis profile's sign-in, a missing token) is still written, with the reason above it.
+
 A session without AWS credentials (`-p none`) can be scanned too: CloudTrail has nothing on it, so the report covers the chat, the agent's commands and tool calls, its requests and the refused connections, and the model compares them with what you asked for.
 
 ## What a report contains

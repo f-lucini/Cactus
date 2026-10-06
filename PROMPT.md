@@ -134,7 +134,7 @@ The agent must write its transcript, and whatever it runs can write it too (same
 ### Improve ✅
 
 - ✅ **I1. Multi-account** in one organization: several profiles (globs), one rotation loop, a confirmed policy table, a role per profile.
-- ✅ **I2. Offline activity report**: chat and CloudTrail write events, deterministic findings, observed-actions policy, sandboxed analysis. A session without AWS credentials is reported too, on its chat, requests and refusals alone.
+- ✅ **I2. Offline activity report**: chat and CloudTrail write events, deterministic findings, observed-actions policy, sandboxed analysis. A session without AWS credentials is reported too, on its chat, requests and refusals alone. A scan's outcome is recorded (`report-status.json`) and shown in Reports, the timeline and VS Code: a failure (an expired AWS sign-in stops the scan instead of leaving a report with no events) or a failed analysis is never silent.
 - ✅ **I3. Custom session policies**: managed names, short forms or ARNs, and inline JSON, within the size limits.
 - ✅ **I4. Inline deny on role assumption**, always.
 

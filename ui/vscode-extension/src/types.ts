@@ -111,6 +111,16 @@ export interface ReportSummary {
   profiles: string[];
   has_report: boolean;
   report_generated_at?: string | null;
+  scan?: ScanStatus | null;
+}
+
+/** The last scan of a session (api/models.py ScanStatus): a failure is shown, never silent. */
+export interface ScanStatus {
+  status: string;  // queued, running, done, failed, stale
+  stage?: string | null;
+  error?: string | null;
+  analysis_error?: string | null;
+  finished_at?: string | null;
 }
 
 export type ReportLevel = 'critical' | 'medium' | 'low';

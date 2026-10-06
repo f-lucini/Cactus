@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrievalError, NoCredentialsError,
+                                 PartialCredentialsError, ProfileNotFound, TokenRetrievalError)
 
 from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agent_named, agents_title, as_agents
 from .launcher import EDITORS, editor_named
@@ -609,6 +610,28 @@ def cloudtrail_client(profile: str, region: str) -> Any:
     return boto3.Session(profile_name=profile, region_name=region).client("cloudtrail")
 
 
+# Errors that mean "not signed in to AWS", not "this lookup failed": the scan
+# stops on them and says what to run, rather than writing a report with no
+# events that looks like a session that did nothing.
+_INVALID_CREDENTIAL_CODES = {"InvalidClientTokenId", "UnrecognizedClientException", "AuthFailure",
+                             "SignatureDoesNotMatch", "RequestExpired"}
+
+
+def sign_in_problem(error: Exception, profile: str) -> Optional[str]:
+    """What to tell the user when `error` means the host profile cannot sign in to AWS; None otherwise."""
+    if _sso_expired(error) or isinstance(error, TokenRetrievalError):
+        return f"the AWS SSO sign-in for profile {profile!r} has expired. Run: aws sso login --profile {profile}"
+    if isinstance(error, ProfileNotFound):
+        return f"the profile {profile!r} is not in your AWS configuration (~/.aws/config) any more"
+    if isinstance(error, (NoCredentialsError, PartialCredentialsError, CredentialRetrievalError)):
+        return (f"no AWS credentials for profile {profile!r} ({error}). Sign in "
+                f"(aws sso login --profile {profile}, or your usual way) and scan again")
+    if isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in _INVALID_CREDENTIAL_CODES:
+        return (f"AWS refused the credentials of profile {profile!r} (expired or invalid: {error}). "
+                f"Sign in again and scan again")
+    return None
+
+
 def collect_cloudtrail(
     meta: SessionMetadata,
     now: Optional[datetime] = None,
@@ -657,8 +680,9 @@ def collect_cloudtrail(
                         if event["read_only"] is False or include_read:
                             events[event["event_id"]] = event
             except (ClientError, BotoCoreError) as e:
-                if _sso_expired(e):
-                    raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
+                problem = sign_in_problem(e, profile)
+                if problem:
+                    raise SessionError(f"cannot read CloudTrail: {problem}") from e
                 warnings.append(f"CloudTrail lookup failed for profile {profile} in {region}: {e}")
 
     if filtered_out_count > 0:
@@ -1231,17 +1255,40 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
         return analyse_with_schema(client, model, SYSTEM_PROMPT_FILE, SCHEMA_FILE, prompt_text,
                                    validate_analysis, REPORT_MAX_TOKENS), model
     except (BedrockError, ClientError, BotoCoreError) as e:
-        raise AnalysisError(str(e)) from e
+        problem = sign_in_problem(e, config.analysis.profile or "default")
+        raise AnalysisError(f"analysis.profile: {problem}" if problem else str(e)) from e
 
 
 def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = True, rebuild_image: bool = False) -> int:
-    """The `scan` command. Returns the process exit code."""
+    """
+    The `scan` command. Returns the process exit code.
+
+    Its outcome goes to report-status.json as well: a scan started from the
+    Web UI, VS Code or at the end of a session runs where nobody reads its
+    output, and a failure there (an expired AWS sign-in, most often) must not
+    pass unnoticed.
+    """
     if not re.fullmatch(r"cactus-[0-9a-f]{16}", session_id):
         raise SessionError(f"{session_id!r} is not a session id (cactus-<16 hex>)")
     session_dir = layout.session_dir(session_id)
     meta = load_metadata(session_dir)
     if meta is None:
         raise SessionError(f"no session {session_id} under {layout.sessions}")
+    write_status(session_dir, "running", stage="chat", level=config.analysis.level, analyze=analyze,
+                 error=None, analysis_error=None)
+    try:
+        code, analysis_error = _run_report(session_dir, meta, config, layout, analyze, rebuild_image)
+    except BaseException as e:
+        write_status(session_dir, "failed", error=str(e) or type(e).__name__)
+        raise
+    write_status(session_dir, "done", analysis_error=analysis_error)
+    return code
+
+
+def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout: Layout, analyze: bool,
+                rebuild_image: bool) -> tuple[int, Optional[str]]:
+    """run_report's work: (exit code, why the analysis failed or None)."""
+    session_id = meta.session_id
     if not meta.end_time:
         print("Warning: the session has no end time (still running or crashed); using now as the end of the window.")
     # A session with no AWS credentials still has a chat, its tool calls, its
@@ -1278,6 +1325,8 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     events: list[dict[str, Any]] = []
     warnings: list[str] = []
     window = {"start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds")}
+    if aws:
+        write_status(session_dir, "running", stage="cloudtrail")
     if not aws:
         print("No AWS credentials in this session: no CloudTrail lookup; the report covers the chat, "
               "the requests and the refused connections.")
@@ -1360,6 +1409,7 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     analysis, error = None, None
     engine = "Codex, sandboxed" if config.analysis.codex else "Claude, sandboxed"
     if analyze:
+        write_status(session_dir, "running", stage="analysis")
         try:
             if config.analysis.bedrock:
                 engine = "Amazon Bedrock, Nova Lite"
@@ -1397,4 +1447,4 @@ def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = 
     )
     if notification:
         print(desktop_hint(notification))
-    return 0 if (analysis or not analyze) else 1
+    return (0 if (analysis or not analyze) else 1), (error if analyze else None)

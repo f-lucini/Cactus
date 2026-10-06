@@ -252,6 +252,16 @@ export interface ReportSummary {
   ide?: string | null;
   has_report: boolean;
   report_generated_at?: string | null;
+  scan?: ScanStatus | null;
+}
+
+/** The last scan of a session: a failure (an expired AWS sign-in, most often) is shown, never silent. */
+export interface ScanStatus {
+  status: 'queued' | 'running' | 'done' | 'failed' | 'stale' | string;
+  stage?: string | null;
+  error?: string | null;
+  analysis_error?: string | null;
+  finished_at?: string | null;
 }
 
 export interface ReportContent {
@@ -575,6 +585,7 @@ export interface SessionTimeline {
   aws: boolean;
   cloudtrail_scanned_at: string | null;
   scanning: boolean;
+  scan_error?: string | null;
   items: TimelineItem[];
   notes: string[];
 }

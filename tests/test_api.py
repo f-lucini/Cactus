@@ -1158,6 +1158,24 @@ class TestOriginAndHost:
                                           workspace_path=str(tmp_path / ws)), layout.session_dir(f"claude-{i}"))
         assert client.get("/api/workspaces").json() == [str(tmp_path / "b-dir"), str(tmp_path / "a-dir")]
 
+    def test_a_scan_that_fails_in_the_background_is_shown(self, client, layout, monkeypatch):
+        """An expired AWS sign-in in a scan started from the UI: the list and the timeline say why."""
+        from cactus.session import SessionError, SessionMetadata, save_metadata
+
+        sid = "cactus-00000000000000ab"
+        save_metadata(SessionMetadata(session_id=sid, start_time="2026-09-01T10:00:00+00:00",
+                                      end_time="2026-09-01T11:00:00+00:00", profiles=["dev"],
+                                      access_key_ids=["ASIAEXAMPLE"]), layout.session_dir(sid))
+
+        def expired(session_id, config, layout, analyze=True):
+            raise SessionError("cannot read CloudTrail: the AWS SSO sign-in for profile 'dev' has expired")
+        monkeypatch.setattr("cactus.report.run_report", expired)
+        assert client.post(f"/api/reports/{sid}").status_code == 202
+        [summary] = [r for r in client.get("/api/reports").json() if r["session_id"] == sid]
+        assert summary["scan"]["status"] == "failed" and "has expired" in summary["scan"]["error"]
+        assert "has expired" in client.get(f"/api/sessions/{sid}/timeline").json()["scan_error"]
+        assert not (layout.session_dir(sid) / ".report-generating").exists()
+
     def test_session_id_format_is_enforced(self, client):
         assert client.get("/api/sessions/../etc").status_code in (400, 404)
         assert client.get("/api/sessions/claude-%2e%2e").status_code == 400

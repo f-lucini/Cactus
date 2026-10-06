@@ -10,7 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from cactus.config import Config, Layout
 from cactus.session import load_metadata, list_sessions, session_agents
 
-from ..models import ErrorResponse, ReportContent, ReportSummary, validate_session_id
+from ..models import ErrorResponse, ReportContent, ReportSummary, ScanStatus, validate_session_id
 from ..session_manager import get_session_manager
 
 
@@ -27,6 +27,20 @@ def scan_in_progress(session_dir: Path) -> bool:
         return time.time() - (session_dir / ".report-generating").stat().st_mtime < STALE_LOCK_SECONDS
     except OSError:
         return False
+
+
+def scan_status(session_dir: Path) -> ScanStatus | None:
+    """The last scan's record (report.read_status), or None when the session was never scanned."""
+    from cactus.report import read_status
+
+    record = read_status(session_dir)
+    if not record:
+        return None
+    def text(key: str) -> str | None:
+        return str(record[key]) if record.get(key) else None
+
+    return ScanStatus(status=str(record.get("status")), stage=text("stage_description"), error=text("error"),
+                      analysis_error=text("analysis_error"), finished_at=text("finished_at"))
 
 
 def _get_layout() -> Layout:
@@ -75,6 +89,7 @@ def list_reports() -> list[ReportSummary]:
             ide=meta.ide,
             has_report=has_report,
             report_generated_at=generated_at,
+            scan=scan_status(session_dir),
         ))
     
     return result
@@ -174,6 +189,11 @@ def generate_report(
     except OSError:
         pass
     
+    from cactus.report import write_status
+
+    # Shown at once in the list; run_report takes it from there.
+    write_status(layout.session_dir(session_id), "queued", level=level, analyze=not no_analysis,
+                 error=None, analysis_error=None)
     background_tasks.add_task(
         _generate_report_task,
         session_id,
@@ -210,9 +230,16 @@ def _generate_report_task(
         run_report(session_id, config, _get_layout(), analyze=analyze)
         
     except Exception as e:
-        # Log error but don't crash
+        # Nobody reads this output: the failure goes to report-status.json,
+        # which the Reports page, the timeline and VS Code show. run_report
+        # wrote it already, unless it failed before it started (the config).
         import sys
+        from cactus.report import read_status, write_status
+
         print(f"Report generation failed for {session_id}: {e}", file=sys.stderr)
+        session_dir = _get_layout().session_dir(session_id)
+        if (read_status(session_dir, raw=True) or {}).get("status") != "failed":
+            write_status(session_dir, "failed", error=str(e) or type(e).__name__)
     finally:
         try:
             lock_path.unlink(missing_ok=True)

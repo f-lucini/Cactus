@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from 'react';
 import * as api from '../api';
-import type { ReportContent, ReportLevel, ReportSummary } from '../types';
+import type { ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
 import { Button, PageHeader, baseName, colors, formatDate, s } from '../ui';
 import { Markdown } from '../components/Markdown';
 import { agentsAndEditor } from '../cli';
@@ -29,7 +29,8 @@ export function ReportsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Load reports list on mount and periodically
+  // Load reports list on mount and periodically; more often while a scan runs, to show how it ends.
+  const busy = reports.some((r) => r.scan && ['queued', 'running'].includes(r.scan.status));
   useEffect(() => {
     const load = () => {
       api.getReports()
@@ -38,11 +39,14 @@ export function ReportsPage() {
         .finally(() => setLoading(false));
     };
     load();
-    const interval = setInterval(load, 15000);
+    const interval = setInterval(load, busy ? 5000 : 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [busy]);
 
-  // Load report content when selection changes
+  const selected = reports.find((r) => r.session_id === selectedId);
+
+  // Load report content when selection changes, and again when a scan of it ends
+  const finishedAt = selected?.scan?.finished_at;
   useEffect(() => {
     if (!selectedId) {
       setContent(null);
@@ -53,9 +57,7 @@ export function ReportsPage() {
       .then(setContent)
       .catch(() => setContent(null))
       .finally(() => setContentLoading(false));
-  }, [selectedId]);
-
-  const selected = reports.find((r) => r.session_id === selectedId);
+  }, [selectedId, finishedAt]);
 
   const handleGenerate = async (sessionId: string) => {
     setGenerating(sessionId);
@@ -121,8 +123,13 @@ export function ReportsPage() {
                 <div style={{ ...s.muted, fontSize: 11 }}>
                   {formatDate(report.start_time)}{report.end_time ? ` → ${formatDate(report.end_time)}` : ' (running)'} · {report.profiles.join(', ')}
                 </div>
-                {report.has_report && report.report_generated_at && (
-                  <div style={{ fontSize: 11, color: colors.success, marginTop: 2 }}>✅ generated {formatDate(report.report_generated_at)}</div>
+                {report.scan && ['queued', 'running', 'failed', 'stale'].includes(report.scan.status) ? (
+                  <ScanLine scan={report.scan} />
+                ) : report.has_report && report.report_generated_at && (
+                  <div style={{ fontSize: 11, color: report.scan?.analysis_error ? colors.warning : colors.success, marginTop: 2 }}>
+                    {report.scan?.analysis_error ? '⚠️' : '✅'} generated {formatDate(report.report_generated_at)}
+                    {report.scan?.analysis_error && ', the analysis failed'}
+                  </div>
                 )}
               </div>
             ))
@@ -130,6 +137,7 @@ export function ReportsPage() {
         </div>
 
         <div style={{ ...s.card, minHeight: 400, overflow: 'auto' }}>
+          {selected?.scan && <ScanProblem scan={selected.scan} />}
           {contentLoading ? (
             <div style={s.empty}>Loading report…</div>
           ) : content ? (
@@ -154,4 +162,37 @@ export function ReportsPage() {
       </div>
     </div>
   );
+}
+
+/** A scan that has not ended well, or not ended yet, on a session's card. */
+function ScanLine({ scan }: { scan: ScanStatus }) {
+  if (scan.status === 'failed') {
+    return <div style={{ fontSize: 11, color: colors.danger, marginTop: 2 }}>❌ scan failed: see the report pane</div>;
+  }
+  if (scan.status === 'stale') {
+    return <div style={{ fontSize: 11, color: colors.warning, marginTop: 2 }}>⚠️ the last scan stopped without finishing</div>;
+  }
+  return <div style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>⏳ {scan.status === 'queued' ? 'scan starting…' : `scanning: ${scan.stage || 'running'}…`}</div>;
+}
+
+/** Why the last scan failed, or why its analysis did: above the report, so it is never missed. */
+function ScanProblem({ scan }: { scan: ScanStatus }) {
+  if (scan.status === 'failed') {
+    return (
+      <div style={{ ...s.error, marginBottom: 12 }} role="alert">
+        <strong>The last scan failed{scan.finished_at ? ` (${formatDate(scan.finished_at)})` : ''}.</strong> {scan.error}
+      </div>
+    );
+  }
+  if (scan.status === 'stale') {
+    return <div style={{ ...s.error, marginBottom: 12 }} role="alert">The last scan stopped without finishing (the Cactus server or the scan was stopped). Scan again.</div>;
+  }
+  if (scan.status === 'done' && scan.analysis_error) {
+    return (
+      <div style={{ ...s.error, marginBottom: 12 }} role="alert">
+        <strong>The report was written, but the model's analysis failed.</strong> {scan.analysis_error}
+      </div>
+    );
+  }
+  return null;
 }

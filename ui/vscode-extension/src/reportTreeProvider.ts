@@ -12,6 +12,9 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   private reports: ReportSummary[] = [];
+  // Each session's scan status at the previous refresh: a scan seen running
+  // that then fails is said in a message, as the scan runs out of sight.
+  private scanStatus = new Map<string, string>();
 
   constructor(private api: ApiClient) {}
 
@@ -30,6 +33,7 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
 
     try {
       this.reports = await this.api.getReports();
+      this.announceScanOutcomes();
     } catch (error) {
       const item = new ReportTreeItem(
         'Error loading reports',
@@ -58,8 +62,23 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
       item.report = report;
       item.description = report.session_id;
       item.tooltip = this.buildTooltip(report);
+      const scan = report.scan?.status;
 
-      if (report.has_report) {
+      if (scan === 'queued' || scan === 'running') {
+        item.iconPath = new vscode.ThemeIcon('sync~spin');
+        item.description = `scanning: ${report.scan?.stage || 'starting'}`;
+        item.contextValue = report.has_report ? 'hasReport' : 'noReport';
+        if (report.has_report) {
+          item.command = { command: 'cactus.viewReport', title: 'View Report', arguments: [report.session_id] };
+        }
+      } else if (scan === 'failed' || scan === 'stale') {
+        item.iconPath = new vscode.ThemeIcon('error', new vscode.ThemeColor('errorForeground'));
+        item.description = scan === 'failed' ? 'scan failed: hover for why' : 'scan interrupted';
+        item.contextValue = report.has_report ? 'hasReport' : 'noReport';
+        item.command = report.has_report
+          ? { command: 'cactus.viewReport', title: 'View Report', arguments: [report.session_id] }
+          : { command: 'cactus.generateReport', title: 'Scan Session', arguments: [report.session_id] };
+      } else if (report.has_report) {
         item.iconPath = new vscode.ThemeIcon('file-text');
         item.contextValue = 'hasReport';
         item.command = {
@@ -81,6 +100,22 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
     });
   }
 
+  /** A scan seen queued or running that has now failed, or whose analysis failed, said in a message. */
+  private announceScanOutcomes(): void {
+    for (const report of this.reports) {
+      const before = this.scanStatus.get(report.session_id);
+      const scan = report.scan;
+      this.scanStatus.set(report.session_id, scan?.status ?? '');
+      if (!scan || (before !== 'queued' && before !== 'running')) continue;
+      const name = workspaceName(report.workspace) || report.session_id;
+      if (scan.status === 'failed') {
+        void vscode.window.showErrorMessage(`Cactus: the scan of ${name} failed: ${scan.error || 'unknown error'}`);
+      } else if (scan.status === 'done' && scan.analysis_error) {
+        void vscode.window.showWarningMessage(`Cactus: the report of ${name} was written, but the model's analysis failed: ${scan.analysis_error}`);
+      }
+    }
+  }
+
   private buildTooltip(report: ReportSummary): vscode.MarkdownString {
     const md = new vscode.MarkdownString();
     md.appendMarkdown(`**Session:** ${report.session_id}\n\n`);
@@ -93,6 +128,17 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
     }
     if (report.end_time) {
       md.appendMarkdown(`**Ended:** ${new Date(report.end_time).toLocaleString()}\n\n`);
+    }
+    if (report.scan?.status === 'failed') {
+      md.appendMarkdown(`❌ **The last scan failed:** `);
+      md.appendText(report.scan.error || 'unknown error');
+      md.appendMarkdown(`\n\n`);
+    } else if (report.scan?.status === 'stale') {
+      md.appendMarkdown(`⚠️ The last scan stopped without finishing: scan again.\n\n`);
+    } else if (report.scan?.analysis_error) {
+      md.appendMarkdown(`⚠️ **The model's analysis failed:** `);
+      md.appendText(report.scan.analysis_error);
+      md.appendMarkdown(`\n\n`);
     }
     if (report.has_report) {
       md.appendMarkdown(`✅ Report available`);

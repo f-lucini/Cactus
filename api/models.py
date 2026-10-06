@@ -428,6 +428,8 @@ class SessionTimeline(BaseModel):
     cloudtrail_scanned_at: Optional[str] = None
     # A scan of the session is running now (Reports, or the timeline's own button).
     scanning: bool = False
+    # Why the last scan failed, when it did: the AWS calls are missing for that reason.
+    scan_error: Optional[str] = None
     items: list[TimelineItem] = []
     notes: list[str] = []
 
@@ -435,6 +437,16 @@ class SessionTimeline(BaseModel):
 class RestartSessionRequest(BaseModel):
     """Start a finished session again with the options it was started with."""
     create_workspace: bool = Field(False, description="Create the workspace directory if it is gone (--yes)")
+
+
+class ScanStatus(BaseModel):
+    """The last scan of a session (report-status.json): how it went, so a failure is never silent."""
+    # queued, running, done, failed; stale: a run whose process is gone.
+    status: str
+    stage: Optional[str] = None  # what a running scan is doing, in words
+    error: Optional[str] = None  # why it failed (an expired AWS sign-in, most often)
+    analysis_error: Optional[str] = None  # the report was written, but the model's analysis failed
+    finished_at: Optional[str] = None
 
 
 class ReportSummary(BaseModel):
@@ -448,6 +460,7 @@ class ReportSummary(BaseModel):
     ide: Optional[str] = None
     has_report: bool = False
     report_generated_at: Optional[str] = None
+    scan: Optional[ScanStatus] = None
 
 
 class ReportContent(BaseModel):
