@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { BudgetUsage, PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
-import { Button, Modal, baseName, colors, formatDate, s } from '../ui';
+import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { agentsAndEditor, cliCommand } from '../cli';
@@ -140,12 +140,11 @@ export function SessionsPage() {
 
   return (
     <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
-        <h2 style={s.h2}>Sessions</h2>
+      <PageHeader title="Sessions" subtitle="One agent, one workspace, only the AWS access you chose.">
         <Button kind={showForm ? 'secondary' : 'primary'} onClick={() => setShowForm((v) => !v)}>
-          {showForm ? 'Hide form' : '+ New session'}
+          {showForm ? 'Hide form' : <><IconPlus />New session</>}
         </Button>
-      </div>
+      </PageHeader>
 
       {showForm && (
         <NewSessionForm
@@ -159,7 +158,7 @@ export function SessionsPage() {
 
       {error && <div style={s.error}>{error}</div>}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 20, alignItems: 'start' }}>
         <div>
           {loading ? (
             <div style={s.empty}>Loading sessions…</div>
@@ -167,14 +166,14 @@ export function SessionsPage() {
             <div style={s.empty}>No sessions yet.</div>
           ) : (
             <>
-              {active.length > 0 && <h4 style={s.h4}>Active</h4>}
+              {active.length > 0 && <GroupLabel>Active</GroupLabel>}
               {active.map((session) => (
                 <SessionCard key={session.session_id} session={session} selected={session.session_id === selectedId} onSelect={() => setSelectedId(session.session_id)} onStop={() => handleStop(session.session_id)} />
               ))}
               {past.length > 0 && (
-                <h4 style={s.h4} title="The latest run of each workspace + permissions combination, up to 10">
-                  Recent <span style={{ ...s.muted, fontWeight: 400 }}>· latest run of each workspace + permissions</span>
-                </h4>
+                <div title="The latest run of each workspace + permissions combination, up to 10">
+                  <GroupLabel hint="latest run of each workspace + permissions">Recent</GroupLabel>
+                </div>
               )}
               {past.map((session) => (
                 <SessionCard
@@ -192,7 +191,7 @@ export function SessionsPage() {
           )}
         </div>
 
-        <div style={{ ...s.card, minHeight: 300, position: 'sticky', top: 16, alignSelf: 'start' }}>
+        <div style={{ ...s.card, minHeight: 300, position: 'sticky', top: 16, alignSelf: 'start', ...(selectedDetail ? {} : styles.emptyDetail) }}>
           {selectedDetail ? (
             <SessionDetailView
               detail={selectedDetail}
@@ -202,7 +201,19 @@ export function SessionsPage() {
               restarting={restarting === selectedDetail.session_id}
             />
           ) : (
-            <div style={s.empty}>Select a session to view details</div>
+            <div style={styles.emptyInner}>
+              <div style={styles.emptyIcon} aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                  <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" /><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" />
+                  <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" /><rect x="9" y="9" width="5.5" height="5.5" rx="1.2" />
+                </svg>
+              </div>
+              <div style={{ fontSize: 15, fontWeight: 650 }}>Select a session to view details</div>
+              <div style={{ ...s.muted, maxWidth: 320 }}>Its profiles, policies, requests and budget show here.</div>
+              <div style={{ fontSize: 12, color: colors.faint, marginTop: 6 }}>
+                From a terminal: <code style={styles.cliHint}>cactus start ~/my-project</code>
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -263,14 +274,15 @@ function SessionCard({
   return (
     <div
       data-testid="session-card"
+      className="lift"
       onClick={onSelect}
-      style={{ ...s.card, cursor: 'pointer', borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primaryBg : colors.surface, marginBottom: 8 }}
+      style={{ ...s.card, cursor: 'pointer', borderColor: selected ? colors.primary : colors.border, boxShadow: selected ? `0 0 0 3px ${colors.primaryRing}` : colors.shadow, marginBottom: 10 }}
     >
       <div style={{ ...s.row, justifyContent: 'space-between' }}>
-        <div style={{ ...s.row, fontWeight: 600 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: STATUS_COLORS[session.status] || colors.muted }} />
-          {baseName(session.workspace)}
-          <span style={{ ...s.muted, fontWeight: 400 }}>{session.status}</span>
+        <div style={{ ...s.row, flexWrap: 'wrap', minWidth: 0 }}>
+          <span style={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, backgroundColor: STATUS_COLORS[session.status] || colors.muted, boxShadow: isActive ? `0 0 0 3px ${colors.primaryRing}` : undefined }} />
+          <span style={{ fontSize: 15, fontWeight: 650 }}>{baseName(session.workspace)}</span>
+          <span style={{ ...styles.statusChip, ...(isActive ? styles.statusChipActive : {}) }}>{session.status}</span>
           {session.has_pending_permissions && <span style={s.badge}>⚠️ permission request</span>}
           <GuardRaisedBadge guardRaised={session.guard_raised} />
         </div>
@@ -281,19 +293,19 @@ function SessionCard({
         )}
         {!isActive && session.status !== 'stopping' && onRestart && (
           <div style={s.row}>
-            <Button small kind="primary" disabled={restarting} title="Start a new session on this workspace with the same options" onClick={(e) => { e.stopPropagation(); onRestart(); }}>
-              {restarting ? 'Starting…' : '▶ Start again'}
+            <Button small kind="outline" disabled={restarting} title="Start a new session on this workspace with the same options" onClick={(e) => { e.stopPropagation(); onRestart(); }}>
+              {restarting ? 'Starting…' : <><IconPlay />Start again</>}
             </Button>
             {onEditRestart && (
-              <Button small title="Modify options and start" onClick={(e) => { e.stopPropagation(); onEditRestart(); }} style={{ fontSize: 16, padding: '4px 10px' }}>
-                ⚙
+              <Button small title="Modify options and start" aria-label="Modify options and start" onClick={(e) => { e.stopPropagation(); onEditRestart(); }} style={styles.iconButton}>
+                <IconGear />
               </Button>
             )}
           </div>
         )}
       </div>
       <PermissionChips permissions={session.permissions} />
-      <div style={{ ...s.muted, marginTop: 4 }}>
+      <div style={{ ...s.muted, fontSize: 12.5, marginTop: 8 }}>
         {formatDate(session.start_time)} · {agentsAndEditor(session.agents, session.ide) && <>{agentsAndEditor(session.agents, session.ide)} · </>}
         {session.session_id}
       </div>
@@ -323,10 +335,10 @@ function SessionDetailView({
         {finished && detail.workspace && (
           <div style={s.row}>
             <Button kind="primary" small disabled={restarting} onClick={onRestart} title="Start a new session on this workspace with the same options">
-              {restarting ? 'Starting…' : '▶ Start again'}
+              {restarting ? 'Starting…' : <><IconPlay />Start again</>}
             </Button>
-            <Button small onClick={onEditRestart} title="Modify options and start" style={{ fontSize: 16, padding: '4px 10px' }}>
-              ⚙
+            <Button small onClick={onEditRestart} title="Modify options and start" aria-label="Modify options and start" style={styles.iconButton}>
+              <IconGear />
             </Button>
           </div>
         )}
@@ -473,9 +485,9 @@ function GuardRaisedBadge({ guardRaised }: { guardRaised?: Record<string, string
 
 /** profile=Policy per profile, as the session was started; nothing means no AWS access. */
 function PermissionChips({ permissions }: { permissions: string[] }) {
-  const chip: React.CSSProperties = { ...s.mono, padding: '1px 6px', borderRadius: 4, border: `1px solid ${colors.border}`, backgroundColor: colors.bg };
+  const chip: React.CSSProperties = { ...s.mono, padding: '2px 8px', borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.surfaceRaised };
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
       {permissions.length === 0 ? (
         <span style={{ ...chip, color: colors.muted }}>no AWS access</span>
       ) : (
@@ -501,3 +513,14 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     </tr>
   );
 }
+
+const styles: Record<string, React.CSSProperties> = {
+  statusChip: { fontSize: 11.5, fontWeight: 600, padding: '2px 8px', borderRadius: 10, backgroundColor: colors.surfaceRaised, color: colors.muted },
+  statusChipActive: { backgroundColor: colors.primaryBg, color: colors.primary },
+  iconButton: { width: 30, padding: 0 },
+  // No session selected: a quiet, dashed panel that says what will show there.
+  emptyDetail: { borderStyle: 'dashed', backgroundColor: 'transparent', boxShadow: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  emptyInner: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 24, textAlign: 'center' },
+  emptyIcon: { width: 48, height: 48, borderRadius: 14, backgroundColor: colors.primaryBg, color: colors.primary, display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  cliHint: { ...s.mono, padding: '2px 6px', borderRadius: 5, backgroundColor: colors.surfaceRaised, color: colors.text },
+};

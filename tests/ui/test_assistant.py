@@ -21,7 +21,7 @@ def test_assistant_button_follows_its_setting(page, server, sign_in, expect, kee
     sign_in(page, "settings")
 
     # On by default: the button opens the panel, which asks nothing by itself.
-    button = page.get_by_role("button", name="Ask the Cactus assistant")
+    button = page.get_by_role("button", name="Ask the assistant")
     expect(button).to_be_visible()
     button.click()
     panel = page.get_by_role("dialog", name="Cactus assistant")

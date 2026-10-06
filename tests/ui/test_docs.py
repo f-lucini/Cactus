@@ -26,13 +26,19 @@ def test_documentation_lists_every_page(page, sign_in, expect):
         # Shown in capitals by the style sheet: compared without case.
         expect(nav.get_by_text(re.compile(f"^{re.escape(section)}$", re.I))).to_be_visible()
 
-    # The filter narrows the index.
-    search = nav.get_by_role("searchbox", name="Filter pages")
+    # The search narrows the index to the titles that match, then lists the sections whose text does.
+    search = nav.get_by_role("searchbox", name="Search the documentation")
     search.fill("trouble")
-    expect(nav.get_by_role("link")).to_have_count(1)
     expect(nav.get_by_role("link", name="Troubleshooting", exact=True)).to_be_visible()
-    search.fill("no page has this title")
-    expect(nav.get_by_text("No page matches.")).to_be_visible()
+    expect(nav.get_by_role("link", name="Getting started", exact=True)).to_have_count(0)
+    search.fill("allowlist")
+    hit = nav.locator("a.docs-hit", has_text="Turning on the allowlist")
+    expect(hit).to_have_attribute("href", "#/docs/egress#turning-on-the-allowlist")
+    expect(hit.locator("mark").first).to_have_text(re.compile("allowlist", re.I))
+    hit.click()
+    expect(page).to_have_url(re.compile(r"#/docs/egress#turning-on-the-allowlist$"))
+    search.fill("nothing has this zzqx")
+    expect(nav.get_by_text("Nothing matches.")).to_be_visible()
 
 
 def test_documentation_renders_a_page_and_moves_on(page, sign_in, expect):

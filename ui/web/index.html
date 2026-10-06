@@ -13,16 +13,19 @@
       /* Dark palette (default); the light one is applied by data-theme. */
       :root {
         color-scheme: dark;
-        --c-primary: #5fd15a;
+        --c-primary: #63d65e;
         --c-primary-bg: rgba(95, 209, 90, 0.14);
+        --c-primary-ring: rgba(95, 209, 90, 0.22);
         --c-on-primary: #08150a;
         --c-text: #eaf3ec;
-        --c-muted: #93a69b;
-        --c-faint: #647167;
-        --c-border: #22302a;
+        --c-muted: #a0b2a7;
+        --c-faint: #7d8c83;
+        --c-border: #1f2b25;
+        --c-border-strong: #2c3d33;
         --c-bg: #0b0f0d;
         --c-surface: #111815;
-        --c-surface-raised: #161f1a;
+        --c-surface-raised: #18221d;
+        --c-sidebar: #0f1512;
         --c-danger: #f16565;
         --c-danger-bg: rgba(241, 101, 101, 0.14);
         --c-on-danger: #1a0505;
@@ -32,28 +35,33 @@
         --c-on-warning: #241a03;
         --c-overlay: rgba(0, 0, 0, 0.6);
         --c-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+        --c-shadow-raised: 0 8px 24px rgba(0, 0, 0, 0.35);
       }
       :root[data-theme='light'] {
         color-scheme: light;
-        --c-primary: #3f9a34;
-        --c-primary-bg: rgba(63, 154, 52, 0.12);
+        --c-primary: #2f7f27;
+        --c-primary-bg: rgba(47, 127, 39, 0.1);
+        --c-primary-ring: rgba(47, 127, 39, 0.2);
         --c-on-primary: #ffffff;
-        --c-text: #1a2620;
-        --c-muted: #5c6b62;
-        --c-faint: #8a978f;
+        --c-text: #17221c;
+        --c-muted: #4f5d55;
+        --c-faint: #66736b;
         --c-border: #dbe4de;
-        --c-bg: #f5f8f6;
+        --c-border-strong: #c5d2c9;
+        --c-bg: #f4f7f5;
         --c-surface: #ffffff;
-        --c-surface-raised: #eef3ef;
+        --c-surface-raised: #edf3ee;
+        --c-sidebar: #ffffff;
         --c-danger: #cf3d3d;
         --c-danger-bg: rgba(207, 61, 61, 0.1);
         --c-on-danger: #ffffff;
-        --c-success: #3f9a34;
+        --c-success: #2f7f27;
         --c-warning: #b7821a;
         --c-warning-bg: rgba(232, 184, 67, 0.18);
         --c-on-warning: #241a03;
         --c-overlay: rgba(20, 30, 24, 0.45);
-        --c-shadow: 0 1px 2px rgba(20, 30, 24, 0.08);
+        --c-shadow: 0 1px 2px rgba(20, 30, 24, 0.06);
+        --c-shadow-raised: 0 8px 24px rgba(20, 30, 24, 0.1);
       }
       * {
         margin: 0;
@@ -82,11 +90,28 @@
         background-color: var(--c-surface-raised);
         opacity: 1;
       }
+      .section-link:hover {
+        background-color: var(--c-surface-raised);
+        opacity: 1;
+      }
       .docs-filter:focus-within {
         border-color: var(--c-primary) !important;
+        box-shadow: 0 0 0 3px var(--c-primary-ring);
+      }
+      /* The search's content matches: a hover like the index's entries. */
+      .docs-hit:hover {
+        background-color: var(--c-surface-raised);
+        opacity: 1;
+      }
+      .docs-hit mark {
+        background: var(--c-primary-bg);
+        color: inherit;
+        border-radius: 3px;
+        padding: 0 1px;
       }
       .docs-filter input:focus {
         outline: none;
+        box-shadow: none;
         border-color: transparent !important;
       }
       /* Documentation: the "On this page" column goes first, then the index moves above the page. */
@@ -102,8 +127,16 @@
         filter: brightness(1.08);
       }
       input:focus, select:focus, textarea:focus {
-        outline: 2px solid var(--c-primary-bg);
+        outline: none;
+        box-shadow: 0 0 0 3px var(--c-primary-ring);
         border-color: var(--c-primary) !important;
+      }
+      /* A session card and the like: lifted a little under the pointer. */
+      .lift {
+        transition: border-color 0.12s, box-shadow 0.12s;
+      }
+      .lift:hover {
+        border-color: var(--c-border-strong) !important;
       }
     </style>
     <script src="/theme.js"></script>

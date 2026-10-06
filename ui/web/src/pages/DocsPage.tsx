@@ -1,7 +1,8 @@
 /**
  * Documentation page: the repository's own Markdown (README and docs/*.md),
  * served by the API and rendered here. Three columns: the index grouped by
- * section (with a filter), the page, and its headings ("On this page", in
+ * section (with a search: page titles, then the sections whose text holds
+ * every word, from the API), the page, and its headings ("On this page", in
  * place of the page's own **Topics** list, which GitHub readers keep). The
  * first page opens with a hero made from its title and first paragraph.
  * Routes: #/docs/<page>#<anchor>.
@@ -9,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
-import type { DocPage, DocSummary } from '../types';
+import type { DocHit, DocPage, DocSummary } from '../types';
 import { colors, s } from '../ui';
 import { InlineMarkdown, Markdown, slugify, type LinkResolver } from '../components/Markdown';
 import { Logo } from '../components/Logo';
@@ -98,6 +99,14 @@ function layout(markdown: string, first: boolean): Layout {
   return { markdown: lines.join('\n'), headings, hero };
 }
 
+/** `text` with the words of `query` marked where a word starts with them, as the search matches. */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const words = query.split(/\W+/).filter((w) => w.length > 1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (words.length === 0) return <>{text}</>;
+  const parts = text.split(new RegExp(`\\b(${words.join('|')})`, 'gi'));
+  return <>{parts.map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}</>;
+}
+
 /** The heading the reader is at: the last one above the top of the window. */
 function useCurrentHeading(headings: Heading[]): string {
   const [current, setCurrent] = useState('');
@@ -132,6 +141,7 @@ export function DocsPage() {
   const [currentName, setCurrentName] = useState('');
   const [anchor, setAnchor] = useState(() => docRoute()[1]);
   const [filter, setFilter] = useState('');
+  const [hits, setHits] = useState<DocHit[]>([]);
 
   // A reply that arrives after the page was left must not touch state.
   const mountedRef = useRef(true);
@@ -165,6 +175,20 @@ export function DocsPage() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  // The sections that match the search, once typing pauses; a reply to an
+  // earlier query is dropped.
+  useEffect(() => {
+    const query = filter.trim();
+    if (query.length < 2) { setHits([]); return; }
+    let stale = false;
+    const timer = setTimeout(() => {
+      api.searchDocs(query)
+        .then((found) => { if (!stale && mountedRef.current) setHits(found); })
+        .catch(() => { if (!stale && mountedRef.current) setHits([]); });
+    }, 200);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [filter]);
 
   // The selected page's Markdown.
   useEffect(() => {
@@ -202,6 +226,7 @@ export function DocsPage() {
   return (
     <div className="docs-grid" style={styles.grid}>
       <nav className="docs-nav" style={styles.nav} aria-label="Documentation pages">
+        <div style={styles.filterSticky}>
         <div className="docs-filter" style={styles.filterBox}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={colors.faint} strokeWidth={2} strokeLinecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
@@ -210,10 +235,11 @@ export function DocsPage() {
             type="search"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter pages"
-            aria-label="Filter pages"
+            placeholder="Search the docs"
+            aria-label="Search the documentation"
             style={styles.filterInput}
           />
+        </div>
         </div>
         {index.map(([section, items]) => (
           <div key={section} style={{ marginBottom: 16 }}>
@@ -239,7 +265,19 @@ export function DocsPage() {
             })}
           </div>
         ))}
-        {index.length === 0 && <div style={{ ...s.muted, padding: '4px 10px' }}>No page matches.</div>}
+        {query && hits.length > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={styles.sectionLabel}>In the pages</div>
+            {hits.map((h) => (
+              <a key={`${h.page}#${h.anchor}`} className="docs-hit" href={`#/docs/${h.page}${h.anchor ? '#' + h.anchor : ''}`} style={styles.hit}>
+                <span style={styles.hitHeading}>{h.heading}</span>
+                {h.heading !== h.title && <span style={styles.hitPage}>{h.title}</span>}
+                <span style={styles.hitSnippet}><Highlight text={h.snippet} query={query} /></span>
+              </a>
+            ))}
+          </div>
+        )}
+        {index.length === 0 && hits.length === 0 && <div style={{ ...s.muted, padding: '4px 10px' }}>Nothing matches.</div>}
       </nav>
 
       <article style={styles.article}>
@@ -319,17 +357,23 @@ const styles: Record<string, CSSProperties> = {
   // pushes the page past the window; this way those scroll inside the page.
   // The narrow-window layouts are in index.html (.docs-grid, .docs-nav, .docs-rail).
   grid: { display: 'grid', gridTemplateColumns: '210px minmax(0, 1fr) 180px', gap: 32, alignItems: 'start' },
-  nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', fontSize: 13, paddingBottom: 16 },
-  filterBox: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', marginBottom: 18, border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.surface },
+  nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', fontSize: 13, paddingBottom: 16 },
+  // The search stays at the top of the index while it scrolls; its width is the column's, never more.
+  filterSticky: { position: 'sticky', top: 0, zIndex: 1, paddingBottom: 14, marginBottom: 4, backgroundColor: colors.bg },
+  filterBox: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0, height: 36, padding: '0 10px', border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface },
   filterInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '8px 0', fontFamily: 'inherit' },
   sectionLabel: { fontSize: 10.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', color: colors.faint, padding: '0 10px 6px' },
+  hit: { display: 'flex', flexDirection: 'column', gap: 1, padding: '7px 10px', borderRadius: 8, textDecoration: 'none', color: colors.text },
+  hitHeading: { fontWeight: 550, lineHeight: 1.35 },
+  hitPage: { fontSize: 11.5, color: colors.faint },
+  hitSnippet: { fontSize: 12, lineHeight: 1.4, color: colors.muted, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
   navItem: { display: 'block', padding: '6px 10px', borderLeft: '2px solid', textDecoration: 'none', lineHeight: 1.35 },
   article: { minWidth: 0, maxWidth: 760, paddingBottom: 48 },
   eyebrow: { fontSize: 12, color: colors.faint, letterSpacing: 0.3, marginBottom: 8 },
-  hero: { display: 'flex', flexDirection: 'column', gap: 18, padding: '32px 32px 28px', marginBottom: 28, border: `1px solid ${colors.border}`, borderRadius: 16, backgroundColor: colors.surface },
-  heroTitle: { fontSize: 42, lineHeight: 1, fontWeight: 750, letterSpacing: -0.5, margin: 0, scrollMarginTop: 16 },
+  hero: { display: 'flex', flexDirection: 'column', gap: 16, padding: '28px 30px 26px', marginBottom: 28, border: `1px solid ${colors.border}`, borderRadius: 16, backgroundColor: colors.surface },
+  heroTitle: { fontSize: 38, lineHeight: 1, fontWeight: 750, letterSpacing: -0.5, margin: 0, scrollMarginTop: 16 },
   heroSubtitle: { fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: colors.muted, marginTop: 8 },
-  heroLead: { fontSize: 18, lineHeight: 1.6, color: colors.text, margin: 0 },
+  heroLead: { fontSize: 16, lineHeight: 1.6, color: colors.text, margin: 0 },
   heroButton: { display: 'inline-block', padding: '10px 18px', borderRadius: 8, backgroundColor: colors.primary, color: colors.onPrimary, fontWeight: 650, fontSize: 14, textDecoration: 'none' },
   pager: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginTop: 40, paddingTop: 20, borderTop: `1px solid ${colors.border}` },
   pagerCard: { display: 'flex', flexDirection: 'column', gap: 2, padding: '12px 16px', border: `1px solid ${colors.border}`, borderRadius: 10, textDecoration: 'none', color: colors.text, backgroundColor: colors.surface },

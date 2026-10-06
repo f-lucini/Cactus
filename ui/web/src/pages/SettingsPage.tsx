@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
 import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
-import { Button, DefaultSelect, Field, colors, s } from '../ui';
+import { Button, DefaultSelect, Field, PageHeader, colors, s } from '../ui';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { BuiltInList, ListEditor } from '../components/ListEditor';
@@ -233,20 +233,22 @@ export function SettingsPage() {
 
   return (
     <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
-        <h2 style={s.h2}>Settings</h2>
+      <PageHeader title="Settings" subtitle="What new sessions start with.">
         {selected !== NEW_ORG && (
-          <div style={s.row}>
-            <Button kind={tab === 'form' ? 'primary' : 'secondary'} onClick={() => setTab('form')}>Form</Button>
-            <Button kind={tab === 'raw' ? 'primary' : 'secondary'} onClick={() => setTab('raw')}>Raw YAML</Button>
+          <>
+            {/* Form or raw YAML: one control with two halves, the one shown pressed. */}
+            <div style={styles.segmented}>
+              <button type="button" aria-pressed={tab === 'form'} onClick={() => setTab('form')} style={{ ...styles.segment, ...(tab === 'form' ? styles.segmentOn : {}) }}>Form</button>
+              <button type="button" aria-pressed={tab === 'raw'} onClick={() => setTab('raw')} style={{ ...styles.segment, ...(tab === 'raw' ? styles.segmentOn : {}) }}>Raw YAML</button>
+            </div>
             <Button onClick={() => void load(org)} disabled={saving}>Reload</Button>
-            <Button kind="success" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
-          </div>
+            <Button kind="primary" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
+          </>
         )}
-      </div>
+      </PageHeader>
 
       {/* Which file: the main config or an organization's, and which one new sessions use. */}
-      <div style={{ ...s.card, borderColor: colors.primary }}>
+      <div style={{ ...s.card, padding: '14px 18px' }}>
         <div style={{ ...s.row, flexWrap: 'wrap', gap: 12 }}>
           <label style={{ ...s.label, margin: 0 }} htmlFor="config-file">Configuration file</label>
           <select id="config-file" style={{ ...s.input, width: 280 }} value={selected} onChange={(e) => choose(e.target.value)}>
@@ -394,11 +396,12 @@ function ConfigForm({ config, data, org, set }: {
 
   return (
     <>
-      <nav style={{ ...s.row, flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+      {/* The sections' links stay at the top of the window while the form scrolls under them. */}
+      <nav aria-label="Sections" style={styles.sectionNav}>
         {SECTIONS.map(([id, title], i) => (
           <a key={id} href={`#/settings`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}
-            style={{ ...s.badge, textDecoration: 'none', color: colors.text, border: `1px solid ${colors.border}` }}>
-            {i + 1}. {title}
+            className="section-link" style={styles.sectionLink}>
+            <span style={{ color: colors.faint }}>{i + 1}.</span> {title}
           </a>
         ))}
       </nav>
@@ -829,10 +832,10 @@ const GRID: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto
 function Section({ n, children }: { n: number; children: ReactNode }) {
   const [id, title, doc] = SECTIONS[n - 1];
   return (
-    <div id={id} style={{ ...s.card, scrollMarginTop: 16 }}>
-      <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <h3 style={s.h3}>{n}. {title}</h3>
-        <a href={`#/docs/${doc}`} style={{ fontSize: 12, color: colors.primary }}>Guide →</a>
+    <div id={id} style={{ ...s.card, padding: '20px 22px', scrollMarginTop: 64 }}>
+      <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+        <h3 style={{ ...s.h3, fontSize: 17 }}><span style={{ color: colors.faint, marginRight: 4 }}>{n}.</span> {title}</h3>
+        <a href={`#/docs/${doc}`} style={{ fontSize: 13, fontWeight: 550, color: colors.primary, textDecoration: 'none' }}>Guide →</a>
       </div>
       {children}
     </div>
@@ -990,3 +993,11 @@ function KeyValueEditor({ value, keyLabel, keyPlaceholder, valueLabel, valuePlac
     </div>
   );
 }
+
+const styles: Record<string, CSSProperties> = {
+  segmented: { display: 'inline-flex', padding: 3, gap: 2, borderRadius: 10, backgroundColor: colors.surfaceRaised },
+  segment: { minHeight: 30, padding: '0 14px', border: 'none', borderRadius: 7, backgroundColor: 'transparent', color: colors.muted, fontFamily: 'inherit', fontSize: 13, fontWeight: 550, cursor: 'pointer' },
+  segmentOn: { backgroundColor: colors.surface, color: colors.text, fontWeight: 650, boxShadow: colors.shadow },
+  sectionNav: { position: 'sticky', top: 0, zIndex: 2, display: 'flex', flexWrap: 'wrap', gap: 4, padding: '10px 0', marginBottom: 12, backgroundColor: colors.bg, borderBottom: `1px solid ${colors.border}` },
+  sectionLink: { display: 'inline-flex', alignItems: 'center', gap: 2, minHeight: 30, padding: '0 11px', borderRadius: 8, textDecoration: 'none', color: colors.text, fontSize: 12.5, fontWeight: 550 },
+};

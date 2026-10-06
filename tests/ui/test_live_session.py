@@ -75,7 +75,7 @@ def test_session_started_and_stopped_from_the_ui(page, live_server, sign_in, exp
         card.get_by_role("button", name="Stop", exact=True).click()
         expect(card).to_contain_text("stopped", timeout=180_000)
         expect(card.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
-        expect(card.get_by_role("button", name="▶ Start again")).to_be_visible()
+        expect(card.get_by_role("button", name="Start again")).to_be_visible()
         expect(page.get_by_role("heading", name="Active", exact=True)).to_have_count(0)
 
         # Gone: no lock, no container, no network left behind.

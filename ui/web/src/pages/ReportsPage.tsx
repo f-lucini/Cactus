@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import * as api from '../api';
 import type { ReportContent, ReportLevel, ReportSummary } from '../types';
-import { Button, baseName, colors, formatDate, s } from '../ui';
+import { Button, PageHeader, baseName, colors, formatDate, s } from '../ui';
 import { Markdown } from '../components/Markdown';
 import { agentsAndEditor } from '../cli';
 
@@ -76,17 +76,14 @@ export function ReportsPage() {
 
   return (
     <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
-        <h2 style={s.h2}>Reports</h2>
-        <div style={s.row}>
-          <label htmlFor="report-level" style={s.muted}>Level</label>
-          <select id="report-level" style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
-            {LEVELS.map((l) => (
-              <option key={l.value} value={l.value}>{l.label}</option>
-            ))}
-          </select>
-        </div>
-      </div>
+      <PageHeader title="Reports" subtitle="What each session did in AWS, next to what you asked for.">
+        <label htmlFor="report-level" style={s.muted}>Level</label>
+        <select id="report-level" style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
+          {LEVELS.map((l) => (
+            <option key={l.value} value={l.value}>{l.label}</option>
+          ))}
+        </select>
+      </PageHeader>
 
       {error && <div style={s.error}>{error}</div>}
       {notice && (

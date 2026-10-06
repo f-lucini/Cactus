@@ -10,6 +10,7 @@ import type {
   ConfigFile,
   ConfigResponse,
   DirListing,
+  DocHit,
   DocPage,
   DocSummary,
   NotificationList,
@@ -258,6 +259,10 @@ export async function getDocs(): Promise<DocSummary[]> {
 
 export async function getDoc(name: string): Promise<DocPage> {
   return apiFetch(`/documentation/${encodeURIComponent(name)}`);
+}
+
+export async function searchDocs(query: string): Promise<DocHit[]> {
+  return apiFetch(`/documentation/search?q=${encodeURIComponent(query)}`);
 }
 
 // --- help assistant ---------------------------------------------------------

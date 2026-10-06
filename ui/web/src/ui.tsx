@@ -11,14 +11,17 @@ import React, { useEffect, useId, useRef } from 'react';
 export const colors = {
   primary: 'var(--c-primary)',
   primaryBg: 'var(--c-primary-bg)',
+  primaryRing: 'var(--c-primary-ring)',
   onPrimary: 'var(--c-on-primary)',
   text: 'var(--c-text)',
   muted: 'var(--c-muted)',
   faint: 'var(--c-faint)',
   border: 'var(--c-border)',
+  borderStrong: 'var(--c-border-strong)',
   bg: 'var(--c-bg)',
   surface: 'var(--c-surface)',
   surfaceRaised: 'var(--c-surface-raised)',
+  sidebar: 'var(--c-sidebar)',
   danger: 'var(--c-danger)',
   dangerBg: 'var(--c-danger-bg)',
   onDanger: 'var(--c-on-danger)',
@@ -28,6 +31,7 @@ export const colors = {
   onWarning: 'var(--c-on-warning)',
   overlay: 'var(--c-overlay)',
   shadow: 'var(--c-shadow)',
+  shadowRaised: 'var(--c-shadow-raised)',
 };
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
@@ -71,20 +75,20 @@ export const s: Record<string, React.CSSProperties> = {
     backgroundColor: colors.surface,
     border: `1px solid ${colors.border}`,
     borderRadius: 12,
-    padding: 16,
+    padding: '16px 18px',
     marginBottom: 12,
     boxShadow: colors.shadow,
   },
-  h2: { fontSize: 22, fontWeight: 600, margin: 0, color: colors.text },
+  h2: { fontSize: 24, fontWeight: 700, letterSpacing: -0.2, margin: 0, color: colors.text },
   h3: { fontSize: 16, fontWeight: 600, margin: '0 0 12px 0', color: colors.text },
   h4: { fontSize: 14, fontWeight: 600, margin: '16px 0 8px 0', color: colors.text },
-  label: { display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 4, color: colors.muted },
-  hint: { fontSize: 12, color: colors.muted, marginTop: 4 },
+  label: { display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6, color: colors.muted },
+  hint: { fontSize: 12.5, lineHeight: 1.45, color: colors.muted, marginTop: 5 },
   input: {
     width: '100%',
-    padding: '8px 10px',
-    border: `1px solid ${colors.border}`,
-    borderRadius: 6,
+    padding: '8px 11px',
+    border: `1px solid ${colors.borderStrong}`,
+    borderRadius: 8,
     fontSize: 14,
     fontFamily: 'inherit',
     backgroundColor: colors.bg,
@@ -155,11 +159,13 @@ export const s: Record<string, React.CSSProperties> = {
   },
 };
 
-type ButtonKind = 'primary' | 'secondary' | 'danger' | 'success' | 'link';
+type ButtonKind = 'primary' | 'secondary' | 'outline' | 'danger' | 'success' | 'link';
 
 const buttonStyles: Record<ButtonKind, React.CSSProperties> = {
-  primary: { backgroundColor: colors.primary, color: colors.onPrimary },
-  secondary: { backgroundColor: colors.surfaceRaised, color: colors.text, border: `1px solid ${colors.border}` },
+  primary: { backgroundColor: colors.primary, color: colors.onPrimary, border: '1px solid transparent' },
+  secondary: { backgroundColor: colors.surface, color: colors.text, border: `1px solid ${colors.borderStrong}` },
+  // The main action of a card among many: the primary's colour, without its weight.
+  outline: { backgroundColor: 'transparent', color: colors.primary, border: `1px solid ${colors.primaryRing}` },
   danger: { backgroundColor: colors.danger, color: colors.onDanger },
   success: { backgroundColor: colors.success, color: colors.onPrimary },
   link: { backgroundColor: 'transparent', color: colors.primary, padding: '4px 6px' },
@@ -176,13 +182,20 @@ export function Button({
       type="button"
       {...props}
       style={{
-        padding: small ? '4px 10px' : '8px 16px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        minHeight: kind === 'link' ? undefined : small ? 28 : 36,
+        padding: small ? '3px 11px' : '6px 16px',
         border: 'none',
-        borderRadius: 6,
-        fontSize: small ? 12 : 14,
-        fontWeight: 500,
+        borderRadius: small ? 7 : 9,
+        fontSize: small ? 12.5 : 14,
+        fontWeight: 600,
+        fontFamily: 'inherit',
+        lineHeight: 1.3,
         cursor: props.disabled ? 'not-allowed' : 'pointer',
-        opacity: props.disabled ? 0.6 : 1,
+        opacity: props.disabled ? 0.5 : 1,
         ...buttonStyles[kind],
         ...style,
       }}
@@ -307,6 +320,47 @@ export function describeStatement(st: { Effect?: string; Action?: string | strin
   const actions = st.Action !== undefined ? list(st.Action) : `everything except ${list(st.NotAction)}`;
   const resources = st.Resource !== undefined ? list(st.Resource) : `everything except ${list(st.NotResource)}`;
   return `${st.Effect === 'Deny' ? 'DENY ' : ''}${actions} → ${resources}${st.Condition ? ' (with condition)' : ''}`;
+}
+
+/** A page's title, a line on what it is for, and its actions on the right. */
+export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, marginBottom: 22 }}>
+      <div style={{ minWidth: 0 }}>
+        <h2 style={s.h2}>{title}</h2>
+        {subtitle && <p style={{ margin: '4px 0 0', fontSize: 13.5, color: colors.muted }}>{subtitle}</p>}
+      </div>
+      {children && <div style={{ ...s.row, flexWrap: 'wrap' }}>{children}</div>}
+    </div>
+  );
+}
+
+/** Small line icons for buttons: a plus, a play triangle, a gear. */
+export function IconPlus() {
+  return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>;
+}
+
+export function IconPlay() {
+  return <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" /></svg>;
+}
+
+export function IconGear() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.4" />
+      <path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.24 3.76l-1.13 1.13M4.89 11.11l-1.13 1.13M12.24 12.24l-1.13-1.13M4.89 4.89 3.76 3.76" />
+    </svg>
+  );
+}
+
+/** A small uppercase label above a group: Active, Recent, In the pages. */
+export function GroupLabel({ children, hint }: { children: React.ReactNode; hint?: React.ReactNode }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '4px 2px 10px' }}>
+      <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.9, textTransform: 'uppercase', color: colors.faint }}>{children}</span>
+      {hint && <span style={{ fontSize: 12.5, color: colors.faint }}>{hint}</span>}
+    </div>
+  );
 }
 
 export function formatDate(value?: string | null): string {

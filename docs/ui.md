@@ -70,9 +70,13 @@ A request raises a notification and a badge, with its reason, statements, warnin
 
 The selector at the top picks the file: your configuration, or an organization's laid over it. The form covers every key of the [Configuration reference](configuration.md); an empty field shows the value that applies. *Raw YAML* edits the text. The file is checked before it is saved.
 
+### Documentation
+
+These pages, with an index and a search: it lists the pages whose title matches, then the sections that hold every word you typed, each word as the start of a word.
+
 ## The help assistant
 
-The bot button at the bottom right of the sidebar opens the Cactus assistant: ask how to do something with Cactus, in any language, and it answers from this documentation, with links to the sections it used. It is a bot with guardrails: it answers only about Cactus, only from the documentation, and never explains how to get around Cactus's own controls.
+**Ask the assistant**, at the bottom of the sidebar, opens the Cactus assistant: ask how to do something with Cactus, in any language, and it answers from this documentation, with links to the sections it used. It is a bot with guardrails: it answers only about Cactus, only from the documentation, and never explains how to get around Cactus's own controls.
 
 - **Where it runs**: where the analyses do, on their cheapest model: Claude Haiku (or Codex at low effort) in the [analysis sandbox](reports.md#which-model-runs-the-analyses), signed in as your agents are, or Amazon Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
 - **What it is sent**: your question, the last turns of the conversation, and the documentation sections that match the question. No session data, configuration or credentials. Do not paste secrets into it.

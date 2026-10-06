@@ -41,9 +41,10 @@ export function AssistantButton() {
   if (!status?.enabled) return null;
   return (
     <>
-      <button type="button" title="Ask the Cactus assistant" aria-label="Ask the Cactus assistant" aria-expanded={open}
+      <button type="button" aria-expanded={open}
         onClick={() => setOpen(!open)} style={{ ...styles.fab, ...(open ? styles.fabOpen : {}) }}>
         <IconBot />
+        Ask the assistant
       </button>
       {open && createPortal(<AssistantPanel model={status.model} onClose={() => setOpen(false)} />, document.body)}
     </>
@@ -154,8 +155,8 @@ function IconBot() {
 }
 
 const styles: Record<string, CSSProperties> = {
-  fab: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 42, height: 42, marginBottom: 8, borderRadius: '50%', border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.primary, cursor: 'pointer', flexShrink: 0 },
-  fabOpen: { backgroundColor: colors.primaryBg },
+  fab: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36, padding: '6px 10px', borderRadius: 8, border: `1px solid ${colors.borderStrong}`, backgroundColor: colors.surface, color: colors.text, fontFamily: 'inherit', fontSize: 13, fontWeight: 550, textAlign: 'left', cursor: 'pointer' },
+  fabOpen: { backgroundColor: colors.primaryBg, borderColor: colors.primary },
   // Next to the sidebar (244px wide), at the bottom, over the page.
   panel: { position: 'fixed', left: 256, bottom: 16, width: 400, maxWidth: 'calc(100vw - 272px)', height: 560, maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column', backgroundColor: colors.surfaceRaised, border: `1px solid ${colors.border}`, borderRadius: 12, boxShadow: colors.shadow, zIndex: 90, fontSize: 13, color: colors.text },
   log: { flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 },

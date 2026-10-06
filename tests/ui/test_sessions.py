@@ -39,7 +39,7 @@ def test_finished_session_on_disk_is_listed(page, sign_in, expect, finished_sess
     expect(card).to_contain_text("ui-finished")
     expect(card).to_contain_text("stopped")
     expect(card).to_contain_text("no AWS access")
-    expect(card.get_by_role("button", name="▶ Start again")).to_be_visible()
+    expect(card.get_by_role("button", name="Start again")).to_be_visible()
     expect(card.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
 
     card.click()

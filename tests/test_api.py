@@ -1023,6 +1023,22 @@ class TestOriginAndHost:
         assert page["base"] == "" and client.get("/api/documentation/cli").json()["base"] == "docs"
         assert client.get("/api/documentation/nope").status_code == 404
 
+    def test_documentation_search_finds_sections_by_the_words_typed(self, client):
+        hits = client.get("/api/documentation/search", params={"q": "egress allowlist"}).json()
+        assert hits and hits[0]["page"] in ("egress", "design-container", "configuration")
+        assert all({"page", "title", "heading", "anchor", "snippet"} <= set(h) for h in hits)
+        assert any(h["page"] == "egress" and h["anchor"] == "turning-on-the-allowlist" for h in hits)
+        # Every word, each as the start of a word: "allowl" finds "allowlist", "lowlist" finds nothing.
+        assert client.get("/api/documentation/search", params={"q": "allowl"}).json()
+        assert client.get("/api/documentation/search", params={"q": "lowlist"}).json() == []
+        assert client.get("/api/documentation/search", params={"q": "allowlist zzqx"}).json() == []
+        assert client.get("/api/documentation/search", params={"q": "the"}).json() == []  # stop words only
+        assert len(client.get("/api/documentation/search", params={"q": "session"}).json()) <= 8
+        # The snippet is plain text around the match, Markdown stripped.
+        snippet = next(h["snippet"] for h in hits if h["anchor"] == "turning-on-the-allowlist")
+        assert "allowlist" in snippet.lower() and "`" not in snippet and "**" not in snippet
+        assert client.get("/api/documentation/search", params={"q": "x" * 201}).status_code == 422
+
         # Repository files the docs link to are readable as text; nothing else is
         r = client.get("/api/documentation/file", params={"path": "src/escalation.py"})
         assert r.status_code == 200 and "LEVEL_BUDGETS" in r.text and r.headers["content-type"].startswith("text/plain")

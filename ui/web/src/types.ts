@@ -219,6 +219,15 @@ export interface DocSummary {
   available: boolean;
 }
 
+/** A section of the documentation that holds every word searched for. */
+export interface DocHit {
+  page: string;
+  title: string; // the page's
+  heading: string;
+  anchor: string; // "" for the text above the page's first heading
+  snippet: string;
+}
+
 export interface DocPage {
   name: string;
   title: string;

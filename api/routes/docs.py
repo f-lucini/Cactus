@@ -6,6 +6,7 @@ docs/design/*.md), read from the checkout the API runs from; nothing is
 copied or generated.
 """
 
+import math
 import posixpath
 import re
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
+
+from cactus.assistant import STOPWORDS, Page, load_sections
 
 from ..models import ErrorResponse
 
@@ -25,21 +28,21 @@ DOCS_DIR = REPO_ROOT / "docs"
 DESIGN_DIR = DOCS_DIR / "design"
 
 # name -> (section, title, file), in reading order: the overview, then setting
-# up and everyday use, then one page per feature, then the reference, then how
+# up, then one page per feature, then everyday use, then the reference, then how
 # it works inside, then how to work on it. The UI groups the index by section and links each page to the next.
 PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
     "aws-setup": ("Get started", "Setting up AWS", DOCS_DIR / "aws-setup.md"),
-    "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
-    "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
-    "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),
     "session-policies": ("Features", "Session policies", DOCS_DIR / "session-policies.md"),
     "permission-requests": ("Features", "Permission requests", DOCS_DIR / "permission-requests.md"),
     "reports": ("Features", "Reports and monitoring", DOCS_DIR / "reports.md"),
     "container": ("Features", "Container tools", DOCS_DIR / "container.md"),
     "egress": ("Features", "Network access", DOCS_DIR / "egress.md"),
     "git": ("Features", "Git security", DOCS_DIR / "git.md"),
+    "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
+    "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
+    "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),
     "configuration": ("Reference", "Configuration", DOCS_DIR / "configuration.md"),
     "agents-and-editors": ("Reference", "Agents and editors", DOCS_DIR / "agents-and-editors.md"),
     "platforms": ("Reference", "Platforms and container engines", DOCS_DIR / "platforms.md"),
@@ -80,6 +83,14 @@ class DocSummary(BaseModel):
     section: str
     title: str
     available: bool
+
+
+class DocHit(BaseModel):
+    page: str
+    title: str  # the page's
+    heading: str
+    anchor: str  # "" for the text above the page's first heading
+    snippet: str
 
 
 def _by_file() -> dict[str, str]:
@@ -175,6 +186,71 @@ def get_image(path: str = Query(..., max_length=256, description="Path relative 
     # An SVG opened on its own is a document: no scripts, nothing fetched.
     return FileResponse(target, media_type=IMAGE_TYPES[suffix], headers={
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'", "X-Content-Type-Options": "nosniff"})
+
+
+# The filter's content matches: few, so the index stays an index.
+MAX_HITS = 8
+SNIPPET_CHARS = 140
+_MARKUP = re.compile(r"!?\[([^\]]*)\]\([^)]*\)|[`*_>|#]|<!--.*?-->")
+
+
+def _words(query: str) -> list[str]:
+    return [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1 and w not in STOPWORDS]
+
+
+def _prose(text: str) -> list[str]:
+    """The section's lines without their Markdown, code blocks last: a sentence explains more than a command."""
+    prose, code, fenced = [], [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        plain = " ".join(_MARKUP.sub(lambda m: m.group(1) or "", line).split())
+        if plain:
+            (code if fenced else prose).append(plain)
+    return prose + code
+
+
+def _snippet(text: str, words: list[str]) -> str:
+    """The first line that holds a word of the query, cut around it."""
+    lines = _prose(text)
+    line = next((x for x in lines if any(re.search(r"\b" + re.escape(w), x.lower()) for w in words)),
+                lines[0] if lines else "")
+    found = [m.start() for w in words for m in [re.search(r"\b" + re.escape(w), line.lower())] if m]
+    start = max(0, min(found or [0]) - SNIPPET_CHARS // 3)
+    return ("…" if start else "") + line[start:start + SNIPPET_CHARS] + ("…" if start + SNIPPET_CHARS < len(line) else "")
+
+
+def search(query: str, limit: int = MAX_HITS) -> list["DocHit"]:
+    """
+    The sections that hold every word of the query, each as the start of a
+    word (`work` finds "worktree", `tree` does not), the best first: a word in
+    the heading counts most, a rare word more than a common one. Not the help
+    assistant's search, which cuts words short to find related sections for a
+    model: a reader filtering the index wants the word they typed.
+    """
+    words = _words(query)
+    if not words:
+        return []
+    pages = [Page(name, title, path) for name, (_section, title, path) in PAGES.items() if path.is_file()]
+    sections = load_sections(pages)
+    patterns = {w: re.compile(r"\b" + re.escape(w), re.IGNORECASE) for w in words}
+    counts = [{w: (len(p.findall(s.heading)), len(p.findall(s.text))) for w, p in patterns.items()} for s in sections]
+    df = {w: sum(1 for c in counts if sum(c[w])) for w in words}
+    scored = []
+    for s, c in zip(sections, counts):
+        if not all(sum(c[w]) for w in words):
+            continue
+        score = sum(math.log(1 + len(sections) / df[w]) * (4 * c[w][0] + math.log(1 + c[w][1])) for w in words)
+        scored.append((score, s))
+    scored.sort(key=lambda x: -x[0])
+    return [DocHit(page=s.page, title=s.page_title, heading=s.heading if s.anchor else s.page_title,
+                   anchor=s.anchor, snippet=_snippet(s.text, words)) for _score, s in scored[:limit]]
+
+
+@router.get("/search", response_model=list[DocHit], summary="The documentation sections that best match a query")
+def search_docs(q: str = Query(..., max_length=200)) -> list[DocHit]:
+    return search(q)
 
 
 @router.get(

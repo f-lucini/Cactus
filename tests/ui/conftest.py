@@ -306,7 +306,7 @@ def option_labels(select) -> list[str]:
 
 
 def open_session_form(page, expect) -> None:
-    page.get_by_role("button", name="+ New session").click()
+    page.get_by_role("button", name="New session").click()
     expect(page.get_by_role("heading", name="Start a session")).to_be_visible()
 
 

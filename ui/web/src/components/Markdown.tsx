@@ -134,7 +134,7 @@ function renderList(items: ListItem[], key: number, doc: boolean): ReactNode {
 const CARD_ICONS: Record<string, ReactNode> = {
   '🧱': <><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /><path d="M12 13v8" /></>,
   '🔐': <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
-  '🪪': <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="12" r="2.5" /><path d="M14 10h4M14 14h4" /></>,
+  '🌐': <><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" /></>,
   '🙋': <><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M10 9.5a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2V13" /><path d="M12 16h.01" /></>,
   '🔍': <><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></>,
   '💰': <><circle cx="12" cy="12" r="9" /><path d="M12 7v10" /><path d="M15 9.5c0-1.2-1.3-2-3-2s-3 .8-3 2 1.3 1.8 3 2.3 3 1 3 2.3-1.3 2.2-3 2.2-3-.8-3-2" /></>,
@@ -364,7 +364,7 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
       const style: CSSProperties = !doc
         ? { marginBottom: 10, fontSize: 14, lineHeight: 1.6 }
         : lead
-          ? { marginBottom: 18, fontSize: 17, lineHeight: 1.6, color: colors.muted }
+          ? { marginBottom: 16, fontSize: 15.5, lineHeight: 1.6, color: colors.muted }
           : { marginBottom: 14, fontSize: 15, lineHeight: 1.7 };
       blocks.push(<p key={key++} style={style}>{para.map((p, j) => <Fragment key={j}>{j > 0 && ' '}{inline(p)}</Fragment>)}</p>);
       lead = false;

@@ -195,15 +195,15 @@ export function App() {
         </nav>
 
         <div style={styles.sidebarFooter}>
-          <div style={{ ...styles.statusPill, ...(isConnected ? styles.statusPillOk : styles.statusPillOff) }}>
-            <span style={{ ...styles.statusDot, backgroundColor: isConnected ? colors.success : colors.danger }} />
-            {isConnected ? 'Connected' : 'Disconnected'}
-          </div>
-          <ThemeSwitch current={theme} onChange={chooseTheme} />
           <div style={styles.footerRow}>
-            <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
-            <AssistantButton />
+            <div style={{ ...styles.statusPill, color: isConnected ? colors.muted : colors.danger }}>
+              <span style={{ ...styles.statusDot, ...(isConnected ? styles.statusDotOk : styles.statusDotOff) }} />
+              {isConnected ? 'Connected' : 'Disconnected'}
+            </div>
+            <ThemeSwitch current={theme} onChange={chooseTheme} />
           </div>
+          <AssistantButton />
+          <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
         </div>
       </aside>
 
@@ -412,36 +412,36 @@ const styles: Record<string, CSSProperties> = {
   spinner: { width: 40, height: 40, border: `3px solid ${colors.border}`, borderTopColor: colors.primary, borderRadius: '50%', animation: 'spin 1s linear infinite', marginBottom: 16 },
   code: { backgroundColor: colors.surfaceRaised, padding: '4px 8px', borderRadius: 4, fontFamily: 'monospace' },
 
-  sidebar: { width: 244, flexShrink: 0, backgroundColor: colors.surface, borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', padding: '20px 14px', position: 'sticky', top: 0, height: '100vh' },
+  sidebar: { width: 232, flexShrink: 0, backgroundColor: colors.sidebar, borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', padding: '18px 12px', position: 'sticky', top: 0, height: '100vh' },
   // The logo is a touch shorter than the title plus the two-line subtitle, and
   // centred on it (see LOGO_SCALE).
-  brand: { display: 'flex', alignItems: 'center', gap: 12, padding: '4px 2px 20px' },
-  brandTitle: { fontSize: 22, fontWeight: 700, color: colors.text, letterSpacing: 0.3, lineHeight: 1.1 },
+  brand: { display: 'flex', alignItems: 'center', gap: 10, padding: '2px 4px 18px' },
+  brandTitle: { fontSize: 20, fontWeight: 700, color: colors.text, letterSpacing: 0.2, lineHeight: 1.1 },
   // The acronym spelled out: tiny caps with wide tracking, muted (two lines)
   brandSubtitle: { fontSize: 9.5, lineHeight: 1.35, color: colors.faint, textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 3 },
 
   nav: { display: 'flex', flexDirection: 'column', gap: 2 },
-  navLink: { padding: '9px 10px', borderRadius: 8, textDecoration: 'none', color: colors.muted, fontSize: 14, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 10 },
-  navLinkActive: { backgroundColor: colors.primaryBg, color: colors.primary },
-  navLabel: { flex: 1, display: 'inline-flex', alignItems: 'center' },
-  badge: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginLeft: 10, minWidth: 18, height: 18, padding: '0 6px', borderRadius: 9, backgroundColor: colors.warning, color: colors.onWarning, fontSize: 11, fontWeight: 700, lineHeight: 1 },
+  navLink: { minHeight: 36, padding: '7px 10px', borderRadius: 8, textDecoration: 'none', color: colors.muted, fontSize: 14, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 10 },
+  navLinkActive: { backgroundColor: colors.surfaceRaised, color: colors.primary, fontWeight: 600, boxShadow: `inset 0 0 0 1px ${colors.border}` },
+  navLabel: { flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between' },
+  badge: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginLeft: 10, minWidth: 20, height: 20, padding: '0 6px', borderRadius: 10, backgroundColor: colors.warning, color: colors.onWarning, fontSize: 11, fontWeight: 700, lineHeight: 1 },
 
-  sidebarFooter: { marginTop: 'auto', padding: '10px 8px 0', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' },
-  link: { color: colors.muted, textDecoration: 'none' },
-  // The last row: the API schema link, and the assistant's button in the corner.
-  footerRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', alignSelf: 'stretch' },
+  // Connection and theme, the assistant, the API schema: one quiet card at the bottom.
+  sidebarFooter: { marginTop: 'auto', padding: 12, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'stretch', border: `1px solid ${colors.border}`, borderRadius: 12, backgroundColor: colors.bg },
+  link: { color: colors.faint, textDecoration: 'none', fontSize: 12 },
+  footerRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
 
-  statusPill: { display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 500, padding: '5px 10px', borderRadius: 20 },
-  statusPillOk: { color: colors.success, backgroundColor: colors.primaryBg },
-  statusPillOff: { color: colors.danger, backgroundColor: colors.dangerBg },
-  statusDot: { width: 7, height: 7, borderRadius: '50%' },
+  statusPill: { display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 500 },
+  statusDot: { width: 8, height: 8, borderRadius: '50%' },
+  statusDotOk: { backgroundColor: colors.success, boxShadow: `0 0 0 3px ${colors.primaryRing}` },
+  statusDotOff: { backgroundColor: colors.danger, boxShadow: `0 0 0 3px ${colors.dangerBg}` },
 
-  themeSwitch: { display: 'inline-flex', padding: 2, gap: 2, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bg },
-  themeBtn: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 24, border: 'none', borderRadius: 6, backgroundColor: 'transparent', color: colors.muted, cursor: 'pointer' },
-  themeBtnActive: { backgroundColor: colors.primaryBg, color: colors.primary },
+  themeSwitch: { display: 'inline-flex', padding: 2, gap: 2, borderRadius: 8, backgroundColor: colors.surfaceRaised },
+  themeBtn: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 26, border: 'none', borderRadius: 6, backgroundColor: 'transparent', color: colors.faint, cursor: 'pointer' },
+  themeBtnActive: { backgroundColor: colors.surface, color: colors.primary, boxShadow: colors.shadow },
 
   outdated: { padding: 12, marginBottom: 16, borderRadius: 8, backgroundColor: colors.warningBg, color: colors.warning, border: `1px solid ${colors.warning}`, fontSize: 13 },
-  main: { flex: 1, minWidth: 0, maxWidth: 1200, padding: '24px 28px', width: '100%' },
+  main: { flex: 1, minWidth: 0, maxWidth: 1320, padding: '28px 36px', width: '100%' },
 };
 
 // Global styles for the spinner animation

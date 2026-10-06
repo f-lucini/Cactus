@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { GrantInfo, PermissionAction, PermissionRequestInfo, PermissionStatement, SessionDetail, WSEvent } from '../types';
-import { Button, baseName, colors, describeStatement, formatDate, s } from '../ui';
+import { Button, PageHeader, baseName, colors, describeStatement, formatDate, s } from '../ui';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 
 interface PendingPermission {
@@ -101,10 +101,9 @@ export function PermissionsPage() {
 
   return (
     <div>
-      <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 16 }}>
-        <h2 style={s.h2}>Permissions</h2>
+      <PageHeader title="Permissions" subtitle="What the agents asked for, and what each session holds now.">
         <Button onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</Button>
-      </div>
+      </PageHeader>
 
       {error && <div style={s.error}>{error}</div>}
       {warnings.length > 0 && (
