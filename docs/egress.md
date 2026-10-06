@@ -1,6 +1,6 @@
 # Network access
 
-By default the container reaches the internet like any Docker container. With an **allowlist**, it reaches only AWS, the model, the editor's downloads, package registries if you want them, and your hosts. Everything else is refused and logged.
+By default the container reaches the internet like any Docker container. With an **allowlist**, it reaches only AWS, the model, the editor's downloads, package registries if you want them, and your hosts; everything else is refused and logged.
 
 **Topics**
 

@@ -1,6 +1,6 @@
 # Git security
 
-Git works in the container for everyday use and, with a token you give it, for pushes and private clones. Your git configuration and credentials stay on your machine, and the container cannot change what your machine's git runs later.
+Git works in the container for everyday use and, with a token you give it, for pushes and private clones. Your git configuration and credentials stay on your machine.
 
 **Topics**
 
@@ -163,7 +163,7 @@ The copy costs the size of `.git` once per session. Requests need `cactus-perm`,
 
 - **The container can read the token or key.** `remotes` keeps an honest agent on the right repositories; the real limit is the token's scope and expiry. Protect your default branches on the server.
 - With the network allowlist, a git host on a port other than 443 is not reachable.
-- Pushes do not appear in CloudTrail: the activity report sees them only in the chat.
+- The activity report sees pushes only in the chat.
 
 ## How it works
 

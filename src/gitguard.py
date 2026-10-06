@@ -64,8 +64,9 @@ def find_git_dirs(workspace_path: Path) -> list[Path]:
     """
     Find every git directory reachable from the workspace.
 
-    Handles both real `.git` directories and `.git` files (submodules and
-    worktrees, which point at `<repo>/.git/modules/<name>`).
+    Handles both real `.git` directories and `.git` files (submodules, which
+    point at `<repo>/.git/modules/<name>`). A pointer outside the workspace,
+    such as a linked worktree's, is not followed: the container cannot reach it.
 
     Symlinks are never followed: a `.git` symlink pointing outside the workspace
     would let container-written content steer host-side file access, so such

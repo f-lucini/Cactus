@@ -1,6 +1,8 @@
 # Configuration reference
 
-Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. Every key is optional. Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), which sets any key), the organization file, the main file, the defaults. Unknown keys give a warning. Invalid values stop the command before any AWS call.
+Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. Every key is optional.
+
+Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), which sets any key), the organization file, the main file, the defaults. Unknown keys give a warning. Invalid values stop the command before any AWS call.
 
 The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml) and the Web UI's **Settings** page. Most people set only the first two.
 

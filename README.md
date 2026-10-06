@@ -1,6 +1,6 @@
 # Cactus
 
-**Coding Agents Cloud Temporary User Sessions.** Run a coding agent, Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated dev container with temporary, restricted AWS credentials that rotate on their own. You start a session on a project folder, the editor opens on the container, and the agent works there with only the AWS access you chose for that session.
+**Coding Agents Cloud Temporary User Sessions.** Run a coding agent, Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated dev container, with short-lived AWS credentials limited to the access you chose for that session.
 
 ![A developer with one role in one account](docs/images/cactus-developer.png)
 
@@ -15,9 +15,9 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 <!-- cards -->
 - 🧱 **Isolated**: the agent works in a container that sees only the project and the session's credentials, never your AWS configuration or SSO login.
 - 🔐 **Restricted**: each session gets a policy you choose, read-only by default. Its credentials last an hour at most and rotate on their own.
-- 🪪 **Its own role**: in each account the agent assumes a dedicated role, which takes a session policy (IAM Identity Center cannot) and gives the agent its own identity in CloudTrail.
-- 🙋 **Asked, not assumed**: when the agent needs more, it asks for the exact permissions and says why. You approve, edit or deny, and can take them back.
-- 🔍 **Accountable**: CloudTrail shows what the agent did in AWS, and every prompt and command is recorded on your machine before it runs. Optionally, a model compares what you asked for with what happened.
+- 🙋 **Granted on request**: when the agent needs more, it asks for the exact permissions and says why. You approve, edit or deny, and can take them back.
+- 🌐 **Fenced in**: optionally, a network allowlist: the container reaches AWS, the model, package registries and your own hosts, and every other connection is refused and logged: far fewer places where a prompt injection could send your data.
+- 🔍 **Accountable**: in each account the agent assumes a dedicated role, so CloudTrail shows what it did under an identity of its own, stamped with your user name. Every prompt and command is recorded on your machine before it runs; optionally, a model compares what you asked for with what happened.
 - 💰 **Budgeted**: optionally, a limit per session on the agent's tokens and the estimated AWS spend, with an alert or an automatic stop.
 
 Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
@@ -36,7 +36,7 @@ In the Web UI, the help assistant at the bottom of the sidebar answers questions
 
 ## Is this vibe coded?
 
-Coding agents write the code; architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation make the result reviewable by its behaviour and design, without reading every line, so what is wrong or missing is found and fixed. Every change also gets a security review, with static analysis of the code and its dependencies, and agents check the implementation against the threat model of the container that keeps the agent isolated from your machine.
+The agents type; a human argues with them. Coding agents write the code; architectural choices and design reviews are not left to them. Each change starts from a written design and is steered as it is built, not accepted as it comes. Extensive tests and up-to-date architecture documentation make the result reviewable by its behaviour and design, without reading every line, so what is wrong or missing is found and fixed. Every change also gets a security review, with static analysis of the code and its dependencies, and agents check the implementation against the threat model of the container that keeps the agent isolated from your machine.
 
 ## License
 

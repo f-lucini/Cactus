@@ -1,6 +1,8 @@
 # The container and the platforms
 
-What the container is kept from, how agents and editors fit in, and how a session stays the same on every platform. Part of [Architecture and design](overview.md); the user guide is in [Container tools](../container.md), [Network access](../egress.md), [Git security](../git.md), [Agents and editors](../agents-and-editors.md) and [Platforms](../platforms.md).
+What the container is kept from, how agents and editors fit in, and how a session stays the same on every platform.
+
+Part of [Architecture and design](overview.md); the user guide is in [Container tools](../container.md), [Network access](../egress.md), [Git security](../git.md), [Agents and editors](../agents-and-editors.md) and [Platforms](../platforms.md).
 
 ## The container
 

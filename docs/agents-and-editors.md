@@ -29,7 +29,9 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 
 ## Support status
 
-**Claude Code in VS Code is supported**: every feature is tested on every [platform](platforms.md). **Codex, Cursor and Kiro are experimental**: not every feature is tested on every platform, and they rely on third-party parts that can change without notice.
+**Current support status: it works on my machine.** My machine runs WSL with Ubuntu, and VS Code with the Claude Code extension signed in with a claude.ai subscription. Every other setup is only tested automatically, and most of its features are experimental. Found an issue? A pull request is welcome, and so is one that adds a sign-in method or a platform ([Contributing](contributing.md)).
+
+In more detail: **Claude Code in VS Code** has every feature tested automatically on every [platform](platforms.md). **Codex, Cursor and Kiro are experimental**: not every feature is tested on every platform, and they rely on third-party parts that can change without notice.
 
 | | Status | Tested on |
 |---|---|---|
@@ -81,7 +83,7 @@ Before the first Kiro session (`./install.sh --ide kiro` does all three):
 - `npm install -g @devcontainers/cli` (needs Node.js). Without it, Cactus runs a pinned release through `npx`.
 - `kiro` on the `PATH`, or the session does not start. On macOS, run **Shell Command: Install 'kiro' command in PATH** from Kiro's command palette.
 
-**Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf` with one `Host cactus-????????????` entry. It uses Cactus's own key, `~/.cactus/ssh/id_ed25519`, which only Cactus containers accept, and no agent forwarding. Do not name a host of yours `cactus-…`. To undo, remove both. A file set in Kiro's `remote.SSH.configFile` is not used.
+**Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf` with one `Host cactus-????????????` entry. It uses Cactus's own key, `~/.cactus/ssh/id_ed25519`, which only Cactus containers accept, and no agent forwarding. Do not name a host of yours `cactus-` followed by 12 characters: Cactus's entry comes first, so `ssh` to it would reach a local container of that name instead of your server. To undo, remove both. A file set in Kiro's `remote.SSH.configFile` is not used.
 
 **Trust the remote host.** Kiro asks this because an extension in the container can act on your machine, for example open a local terminal. Answer **Trust and Connect**, and tick *Always trust this remote host* to be asked once per workspace. With **Don't Connect**, nothing starts in the container: not the agent, not the extension that closes the window, and not Kiro's own AI, whose sign-in then waits forever.
 

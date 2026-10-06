@@ -1,6 +1,8 @@
 # Setting up AWS
 
-Cactus needs one IAM role in every account the agent works in ([why](../README.md#how-it-works)). The role's policy is the **ceiling**: the most permissions any session can assume in that account, whatever it asks for. Deploy it in a single account, or as a StackSet on your organization's OUs so every account there gets it. If you can read your organization trail's bucket, also deploy the **Athena table** over it: the reports then see every account and region, and data events.
+Cactus needs one IAM role in every account the agent works in ([why](../README.md#how-it-works)). The role's policy is the **ceiling**: the most permissions any session can assume in that account, whatever it asks for.
+
+Deploy it in a single account, or as a StackSet on your organization's OUs so every account there gets it. If you can read your organization trail's bucket, also deploy the **Athena table** over it: the reports then see every account and region, and data events.
 
 `cactus setup` deploys both, from flags or a YAML **setup file**, and writes the client settings. You can also deploy the templates [from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand).
 

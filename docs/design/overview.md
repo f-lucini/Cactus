@@ -1,36 +1,12 @@
 # How Cactus works
 
-What happens inside, and why it is built this way: the parts the user guide does not explain. Two pages: this one, about AWS access and the session's records, and [The container and the platforms](container.md).
+What happens inside, and why it is built this way: the parts the user guide does not explain.
 
-## The parts
+**What Cactus is for, today.** It gives each developer control over their own sessions: which AWS access the agent gets, what it may ask for, what it can reach, what it may spend. It does not enforce policies centrally for an organization, neither in AWS nor in the agents' configuration: your organization's guardrails (SCPs, permission sets, the agents' managed settings) stay where they are, and Cactus works alongside them, not instead of them.
 
-```
-your machine (the host)                                      container engine
-────────────────────────────────────────────                 ─────────────────────────────────────────
-cactus start, or the Web UI's server                         session container (tools image)
-  ├─ your AWS profiles, SSO login, config: never leave         ├─ workspace (read-write)
-  ├─ assumes the role, writes 1-hour credentials ────────────▶ ├─ ~/.aws: session profiles (read-only)
-  ├─ writes the agents' managed configuration ───────────────▶ ├─ managed rules and hooks (read-only)
-  ├─ answers permission requests ◀──── two directories ─────▶ ├─ cactus-perm
-  └─ copies the chat, answers the hooks ◀── two directories ─▶ └─ cactus-record, the agents' hook
-                                                             egress proxy (allowlist only)
-your editor attaches to the container                        analysis sandbox (only when an analysis runs)
-```
+**Keep it stupid simple, but secure.** Every choice below follows that rule. Host and container talk through files in two directories, not a service, and the only listener Cactus adds is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed. Between a clever design and a boring one, the boring one wins: it is the one a reviewer can actually check.
 
-The host holds your AWS access and makes every decision. The container gets the workspace and the session's files, nothing of yours.
-
-## The trust model
-
-Cactus assumes **the agent may be steered by something it reads**, so every control must hold against it.
-
-| | Trusted with | Treated as |
-|---|---|---|
-| The host process | Your AWS access, the decisions | Trusted |
-| You | Every approval | The only one who widens access |
-| The container and all it writes | The session's credentials, the workspace | Hostile input: size-capped, checked field by field, no symbolic link followed |
-| The analyses | Session data, to give advice | Untrusted readers of untrusted data: no tools, marked-off input, checked output |
-
-Checks only warn; what cannot be set up or checked **fails closed**. Host and container talk through directories, one each way, so nothing listens for the container: the only listener Cactus adds is the Web UI's, on loopback.
+Two pages: this one, about AWS access and the session's records, and [The container and the platforms](container.md).
 
 ## AWS access
 

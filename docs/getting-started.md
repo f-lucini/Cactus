@@ -1,6 +1,6 @@
 # Getting started
 
-From nothing to a working session in one AWS account, in about 5 minutes plus the first image build (usually under 10). The example uses Claude Code in VS Code. For Codex, Cursor or Kiro, see [Agents and editors](agents-and-editors.md).
+From nothing to a working session in one AWS account in about 5 minutes, plus the first image build. The example uses Claude Code in VS Code; for the others, see [Agents and editors](agents-and-editors.md).
 
 **Topics**
 
@@ -33,7 +33,7 @@ Or check them by hand:
 |---|---|
 | AWS CLI v2 | `aws --version` shows `aws-cli/2.x` |
 | A container engine reached with the `docker` CLI: Docker Engine, colima, Podman or Docker Desktop ([Container engines](platforms.md#container-engines)) | `docker run --rm hello-world` |
-| VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), or Cursor, or Kiro | `code --version` (or `cursor --version`, `kiro --version`), from the shell you will use |
+| VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), or [Cursor](agents-and-editors.md#vs-code-and-cursor), or [Kiro](agents-and-editors.md#kiro) (the links give their extra steps) | `code --version` (or `cursor --version`, `kiro --version`), from the shell you will use |
 | Python 3.10 or later, with its `venv` module (on Debian and Ubuntu, WSL included: `sudo apt install python3-venv`) | `python3 -m venv --help` |
 
 You also need:
@@ -71,7 +71,7 @@ By default, the Cactus role trusts the permission set or the ARN this shows.
 
 ## Step 3: Deploy the Cactus role
 
-The role is all Cactus needs in AWS. Its policy is the **ceiling**: the most permissions any Cactus session can use in that account.
+With IAM Identity Center, Cactus needs a role of its own in each account: a permission set's credentials cannot be narrowed for one session, a role's can. It is all Cactus needs in AWS, and its policy is the **ceiling**: the most permissions any Cactus session can use in that account. (Some setups can do without it, though it is not recommended: [Without the cactus role](cli.md#without-the-cactus-role).)
 
 ```bash
 cactus setup -p <your profile>=poweruser
@@ -82,8 +82,6 @@ cactus setup -p <your profile>=poweruser
 Run one of these. Cactus shows the CloudFormation stack it will deploy and asks first: answer `y`.
 
 To deploy a StackSet for the whole organization, and for other options, see [Setting up AWS](aws-setup.md#deploying-with-flags). An administrator can also deploy the role [from the AWS console](aws-setup.md#deploying-from-the-aws-console-or-by-hand), without Cactus.
-
-**Without deploying a role.** If your profiles switch from the management account to a role in each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`), a session can assume that role instead, with `-n` or `-p <profile>/n`, or the matching checkboxes in the Web UI, and you can skip this step. Without such profiles, `-p '<glob>:OrganizationAccountAccessRole/n@<management profile>'` assumes it in the account of each matching profile, from the management profile. It is not recommended: no ceiling limits what the session can be granted. See [Without the cactus role](cli.md#without-the-cactus-role).
 
 ## Step 4: Start a session
 

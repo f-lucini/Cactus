@@ -1,6 +1,8 @@
 # Reports and monitoring
 
-The activity report compares what you asked the agent with what CloudTrail (the AWS log of API calls) shows it did. Live monitoring does the same while the session runs, and a budget puts a limit on the session's tokens and AWS spend. They all read the chat from the session's journal, the copy your machine keeps. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
+The activity report compares what you asked the agent with what CloudTrail (the AWS log of API calls) shows it did. Live monitoring does the same while the session runs, and a budget puts a limit on the session's tokens and AWS spend.
+
+They all read the chat from the session's journal, the copy your machine keeps. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
 
 **Topics**
 
@@ -80,7 +82,7 @@ Prices come from the AWS Price List API when a host profile may call `pricing:Ge
 
 ## Session budget
 
-An indicative limit per session on the **agents' tokens**, counted exactly, and the **AWS spend**, estimated by live monitoring ([above](#costly-commitments-and-the-aws-budget)). None by default.
+An indicative limit per session on the **agents' tokens**, counted exactly, and the **AWS spend**, estimated by live monitoring ([above](#costly-commitments-and-the-aws-budget)): for when "just one more GPU instance to test it" sounds reasonable to the agent. None by default.
 
 ```yaml
 budget:

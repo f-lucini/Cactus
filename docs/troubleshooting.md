@@ -1,5 +1,7 @@
 # Troubleshooting
 
+Symptoms and fixes, by where they show up. If yours is not here, it is either new or a feature: open an issue and we will find out which.
+
 **Topics**
 
 - [Container engine and platform](#container-engine-and-platform)
