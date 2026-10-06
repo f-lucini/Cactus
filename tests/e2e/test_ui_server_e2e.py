@@ -179,7 +179,7 @@ def shortcut_paths() -> list[Path]:
             pytest.skip("no Windows Desktop reachable from WSL (interop off?)")
         app_dir = desktop.parent / "AppData" / "Local" / "cactus"
         return [desktop / f"{launcher.SHORTCUT_NAME}.lnk", desktop / "cactus-ui.bat",
-                app_dir / "cactus-ui.bat", app_dir / "cactus.ico"]
+                app_dir / "cactus-ui.bat", app_dir / launcher._ico_name()]
     if platform.system() == "Darwin":
         return [home / "Applications" / f"{launcher.SHORTCUT_NAME}.app", home / "Desktop" / launcher.SHORTCUT_NAME]
     paths = [home / ".local" / "share" / "applications" / "cactus-ui.desktop"]

@@ -28,7 +28,7 @@ Without the build, the Web UI's address shows only a JSON page with the API link
 cactus-ui
 ```
 
-It starts the server if needed and opens the browser, signed in. The first start also creates a desktop shortcut that does the same. The server runs in the background: closing the browser stops neither it nor its sessions. When it starts, it ends any session whose process was killed (its container would refuse every prompt), with a notification.
+It starts the server if needed and opens the browser, signed in. The first start also creates a desktop shortcut that does the same; a later start brings its icon up to date after an update. The server runs in the background: closing the browser stops neither it nor its sessions. When it starts, it ends any session whose process was killed (its container would refuse every prompt), with a notification.
 
 The API is on `127.0.0.1:8420`. The Web UI gets a new port at every start, so a page or service worker that another program left on an earlier address is never used with the real UI: open it from the shortcut, `cactus-ui` or VS Code. `--ui-port` fixes it, if you accept that risk.
 

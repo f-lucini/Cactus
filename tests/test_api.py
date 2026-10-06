@@ -95,10 +95,29 @@ class TestLauncher:
         # when run from a batch file) and the file has CRLF line endings for cmd.exe.
         assert "wsl.exe -d Ubuntu-24.04 '/home/me/my venv/bin/python' -m api.launcher --port 9000\r\n" in text
         assert "\n" not in text.replace("\r\n", "")
-        assert (app_dir / "cactus.ico").read_bytes() == launcher.ICON_ICO.read_bytes()
+        assert (app_dir / launcher._ico_name()).read_bytes() == launcher.ICON_ICO.read_bytes()
         assert lnks[0]["target"].endswith("cactus-ui.bat")
-        assert lnks[0]["icon"].endswith("cactus.ico")
+        assert lnks[0]["icon"].endswith(launcher._ico_name())
         assert not (desktop / "cactus-ui.bat").exists()
+
+    def test_wsl_shortcut_made_by_an_older_version_gets_the_new_icon(self, monkeypatch, tmp_path):
+        desktop = tmp_path / "Desktop"
+        desktop.mkdir()
+        monkeypatch.setattr(launcher, "_is_wsl", lambda: True)
+        monkeypatch.setattr(launcher, "_get_windows_desktop_from_wsl", lambda: desktop)
+        monkeypatch.setattr(launcher, "_wsl_to_windows_path", lambda p: str(p))
+        lnks = []
+        monkeypatch.setattr(launcher, "_write_lnk", lambda **kw: (lnks.append(kw), Path(kw["lnk_path"]).write_text("lnk")))
+        launcher._create_shortcut_wsl(9000)
+        app_dir = tmp_path / "AppData" / "Local" / "cactus"
+        # Up to date: nothing is made again.
+        assert launcher.ensure_shortcut(8420) is None and len(lnks) == 1
+        # An older version's icon: the shortcut is made again, on its own port, with only the new icon left.
+        (app_dir / launcher._ico_name()).rename(app_dir / "cactus.ico")
+        assert launcher.ensure_shortcut(8420) == str(desktop / "Cactus UI.lnk")
+        assert lnks[-1]["icon"].endswith(launcher._ico_name())
+        assert "--port 9000" in (app_dir / "cactus-ui.bat").read_text()
+        assert [p.name for p in app_dir.glob("*.ico")] == [launcher._ico_name()]
 
     def test_wsl_shortcut_falls_back_to_a_desktop_bat_without_powershell(self, monkeypatch, tmp_path):
         desktop = tmp_path / "Desktop"

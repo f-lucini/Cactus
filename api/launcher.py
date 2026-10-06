@@ -6,8 +6,10 @@ and opens the browser to the Web UI.
 """
 
 import argparse
+import hashlib
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
@@ -362,6 +364,15 @@ def _wsl_to_windows_path(path: Path) -> str:
     return result.stdout.strip()
 
 
+def _ico_name() -> str:
+    """
+    The name of the icon's copy next to the `.bat`: cactus-<hash>.ico, a new
+    name whenever the icon changes. Explorer caches a shortcut's icon by the
+    icon file's path, so a new image under the same name could stay unseen.
+    """
+    return f"cactus-{hashlib.sha256(ICON_ICO.read_bytes()).hexdigest()[:8]}.ico"
+
+
 def _create_shortcut_wsl(port: int) -> str:
     """
     Create the Windows Desktop shortcut from WSL.
@@ -395,8 +406,11 @@ def _create_shortcut_wsl(port: int) -> str:
         app_dir.mkdir(parents=True, exist_ok=True)
         bat_path = app_dir / "cactus-ui.bat"
         bat_path.write_text(bat_content, newline="")
-        ico_path = app_dir / "cactus.ico"
+        ico_path = app_dir / _ico_name()
         shutil.copyfile(ICON_ICO, ico_path)
+        for old in app_dir.glob("cactus*.ico"):
+            if old != ico_path:
+                old.unlink(missing_ok=True)
         lnk_path = desktop / f"{SHORTCUT_NAME}.lnk"
         _write_lnk(
             lnk_path=_wsl_to_windows_path(lnk_path),
@@ -411,6 +425,25 @@ def _create_shortcut_wsl(port: int) -> str:
         bat_path = desktop / "cactus-ui.bat"
         bat_path.write_text(bat_content, newline="")
         return str(bat_path)
+
+
+def _refresh_shortcut_wsl() -> Optional[str]:
+    """
+    Make the shortcut again, on the port it had, when its icon is not this
+    version's (a shortcut an older Cactus made); None when nothing changed.
+    The fallback `.bat` on the Desktop has no icon to refresh.
+    """
+    desktop = _get_windows_desktop_from_wsl()
+    if desktop is None or not (desktop / f"{SHORTCUT_NAME}.lnk").exists():
+        return None
+    app_dir = desktop.parent / "AppData" / "Local" / "cactus"
+    if (app_dir / _ico_name()).exists():
+        return None
+    try:
+        match = re.search(r"--port (\d+)", (app_dir / "cactus-ui.bat").read_text(errors="replace"))
+    except OSError:
+        return None
+    return _create_shortcut_wsl(int(match.group(1))) if match else None
 
 
 def _shortcut_exists_wsl() -> bool:
@@ -577,6 +610,22 @@ def _create_shortcut_macos(port: int) -> str:
     return str(app)
 
 
+def _refresh_shortcut_macos() -> Optional[str]:
+    """
+    The app's icon made again when the shipped one is newer (an app an older
+    Cactus made); None when nothing changed. Touching the app makes the Finder
+    read its icon again.
+    """
+    app = Path.home() / "Applications" / f"{SHORTCUT_NAME}.app"
+    icns = app / "Contents" / "Resources" / "cactus.icns"
+    if not icns.exists() or icns.stat().st_mtime >= ICON_PNG.stat().st_mtime or not shutil.which("sips"):
+        return None
+    subprocess.run(["sips", "-s", "format", "icns", str(ICON_PNG), "--out", str(icns)],
+                   capture_output=True, timeout=30)
+    os.utime(app)
+    return str(app)
+
+
 def _shortcut_exists_macos() -> bool:
     """Check if the app exists on macOS."""
     return (Path.home() / "Applications" / f"{SHORTCUT_NAME}.app" / "Contents" / "MacOS" / "cactus-ui").exists()
@@ -624,15 +673,29 @@ def shortcut_exists() -> bool:
     return False
 
 
+def refresh_shortcut() -> Optional[str]:
+    """
+    Bring an existing shortcut's icon up to date: the copies an older Cactus
+    made (Windows, macOS) keep its icon otherwise. Linux's desktop entry
+    names the shipped icon itself.
+    """
+    if _is_wsl():
+        return _refresh_shortcut_wsl()
+    if platform.system() == "Darwin":
+        return _refresh_shortcut_macos()
+    return None
+
+
 def ensure_shortcut(port: int) -> Optional[str]:
     """
-    Create shortcut if it doesn't exist (first-run auto-setup).
-    
-    Returns path if created, None if already existed or failed.
+    Create shortcut if it doesn't exist (first-run auto-setup), or bring its
+    icon up to date if it does.
+
+    Returns path if created or updated, None if nothing changed or it failed.
     """
-    if shortcut_exists():
-        return None
     try:
+        if shortcut_exists():
+            return refresh_shortcut()
         return create_shortcut(port)
     except Exception:
         # Silently fail - shortcut creation is best-effort
@@ -747,7 +810,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.no_auto_shortcut:
         shortcut_path = ensure_shortcut(args.port)
         if shortcut_path:
-            print(f"Created desktop shortcut: {shortcut_path}")
+            print(f"Desktop shortcut created or updated: {shortcut_path}")
     
     # Check if already running
     if is_port_in_use(args.port):
