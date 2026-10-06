@@ -398,10 +398,10 @@ function ConfigForm({ config, data, org, set }: {
     <>
       {/* The sections' links stay at the top of the window while the form scrolls under them. */}
       <nav aria-label="Sections" style={styles.sectionNav}>
-        {SECTIONS.map(([id, title], i) => (
+        {SECTIONS.map(([id, title, , label], i) => (
           <a key={id} href={`#/settings`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}
-            className="section-link" style={styles.sectionLink}>
-            <span style={{ color: colors.faint }}>{i + 1}.</span> {title}
+            className="section-link" style={styles.sectionLink} title={title}>
+            <span style={{ color: colors.faint }}>{i + 1}.</span> {label}
           </a>
         ))}
       </nav>
@@ -814,15 +814,16 @@ const BUILTIN_DENY_TITLE = 'Built in, allowlist mode only: EC2 instances, load b
   + 'which anyone can create under amazonaws.com. The AWS APIs themselves stay reachable.';
 
 // The same seven sections, in the same order, as examples/cactus.yaml and
-// docs/configuration.md: [anchor id, title, guide page].
-const SECTIONS: [string, string, string][] = [
-  ['settings-aws', 'AWS access', 'cli#working-with-several-accounts'],
-  ['settings-policies', 'Session policies', 'session-policies'],
-  ['settings-requests', 'Permission requests', 'permission-requests'],
-  ['settings-container', 'Agent, editor and the container', 'agents-and-editors'],
-  ['settings-network', 'Network and git', 'egress'],
-  ['settings-reports', 'Reports and monitoring', 'reports'],
-  ['settings-advanced', 'Advanced', 'configuration#7-advanced'],
+// docs/configuration.md: [anchor id, title, guide page, the links bar's label].
+// The labels are two words at most, so the bar stays on one line.
+const SECTIONS: [string, string, string, string][] = [
+  ['settings-aws', 'AWS access', 'cli#working-with-several-accounts', 'AWS access'],
+  ['settings-policies', 'Session policies', 'session-policies', 'Policies'],
+  ['settings-requests', 'Permission requests', 'permission-requests', 'Requests'],
+  ['settings-container', 'Agent, editor and the container', 'agents-and-editors', 'Agent, editor'],
+  ['settings-network', 'Network and git', 'egress', 'Network, git'],
+  ['settings-reports', 'Reports and monitoring', 'reports', 'Reports'],
+  ['settings-advanced', 'Advanced', 'configuration#7-advanced', 'Advanced'],
 ];
 
 // Fields side by side while there is room, one per row in a narrow window.
