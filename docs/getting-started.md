@@ -71,7 +71,7 @@ By default, the Cactus role trusts the permission set or the ARN this shows.
 
 ## Step 3: Deploy the Cactus role
 
-With IAM Identity Center, Cactus needs a role of its own in each account: a permission set's credentials cannot be narrowed for one session, a role's can. It is all Cactus needs in AWS, and its policy is the **ceiling**: the most permissions any Cactus session can use in that account. (Some setups can do without it, though it is not recommended: [Without the cactus role](cli.md#without-the-cactus-role).)
+With IAM Identity Center, Cactus needs a role of its own in each account: IAM Identity Center does not support session policies, roles do. It is all Cactus needs in AWS, and its policy is the **ceiling**: the most permissions any Cactus session can use in that account. (Some setups can do without it, though it is not recommended: [Without the cactus role](cli.md#without-the-cactus-role).)
 
 ```bash
 cactus setup -p <your profile>=poweruser
