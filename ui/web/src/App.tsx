@@ -300,14 +300,14 @@ function NavLink({ to, current, icon, badge, children }: { to: Page; current: Pa
   );
 }
 
-// The logo is a little shorter than the title + subtitle block it sits beside,
-// so it reads as an icon rather than a second column of the same weight.
-const LOGO_SCALE = 0.82;
+// The logo is a touch taller than the title + subtitle block it sits beside,
+// as on the documentation's first page (64 px beside a block of about 59).
+const LOGO_SCALE = 1.08;
 
 /**
  * Logo + title + the acronym spelled out. The logo is sized from the text
  * block next to it: the block's rendered height is measured (and re-measured
- * when it wraps differently), scaled down slightly, and the two are centred
+ * when it wraps differently), scaled up slightly, and the two are centred
  * against each other.
  */
 function Brand() {
@@ -413,7 +413,7 @@ const styles: Record<string, CSSProperties> = {
   code: { backgroundColor: colors.surfaceRaised, padding: '4px 8px', borderRadius: 4, fontFamily: 'monospace' },
 
   sidebar: { width: 232, flexShrink: 0, backgroundColor: colors.sidebar, borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', padding: '18px 12px', position: 'sticky', top: 0, height: '100vh' },
-  // The logo is a touch shorter than the title plus the two-line subtitle, and
+  // The logo is a touch taller than the title plus the two-line subtitle, and
   // centred on it (see LOGO_SCALE).
   brand: { display: 'flex', alignItems: 'center', gap: 10, padding: '2px 4px 18px' },
   brandTitle: { fontSize: 20, fontWeight: 700, color: colors.text, letterSpacing: 0.2, lineHeight: 1.1 },
