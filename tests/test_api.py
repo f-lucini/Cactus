@@ -679,6 +679,18 @@ class TestOriginAndHost:
         detail = client.get(f"/api/sessions/{sid}").json()
         assert detail["budget"]["agent_tokens"]["used"] == 3
 
+    def test_session_timeline(self, client, layout):
+        sid = "cactus-00000000000000aa"
+        (layout.session_dir(sid)).mkdir(parents=True)
+        (layout.session_dir(sid) / "meta.json").write_text(json.dumps({"session_id": sid, "start_time": "2026-09-01T10:00:00+00:00"}))
+        layout.permission_log(sid).write_text(json.dumps(
+            {"time": "2026-09-01T10:05:00+00:00", "id": "1", "status": "denied", "message": "denied by the user",
+             "request": {"profile": "dev", "reason": "r", "statements": []}}) + "\n")
+        body = client.get(f"/api/sessions/{sid}/timeline").json()
+        assert body["running"] is True and [(i["lane"], i["status"]) for i in body["items"]] == [("requests", "denied")]
+        assert client.get("/api/sessions/cactus-00000000000000ff/timeline").status_code == 404
+        assert client.get("/api/sessions/bad..id/timeline").status_code in (400, 404)
+
     def test_config_has_the_budget_and_the_assistant(self, client, monkeypatch, tmp_path):
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         body = client.get("/api/config").json()

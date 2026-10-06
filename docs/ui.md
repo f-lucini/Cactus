@@ -58,6 +58,15 @@ The sidebar has five pages, and the [help assistant](#the-help-assistant) at its
 
 Below the form: the running sessions, then the latest run of each workspace. A session's details show its access, credential expiry, [budget](reports.md#session-budget) use and git review, with *Stop* and *Start again*.
 
+**Timeline**, in a session's details, puts on one time axis what happened in it, one lane each:
+
+- **Chat**: your messages, the agent's replies and its tool calls (their output is left out), from the session's [journal](reports.md).
+- **AWS calls**: the session's CloudTrail events, once the session has been [scanned](reports.md): the timeline never calls AWS itself. Denied calls (`AccessDenied` and the like) are red diamonds.
+- **Requests**: [permission requests](permission-requests.md), at the time they were answered (approved, denied, returned, taken back), and those still waiting.
+- **Refused**: hosts the [allowlist](egress.md) refused, and tool calls refused by `allowed_tools`.
+
+Hover a point for its details, click it to find it in the list below, which has every point in order. The lane chips and **Denials only** filter both. A running session's timeline refreshes itself.
+
 ### Permissions
 
 A request raises a notification and a badge, with its reason, statements, warnings, review and IAM Access Analyzer findings. Answer **Approve**, **Always** (for the workspace), **Edit** or **Deny**. **Granted to running sessions** takes grants back ([Permission requests](permission-requests.md#taking-permissions-back)).

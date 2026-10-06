@@ -556,3 +556,23 @@ export interface AssistantAnswer {
   sources: AssistantSource[];
   model: string;
 }
+
+/** One point of a session's timeline (GET /sessions/{id}/timeline); every text came from the agent's side. */
+export interface TimelineItem {
+  time: string;
+  lane: 'chat' | 'aws' | 'requests' | 'refused';
+  kind: string;
+  status: 'ok' | 'error' | 'denied' | 'approved' | 'rejected' | 'revoked' | 'pending' | string;
+  title: string;
+  detail: string;
+}
+
+export interface SessionTimeline {
+  session_id: string;
+  start: string;
+  end: string;
+  running: boolean;
+  cloudtrail_scanned_at: string | null;
+  items: TimelineItem[];
+  notes: string[];
+}

@@ -18,7 +18,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions) |
 | Agents (Claude Code, Codex: extension, state, managed files, sign-in), editors (VS Code, Cursor, Kiro), platform | `agents.py`, `login.py`, `launcher.py`, `sshremote.py` (Kiro over SSH through `docker exec`), `host.py` |
 | Chat journal: the host's copy of the transcripts, the hooks' records, tamper checks | `journal.py`, `container-bin/cactus-record`; read by `report.py` (`collect_chat`, `journal_findings`), `review.py`, `monitor.py` |
-| Activity report, live monitoring | `report.py`, `monitor.py`, `analyzer.py` + `sandbox/` (locked-down Claude CLI), `identity.py`, `athena.py`, `bedrock.py`, `notify.py` |
+| Activity report, live monitoring, session timeline | `report.py`, `monitor.py`, `timeline.py`, `analyzer.py` + `sandbox/` (locked-down Claude CLI), `identity.py`, `athena.py`, `bedrock.py`, `notify.py` |
 | Session budget (tokens from the journal, AWS spend from the monitor's review, alerts, `enforce`) | `budget.py`; wired in `session.py`, `monitor.py`, `context.py` |
 | Help assistant (Web UI): documentation sections picked on the host, the analyses' cheapest model | `assistant.py`, `sandbox/assistant-*`, `api/routes/assistant.py`, `ui/web/src/components/AssistantPanel.tsx` |
 | AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |

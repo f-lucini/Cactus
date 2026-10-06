@@ -22,6 +22,7 @@ from cactus.config import (
     session_roles,
     split_profile_prefix,
 )
+from cactus import timeline
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
 from ..models import (
@@ -32,6 +33,7 @@ from ..models import (
     RestartSessionRequest,
     SessionDetail,
     SessionSummary,
+    SessionTimeline,
     StartSessionRequest,
     validate_session_id,
 )
@@ -262,6 +264,27 @@ def get_session(session_id: str) -> SessionDetail:
         )
 
     return detail
+
+
+@router.get(
+    "/{session_id}/timeline",
+    response_model=SessionTimeline,
+    summary="A session's timeline",
+    description="The chat, the AWS calls (once the session is scanned), the permission requests and the "
+                "refusals, on one time axis. Read from the files the host keeps; never calls AWS.",
+    responses={
+        404: {"model": ErrorResponse, "description": "Session not found"},
+    },
+)
+def get_timeline(session_id: str) -> SessionTimeline:
+    session_id = _validate_session_id(session_id)
+    manager = get_session_manager()
+    meta = manager.get_metadata(session_id)
+    if meta is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    detail = manager.get_session(session_id)
+    pending = [request.model_dump() for request in detail.pending_permissions] if detail else []
+    return SessionTimeline(**timeline.build(manager.layout, meta, pending))
 
 
 @router.delete(

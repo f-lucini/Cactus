@@ -27,6 +27,7 @@ import type {
   SessionDetail,
   SessionStarted,
   SessionSummary,
+  SessionTimeline,
   StartSessionOptions,
 } from './types';
 import { authHeaders } from './auth';
@@ -88,6 +89,12 @@ function normalizeRequest(r: PermissionRequestInfo): PermissionRequestInfo {
 export async function getSessions(): Promise<SessionSummary[]> {
   const sessions = await apiFetch<SessionSummary[]>('/sessions');
   return sessions.map((s) => ({ ...s, permissions: s.permissions ?? [], profiles: s.profiles ?? [] }));
+}
+
+/** The chat, the AWS calls (once scanned), the requests and the refusals on one time axis. */
+export async function getSessionTimeline(sessionId: string): Promise<SessionTimeline> {
+  const t = await apiFetch<SessionTimeline>(`/sessions/${sessionId}/timeline`);
+  return { ...t, items: t.items ?? [], notes: t.notes ?? [] };
 }
 
 export async function getSession(sessionId: string): Promise<SessionDetail> {

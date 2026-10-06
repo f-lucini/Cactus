@@ -10,6 +10,7 @@ import type { BudgetUsage, PermissionAction, PermissionStatement, SessionDetail,
 import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
+import { SessionTimeline } from '../components/SessionTimeline';
 import { agentsAndEditor, cliCommand } from '../cli';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -328,21 +329,32 @@ function SessionDetailView({
   restarting: boolean;
 }) {
   const finished = detail.status === 'stopped' || detail.status === 'error';
+  const [timeline, setTimeline] = useState(false);
   return (
     <div>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 12 }}>
         <h3 style={{ ...s.h3, margin: 0 }}>{baseName(detail.workspace)}</h3>
-        {finished && detail.workspace && (
-          <div style={s.row}>
-            <Button kind="primary" small disabled={restarting} onClick={onRestart} title="Start a new session on this workspace with the same options">
-              {restarting ? 'Starting…' : <><IconPlay />Start again</>}
-            </Button>
-            <Button small onClick={onEditRestart} title="Modify options and start" aria-label="Modify options and start" style={styles.iconButton}>
-              <IconGear />
-            </Button>
-          </div>
-        )}
+        <div style={s.row}>
+          <Button small kind="outline" onClick={() => setTimeline(true)} title="The chat, the AWS calls, the requests and the refusals on one time axis">
+            Timeline
+          </Button>
+          {finished && detail.workspace && (
+            <>
+              <Button kind="primary" small disabled={restarting} onClick={onRestart} title="Start a new session on this workspace with the same options">
+                {restarting ? 'Starting…' : <><IconPlay />Start again</>}
+              </Button>
+              <Button small onClick={onEditRestart} title="Modify options and start" aria-label="Modify options and start" style={styles.iconButton}>
+                <IconGear />
+              </Button>
+            </>
+          )}
+        </div>
       </div>
+      {timeline && (
+        <Modal title={`Timeline · ${baseName(detail.workspace)}`} onClose={() => setTimeline(false)} width={1100}>
+          <SessionTimeline sessionId={detail.session_id} />
+        </Modal>
+      )}
       <table style={{ fontSize: 13, borderCollapse: 'collapse' }}>
         <tbody>
           <Row label="Session">{detail.session_id}</Row>

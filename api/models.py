@@ -406,6 +406,28 @@ class SessionDetail(BaseModel):
     budget: Optional[dict[str, Any]] = None
 
 
+class TimelineItem(BaseModel):
+    """One point of a session's timeline (src/timeline.py); every text was written, directly or not, by the agent."""
+    time: str
+    lane: str  # chat | aws | requests | refused
+    kind: str
+    status: str  # ok | error | denied | approved | rejected | revoked | pending
+    title: str
+    detail: str = ""
+
+
+class SessionTimeline(BaseModel):
+    """The chat, the AWS calls, the permission requests and the refusals of a session, oldest first."""
+    session_id: str
+    start: str
+    end: str
+    running: bool
+    # When the scan that stored the AWS calls ran; None when it has not run.
+    cloudtrail_scanned_at: Optional[str] = None
+    items: list[TimelineItem] = []
+    notes: list[str] = []
+
+
 class RestartSessionRequest(BaseModel):
     """Start a finished session again with the options it was started with."""
     create_workspace: bool = Field(False, description="Create the workspace directory if it is gone (--yes)")
