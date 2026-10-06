@@ -11,8 +11,8 @@ cursor --version | head -1; kiro --version | head -1
 # shellcheck source=/dev/null
 
 . ~/venv/bin/activate
-# Kiro attaches with the Open Remote - SSH build cactus ships (src/editor-extensions).
-kiro --install-extension ~/cactus/src/editor-extensions/open-remote-ssh-0.3.3.vsix 2>&1 | tail -1
+# Kiro attaches with Open Remote - SSH from Open VSX (0.4.0 or later: --force updates an earlier one).
+kiro --install-extension jeanp413.open-remote-ssh --force 2>&1 | tail -1
 # check <agent> <ide> <cli> <window marker> <server dir> <expected...>: each expected item is a
 # file in the container (an absolute path) or the prefix of an extension that must be there. With
 # no agent, neither agent's extension may be.

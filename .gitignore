@@ -5,7 +5,6 @@ __pycache__/
 
 # Distribution / packaging
 *.vsix
-!src/editor-extensions/*.vsix
 .Python
 build/
 develop-eggs/

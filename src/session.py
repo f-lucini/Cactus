@@ -963,7 +963,7 @@ class Session:
         editor = self.editor
         if sshremote.editor_has_extension(editor) is False:
             print(f"Warning: {editor.name} does not have {editor.remote_extension} {editor.remote_extension_min} "
-                  f"or later (Open Remote - SSH, shipped with cactus), which it needs to attach: "
+                  f"or later (Open Remote - SSH), which it needs to attach: "
                   f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.folder))

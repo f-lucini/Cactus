@@ -10,7 +10,8 @@ VS Code and Cursor, with trusted, maintained pieces:
    the same code the extensions run), from the same devcontainer.json. The
    container is named after its SSH host, `cactus-<workspace hash>`.
 2. The editor attaches with Open Remote - SSH (jeanp413.open-remote-ssh, MIT,
-   on Open VSX). Its host entry, one static `Host cactus-????????????` block in
+   on Open VSX; 0.4.0 or later, earlier releases lack a security fix). Its
+   host entry, one static `Host cactus-????????????` block in
    ~/.ssh/cactus.conf included from ~/.ssh/config, has a ProxyCommand that
    runs sshd on the stdin and stdout of `docker exec`: no daemon, no port, on
    the host or in the container. sshd is OpenSSH from the image's
@@ -282,8 +283,9 @@ if [ ${#args[@]} -gt 0 ]; then "$dir/bin/$server" "${args[@]}"; fi
 
 def editor_has_extension(editor: Editor) -> Optional[bool]:
     """
-    Whether the editor on the host has its SSH extension, in the build cactus
-    ships or later (remote_extension_min); None when that cannot be told.
+    Whether the editor on the host has its SSH extension, in the lowest
+    version cactus accepts or later (remote_extension_min); None when that
+    cannot be told.
     """
     env = editor_cli_env()
     command = editor_command(editor, env)
@@ -296,10 +298,9 @@ def editor_has_extension(editor: Editor) -> Optional[bool]:
         return None
     if result.returncode != 0:
         return None
-    ids = {i.lower() for i in (editor.remote_extension, *editor.remote_extension_aliases)}
     for line in result.stdout.splitlines():
         name, _, version = line.strip().partition("@")
-        if name.lower() in ids and _version(version) >= _version(editor.remote_extension_min):
+        if name.lower() == editor.remote_extension.lower() and _version(version) >= _version(editor.remote_extension_min):
             return True
     return False
 

@@ -14,9 +14,8 @@ $ProgressPreference = 'SilentlyContinue'
 function Host-Run { wsl.exe -d Ubuntu-24.04 -- @args }
 $ws = '/home/tester/ws/demo'
 $cactus = '/home/tester/venv/bin/cactus'
-# Kiro attaches with the Open Remote - SSH build cactus ships (src/editor-extensions), copied out of WSL first.
-Host-Run cp /home/tester/cactus/src/editor-extensions/open-remote-ssh-0.3.3.vsix "$(Host-Run wslpath -u ($HOME -replace '\\', '/'))/"
-kiro --install-extension "$HOME\open-remote-ssh-0.3.3.vsix" 2>&1 | Select-Object -Last 1
+# Kiro attaches with Open Remote - SSH from Open VSX (0.4.0 or later: --force updates an earlier one).
+kiro --install-extension jeanp413.open-remote-ssh --force 2>&1 | Select-Object -Last 1
 wsl.exe -d Ubuntu-24.04 -- bash -lc 'mkdir -p ~/ws/demo && cd ~/ws/demo && { [ -d .git ] || { git init -q; echo demo > README.md; git add .; git -c user.name=t -c user.email=t@t commit -qm init; }; }'
 if ($TEST_LOGINS) {
   # The prompt script goes into the container as base64 on the command line: no quoting to survive.

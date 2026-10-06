@@ -64,8 +64,7 @@ packages = ["cactus", "api", "api.routes"]
 
 [tool.setuptools.package-data]
 cactus = ["py.typed", "sandbox/*", "sandbox/codex/*", "container-bin/*", "devcontainer-image/*",
-          "devcontainer-image/session-window/*", "devcontainer-image/ssh/*", "egress-proxy/*",
-          "editor-extensions/*"]
+          "devcontainer-image/session-window/*", "devcontainer-image/ssh/*", "egress-proxy/*"]
 api = ["assets/*"]
 
 [tool.pytest.ini_options]

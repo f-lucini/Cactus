@@ -56,7 +56,7 @@ def test_no_credential_in_the_repository():
         try:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
-            continue  # binaries: images, the vsix
+            continue  # binaries, such as images
         found += [f"{path.relative_to(REPO)}: {what}" for what in secrets_in(text)]
     assert not found, "credentials in the repository (remove them, and rotate them):\n" + "\n".join(found)
 

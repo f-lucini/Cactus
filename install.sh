@@ -39,12 +39,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+EDITOR_EXT_MIN=""
 case "$IDE" in
   vscode) EDITOR_CMD=code;   EDITOR_NAME="VS Code"; EDITOR_EXT=ms-vscode-remote.remote-containers
           WINGET_ID=Microsoft.VisualStudioCode; BREW_CASK=visual-studio-code ;;
   cursor) EDITOR_CMD=cursor; EDITOR_NAME=Cursor;    EDITOR_EXT=anysphere.remote-containers
           WINGET_ID=Anysphere.Cursor;            BREW_CASK=cursor ;;
-  kiro)   EDITOR_CMD=kiro;   EDITOR_NAME=Kiro;      EDITOR_EXT=jeanp413.open-remote-ssh
+  # Open Remote - SSH 0.4.0 or later: earlier releases lack a security fix.
+  kiro)   EDITOR_CMD=kiro;   EDITOR_NAME=Kiro;      EDITOR_EXT=jeanp413.open-remote-ssh; EDITOR_EXT_MIN=0.4.0
           WINGET_ID=Amazon.Kiro;                 BREW_CASK=kiro ;;
   *) echo "--ide must be vscode, cursor or kiro" >&2; exit 2 ;;
 esac
@@ -275,26 +277,15 @@ say "$EDITOR_NAME's extension to attach to the container ($EDITOR_EXT)"
 EDITOR_PATH="$(host_editor "$EDITOR_CMD")"
 if [ -z "$EDITOR_PATH" ]; then
   warn "$EDITOR_CMD is not on the PATH yet: run this script again once it is"
-# Kiro: the same build under cactus's own id is accepted too (src/editor-extensions/README.md).
 elif installed="$(editor_cli --list-extensions --show-versions 2>/dev/null | tr -d '\r' \
-                  | grep -i -E "^($EDITOR_EXT$([ "$IDE" = kiro ] && echo '|cactus\.open-remote-ssh'))@" | awk -F@ '{ split($2, v, "."); k = sprintf("%06d%06d%06d", v[1], v[2], v[3]); if (k > best) { best = k; line = $0 } } END { print line }')" \
+                  | grep -i "^$EDITOR_EXT@" | head -n1)" \
     && [ -n "$installed" ] \
-    && { [ "$IDE" != kiro ] || [ "$(printf '%s\n%s\n' 0.3.3 "${installed#*@}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = 0.3.3 ]; }; then
-  # Kiro: 0.3.3 or later, the build that comes with Cactus (src/editor-extensions)
+    && { [ -z "$EDITOR_EXT_MIN" ] \
+         || [ "$(printf '%s\n%s\n' "$EDITOR_EXT_MIN" "${installed#*@}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = "$EDITOR_EXT_MIN" ]; }; then
   ok "$installed"
-elif need "$EDITOR_EXT$([ "$IDE" = kiro ] && echo " 0.3.3, the build that comes with Cactus")"; then
-  if [ "$IDE" = kiro ]; then
-    # Open Remote - SSH with hardening fixes, shipped with Cactus (src/editor-extensions).
-    vsix="$REPO/src/editor-extensions/open-remote-ssh-0.3.3.vsix"; [ -f "$vsix" ] || vsix=""
-    if [ -z "$vsix" ]; then
-      warn "no .vsix in $REPO/src/editor-extensions"
-    else
-      [ "$PLATFORM" = wsl ] && vsix="$(wslpath -w "$vsix")"
-      editor_cli --install-extension "$vsix"
-    fi
-  else
-    editor_cli --install-extension "$EDITOR_EXT"
-  fi
+elif need "$EDITOR_EXT${EDITOR_EXT_MIN:+ $EDITOR_EXT_MIN or later}"; then
+  # --force: the CLI keeps an earlier release already installed instead of updating it.
+  editor_cli --install-extension "$EDITOR_EXT" ${EDITOR_EXT_MIN:+--force}
 fi
 
 # --- Cactus ---------------------------------------------------------------

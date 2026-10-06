@@ -75,12 +75,8 @@ class Editor:
     # It brings the container up again from devcontainer.json when it is removed
     # under a window still closing: the stop then removes that one too.
     recreates_container: bool = False
-    # The attach extension ships with cactus (editor-extensions/): its file,
-    # and the lowest version of remote_extension that is that build; and the
-    # other ids the same build may be installed under (editor-extensions/README.md).
-    remote_extension_vsix: str = ""
+    # The lowest version of remote_extension it may attach with ("": any).
     remote_extension_min: str = ""
-    remote_extension_aliases: tuple[str, ...] = ()
 
 
 VSCODE = Editor(
@@ -105,12 +101,10 @@ CURSOR = Editor(
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
     server_dir=".kiro-server", windows_processes=("Kiro",), window_marker="SSH:",
-    # Open Remote - SSH with hardening fixes (editor-extensions/README.md),
-    # under the upstream id, the one Kiro lets use the remote resolver API.
+    # Open Remote - SSH from Open VSX, the id Kiro lets use the remote
+    # resolver API; 0.4.0 or later: earlier releases lack a security fix.
     remote_extension="jeanp413.open-remote-ssh",
-    remote_extension_vsix="open-remote-ssh-0.3.3.vsix",
-    remote_extension_min="0.3.3",
-    remote_extension_aliases=("cactus.open-remote-ssh",),
+    remote_extension_min="0.4.0",
     # Its server and extensions; and Kiro's own AI, which runs in the container:
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
     # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).
@@ -282,21 +276,14 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     return lines[0], commit
 
 
-EDITOR_EXTENSIONS_DIR = Path(__file__).parent / "editor-extensions"
-
-
 def install_extension_command(editor: Editor) -> str:
     """
-    The command that installs the editor's attach extension: from the file
-    cactus ships when there is one (on WSL, the Windows editor reads it
-    through \\\\wsl.localhost), otherwise from the editor's marketplace.
+    The command that installs the editor's attach extension from its
+    marketplace. With a minimum version, `--force`: without it the CLI keeps
+    an earlier release that is already installed instead of updating it.
     """
-    if not editor.remote_extension_vsix:
-        return f"{editor.command} --install-extension {editor.remote_extension}"
-    path = str(EDITOR_EXTENSIONS_DIR / editor.remote_extension_vsix)
-    if detect_platform() == WSL:
-        path = wsl_path_to_unc(path)
-    return f'{editor.command} --install-extension "{path}"'
+    force = " --force" if editor.remote_extension_min else ""
+    return f"{editor.command} --install-extension {editor.remote_extension}{force}"
 
 
 def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:

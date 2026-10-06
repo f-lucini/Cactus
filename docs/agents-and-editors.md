@@ -36,7 +36,7 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 | Claude Code in VS Code | Supported | WSL, Ubuntu, macOS (colima): every feature |
 | Codex | Experimental | CLI: WSL, Ubuntu. Extension: VS Code on WSL, Ubuntu; Cursor and Kiro on WSL |
 | Cursor | Experimental | WSL: works. Ubuntu: works, but the window can stay open at stop |
-| Kiro | Experimental | With Open Remote - SSH 0.3.3 (shipped with Cactus). WSL: works. Ubuntu: works, but the window can stay open at stop |
+| Kiro | Experimental | With Open Remote - SSH 0.4.0 or later. WSL: works. Ubuntu: works, but the window can stay open at stop |
 | Both agents together | Experimental | WSL (CLIs) |
 
 Known limits:
@@ -77,7 +77,7 @@ Kiro cannot open dev containers. Cactus starts the container with the Dev Contai
 
 Before the first Kiro session (`./install.sh --ide kiro` does all three):
 
-- Install the Open Remote - SSH build that comes with Cactus, 0.3.3: a fork of [jeanp413's](https://github.com/jeanp413/open-remote-ssh) (MIT) with extension hardening, under the same extension id. From the Cactus folder: `kiro --install-extension src/editor-extensions/open-remote-ssh-0.3.3.vsix` (on WSL, the session's warning gives the path as Kiro on Windows sees it). Cactus warns at start when Kiro has an earlier version. To keep it apart from the upstream release, the same build comes under the id `cactus.open-remote-ssh` too, which Kiro must be told to allow: [src/editor-extensions](../src/editor-extensions/README.md).
+- Install [Open Remote - SSH](https://open-vsx.org/extension/jeanp413/open-remote-ssh) 0.4.0 or later from Kiro's marketplace: `kiro --install-extension jeanp413.open-remote-ssh --force` (`--force` updates an earlier release). Earlier releases lack a security fix: Cactus warns at start when Kiro has one.
 - `npm install -g @devcontainers/cli` (needs Node.js). Without it, Cactus runs a pinned release through `npx`.
 - `kiro` on the `PATH`, or the session does not start. On macOS, run **Shell Command: Install 'kiro' command in PATH** from Kiro's command palette.
 
