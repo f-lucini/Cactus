@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from cactus.analyzer import AnalysisError
 from cactus.agents import CLAUDE_CODE
 from cactus.config import Config, Layout
+from cactus.gitguard import snapshot_git_state
 from cactus.monitor import MONITOR_FILE, Monitor, load_windows, reuse_in_report, validate_review
 from cactus.session import SessionMetadata
 
@@ -205,3 +207,47 @@ class TestTranscriptChanges:
         assert record is not None and record["alert"] is None  # reviewed; the model saw nothing wrong
         assert "aws s3 rb s3://prod" in world.prompts[-1] and "transcript_changes" in world.prompts[-1]
         assert monitor.tick(START + timedelta(minutes=30)) is None  # seen once
+
+
+class TestGitDuringTheSession:
+    """The git review of the session's end, at every wake-up: an alert at once, no model call."""
+
+    def plant(self, world):
+        git_dir = Path(world.session.workspace_path) / ".git"
+        (git_dir / "hooks").mkdir(parents=True)
+        (git_dir / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
+        world.session.metadata.git_state_at_start = sorted(snapshot_git_state(Path(world.session.workspace_path)))
+        return git_dir
+
+    def test_a_planted_commondir_alerts_once(self, world):
+        git_dir = self.plant(world)
+        (git_dir / "commondir").write_text("../evil\n")
+
+        assert world.monitor.tick(START + timedelta(minutes=15)) is None  # no window for a model to review
+        assert world.prompts == []
+        [alert] = world.alerts
+        assert alert.kind == "monitor" and alert.severity == "high" and "Git files changed" in alert.title
+        assert any("commondir" in r for r in alert.reasons)
+
+        world.monitor.tick(START + timedelta(minutes=30))
+        assert len(world.alerts) == 1  # the same finding is not alerted on again
+
+        (git_dir / "hooks" / "post-checkout").write_text("#!/bin/sh\n")
+        world.monitor.tick(START + timedelta(minutes=45))
+        assert len(world.alerts) == 2 and any("post-checkout" in r for r in world.alerts[1].reasons)
+
+    def test_a_new_repository_alone_is_ordinary_work(self, world):
+        self.plant(world)
+        nested = Path(world.session.workspace_path) / "lib" / ".git"
+        (nested / "hooks").mkdir(parents=True)
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        assert world.alerts == []
+
+    def test_clone_mode_has_no_workspace_to_check(self, world):
+        git_dir = self.plant(world)
+        (git_dir / "commondir").write_text("../evil\n")
+        world.session.clone = object()
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        assert world.alerts == []

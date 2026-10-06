@@ -113,7 +113,7 @@ Git on your machine runs the hooks and some settings of its repositories. So tha
     config    /home/me/project/tool/.git/config -> core.sshcommand
   ```
 
-Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. The list comes at the end: **while a session runs, do not run git on your machine in that workspace, or in a linked worktree of its repository**; use the editor attached to the container, or [clone mode](#clone-mode). It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
+Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. The list comes at the end: **while a session runs, do not run git on your machine in that workspace, or in a linked worktree of its repository**; use the editor attached to the container, or [clone mode](#clone-mode). With [live monitoring](reports.md#live-monitoring) on, the same review runs at every check and alerts as soon as something appears. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
 
 ## Clone mode
 

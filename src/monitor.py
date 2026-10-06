@@ -28,6 +28,11 @@ the host could not price (`aws_cost`: the monitor's prompt and schema get a
 section for it). No extra model call, and none for a window without AWS
 activity.
 
+Between the windows' reviews, every wake-up also runs the git review of the
+session's end (gitguard.py) on the workspace, without a model: a hook, a risky
+setting or a `commondir` the session planted, which the host's git would run,
+alerts at once instead of only at stop. Each finding alerts once.
+
 A window that looks anomalous raises an alert: a notification (notify.py), the
 terminal's offer to revoke the session's AWS credentials, the Web UI's Revoke
 button. The deterministic checks count too: a planted evidence delimiter always
@@ -53,6 +58,7 @@ from .analyzer import (ANALYZER_DIR, AnalysisError, _check_objects, analysis_san
                        run_analysis, wrap_evidence)
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
+from .gitguard import describe_findings, snapshot_git_state
 from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
 from .permissions import read_log
 
@@ -185,6 +191,8 @@ class Monitor:
         self.seen: set[str] = set()
         self.earlier: list[dict[str, Any]] = []
         self.index = 0
+        # The git review's findings already alerted on (_git_alert).
+        self.git_reported: set[str] = set()
         # With an AWS budget, each review also estimates the window's cost (budget.py).
         config = session.config
         self.with_cost = config.budget.aws_usd is not None and not config.no_aws
@@ -218,6 +226,9 @@ class Monitor:
 
         now = now or datetime.now(timezone.utc)
         session = self.session
+        git_alert = self._git_alert()
+        if git_alert:
+            self._raise(git_alert)
         meta = type(session.metadata).from_dict(session.metadata.to_dict())  # a snapshot: the session keeps writing
         sources = session.chat_sources()
         changes = self._transcript_changes(tuple(agent for _, agent in sources))
@@ -297,10 +308,36 @@ class Monitor:
                              "anomaly": bool(review and review["anomaly"]),
                              "summary": _clip_text(review["summary"] if review else f"not reviewed: {error}", 300)})
         if alert:
-            if session.config.analysis.notify:
-                publish(alert, session.layout.notifications)
-            self.on_alert(alert)
+            self._raise(alert)
         return record
+
+    def _raise(self, alert: Notification) -> None:
+        if self.session.config.analysis.notify:
+            publish(alert, self.session.layout.notifications)
+        self.on_alert(alert)
+
+    def _git_alert(self) -> Optional[Notification]:
+        """
+        The git review of the session's end, now: what the session added that
+        the host's git would run. A new repository alone is not alerted on (a
+        `git init` is ordinary work); its hooks and settings are. In clone
+        mode the workspace is not mounted, so there is nothing to look at.
+        """
+        session = self.session
+        if getattr(session, "clone", None) is not None:
+            return None
+        start = set(session.metadata.git_state_at_start or [])
+        new = snapshot_git_state(Path(session.workspace_path)) - start - self.git_reported
+        risky = {token for token in new if not token.startswith("repo:")}
+        if not risky:
+            return None
+        self.git_reported |= new
+        return Notification(session_id=session.session_id, severity="high", kind="monitor",
+                            title="Git files changed in a running cactus session",
+                            reasons=[line.strip() for line in describe_findings(risky)]
+                            + ["Your machine's git would run these: do not run git in this workspace on your "
+                               "machine before you have reviewed them."],
+                            report_path=str(self.path), workspace=session.workspace_path)
 
     def _transcript_changes(self, agents: Any) -> list[dict[str, Any]]:
         """

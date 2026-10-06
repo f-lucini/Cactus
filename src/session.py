@@ -1603,7 +1603,8 @@ class Session:
         self.monitor.start()
         model = "Amazon Nova Micro" if self.config.analysis.bedrock else "Claude Haiku in the analysis sandbox"
         print(f"Live monitoring: every {minutes} min, windows with AWS activity, permission requests or refused "
-              f"connections are checked by {model}; you are alerted only on anomalies.")
+              f"connections are checked by {model}, and the git files your machine would run by Cactus itself; "
+              f"you are alerted only on anomalies.")
 
     def _start_budget(self) -> None:
         """budget: count the agents' tokens every minute, and the AWS spend the monitor estimates (budget.py)."""

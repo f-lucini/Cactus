@@ -66,6 +66,7 @@ Per session: `--scan after=5,every=15` (`0` turns either off), or the start form
 Every N minutes a small model checks what is new (events from LookupEvents, never Athena; permission requests; refused connections) against your requests and its earlier verdicts.
 
 - **Alerts** come only on an anomaly: actions the task does not need, attempts to get around the session's limits, data sent to unrelated places, or instructions planted in what the agent read. If the model cannot run, deterministic checks decide.
+- **Git**: at every check your machine also runs the [git review](git.md#protecting-your-machines-git) of the session's end, with no model: a hook, a risky setting or a `commondir` the session planted alerts at once, each one once. A new repository alone does not alert.
 - **Revoking**: the alert offers **Revoke AWS session** in the Web UI and VS Code; a terminal session asks. The container keeps running without AWS access ([Taking permissions back](permission-requests.md#taking-permissions-back)).
 - **Cost**: a quiet window sends nothing; a busy one sends only what is new, to Claude Haiku, Codex at low reasoning effort, or Nova Micro, and the final report reuses the verdicts.
 
