@@ -5,7 +5,8 @@
  * every word, from the API), the page, and its headings ("On this page", in
  * place of the page's own **Topics** list, which GitHub readers keep). The
  * first page opens with a hero made from its title and first paragraph.
- * Routes: #/docs/<page>#<anchor>.
+ * Routes: #/docs/<page>#<anchor>. The same page is the static documentation
+ * site (src/docs-site), which passes its own `source` in place of the API.
  */
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -24,13 +25,34 @@ function joinRepoPath(base: string, relative: string): string {
   return out.join('/');
 }
 
-function makeResolver(page: DocPage): LinkResolver {
+/** Where the pages come from, and where their links to repository files and images point. */
+export type DocSource = {
+  getDocs: () => Promise<DocSummary[]>;
+  getDoc: (name: string) => Promise<DocPage>;
+  searchDocs: (query: string) => Promise<DocHit[]>;
+  /** A repository file (`src/cli.py`), anchor included; null when it cannot be opened. */
+  fileHref: (path: string, anchor: string) => string | null;
+  /** An image a page embeds (`docs/images/…`). */
+  imageSrc: (path: string) => string;
+};
+
+/** The local server's API, as the Web UI has always read it. */
+const apiSource: DocSource = {
+  getDocs: api.getDocs,
+  getDoc: api.getDoc,
+  searchDocs: api.searchDocs,
+  fileHref: (path, anchor) => `/api/documentation/file?path=${encodeURIComponent(path)}${anchor ? '#' + anchor : ''}`,
+  imageSrc: (path) => `/api/documentation/image?path=${encodeURIComponent(path)}`,
+};
+
+function makeResolver(page: DocPage, source: DocSource): LinkResolver {
   return (href) => {
     if (/^https?:\/\//.test(href) || href.startsWith('mailto:')) return { href, external: true };
     if (href.startsWith('#/')) return { href, external: false };
     if (href.startsWith('#')) return { href: `#/docs/${page.name}${href}`, external: false };
     const [path, anchor] = href.split('#');
-    return { href: `/api/documentation/file?path=${encodeURIComponent(joinRepoPath(page.base, path))}${anchor ? '#' + anchor : ''}`, external: true };
+    const file = source.fileHref(joinRepoPath(page.base, path), anchor || '');
+    return file ? { href: file, external: true } : { href: `#/docs/${page.name}`, external: false };
   };
 }
 
@@ -132,7 +154,7 @@ function useCurrentHeading(headings: Heading[]): string {
   return current;
 }
 
-export function DocsPage() {
+export function DocsPage({ source = apiSource }: { source?: DocSource } = {}) {
   const [pages, setPages] = useState<DocSummary[]>([]);
   const [page, setPage] = useState<DocPage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +174,7 @@ export function DocsPage() {
 
   // The index, and the page to show first (from the hash, else the first one).
   useEffect(() => {
-    api.getDocs()
+    source.getDocs()
       .then((data) => {
         if (!mountedRef.current) return;
         setPages(data);
@@ -183,7 +205,7 @@ export function DocsPage() {
     if (query.length < 2) { setHits([]); return; }
     let stale = false;
     const timer = setTimeout(() => {
-      api.searchDocs(query)
+      source.searchDocs(query)
         .then((found) => { if (!stale && mountedRef.current) setHits(found); })
         .catch(() => { if (!stale && mountedRef.current) setHits([]); });
     }, 200);
@@ -195,7 +217,7 @@ export function DocsPage() {
     if (!currentName) return;
     setPageLoading(true);
     setError(null);
-    api.getDoc(currentName)
+    source.getDoc(currentName)
       .then((data) => { if (mountedRef.current) setPage(data); })
       .catch((e: Error) => { if (mountedRef.current) setError(e.message); })
       .finally(() => { if (mountedRef.current) setPageLoading(false); });
@@ -211,7 +233,7 @@ export function DocsPage() {
   const shown = useMemo(() => (page ? layout(page.markdown, !page.previous) : null), [page]);
   const current = useCurrentHeading(shown?.headings || []);
 
-  const resolver: LinkResolver = (href) => page ? makeResolver(page)(href) : { href, external: false };
+  const resolver: LinkResolver = (href) => page ? makeResolver(page, source)(href) : { href, external: false };
 
   if (loading) return <div style={s.empty}>Loading documentation…</div>;
   if (error && pages.length === 0) return <div style={s.error}>{error}</div>;
@@ -309,7 +331,7 @@ export function DocsPage() {
               doc
               text={shown.markdown}
               resolver={resolver}
-              imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : `/api/documentation/image?path=${encodeURIComponent(joinRepoPath(page.base, src))}`}
+              imageResolver={(src) => /^[a-z]+:/i.test(src) ? null : source.imageSrc(joinRepoPath(page.base, src))}
             />
             <div style={styles.pager}>
               {page.previous ? (

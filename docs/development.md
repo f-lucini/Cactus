@@ -147,6 +147,22 @@ The OpenAPI schema is at `/api/openapi.json`. There is no Swagger page: it would
 
 **Extension** (`ui/vscode-extension/src`): `npm run compile`, or `npm run package` and `code --install-extension cactus-*.vsix --force`, then **Developer: Reload Window**. To debug, open `ui/vscode-extension` in VS Code and press F5.
 
+## Documentation site
+
+The Web UI's Documentation page can also be built on its own as a static site, without the sidebar or the API, for GitHub Pages. The local Web UI is unchanged: it keeps reading the API.
+
+Build it and look at it before publishing:
+
+```bash
+python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then http://127.0.0.1:8000
+```
+
+`--repository https://github.com/<owner>/<repo>` makes the links to repository files (`src/cli.py`) open on GitHub, at `--ref` (default `main`). Without it those links do nothing. `--data-only` rewrites only the pages, after a change to the Markdown, without npm. The site's paths are relative, so it works at `https://<owner>.github.io/<repo>/` as at the preview's root.
+
+The pages and the search come from the same code as the API's (`api/routes/docs.py`), written once as JSON. The search runs in the browser (`ui/web/src/docs-site/search.ts`) and follows the API's: change both together. `tests/test_docs_site.py` checks that the site holds the API's pages and nothing of the host.
+
+To publish: in the GitHub repository, **Settings → Pages → Source: GitHub Actions**. `.github/workflows/docs-site.yml` then builds and deploys the site at every push to `main` that touches the documentation or the Web UI. Run it manually from the Actions tab.
+
 ## Adding an agent, an editor or a platform
 
 | To add | Where | What it takes |
