@@ -4,7 +4,7 @@ What happens inside, and why it is built this way: the parts the user guide does
 
 **What Cactus is for, today.** It gives each developer control over their own sessions: which AWS access the agent gets, what it may ask for, what it can reach, what it may spend. It does not enforce policies centrally for an organization, neither in AWS nor in the agents' configuration: your organization's guardrails (SCPs, permission sets, the agents' managed settings) stay where they are, and Cactus works alongside them, not instead of them.
 
-**Keep it stupid simple, but secure.** Every choice below follows that rule. Host and container talk through files in two directories, not a service, and the only listener Cactus adds is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed. Between a clever design and a boring one, the boring one wins: it is the one a reviewer can actually check.
+**Keep it stupid simple, but secure.** Every choice below follows that rule. Host and container talk through files in two directories, not a service, and the only listener Cactus adds is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed.
 
 Two pages: this one, about AWS access and the session's records, and [The container and the platforms](container.md).
 

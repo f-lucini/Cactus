@@ -1,6 +1,6 @@
 # Getting started
 
-From nothing to a working session in one AWS account in about 5 minutes, plus the first image build. The example uses Claude Code in VS Code; for the others, see [Agents and editors](agents-and-editors.md).
+From nothing to a working session in one AWS account in about 5 minutes, plus the first image build (less than 10 minutes). The example uses Claude Code in VS Code; for the others, see [Agents and editors](agents-and-editors.md).
 
 **Topics**
 

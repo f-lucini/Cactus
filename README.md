@@ -1,12 +1,12 @@
 # Cactus
 
-**Coding Agents Cloud Temporary User Sessions.** Run a coding agent, Claude Code or Codex, in your IDE (VS Code, Cursor or Kiro) inside an isolated dev container, with short-lived AWS credentials limited to the access you chose.
+**Coding Agents Cloud Temporary User Sessions.** Run a coding agent, Claude Code or Codex, in your IDE (VS Code, Cursor or Kiro) inside an isolated dev container, with short-lived, rotated AWS credentials limited to the access you choose.
 
-![Cactus assumes its role with a session policy: the agent gets 1-hour credentials limited to that policy](docs/images/cactus-developer.png)
+![Cactus assumes its role with a session policy](docs/images/cactus-developer.png)
 
 ## Why you need it
 
-A coding agent works through a shell, where the AWS CLI can use every credential your machine holds: all your profiles and, after an SSO sign-in, every account and role assigned to you. Anything the agent reads can carry a prompt injection that acts with that access, and the agent can simply make a mistake: when commands run without confirmation, either happens before you see it. Asking the agent to stay within limits is not safe.
+A coding agent works through a shell, where the AWS CLI can use every credential your machine holds: all your profiles and, after an SSO sign-in, every account and role assigned to you. Anything the agent reads can carry a prompt injection that acts with that access; the agent may also make a mistake or take a risky action in pursuit of its goal. When commands run without confirmation, either can happen before you see it. Asking the agent to stay within limits is unsafe: never trust, always verify.
 
 > **Least privilege, enforced:** the agent is technically unable to use AWS permissions the task does not need.
 
@@ -15,9 +15,9 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 <!-- cards -->
 - 🧱 **Isolated**: the agent works in a container that sees only the project and the session's credentials, never your AWS configuration or SSO login.
 - 🔐 **Restricted**: each session gets a policy you choose, read-only by default. Its credentials last an hour at most and rotate on their own.
-- 🙋 **On-demand**: when the agent needs more, it asks for the exact permissions and says why. You approve, edit or deny, and can take them back.
-- 🎛️ **Controlled**: optionally, the hosts the container may reach (every other connection is refused and logged), the tools the agent may call and the git tokens it gets.
-- 🔍 **Accountable**: CloudTrail shows the agent under a role of its own, and your machine records the chat. Optionally, a model compares what you asked for with what happened: a report after the session, alerts while it runs.
+- 🙋 **Granted**: when the agent needs more, it asks for the exact permissions and says why. You approve, edit or deny, and can take them back at any time.
+- 🔍 **Audited**: CloudTrail records AWS calls, your machine records the chat, and a model alerts you to dangerous, unrequested, or insecure actions.
+- 🛡️ **Hardened**: tighten the container to what the task needs, from the network it reaches to the agent's tools and what git can do.
 - 💰 **Budgeted**: optionally, a limit per session on the agent's tokens and the estimated AWS spend, with an alert or an automatic stop.
 
 Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.

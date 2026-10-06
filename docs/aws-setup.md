@@ -1,10 +1,10 @@
 # Setting up AWS
 
-Cactus needs one IAM role in every account the agent works in ([why](../README.md#how-it-works)). The role's policy is the **ceiling**: the most permissions any session can assume in that account, whatever it asks for.
+Cactus needs one IAM role in every account the agent works in. The role's policy is the **ceiling**: the most permissions any session can assume in that account, whatever it asks for.
 
 Deploy it in a single account, or as a StackSet on your organization's OUs so every account there gets it. If you can read your organization trail's bucket, also deploy the **Athena table** over it: the reports then see every account and region, and data events.
 
-`cactus setup` deploys both, from flags or a YAML **setup file**, and writes the client settings. You can also deploy the templates [from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand).
+`cactus setup` deploys both, from flags or a YAML **setup file**, and writes the client settings. You can also deploy the templates [from the AWS console](#deploying-from-the-aws-console).
 
 **Topics**
 
@@ -14,7 +14,7 @@ Deploy it in a single account, or as a StackSet on your organization's OUs so ev
 - [Prerequisites and permissions](#prerequisites-and-permissions)
 - [Setup file reference](#setup-file-reference)
 - [The Athena table](#the-athena-table)
-- [Deploying from the AWS console, or by hand](#deploying-from-the-aws-console-or-by-hand)
+- [Deploying from the AWS console](#deploying-from-the-aws-console)
 - [How it works](#how-it-works)
 
 ## Deploying with flags
@@ -186,7 +186,7 @@ The last column gives the matching parameter of the role template, [templates/ca
 
 With `athena:` (or `-a`), setup also deploys [templates/cactus-athena-audit.yaml](../templates/cactus-athena-audit.yaml) in the log archive account: a Glue database, a CloudTrail table over the organization trail, an Athena workgroup, a results bucket whose objects expire after a week, and the `-reader` policy. The trail and its bucket must already exist ([Reports and monitoring](reports.md#events-from-athena)).
 
-## Deploying from the AWS console, or by hand
+## Deploying from the AWS console
 
 `cactus setup` deploys two plain CloudFormation templates, which you can also deploy yourself.
 
