@@ -65,7 +65,7 @@ Below the form: the running sessions, then the latest run of each workspace. A s
 - **Requests**: [permission requests](permission-requests.md), at the time they were answered (approved, denied, returned, taken back), and those still waiting.
 - **Refused**: hosts the [allowlist](egress.md) refused, and tool calls refused by `allowed_tools`.
 
-Hover a point for its details, click it to find it in the list below, which has every point in order. The lane chips and **Denials only** filter both. A running session's timeline refreshes itself.
+Hover a point for its details, click it to find it in the list below, which has every point in order. The lane chips and **Denials only** filter both, and so do the two controls above the list: the search box, which keeps only the points whose text contains the words typed, marked in the list; and, while the Chat lane is shown, its chips: **Messages** (yours and the agent's replies; turn it off to see the tool calls alone) and one per tool the agent called (`Bash`, `Read`, `Write`…), which hide or show that tool's calls. A running session's timeline refreshes itself.
 
 ### Permissions
 

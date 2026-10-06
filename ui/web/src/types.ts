@@ -575,6 +575,8 @@ export interface TimelineItem {
   status: 'ok' | 'error' | 'denied' | 'approved' | 'rejected' | 'revoked' | 'pending' | string;
   title: string;
   detail: string;
+  /** The tool of a tool call (run or refused); empty for every other point. */
+  tool: string;
 }
 
 export interface SessionTimeline {

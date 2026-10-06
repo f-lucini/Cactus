@@ -75,6 +75,8 @@ class TestTimeline:
             ("refused", "paste.example", "denied"),  # the allowed connection is not a point
             ("refused", "WebFetch: not on the allowed tools", "denied"),
         ]
+        # The tool calls, run or refused, name their tool for the tool filter.
+        assert [i["tool"] for i in result["items"]] == ["", "", "Bash", "", "", "", "", "WebFetch"]
         times = [i["time"] for i in result["items"]]
         assert times == sorted(times) and all(t.endswith("+00:00") for t in times)
         request = result["items"][5]["detail"]

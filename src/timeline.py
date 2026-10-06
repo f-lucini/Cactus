@@ -43,6 +43,7 @@ MAX_REQUESTS = 500
 MAX_REFUSED = 500
 MAX_EVIDENCE_BYTES = 50 * 1024 * 1024
 MAX_ACTIONS_SHOWN = 8
+MAX_TOOL_NAME = 100
 
 # What the chat's roles are called on the timeline (the agent's replies by
 # the agent's name); tool results are left out: the call says what ran, and
@@ -94,13 +95,18 @@ def build(layout: Layout, meta: SessionMetadata, pending: Sequence[dict[str, Any
     }
 
 
-def _item(when: Any, lane: str, kind: str, title: str, detail: str = "", status: str = "ok") -> Optional[dict[str, Any]]:
-    """One point on the timeline, or None when its time cannot be read."""
+def _item(when: Any, lane: str, kind: str, title: str, detail: str = "", status: str = "ok",
+          tool: str = "") -> Optional[dict[str, Any]]:
+    """
+    One point on the timeline, or None when its time cannot be read. `tool`
+    names the tool of a tool call (run or refused), for the timeline's tool filter.
+    """
     moment = parse_timestamp(when)
     if moment is None:
         return None
     return {"time": moment.astimezone(timezone.utc).isoformat(timespec="seconds"), "lane": lane, "kind": kind,
-            "status": status, "title": _clip(title, MAX_TITLE), "detail": _clip(detail, MAX_DETAIL)}
+            "status": status, "title": _clip(title, MAX_TITLE), "detail": _clip(detail, MAX_DETAIL),
+            "tool": _clip(tool, MAX_TOOL_NAME)}
 
 
 def _text(value: Any) -> str:
@@ -129,7 +135,10 @@ def _chat(layout: Layout, meta: SessionMetadata, start: datetime, end: datetime)
             name = message.get("agent")
             who = (AGENTS[name].title if name in AGENTS else EDITORS[name].name if name in EDITORS
                    else agents[0].title if agents else who)
-        item = _item(message.get("time"), "chat", role, who, _text(message.get("text")))
+        text = _text(message.get("text"))
+        # A tool call's text is "<tool>: <input>" (report._tool_summary, and the editors' hook records).
+        tool = text.partition(": ")[0] if role == "tool_use" else ""
+        item = _item(message.get("time"), "chat", role, who, text, tool=tool)
         if item:
             items.append(item)
     return {"items": items, "truncated": bool(chat.get("truncated"))}, recorded
@@ -245,7 +254,7 @@ def _refused_tools(layout: Layout, session_id: str) -> list[dict[str, Any]]:
             continue
         tool = _text(event.get("tool_name")) or "(unnamed)"
         item = _item(event.get("time"), "refused", "tool", f"{tool}: not on the allowed tools",
-                     _text(event.get("tool_input")), "denied")
+                     _text(event.get("tool_input")), "denied", tool=tool)
         if item:
             items.append(item)
     return items

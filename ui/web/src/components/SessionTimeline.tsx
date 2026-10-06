@@ -1,7 +1,9 @@
 /**
  * A session's timeline: the chat, the AWS calls, the permission requests and
  * the refusals on one time axis (GET /sessions/{id}/timeline), one lane each,
- * above the same points as a list (the chart's table view).
+ * above the same points as a list (the chart's table view). The lane chips,
+ * the tool chips (the chat's tool calls) and the search narrow both, so the chart never shows a point
+ * the list hides.
  *
  * Every text here came from the agent's side (its chat, the host names it
  * tried, the reasons it gave, the CloudTrail parameters), so it is only ever
@@ -49,6 +51,11 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   const [loading, setLoading] = useState(false);
   const [shown, setShown] = useState<Set<string>>(() => new Set(LANES.map((l) => l.key)));
   const [deniedOnly, setDeniedOnly] = useState(false);
+  // The tools turned off, not those on: a tool first used while the timeline is open shows.
+  const [hiddenTools, setHiddenTools] = useState<Set<string>>(() => new Set());
+  // The chat's messages (yours and the agent's) off, to read its tool calls alone.
+  const [hideMessages, setHideMessages] = useState(false);
+  const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<TimelineItem | null>(null);
   const [hover, setHover] = useState<{ item: TimelineItem; x: number; y: number } | null>(null);
   const [width, setWidth] = useState(720);
@@ -96,9 +103,12 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
     return () => observer.disconnect();
   }, []);
 
+  const query = search.trim().toLowerCase();
   const items = useMemo(
-    () => (timeline?.items ?? []).filter((i) => shown.has(i.lane) && (!deniedOnly || i.status === 'denied')),
-    [timeline, shown, deniedOnly]
+    () => (timeline?.items ?? []).filter((i) => shown.has(i.lane) && (!deniedOnly || i.status === 'denied')
+      && !(i.lane === 'chat' && (i.tool ? hiddenTools.has(i.tool) : hideMessages))
+      && (!query || i.title.toLowerCase().includes(query) || i.detail.toLowerCase().includes(query))),
+    [timeline, shown, deniedOnly, hiddenTools, hideMessages, query]
   );
   const lanes = LANES.filter((l) => shown.has(l.key));
 
@@ -121,14 +131,23 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
     setSelected(item);
     rows.current.get(item)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
-  const toggleLane = (key: string) => setShown((prev) => {
+  const toggle = (key: string) => (prev: Set<string>) => {
     const next = new Set(prev);
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
-  });
+  };
+  const toggleLane = (key: string) => setShown(toggle(key));
+  const toggleTool = (tool: string) => setHiddenTools(toggle(tool));
 
   const all = timeline?.items ?? [];
   const denials = all.filter((i) => i.status === 'denied').length;
+  // The tools the agent called in the chat, the busiest first: they filter the chat lane only, so they show with it.
+  const messages = all.filter((i) => i.lane === 'chat' && !i.tool).length;
+  const tools = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of timeline?.items ?? []) if (i.lane === 'chat' && i.tool) counts.set(i.tool, (counts.get(i.tool) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [timeline]);
   const drawn = [...items].sort((a, b) => (DRAW_ORDER[a.status] ?? 2) - (DRAW_ORDER[b.status] ?? 2));
 
   return (
@@ -214,6 +233,39 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
         ))}
       </div>
 
+      <div style={{ ...s.row, flexWrap: 'wrap', gap: 12, marginBottom: 8 }}>
+        <div style={styles.searchBox}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={colors.faint} strokeWidth={2} strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
+          </svg>
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search the points shown" aria-label="Search the timeline's points" style={styles.searchInput} />
+        </div>
+        {shown.has('chat') && tools.length > 0 && (
+          <div style={{ ...s.row, flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 0 }} role="group" aria-label="Chat shown">
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: colors.muted, marginRight: 2 }}>Chat</span>
+            <button type="button" aria-pressed={!hideMessages} onClick={() => setHideMessages(!hideMessages)}
+              style={{ ...styles.chip, ...(hideMessages ? {} : styles.chipOn) }}>
+              Messages <span style={{ color: colors.muted }}>{messages}</span>
+            </button>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: colors.muted, margin: '0 2px 0 8px' }}>Tools</span>
+            {tools.map(([tool, count]) => {
+              const on = !hiddenTools.has(tool);
+              return (
+                <button key={tool} type="button" aria-pressed={on} onClick={() => toggleTool(tool)}
+                  style={{ ...styles.chip, ...(on ? styles.chipOn : {}), maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  title={tool}>
+                  {tool} <span style={{ color: colors.muted }}>{count}</span>
+                </button>
+              );
+            })}
+            {(hideMessages || hiddenTools.size > 0) && (
+              <button type="button" onClick={() => { setHideMessages(false); setHiddenTools(new Set()); }} style={styles.link}>Show all</button>
+            )}
+          </div>
+        )}
+      </div>
+
       {timeline && items.length === 0 && <div style={s.empty}>Nothing to show{all.length ? ' with these filters' : ' yet'}.</div>}
       <ol style={styles.list}>
         {items.map((item, i) => {
@@ -226,11 +278,11 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
                 <span style={styles.time}>{timeLabel(item.time, multiDay)}</span>
                 <span style={styles.lane}>{LANES.find((l) => l.key === item.lane)?.label}</span>
                 <span style={{ minWidth: 0, flex: 1 }}>
-                  <span style={{ fontWeight: 600 }}>{item.title}</span>
+                  <span style={{ fontWeight: 600 }}><Highlight text={item.title} query={query} /></span>
                   {item.status !== 'ok' && (
                     <span style={{ ...styles.status, color: status.color, borderColor: status.color }}>{status.label}</span>
                   )}
-                  {item.detail && <span style={open ? styles.detailOpen : styles.detail}>{item.detail}</span>}
+                  {item.detail && <span style={open ? styles.detailOpen : styles.detail}><Highlight text={item.detail} query={query} /></span>}
                 </span>
               </button>
             </li>
@@ -253,6 +305,20 @@ function explain(message: string): string {
     return 'This session left no record to draw: it stopped before it got its credentials.';
   }
   return message || 'Failed to load the timeline';
+}
+
+/** The text with the search's matches marked: still only text, split around them. */
+function Highlight({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (let hit = lower.indexOf(query); hit !== -1; hit = lower.indexOf(query, at)) {
+    parts.push(text.slice(at, hit), <mark key={hit} style={styles.mark}>{text.slice(hit, hit + query.length)}</mark>);
+    at = hit + query.length;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
 }
 
 function Mark({ x, y, shape, color, ring }: { x: number; y: number; shape: Shape; color: string; ring?: boolean }) {
@@ -304,6 +370,10 @@ const styles: Record<string, React.CSSProperties> = {
   notice: { gap: 10, padding: '8px 12px', marginBottom: 10, borderRadius: 8, fontSize: 13, border: `1px solid ${colors.border}`, backgroundColor: colors.primaryBg },
   chip: { fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', padding: '4px 10px', borderRadius: 14, cursor: 'pointer', border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.muted },
   chipOn: { borderColor: colors.primary, backgroundColor: colors.primaryBg, color: colors.text },
+  link: { fontSize: 12.5, fontFamily: 'inherit', padding: '4px 2px', border: 'none', background: 'none', cursor: 'pointer', color: colors.primary },
+  searchBox: { display: 'flex', alignItems: 'center', gap: 8, width: 240, maxWidth: '100%', height: 32, padding: '0 10px', border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface },
+  searchInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '6px 0', fontFamily: 'inherit' },
+  mark: { backgroundColor: colors.warningBg, color: colors.text, borderRadius: 2, padding: 0 },
   tooltip: { position: 'absolute', width: 280, zIndex: 2, pointerEvents: 'none', padding: '8px 10px', borderRadius: 8, fontSize: 12.5, backgroundColor: colors.surface, border: `1px solid ${colors.borderStrong}`, boxShadow: colors.shadowRaised, color: colors.text },
   list: { listStyle: 'none', margin: 0, padding: 0, maxHeight: '45vh', overflowY: 'auto', borderTop: `1px solid ${colors.border}` },
   item: { borderBottom: `1px solid ${colors.border}` },

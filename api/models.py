@@ -414,6 +414,8 @@ class TimelineItem(BaseModel):
     status: str  # ok | error | denied | approved | rejected | revoked | pending
     title: str
     detail: str = ""
+    # The tool of a tool call (run or refused), for the timeline's tool filter; empty otherwise.
+    tool: str = ""
 
 
 class SessionTimeline(BaseModel):

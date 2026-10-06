@@ -7,6 +7,7 @@ three made-up profiles). test_live_session.py starts a real one.
 import json
 import re
 import shutil
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -261,3 +262,62 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     assert json.loads(saved.read_text(encoding="utf-8")) == policy
     expect(command).to_contain_text("--policy-file")
     expect(command).to_contain_text("ui-test-policy.json")
+
+
+def test_timeline_filters_tools_and_searches(page, server, sign_in, expect, finished_session, tmp_path):
+    session_id = finished_session(workspace=str(tmp_path / "ui-timeline"))
+    at = datetime.now(timezone.utc) - timedelta(minutes=50)
+
+    def stamp(minutes: int) -> str:
+        return (at + timedelta(minutes=minutes)).isoformat()
+
+    def call(minutes: int, name: str, params: dict) -> dict:
+        return {"type": "assistant", "timestamp": stamp(minutes), "message": {"content": [
+            {"type": "tool_use", "id": f"t{minutes}", "name": name, "input": params}]}}
+
+    records = [
+        {"type": "user", "timestamp": stamp(0), "message": {"content": "read the config and list the files"}},
+        call(1, "Read", {"file_path": "/workspace/config.yaml"}),
+        call(2, "Bash", {"command": "ls -la"}),
+        call(3, "Bash", {"command": "git status"}),
+        call(4, "Write", {"file_path": "/workspace/notes.md", "content": "done"}),
+    ]
+    transcript = server.layout.journal_dir(session_id) / "transcripts" / "projects" / "w" / "s.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    sign_in(page)
+    page.get_by_test_id("session-card").filter(has_text=session_id).click()
+    page.get_by_role("button", name="Timeline", exact=True).click()
+    timeline = page.get_by_test_id("session-timeline")
+    chat = timeline.get_by_role("group", name="Chat shown")
+    points = timeline.locator("ol > li")
+    expect(points).to_have_count(5)
+    # The messages, then the busiest tool first, each with its count.
+    expect(chat.get_by_role("button")).to_have_text(["Messages 1", "Bash 2", "Read 1", "Write 1"])
+
+    # The tool calls alone.
+    chat.get_by_role("button", name="Messages 1").click()
+    expect(points).to_have_count(4)
+    expect(timeline.locator("ol")).not_to_contain_text("read the config and list the files")
+    chat.get_by_role("button", name="Messages 1").click()
+
+    chat.get_by_role("button", name="Bash 2").click()
+    expect(chat.get_by_role("button", name="Bash 2")).to_have_attribute("aria-pressed", "false")
+    expect(points).to_have_count(3)
+    expect(timeline.locator("ol")).not_to_contain_text("git status")
+
+    # The search looks only through what the filters left, and marks what it found.
+    timeline.get_by_role("searchbox", name="Search the timeline's points").fill("CONFIG")
+    expect(points).to_have_count(2)
+    expect(timeline.locator("ol mark").first).to_have_text("config")
+    timeline.get_by_role("searchbox", name="Search the timeline's points").fill("git status")
+    expect(timeline.get_by_text("Nothing to show with these filters.")).to_be_visible()
+
+    chat.get_by_role("button", name="Show all").click()
+    expect(points).to_have_count(1)
+    expect(points).to_contain_text("Bash: git status")
+
+    # The tools filter the chat: without its lane, they are not offered.
+    timeline.get_by_role("group", name="Lanes shown").get_by_role("button", name="Chat 5").click()
+    expect(chat).to_have_count(0)
