@@ -1,0 +1,194 @@
+"""
+Remote sessions from the Web UI (remote.py): the plan of a start (what it
+would send, checked before anything leaves), the start itself, a local
+session carried on remotely, and bringing one back.
+
+Starting and bringing back take minutes (an instance boots, an image is
+built), so each runs as a job in a thread of this server: the page polls
+`GET /remote` for its lines, as a terminal would print them. A job's lines
+are the same text `cactus start --remote` and `cactus remote fetch` print.
+"""
+
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
+
+from cactus.config import Config, Layout
+from cactus.remote import (
+    REMOTE_ID_PATTERN,
+    RemoteError,
+    StillRunning,
+    apply_result,
+    destroy,
+    find_handoff,
+    launch,
+    list_states,
+    load_state,
+    new_remote_id,
+    plan,
+    retrieve,
+)
+
+from ..models import StartSessionRequest
+
+router = APIRouter(prefix="/remote", tags=["remote"])
+
+MAX_LINES = 300
+
+
+@dataclass
+class Job:
+    """One long action on a remote session, and what it said so far."""
+
+    action: str  # "start", "fetch" or "destroy"
+    lines: list[str] = field(default_factory=list)
+    running: bool = True
+    error: Optional[str] = None
+    result: Optional[dict[str, Any]] = None
+
+
+_jobs: dict[str, Job] = {}
+_lock = threading.Lock()
+
+
+def _layout() -> Layout:
+    return Layout()
+
+
+def _run(remote_id: str, action: str, work: Callable[[Callable[[str], None]], Optional[dict[str, Any]]]) -> Job:
+    with _lock:
+        current = _jobs.get(remote_id)
+        if current and current.running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"{remote_id} is already busy ({current.action})")
+        job = _jobs[remote_id] = Job(action=action)
+
+    def say(line: str) -> None:
+        with _lock:
+            job.lines = (job.lines + [line])[-MAX_LINES:]
+
+    def target() -> None:
+        try:
+            job.result = work(say)
+        except Exception as e:  # shown on the page: the job's end, whatever ended it
+            job.error = str(e) or type(e).__name__
+        finally:
+            job.running = False
+    threading.Thread(target=target, name=f"cactus-remote-{action}", daemon=True).start()
+    return job
+
+
+def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: str,
+               continue_session: Optional[str] = None) -> dict[str, Any]:
+    """The start of a remote session (routes/sessions.py), confirmed already on the page that showed the plan."""
+    if not task.strip():
+        raise ValueError("a remote session needs the agent's first instruction (task)")
+    layout = _layout()
+    handoff = None
+    if continue_session:
+        handoff = _carry_on(config, layout, workspace, continue_session)
+    remote_id = new_remote_id()
+
+    def work(say: Callable[[str], None]) -> dict[str, Any]:
+        state = launch(config, layout, workspace, task.strip(), options, confirm_send=lambda _plan: True, say=say,
+                       handoff=handoff, remote_id=remote_id)
+        return {"instance_id": state.instance_id}
+
+    _run(remote_id, "start", work)
+    return {"remote_id": remote_id, "status": "launching", "options": options}
+
+
+def _carry_on(config: Config, layout: Layout, workspace: Path, session_id: str) -> Any:
+    """A local session to continue remotely: stopped if it runs, and its conversation found."""
+    from cactus.devcontainer import workspace_hash
+    from cactus.session import stop_workspace
+
+    from ..session_manager import get_session_manager
+
+    manager = get_session_manager()
+    if manager.get_session(session_id) is not None:
+        manager.stop_session(session_id)
+    if layout.active_file(workspace_hash(str(workspace))).exists() and not stop_workspace(str(workspace), layout):
+        raise ValueError("the session running on this workspace did not stop")
+    agents = config.agent_records
+    handoff = find_handoff(layout, workspace_hash(str(workspace)), agents[0]) if len(agents) == 1 else None
+    if handoff is None:
+        raise ValueError("no conversation of the agent on this workspace to carry on")
+    return handoff
+
+
+@router.post("/plan", summary="What a remote start would do and send, before anything leaves")
+def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
+    from .sessions import session_config
+
+    try:
+        workspace, config, _options, _path = session_config(request)
+        found = plan(config, _layout(), workspace)
+    except (ValueError, RemoteError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles}
+
+
+@router.get("", summary="The remote sessions of this computer, with what their jobs said")
+def list_remote() -> list[dict[str, Any]]:
+    states = list_states(_layout())
+    known = {s.id for s in states}
+    with _lock:
+        jobs = {k: asdict(v) for k, v in _jobs.items()}
+    rows = [{**asdict(s), "job": jobs.get(s.id)} for s in states]
+    # A start whose state is not written yet (it is still checking the folder).
+    rows += [{"id": k, "status": "launching", "workspace": "", "job": j} for k, j in jobs.items() if k not in known]
+    return rows
+
+
+def _checked(remote_id: str) -> str:
+    if not REMOTE_ID_PATTERN.match(remote_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="not a remote session id")
+    try:
+        load_state(_layout(), remote_id)
+    except RemoteError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    return remote_id
+
+
+class FetchRequest(BaseModel):
+    stop_running: bool = Field(False, description="Stop the session if it is still running on the instance")
+
+
+@router.post("/{remote_id}/fetch", summary="Bring the work and the records back (the folder is not touched yet)")
+def fetch_remote(remote_id: str, request: FetchRequest) -> dict[str, Any]:
+    layout = _layout()
+    _checked(remote_id)
+
+    def work(say: Callable[[str], None]) -> dict[str, Any]:
+        try:
+            found = retrieve(layout, remote_id, stop_running=request.stop_running, say=say)
+        except StillRunning as e:
+            return {"still_running": True, "message": str(e)}
+        return asdict(found)
+
+    _run(remote_id, "fetch", work)
+    return {"remote_id": remote_id, "status": "fetching"}
+
+
+@router.post("/{remote_id}/apply", summary="Apply the fetched result to the folder (or to a new folder next to it)")
+def apply_remote(remote_id: str) -> dict[str, Any]:
+    _checked(remote_id)
+    try:
+        outcome = apply_result(_layout(), remote_id)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return {"written": outcome.written, "deleted": outcome.deleted, "conflicts": outcome.conflicts,
+            "elsewhere": str(outcome.elsewhere) if outcome.elsewhere else None}
+
+
+@router.post("/{remote_id}/destroy", summary="Terminate the instance (and the NAT gateway with the last one)")
+def destroy_remote(remote_id: str) -> dict[str, Any]:
+    layout = _layout()
+    _checked(remote_id)
+    _run(remote_id, "destroy", lambda say: destroy(layout, remote_id, say=say) or {})
+    return {"remote_id": remote_id, "status": "destroying"}

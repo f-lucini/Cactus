@@ -26,6 +26,7 @@ from cactus import timeline
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
 from ..models import (
+    ContinueRemoteRequest,
     ErrorResponse,
     RevocationResult,
     PermissionRequestInfo,
@@ -81,50 +82,13 @@ def start_session(request: StartSessionRequest) -> dict:
 def _start(request: StartSessionRequest) -> dict:
     """The same steps as `cmd_start` in the CLI, with the same parsers."""
     manager = get_session_manager()
-
     try:
-        workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
-        no_aws = wants_no_aws(request.all_permissions, bool(request.no_aws))
-        # The organization chosen in Settings applies here exactly as it does to
-        # `cactus start` without --org, so the UI and the terminal start the same session.
-        org = read_active_org() if request.org is None else (request.org or None)
-        profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
-        role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.all_permissions,
-                                                  bool(request.no_role))
-        config_path = Path(request.config_path) if request.config_path else None
-        config = Config.load(
-            config_path=config_path,
-            org=org,
-            settings=session_settings(request),
-            cli_overrides={
-                # [] is a real override ("no AWS"); None means "leave the config alone".
-                "profiles": [] if no_aws else (profiles or None),
-                "role_name": role_name, "roles": roles or None, "no_role": no_role,
-                "region": request.region, "ask_access": request.ask_access,
-                "escalation_guard": request.escalation_guard, "egress": request.egress,
-                "extensions": request.extensions or None, "tools": request.tools or None,
-                "analysis": analysis_overrides(request.report_after, request.monitor_every), "agent": request.agent, "ide": request.ide,
-                "budget": budget_overrides(request.token_budget, request.aws_budget),
-            },
-        )
-        if permissions or request.policy_files:
-            config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
-        keep_git_tokens(config, request)
-
-        options = start_options(
-            str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
-            policy_files=request.policy_files,
-            roles=request.roles, no_role=request.no_role or None, region=request.region,
-            ask_access=request.ask_access,
-            escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
-            egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
-            agent=request.agent, ide=request.ide, settings=request.settings,
-            token_budget=request.token_budget, aws_budget=request.aws_budget,
-            launch_ide=request.launch_ide, config_path=request.config_path,
-            # "" is recorded as such, so Start again keeps "no organization".
-            org=org if org or request.org is None else "",
-        )
-        options.update(recorded_settings(request))  # recorded too, so Start again keeps them
+        workspace, config, options, config_path = session_config(request)
+        if request.remote:
+            from .remote import launch_job
+            return launch_job(config, workspace, options, request.task or "", request.continue_session)
+        if request.task or request.continue_session:
+            raise ValueError("task and continue_session are for remote sessions")
         session_id = manager.start_session(
             workspace=str(workspace),
             config=config,
@@ -132,19 +96,64 @@ def _start(request: StartSessionRequest) -> dict:
             config_path=config_path,
             options=options,
         )
-
         return {"session_id": session_id, "status": "starting", "options": options}
-
     except SessionError as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(e),
-        ) from e
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        ) from e
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+
+def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str, Any], Optional[Path]]:
+    """
+    The workspace, the config, the start options and the config file of a
+    start request: what `cmd_start` works out from its flags.
+
+    Raises:
+        ValueError: an option or the config is invalid.
+    """
+    workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
+    no_aws = wants_no_aws(request.all_permissions, bool(request.no_aws))
+    # The organization chosen in Settings applies here exactly as it does to
+    # `cactus start` without --org, so the UI and the terminal start the same session.
+    org = read_active_org() if request.org is None else (request.org or None)
+    profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
+    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.all_permissions,
+                                              bool(request.no_role))
+    config_path = Path(request.config_path) if request.config_path else None
+    config = Config.load(
+        config_path=config_path,
+        org=org,
+        settings=session_settings(request),
+        cli_overrides={
+            # [] is a real override ("no AWS"); None means "leave the config alone".
+            "profiles": [] if no_aws else (profiles or None),
+            "role_name": role_name, "roles": roles or None, "no_role": no_role,
+            "region": request.region, "ask_access": request.ask_access,
+            "escalation_guard": request.escalation_guard, "egress": request.egress,
+            "extensions": request.extensions or None, "tools": request.tools or None,
+            "analysis": analysis_overrides(request.report_after, request.monitor_every), "agent": request.agent, "ide": request.ide,
+            "budget": budget_overrides(request.token_budget, request.aws_budget),
+        },
+    )
+    if permissions or request.policy_files:
+        config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
+    keep_git_tokens(config, request)
+
+    options = start_options(
+        str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
+        policy_files=request.policy_files,
+        roles=request.roles, no_role=request.no_role or None, region=request.region,
+        ask_access=request.ask_access,
+        escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
+        egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
+        agent=request.agent, ide=request.ide, settings=request.settings,
+        token_budget=request.token_budget, aws_budget=request.aws_budget,
+        launch_ide=request.launch_ide, config_path=request.config_path,
+        # "" is recorded as such, so Start again keeps "no organization".
+        org=org if org or request.org is None else "",
+    )
+    options.update(recorded_settings(request))  # recorded too, so Start again keeps them
+    return workspace, config, options, config_path
 
 
 def session_settings(request: StartSessionRequest) -> list[str]:
@@ -243,6 +252,31 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
     return {**_start(start_request), "restarted_from": session_id, "reconstructed": reconstructed}
+
+
+@router.post(
+    "/{session_id}/continue-remote",
+    response_model=dict,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Carry a session on, on an EC2 instance",
+    description="Stops the session if it runs, then starts a remote one with its options, which resumes the "
+                "agent's conversation with `task` (remote.py).",
+)
+def continue_remote(session_id: str, request: ContinueRemoteRequest) -> dict:
+    session_id = _validate_session_id(session_id)
+    meta = get_session_manager().get_metadata(session_id)
+    if meta is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    options, _reconstructed = restart_options(meta)
+    if not options.get("workspace"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Session {session_id} has no workspace recorded")
+    options.update({"remote": True, "task": request.task, "continue_session": session_id, "launch_ide": False})
+    options.pop("remote_id", None)
+    try:
+        start_request = StartSessionRequest(**{k: v for k, v in options.items() if k in StartSessionRequest.model_fields})
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
+    return {**_start(start_request), "continued_from": session_id}
 
 
 @router.get(

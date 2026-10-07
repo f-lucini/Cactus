@@ -18,6 +18,7 @@ chat and account are the only ones listened to from then on.
 
 import json
 import re
+import secrets
 import socket
 import time
 import urllib.error
@@ -26,6 +27,7 @@ from typing import Any, Callable, Optional
 
 from .channel import (
     MAX_BUTTON_DATA_BYTES,
+    PairingStart,
     ChannelError,
     ChannelStore,
     Event,
@@ -201,25 +203,34 @@ def open_messenger(store: ChannelStore, opener: Any = None) -> TelegramMessenger
     return TelegramMessenger(TelegramAPI(token, opener), pairing)
 
 
-def setup(store: ChannelStore, ask_secret: Callable[[str], str], say: Callable[[str], None], new_secret: bool = False,
-          code: str = "", opener: Any = None) -> Pairing:
-    """`cactus channel setup` for Telegram: the bot's token, then the pairing with the user's chat."""
-    token = None if new_secret else store.secret(PROVIDER)
+def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None) -> PairingStart:
+    """The bot's token checked (getMe) and kept, and the link the user opens on the phone."""
+    token = (secret or "").strip() or store.secret(PROVIDER)
     if not token:
-        say("Create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
-            "you. The token is kept in ~/.cactus/channel/ (0600), never in the config file.")
-        token = ask_secret("Bot token (not shown): ").strip()
+        raise ChannelError("no bot token yet: " + SECRET_HELP)
     api = TelegramAPI(token, opener)
     me = api.get_me()
     store.save_secret(PROVIDER, token)
-    say(f"\nBot @{me.get('username')}. On your phone, open https://t.me/{me.get('username')}?start={code}\n"
-        f"and tap Start (or send it: /start {code}). Waiting up to {PAIRING_SECONDS // 60} minutes...")
-    pairing = pair(api, code)
+    code = secrets.token_hex(4)
+    bot = str(me.get("username", ""))
+    return PairingStart(code=code, link=f"https://t.me/{bot}?start={code}", bot=bot)
+
+
+def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:
+    """Wait for the phone, then keep the pairing and say so in the chat."""
+    token = store.secret(PROVIDER)
+    if not token:
+        raise ChannelError("no bot token: start the pairing again")
+    api = TelegramAPI(token, opener)
+    pairing = pair(api, start.code, seconds)
     store.save_pairing(PROVIDER, pairing)
     api.send(pairing.chat, "cactus: this chat is now paired with your computer. Only this account, in this chat, "
                            "is listened to.")
     return pairing
 
 
-PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE,
-                    open=open_messenger, setup=setup)
+SECRET_HELP = ("create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
+               "you. It is kept in ~/.cactus/channel/ (0600), never in the config file.")  # nosec B105: help text
+
+PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106
+                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish)

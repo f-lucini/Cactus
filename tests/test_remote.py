@@ -11,6 +11,7 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
+from cactus import remote as remote_module
 from cactus.config import Config, ChannelConfig, OwnRole, RemoteConfig, parse_channel, parse_remote
 from cactus.remote import (
     OPEN_STATUSES,
@@ -175,14 +176,13 @@ class TestInstance:
         ec2, ssm = session.client("ec2"), session.client("ssm")
         config = Config._from_dict({"remote": {"profile": "sandbox", "max_hours": 4}})
         outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/p",
-                   "SecurityGroupId": "sg-0123456789abcdef0", "VpcId": "vpc-0123abcd"}
+                   "SecurityGroupId": "sg-0123456789abcdef0", "VpcId": "vpc-0123abcd", "SubnetId": "subnet-0123abcd"}
         stub_ec2, stub_ssm = Stubber(ec2), Stubber(ssm)
         stub_ec2.add_response("describe_instance_types", {"InstanceTypes": [
             {"InstanceType": "t3.large", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}}]})
         stub_ssm.add_response("get_parameter", {"Parameter": {"Value": "ami-0123456789abcdef0"}}, {
             "Name": "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"})
         stub_ec2.add_response("describe_images", {"Images": [{"RootDeviceName": "/dev/sda1"}]})
-        stub_ec2.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
         captured = {}
 
         def run_instances(**kwargs):
@@ -200,8 +200,58 @@ class TestInstance:
         assert captured["InstanceInitiatedShutdownBehavior"] == "stop"
         assert "KeyName" not in captured
         interface = captured["NetworkInterfaces"][0]
-        assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["AssociatePublicIpAddress"] is True
+        assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["SubnetId"] == "subnet-0123abcd"
+        assert interface["AssociatePublicIpAddress"] is False  # never a public address
         assert "shutdown -h +240" in captured["UserData"]
+
+    def test_a_subnet_of_the_users_must_be_private_with_a_way_out(self):
+        ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+
+        def tables(route):
+            return {"RouteTables": [{"Routes": [{"DestinationCidrBlock": "0.0.0.0/0", **route}] if route else []}]}
+
+        for route, outcome in (({"GatewayId": "igw-0123abcd"}, "public subnet"), (None, "no way out"),
+                               ({"NatGatewayId": "nat-0123456789abcdef0"}, None)):
+            stub = Stubber(ec2)
+            stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+            stub.add_response("describe_route_tables", tables(route))
+            with stub:
+                if outcome:
+                    with pytest.raises(RemoteError, match=outcome):
+                        remote_module.check_private_subnet(ec2, "subnet-0123abcd")
+                else:
+                    assert remote_module.check_private_subnet(ec2, "subnet-0123abcd") == "vpc-0123abcd"
+
+    def test_nat_made_on_demand_and_released_with_the_last_instance(self):
+        ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+        outputs = {"VpcId": "vpc-0123abcd", "NatSubnetId": "subnet-0aaa1111", "PrivateRouteTableId": "rtb-0bbb2222"}
+        nat = {"NatGatewayId": "nat-0123456789abcdef0", "State": "available",
+               "NatGatewayAddresses": [{"AllocationId": "eipalloc-0123abcd"}]}
+        stub = Stubber(ec2)
+        stub.add_response("describe_nat_gateways", {"NatGateways": []})
+        stub.add_response("allocate_address", {"AllocationId": "eipalloc-0123abcd"})
+        stub.add_response("create_nat_gateway", {"NatGateway": {**nat, "State": "pending"}})
+        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
+        stub.add_client_error("replace_route", "InvalidParameterValue")
+        stub.add_response("create_route", {"Return": True}, {"RouteTableId": "rtb-0bbb2222",
+                          "DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"})
+        with stub:
+            assert remote_module.ensure_nat(ec2, outputs, sleep=lambda s: None) == "nat-0123456789abcdef0"
+        stub = Stubber(ec2)
+        stub.add_response("describe_instances", {"Reservations": [{"Instances": [{"InstanceId": "i-0123456789abcdef0"}]}]})
+        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
+        with stub:
+            assert remote_module.release_nat(ec2, outputs, sleep=lambda s: None) is False  # another one is left
+        stub = Stubber(ec2)
+        stub.add_response("describe_instances", {"Reservations": []})
+        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
+        stub.add_response("delete_route", {})
+        stub.add_response("delete_nat_gateway", {"NatGatewayId": "nat-0123456789abcdef0"})
+        stub.add_response("describe_nat_gateways", {"NatGateways": [{**nat, "State": "deleted"}]})
+        stub.add_response("release_address", {}, {"AllocationId": "eipalloc-0123abcd"})
+        with stub:
+            assert remote_module.release_nat(ec2, outputs, sleep=lambda s: None) is True
+        assert remote_module.release_nat(ec2, {"VpcId": "vpc-1"}) is False  # a subnet of the user's: nothing ours
 
     def test_ssh_config_refuses_every_forwarding(self, tmp_path):
         calls = []
@@ -270,3 +320,25 @@ class TestNotices:
     def test_ids_checked(self, layout):
         with pytest.raises(RemoteError):
             load_state(layout, "../../etc")
+
+
+class TestHandoff:
+    def test_finds_the_newest_conversation(self, layout):
+        import os
+
+        from cactus.agents import CLAUDE_CODE, CODEX
+        from cactus.remote import find_handoff
+
+        assert find_handoff(layout, "h1", CLAUDE_CODE) is None
+        projects = layout.agent_data_dir("h1", CLAUDE_CODE) / "projects" / "-workspaces-proj"
+        projects.mkdir(parents=True)
+        old, new = "0123abcd-0000-4000-8000-000000000001", "0123abcd-0000-4000-8000-000000000002"
+        (projects / f"{old}.jsonl").write_text("{}")
+        (projects / f"{new}.jsonl").write_text("{}")
+        os.utime(projects / f"{old}.jsonl", (1, 1))
+        found = find_handoff(layout, "h1", CLAUDE_CODE)
+        assert found.thread_id == new and found.files[0][0] == f"projects/-workspaces-proj/{new}.jsonl"
+        sessions = layout.agent_data_dir("h1", CODEX) / "sessions" / "2030" / "01" / "01"
+        sessions.mkdir(parents=True)
+        (sessions / f"rollout-2030-01-01T10-00-00-{new}.jsonl").write_text("{}")
+        assert find_handoff(layout, "h1", CODEX).thread_id == new

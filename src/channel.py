@@ -199,15 +199,32 @@ class Messenger(ABC):
         return None  # a service without it has nothing to do
 
 
+@dataclass
+class PairingStart:
+    """What the user does on the phone to pair: open `link` (or send `/start <code>`) to the bot `bot`."""
+
+    code: str
+    link: str
+    bot: str
+
+
 @dataclass(frozen=True)
 class Provider:
-    """A messaging service: its files in the store, how to pair it, how to open a paired conversation."""
+    """
+    A messaging service: its files in the store, and how to pair it in two
+    steps, so the terminal and the Web UI share them: `begin` checks and keeps
+    the service's secret and says what to do on the phone; `finish` waits for
+    it and keeps the pairing.
+    """
 
     type: str
     title: str
     secret_file: str
+    secret_label: str  # what the secret is called where it is asked for
+    secret_help: str  # where the user gets it
     open: Callable[["ChannelStore", Any], Messenger]
-    setup: Callable[..., Pairing]
+    begin: Callable[..., PairingStart]  # (store, secret or None: the kept one, opener=None)
+    finish: Callable[..., Pairing]  # (store, start, seconds=..., opener=None)
 
     @property
     def pairing_file(self) -> str:

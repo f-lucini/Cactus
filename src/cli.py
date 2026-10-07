@@ -293,6 +293,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="run on an EC2 instance (remote:), the agent working alone on --task")
     start.add_argument("--task", metavar="TEXT", help="--remote: the agent's first instruction")
     start.add_argument("--task-file", type=Path, metavar="PATH", help="--remote: the first instruction, from a file")
+    start.add_argument("--continue", dest="continue_session", action="store_true",
+                       help="--remote: carry on the workspace's last conversation (a running session is stopped first)")
     _help_option(start)
     start.set_defaults(func=cmd_start)
 
@@ -448,8 +450,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields
     if args.remote:
         return start_remote(args, config, workspace, options)
-    if args.task or args.task_file:
-        raise ValueError("--task is for --remote sessions; a local session takes its instructions in the editor")
+    if args.task or args.task_file or args.continue_session:
+        raise ValueError("--task and --continue are for --remote sessions; a local session takes its instructions "
+                         "in the editor")
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
         options=options,
@@ -478,8 +481,12 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
         task = args.task or ""
     if not task.strip():
         raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task-file PATH")
+    layout = Layout()
     try:
-        launch(config, Layout(), workspace, task.strip(), options, assume_yes=args.yes)
+        handoff = continue_locally_started(config, layout, workspace) if args.continue_session else None
+        launch(config, layout, workspace, task.strip(), options, handoff=handoff,
+               confirm_send=lambda plan: args.yes or input("Start the instance and send these files? [y/N] ")
+               .strip().lower() in ("y", "yes"))
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -487,6 +494,22 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Any:
+    """--continue: the workspace's session stopped if it runs, and its last conversation to carry on."""
+    from .devcontainer import workspace_hash
+    from .remote import RemoteError, find_handoff
+
+    if layout.active_file(workspace_hash(str(workspace))).exists():
+        print("Stopping the session running on this workspace, so the remote one starts from its files...")
+        if not stop_workspace(str(workspace), layout):
+            raise ValueError("the running session did not stop: stop it, then start the remote one")
+    agents = config.agent_records
+    handoff = find_handoff(layout, workspace_hash(str(workspace)), agents[0]) if len(agents) == 1 else None
+    if handoff is None:
+        raise RemoteError("--continue: no conversation of the agent on this workspace to carry on")
+    return handoff
 
 
 def print_remote_notices() -> None:
@@ -549,7 +572,6 @@ def cmd_remote(args: argparse.Namespace) -> int:
 
 def cmd_channel(args: argparse.Namespace) -> int:
     import getpass
-    import secrets as random
     import shutil
     import subprocess
 
@@ -565,8 +587,14 @@ def cmd_channel(args: argparse.Namespace) -> int:
             messenger.send("cactus: a test message from your computer.")
             print(f"Sent to {messenger.pairing.username or messenger.pairing.chat} on {service.title}.")
             return 0
-        pairing = service.setup(store, ask_secret=getpass.getpass, say=print, new_secret=args.new_token,
-                                code=random.token_hex(4))
+        secret = None
+        if args.new_token or store.secret(service) is None:
+            print(service.secret_help[0].upper() + service.secret_help[1:])
+            secret = getpass.getpass(f"{service.secret_label} (not shown): ")
+        start = service.begin(store, secret)
+        print(f"\n{service.title}: on your phone, open {start.link}\nand tap Start (or send it: /start {start.code} "
+              f"to {start.bot}). Waiting up to 3 minutes...")
+        pairing = service.finish(store, start)
         print(f"Paired with {pairing.username or pairing.user} on {service.title}.")
         if args.totp:
             seed = totp.new_seed()

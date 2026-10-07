@@ -320,6 +320,23 @@ class TestTurnsAndLimits:
         assert h.reply_context() == []
 
 
+class TestHandoff:
+    def test_the_conversation_is_put_where_the_agent_keeps_it(self, host, tmp_path):
+        from cactus.devcontainer import workspace_hash
+
+        h = host()
+        thread = "0123abcd-0000-4000-8000-000000000000"
+        rel = f"projects/-workspaces-proj/{thread}.jsonl"
+        (h.root / "handoff" / "projects" / "-workspaces-proj").mkdir(parents=True)
+        (h.root / "handoff" / rel).write_text('{"type":"user"}\n')
+        h.data["handoff"] = {"agent": "claude-code", "thread_id": thread, "files": [rel, "../escape.jsonl"]}
+        h.install_handoff()
+        home = h.layout.agent_data_dir(workspace_hash(str(h.workspace)), h.config.agent_records[0])
+        assert (home / rel).read_text() == '{"type":"user"}\n' and h.thread_id == thread
+        command = agent_command("claude-code", "c1", "/w", h.thread_id, "edits")
+        assert command[command.index("--resume") + 1] == thread
+
+
 class TestRenew:
     def test_off_by_default(self, host):
         h = host()

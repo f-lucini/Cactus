@@ -347,6 +347,29 @@ class RemoteHost:
                 self.layout.ensure_dirs(target)
                 atomic_write(target / agent.login_file, path.read_text(encoding="utf-8"), 0o600)
 
+    def install_handoff(self) -> None:
+        """
+        A local session's conversation, carried on: its transcript where the
+        agent keeps it (the same path in both containers), and its id, so the
+        first turn resumes it.
+        """
+        from .devcontainer import workspace_hash
+
+        handoff = self.data.get("handoff")
+        if not handoff or handoff.get("agent") != self.agent:
+            return
+        home = self.layout.agent_data_dir(workspace_hash(str(self.workspace)), self.config.agent_records[0])
+        for rel in handoff.get("files") or []:
+            parts = Path(rel).parts
+            source = self.root / "handoff" / rel
+            if not parts or ".." in parts or Path(rel).is_absolute() or not source.is_file() or source.is_symlink():
+                continue
+            target = home.joinpath(*parts)
+            self.layout.ensure_dirs(*[home.joinpath(*parts[:i]) for i in range(1, len(parts))] or [home])
+            shutil.copyfile(source, target)
+        if re.match(r"^[0-9a-f-]{36}$", str(handoff.get("thread_id", ""))):
+            self.thread_id = handoff["thread_id"]
+
     def remove_logins(self) -> None:
         from .devcontainer import workspace_hash
 
@@ -381,11 +404,15 @@ class RemoteHost:
         self.checkout()
         self.install_saved()
         self.install_logins()
+        self.install_handoff()
         self.connect_channel()
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
         session.request_checks = bool(self.data.get("checks"))
         session.extra_context = self.reply_context()
+        if self.data.get("instance_account"):
+            from .remote import instance_deny_statements
+            session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
         self.session = session
         session.start()
         self.container = start_container(Path(session.folder))

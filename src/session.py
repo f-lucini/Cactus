@@ -694,6 +694,9 @@ class Session:
         self.request_checks: Optional[bool] = None
         # Lines added to the agent's managed instructions (a remote session's: where its replies go).
         self.extra_context: list[str] = []
+        # Deny statements for the profiles of one account, by account id: a remote session's
+        # instance, when the session works in the account that runs it (remote.py).
+        self.extra_deny: dict[str, list[dict[str, Any]]] = {}
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -1163,7 +1166,8 @@ class Session:
         if any(not r.startswith("arn:") for r in spec.managed):
             iam = (role_session(host_role, self.session_id, self.config.region) if host_role else boto_session).client("iam")
         try:
-            policy = resolve_policy(spec, account_id, iam, grants, self._deny_statements)
+            policy = resolve_policy(spec, account_id, iam, grants,
+                                    self._deny_statements + self.extra_deny.get(account_id, []))
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
@@ -1254,7 +1258,8 @@ class Session:
                 print("Escalation guard left as configured; the roles themselves cannot be changed by the session.")
         medium = inline_deny_statements("medium", enabled=True)
         for state in self._states:
-            deny = medium if raised and state.name in broad else list(state.policy.deny_statements)
+            deny = [*medium, *self.extra_deny.get(state.account_id, [])] if raised and state.name in broad \
+                else list(state.policy.deny_statements)
             denied = self_denies.get(state.name)
             role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
             if denied is not None and "sts:AssumeRole" in denied and role_kept \

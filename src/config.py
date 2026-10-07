@@ -2065,7 +2065,7 @@ def parse_remote(value: Any) -> RemoteConfig:
         remote.instance_type = value["instance_type"]
     subnet = value.get("subnet")
     if subnet is not None and (not isinstance(subnet, str) or not SUBNET_PATTERN.match(subnet)):
-        raise ValueError("remote.subnet must be null (the default VPC) or a subnet id (subnet-...)")
+        raise ValueError("remote.subnet must be null (a VPC cactus makes) or the id of a private subnet (subnet-...)")
     remote.subnet = subnet
     remote.volume_gb = _int_key(value, "volume_gb", "remote", DEFAULT_REMOTE_VOLUME_GB,
                                 MIN_REMOTE_VOLUME_GB, MAX_REMOTE_VOLUME_GB)

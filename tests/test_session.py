@@ -297,6 +297,32 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
 
+    def test_a_remote_instance_in_the_same_account_is_denied(self, monkeypatch, quiet_host, layout, workspace):
+        """remotehost.py: the profiles of the instance's account get the deny on it; other accounts do not."""
+        from cactus.remote import instance_deny_statements
+
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.extra_deny = {"123456789012": instance_deny_statements()}
+        session.start()
+        try:
+            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert {"CactusRemoteHost", "CactusRemoteHostSsm", "CactusRemoteTag"} <= set(sids)
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+        other = make_session(Config(), workspace, layout)
+        other.extra_deny = {"999999999999": instance_deny_statements()}
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        other.start()
+        try:
+            assert "CactusRemoteHost" not in other._states[0].params.inline_policy
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            other.stop()
+
     def test_broad_iam_privileges_raise_the_guard_to_medium(self, monkeypatch, quiet_host, layout, workspace):
         """Admin session on an admin role: medium is applied without a terminal (UI, --yes) and recorded."""
         sts, stubber = stubbed_sts()

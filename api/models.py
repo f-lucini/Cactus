@@ -169,6 +169,13 @@ class StartSessionRequest(BaseModel):
     )
     # Older clients: profile names only, the same as `permissions` without a policy
     profiles: Optional[list[str]] = Field(None, description="Deprecated: use permissions")
+    remote: Optional[bool] = Field(
+        None, description="--remote: run the session on an EC2 instance (remote:), with no editor; the agent "
+                          "works on `task`")
+    task: Optional[str] = Field(None, max_length=20000, description="--task: a remote session's first instruction")
+    continue_session: Optional[str] = Field(
+        None, description="A local session to carry on remotely: stopped if it runs, its conversation resumed "
+                          "on the instance")
 
     @field_validator("workspace")
     @classmethod
@@ -439,6 +446,11 @@ class SessionTimeline(BaseModel):
 class RestartSessionRequest(BaseModel):
     """Start a finished session again with the options it was started with."""
     create_workspace: bool = Field(False, description="Create the workspace directory if it is gone (--yes)")
+
+
+class ContinueRemoteRequest(BaseModel):
+    """Carry a session on, on an EC2 instance: the agent resumes its conversation with this instruction."""
+    task: str = Field(..., min_length=1, max_length=20000, description="The agent's next instruction")
 
 
 class ScanStatus(BaseModel):
