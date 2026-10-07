@@ -55,6 +55,8 @@ TOTP_STATE_FILE = "totp-state.json"
 MAX_MESSAGE_CHARS = 4000  # within every service's limit for one message (Telegram: 4096)
 MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
 MAX_BUTTON_DATA_BYTES = 64
+MAX_AUDIO_BYTES = 20 * 1024 * 1024
+MAX_AUDIO_SECONDS = 300
 
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 # What a messaging app turns into a link: a scheme, or a host name under a
@@ -129,7 +131,7 @@ def message(*parts: str) -> str:
 class Event:
     """One message or button press from the paired account, whatever the service."""
 
-    kind: str  # "text" or "button"
+    kind: str  # "text", "button" or "voice" (a voice message: `data` says where to fetch it, `Messenger.download`)
     text: str = ""
     data: str = ""
     message_id: Optional[str] = None
@@ -198,14 +200,19 @@ class Messenger(ABC):
         """A message removed from the conversation (the user's code, once read)."""
         return None  # a service without it has nothing to do
 
+    def download(self, event: Event) -> bytes:
+        """A voice message's audio (MAX_AUDIO_BYTES at most)."""
+        raise ChannelError(f"{self.title}: voice messages are not supported")
+
 
 @dataclass
 class PairingStart:
-    """What the user does on the phone to pair: open `link` (or send `/start <code>`) to the bot `bot`."""
+    """What the user does on the phone to pair: `instructions`, sending `code` to the bot `bot` (`link` opens it)."""
 
     code: str
     link: str
     bot: str
+    instructions: str = ""
 
 
 @dataclass(frozen=True)
@@ -233,8 +240,8 @@ class Provider:
 
 def providers() -> dict[str, Provider]:
     """The services, by `channel.type`. Each lives in a module of its own, imported when used."""
-    from . import channel_telegram
-    return {channel_telegram.PROVIDER.type: channel_telegram.PROVIDER}
+    from . import channel_slack, channel_telegram
+    return {p.type: p for p in (channel_telegram.PROVIDER, channel_slack.PROVIDER)}
 
 
 def provider(kind: Optional[str]) -> Provider:

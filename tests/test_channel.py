@@ -288,3 +288,12 @@ class TestForwarder:
         assert len(sent) == 2
         assert "proj" in sent[0] and "evil[.]com" in sent[0] and "deleted a bucket" in sent[0]
         assert "req-3" in sent[1] and "on your computer" in sent[1]
+
+
+def test_telegram_voice_messages():
+    voice = {"update_id": 7, "message": {"message_id": 7, "from": {"id": 42}, "chat": {"id": 42, "type": "private"},
+                                         "voice": {"file_id": "AwAC1", "duration": 4, "file_size": 9000}}}
+    event = parse_update(voice, PAIRING)
+    assert (event.kind, event.data) == ("voice", "AwAC1")
+    voice["message"]["voice"]["duration"] = 3600
+    assert parse_update(voice, PAIRING).kind == "text"  # too long: said, not fetched

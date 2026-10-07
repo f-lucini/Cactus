@@ -245,7 +245,7 @@ def phone_reply_lines(service: str) -> list[str]:
         "- Do not paste personal data, customer data, or long excerpts of code, logs or data. Summarise instead: what "
         "you did, where (file paths), what is left, and what you need from the user.",
         "- When the user needs to see something sensitive, say where it is in the workspace: they will get it with "
-        "`cactus remote fetch`, not through the chat.",
+        "the computer, not through the chat.",
     ]
 
 

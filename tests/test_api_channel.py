@@ -28,7 +28,8 @@ def fake_service(monkeypatch):
         if secret == "bad":
             raise ChannelError("this is not a bot token")
         calls.append(("begin", secret))
-        return PairingStart(code="c0de", link="https://example.invalid/bot?start=c0de", bot="cactus_bot")
+        return PairingStart(code="c0de", link="https://example.invalid/bot?start=c0de", bot="cactus_bot",
+                            instructions="send c0de to the bot")
 
     def finish(store, start, seconds=180, opener=None):
         calls.append(("finish", start.code))

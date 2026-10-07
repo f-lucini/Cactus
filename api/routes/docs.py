@@ -40,7 +40,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "container": ("Features", "Container tools", DOCS_DIR / "container.md"),
     "egress": ("Features", "Network access", DOCS_DIR / "egress.md"),
     "git": ("Features", "Git security", DOCS_DIR / "git.md"),
-    "remote": ("Features", "Remote sessions and your phone", DOCS_DIR / "remote.md"),
+    "remote": ("Features", "Remote sessions", DOCS_DIR / "remote.md"),
     "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
     "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
     "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),
@@ -50,7 +50,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
     "design-container": ("Architecture and design", "The container and the platforms", DESIGN_DIR / "container.md"),
-    "design-remote": ("Architecture and design", "Remote sessions and the phone", DESIGN_DIR / "remote.md"),
+    "design-remote": ("Architecture and design", "Remote sessions", DESIGN_DIR / "remote.md"),
     "development": ("Contribute", "Development", DOCS_DIR / "development.md"),
     "contributing": ("Contribute", "Contributing", DOCS_DIR / "contributing.md"),
 }

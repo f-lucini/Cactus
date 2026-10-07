@@ -46,6 +46,7 @@ class PairingStarted(BaseModel):
     bot: str
     link: str
     code: str
+    instructions: str
 
 
 class Paired(BaseModel):
@@ -84,7 +85,8 @@ def start_pairing(request: PairingRequest) -> PairingStarted:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     with _lock:
         _pending_pairing[service.type] = start
-    return PairingStarted(type=service.type, title=service.title, bot=start.bot, link=start.link, code=start.code)
+    return PairingStarted(type=service.type, title=service.title, bot=start.bot, link=start.link, code=start.code,
+                          instructions=start.instructions)
 
 
 @router.post("/pairing/wait", response_model=Paired, summary="Wait for the phone (up to three minutes)")

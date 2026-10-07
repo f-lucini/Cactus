@@ -41,19 +41,23 @@ class TestSettings:
     def test_off_by_default(self):
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
-        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.renew) == (8, 60, False)
-        assert config.remote.agent_permissions == "edits"
+        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.renew) == (8, 15, False)
+        assert config.remote.agent_permissions == "edits" and config.remote.spot is True
+        assert config.remote.end_with_credentials is False
 
     def test_parsed(self):
         config = Config._from_dict({
             "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
-                       "idle_minutes": 30, "agent_permissions": "all", "renew": True, "subnet": "subnet-0123abcd"},
-            "channel": {"type": "telegram", "agent_replies": False, "totp": True},
+                       "idle_minutes": 30, "agent_permissions": "all", "renew": True, "subnet": "subnet-0123abcd",
+                       "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
+                       "end_with_credentials": True},
+            "channel": {"type": "slack", "agent_replies": False, "totp": True, "voice": True},
         })
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
-                                             subnet="subnet-0123abcd", max_hours=12, idle_minutes=30,
-                                             agent_permissions="all", renew=True)
-        assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True)
+                                             subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
+                                             security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
+                                             agent_permissions="all", end_with_credentials=True, renew=True)
+        assert config.channel == ChannelConfig(type="slack", notify=True, agent_replies=False, totp=True, voice=True)
 
     @pytest.mark.parametrize("value, message", [
         ({"profile": "bad profile"}, "remote.profile"),
@@ -65,6 +69,9 @@ class TestSettings:
         ({"subnet": "vpc-1"}, "remote.subnet"),
         ({"instance_type": "large"}, "remote.instance_type"),
         ({"token": "x"}, "unknown keys"),
+        ({"stack": "x"}, "unknown keys"),
+        ({"security_group": "default"}, "remote.security_group"),
+        ({"instance_profile": "bad name!"}, "remote.instance_profile"),
     ])
     def test_remote_refused(self, value, message):
         with pytest.raises(ValueError, match=message):
@@ -74,7 +81,7 @@ class TestSettings:
         with pytest.raises(ValueError, match="cactus channel setup"):
             parse_channel({"type": "telegram", "token": "123:abc"})
         with pytest.raises(ValueError, match="channel.type"):
-            parse_channel({"type": "slack"})
+            parse_channel({"type": "teams"})
 
 
 class TestConfigAsJson:
@@ -175,8 +182,9 @@ class TestInstance:
         session = boto3.Session(region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
         ec2, ssm = session.client("ec2"), session.client("ssm")
         config = Config._from_dict({"remote": {"profile": "sandbox", "max_hours": 4}})
-        outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/p",
-                   "SecurityGroupId": "sg-0123456789abcdef0", "VpcId": "vpc-0123abcd", "SubnetId": "subnet-0123abcd"}
+        found = remote_module.Resources(subnet="subnet-0123abcd", vpc="vpc-0123abcd",
+                                        instance_profile={"Name": "SSMInstanceProfile"},
+                                        security_group="sg-0123456789abcdef0")
         stub_ec2, stub_ssm = Stubber(ec2), Stubber(ssm)
         stub_ec2.add_response("describe_instance_types", {"InstanceTypes": [
             {"InstanceType": "t3.large", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}}]})
@@ -193,7 +201,7 @@ class TestInstance:
         fake = SimpleNamespace(client=lambda name: clients[name])
         with stub_ec2, stub_ssm:
             ec2.run_instances = run_instances
-            assert launch_instance(fake, config, outputs, "r1", "abc") == "i-0123456789abcdef0"
+            assert launch_instance(fake, config, found, "r1", "abc") == "i-0123456789abcdef0"
         assert captured["MetadataOptions"] == {"HttpTokens": "required", "HttpPutResponseHopLimit": 1,
                                                "HttpEndpoint": "enabled"}
         assert captured["BlockDeviceMappings"][0]["Ebs"]["Encrypted"] is True
@@ -202,7 +210,11 @@ class TestInstance:
         interface = captured["NetworkInterfaces"][0]
         assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["SubnetId"] == "subnet-0123abcd"
         assert interface["AssociatePublicIpAddress"] is False  # never a public address
-        assert "shutdown -h +240" in captured["UserData"]
+        assert "shutdown -h +240" in captured["UserData"] and "faster-whisper" not in captured["UserData"]
+        assert captured["IamInstanceProfile"] == {"Name": "SSMInstanceProfile"}
+        # Spot by default, persistent so that it stops (and can start again) instead of being terminated.
+        assert captured["InstanceMarketOptions"] == {"MarketType": "spot", "SpotOptions": {
+            "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}
 
     def test_a_subnet_of_the_users_must_be_private_with_a_way_out(self):
         ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
@@ -308,7 +320,7 @@ class TestNotices:
                             launched_at="2030-01-01T10:00:00+00:00")
         state.save(layout)
         assert [s.id for s in list_states(layout)] == [state.id]
-        assert "cactus remote fetch r20300101-000000-abcdef" in pending_notices(layout)[0]
+        assert "cactus stop /w/proj" in pending_notices(layout)[0]
         assert publish_notices(layout) == 1 and publish_notices(layout) == 0  # once
         record = json.loads(layout.notifications.read_text().splitlines()[-1])
         assert record["kind"] == "remote" and record["session_id"] == state.id
@@ -342,3 +354,95 @@ class TestHandoff:
         sessions.mkdir(parents=True)
         (sessions / f"rollout-2030-01-01T10-00-00-{new}.jsonl").write_text("{}")
         assert find_handoff(layout, "h1", CODEX).thread_id == new
+
+
+class TestResources:
+    """What an instance is launched with: the config's, the stack's, or made at the first start."""
+
+    def session(self, ec2, outputs=None):
+        cfn = SimpleNamespace(describe_stacks=lambda StackName: {"Stacks": [{"Outputs": [
+            {"OutputKey": k, "OutputValue": v} for k, v in (outputs or {}).items()]}]} if outputs is not None
+            else (_ for _ in ()).throw(__import__("botocore").exceptions.ClientError({"Error": {"Code": "ValidationError"}}, "DescribeStacks")))
+        return SimpleNamespace(client=lambda name: {"ec2": ec2, "cloudformation": cfn}[name])
+
+    def ec2(self):
+        return boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+
+    def test_nothing_deployed_needs_subnet_and_instance_profile(self):
+        config = Config._from_dict({"remote": {"profile": "sandbox"}})
+        with pytest.raises(RemoteError, match="remote.subnet"):
+            remote_module.resources(self.session(self.ec2()), config)
+
+    def test_the_security_group_is_made_at_the_first_start(self):
+        ec2 = self.ec2()
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
+                                               "instance_profile": "SSMInstanceProfile"}})
+        stub = Stubber(ec2)
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
+            {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
+        stub.add_response("describe_security_groups", {"SecurityGroups": []})
+        stub.add_response("create_security_group", {"GroupId": "sg-0123456789abcdef0"})
+        stub.add_response("revoke_security_group_egress", {"Return": True})
+        stub.add_response("authorize_security_group_egress", {"Return": True})
+        with stub:
+            found = remote_module.resources(self.session(ec2), config)
+        assert (found.subnet, found.instance_profile, found.security_group) == (
+            "subnet-0123abcd", {"Name": "SSMInstanceProfile"}, "sg-0123456789abcdef0")
+        assert found.stack_network == {}
+
+    def test_a_security_group_with_inbound_rules_is_refused(self):
+        ec2 = self.ec2()
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
+                                               "instance_profile": "arn:aws:iam::123456789012:instance-profile/p",
+                                               "security_group": "sg-0123abcd"}})
+        stub = Stubber(ec2)
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
+            {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123abcd", "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]}]})
+        with stub, pytest.raises(RemoteError, match="inbound rules"):
+            remote_module.resources(self.session(ec2), config)
+
+    def test_the_stack_supplies_what_the_config_leaves_out(self):
+        ec2 = self.ec2()
+        outputs = {"SubnetId": "subnet-0aaa1111", "VpcId": "vpc-0123abcd", "SecurityGroupId": "sg-0bbb2222",
+                   "InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
+                   "NatSubnetId": "subnet-0ccc3333", "PrivateRouteTableId": "rtb-0ddd4444"}
+        config = Config._from_dict({"remote": {"profile": "sandbox"}})
+        found = remote_module.resources(self.session(ec2, outputs), config)
+        assert found.subnet == "subnet-0aaa1111" and found.security_group == "sg-0bbb2222"
+        assert found.stack_network == outputs  # its NAT gateway is cactus's to run
+
+
+def test_destroy_cancels_the_spot_request_first(layout):
+    state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
+                        region="eu-west-1", status=STATUS_LAUNCHED, instance_id="i-0123456789abcdef0")
+    state.save(layout)
+    ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+    stub = Stubber(ec2)
+    stub.add_response("describe_instances", {"Reservations": [{"Instances": [
+        {"InstanceId": "i-0123456789abcdef0", "SpotInstanceRequestId": "sir-0123abcd"}]}]})
+    stub.add_response("cancel_spot_instance_requests", {}, {"SpotInstanceRequestIds": ["sir-0123abcd"]})
+    stub.add_response("terminate_instances", {}, {"InstanceIds": ["i-0123456789abcdef0"]})
+    with stub:
+        remote_module.destroy(layout, state.id, session=SimpleNamespace(client=lambda name: ec2), say=lambda _: None)
+    assert load_state(layout, state.id).status == "destroyed"
+
+
+class TestAgentWhateverTheEditor:
+    def test_an_editor_with_its_own_ai_runs_the_configured_agent(self):
+        config = Config._from_dict({"ide": "cursor"})
+        assert config.agents == [] and remote_module.remote_agent(config) == "claude-code"
+        assert (config.agents, config.ide) == (["claude-code"], "vscode")
+        codex = Config._from_dict({"ide": "kiro", "agent": "codex"})
+        assert remote_module.remote_agent(codex) == "codex"
+
+    def test_two_agents_are_refused(self):
+        with pytest.raises(RemoteError, match="one agent"):
+            remote_module.remote_agent(Config._from_dict({"agent": ["claude-code", "codex"]}))
+
+    def test_the_bootstrap_installs_the_voice_model_only_when_asked(self):
+        from cactus.transcribe import PACKAGE
+        assert PACKAGE in bootstrap_script(60, voice=True) and PACKAGE not in bootstrap_script(60)

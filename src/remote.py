@@ -10,7 +10,7 @@ everything before the instance exists (the config, the profiles, the
 policies the user confirms) and sends only what this one session needs.
 
 Where it runs: an account of its own (`remote.profile`), normally a sandbox
-account and not one the session works on. `cactus remote setup` deploys
+account and not one the session works on. `cactus setup remote` can deploy
 there an instance role that can only register with Systems Manager and a
 security group with no inbound rule (templates/cactus-remote-host.yaml);
 nothing is deployed in the session's accounts and no account trusts another.
@@ -40,7 +40,7 @@ When it ends (the agent idle for `remote.idle_minutes`, `remote.max_hours`,
 /stop, or its credentials), the instance commits the folder, deletes the
 secrets and stops itself; an OS-level shutdown set at boot stops it at
 `max_hours` whatever the session does. A stopped instance costs only its
-volume. Back at the computer, `cactus remote fetch` starts it again if
+volume. Back at the computer, `cactus stop <workspace>` (or Bring back in the Web UI) starts it again if
 needed, brings the work back (applied to the folder where it changed nothing
 of the user's; otherwise to a new folder) together with the session's
 records (journal, requests, meta.json: `cactus scan` works on them), and
@@ -66,6 +66,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import (
+    DEFAULT_REMOTE_STACK,
     GIT_IDENTITY_HOST,
     GIT_IDENTITY_SET,
     PROFILE_PATTERN,
@@ -192,12 +193,12 @@ def new_remote_id() -> str:
 
 def load_state(layout: Layout, remote_id: str) -> RemoteState:
     if not REMOTE_ID_PATTERN.match(remote_id):
-        raise RemoteError(f"{remote_id!r} is not a remote session id (cactus remote list)")
+        raise RemoteError(f"{remote_id!r} is not a remote session id (cactus stop <workspace>)")
     path = layout.remote_dir(remote_id) / "state.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise RemoteError(f"no remote session {remote_id} on this computer (cactus remote list)") from e
+        raise RemoteError(f"no remote session {remote_id} on this computer (cactus stop <workspace>)") from e
     known = {f.name for f in fields(RemoteState)}
     return RemoteState(**{k: v for k, v in data.items() if k in known})
 
@@ -218,7 +219,7 @@ def list_states(layout: Layout) -> list[RemoteState]:
 def pending_notices(layout: Layout) -> list[str]:
     """One line per remote session whose work has not been brought back yet."""
     return [f"Remote session {s.id} ({Path(s.workspace).name}, started {s.launched_at[:16].replace('T', ' ')}) "
-            f"has not been brought back: cactus remote fetch {s.id}"
+            f"has not been brought back: cactus stop {s.workspace}"
             for s in list_states(layout) if s.status in OPEN_STATUSES and s.instance_id]
 
 
@@ -237,7 +238,7 @@ def publish_notices(layout: Layout) -> int:
         if publish(Notification(session_id=state.id, severity="medium", kind="remote",
                                 title=f"Remote session {state.id} has work to bring back",
                                 reasons=[f"Started {state.launched_at[:16].replace('T', ' ')} on its instance "
-                                         f"{state.instance_id}.", f"Run: cactus remote fetch {state.id}"],
+                                         f"{state.instance_id}.", f"Run: cactus stop {state.workspace}, or Bring back in Sessions"],
                                 workspace=state.workspace), layout.notifications):
             state.notified = True
             state.save(layout)
@@ -281,12 +282,13 @@ def check_private_subnet(ec2: Any, subnet: str) -> str:
     return vpc
 
 
-def setup(profile: str, region: Optional[str], stack: str, subnet: Optional[str] = None,
+def setup(profile: str, region: Optional[str], subnet: Optional[str] = None,
           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
     """
-    Deploy templates/cactus-remote-host.yaml in the remote profile's account:
-    the instance role, the security group, and the network (the user's
-    private subnet, or a VPC made there). Returns the stack's outputs.
+    `cactus setup remote`, optional: deploy templates/cactus-remote-host.yaml
+    in the remote profile's account (the instance role, a security group, and
+    a VPC unless `subnet` names a private one). Its outputs then supply what
+    the config leaves out.
     """
     from .deploy import TEMPLATES_DIR, deploy_stack
 
@@ -295,24 +297,109 @@ def setup(profile: str, region: Optional[str], stack: str, subnet: Optional[str]
     if subnet:
         parameters = {"SubnetId": subnet, "VpcId": check_private_subnet(session.client("ec2"), subnet)}
     template = (TEMPLATES_DIR / "cactus-remote-host.yaml").read_text(encoding="utf-8")
-    deploy_stack(session.client("cloudformation"), stack, template, parameters, sleep)
-    return stack_outputs(session, stack)
+    deploy_stack(session.client("cloudformation"), DEFAULT_REMOTE_STACK, template, parameters, sleep)
+    return stack_outputs(session)
 
 
-def stack_outputs(session: Any, stack: str) -> dict[str, str]:
+def stack_outputs(session: Any) -> dict[str, str]:
+    """The outputs of the stack `cactus setup remote` deployed, or {} when there is none."""
     from botocore.exceptions import ClientError
 
     try:
-        described = session.client("cloudformation").describe_stacks(StackName=stack)["Stacks"][0]
-    except ClientError as e:
-        raise RemoteError(f"no stack {stack} in {session.region_name} for remote sessions: "
-                          f"run cactus remote setup") from e
+        described = session.client("cloudformation").describe_stacks(StackName=DEFAULT_REMOTE_STACK)["Stacks"][0]
+    except ClientError:
+        return {}
     return {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}
 
 
-def bootstrap_script(max_minutes: int) -> str:
-    """The instance's user data: packages, the memory-only directory, the hard time limit."""
+SG_TAG = "cactus:remote-sg"
+
+
+@dataclass
+class Resources:
+    """What an instance is launched with: from the config, else the stack, else made now (the security group)."""
+
+    subnet: str
+    vpc: str
+    instance_profile: dict[str, str]  # {"Name": ...} or {"Arn": ...}
+    security_group: str
+    # The stack's network, whose NAT gateway cactus runs only while an instance exists.
+    stack_network: dict[str, str] = field(default_factory=dict)
+
+
+def security_group_for(ec2: Any, vpc: str) -> str:
+    """
+    cactus's security group in the VPC, made the first time: no inbound rule,
+    out on HTTPS and HTTP (the package archive) only. Kept for later sessions.
+    """
+    found = ec2.describe_security_groups(Filters=[{"Name": "vpc-id", "Values": [vpc]},
+                                                 {"Name": "tag-key", "Values": [SG_TAG]}]).get("SecurityGroups", [])
+    if found:
+        return found[0]["GroupId"]
+    group = ec2.create_security_group(
+        GroupName=f"cactus-remote-{vpc}", VpcId=vpc,
+        Description="cactus remote host - no inbound rule; out on HTTPS and HTTP (the Ubuntu archive) only",
+        TagSpecifications=[{"ResourceType": "security-group", "Tags": [{"Key": SG_TAG, "Value": "1"},
+                                                                       {"Key": "Name", "Value": "cactus-remote"}]}],
+    )["GroupId"]
+    ec2.revoke_security_group_egress(GroupId=group, IpPermissions=[
+        {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
+    ec2.authorize_security_group_egress(GroupId=group, IpPermissions=[
+        {"IpProtocol": "tcp", "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+        for port in (443, 80)])
+    return group
+
+
+def check_no_inbound(ec2: Any, group: str) -> None:
+    """A security group of the user's: refused if anything can come in (the instance is reached through SSM only)."""
+    described = ec2.describe_security_groups(GroupIds=[group])["SecurityGroups"][0]
+    if described.get("IpPermissions"):
+        raise RemoteError(f"{group} has inbound rules: a remote instance takes nothing in (Session Manager "
+                          f"reaches it); leave remote.security_group empty to have cactus make one")
+
+
+def resources(session: Any, config: Config) -> Resources:
+    """The subnet, the instance profile and the security group, checked, from the config or the stack."""
+    remote = config.remote
+    ec2 = session.client("ec2")
+    outputs = stack_outputs(session)
+    stack_network: dict[str, str] = {}
+    if remote.subnet:
+        subnet, vpc = remote.subnet, check_private_subnet(ec2, remote.subnet)
+    elif outputs.get("SubnetId"):
+        subnet, vpc = outputs["SubnetId"], outputs["VpcId"]
+        stack_network = outputs if managed_network(outputs) else {}
+        if not stack_network:
+            check_private_subnet(ec2, subnet)
+    else:
+        raise RemoteError("set remote.subnet (a private subnet with a NAT gateway), or deploy one with "
+                          "cactus setup remote")
+    if remote.instance_profile:
+        name = remote.instance_profile
+        profile = {"Arn": name} if name.startswith("arn:") else {"Name": name}
+    elif outputs.get("InstanceProfileArn"):
+        profile = {"Arn": outputs["InstanceProfileArn"]}
+    else:
+        raise RemoteError("set remote.instance_profile (any instance profile allowed to use Systems Manager, such "
+                          "as one with AmazonSSMManagedInstanceCore), or deploy one with cactus setup remote")
+    if remote.security_group:
+        group = remote.security_group
+        check_no_inbound(ec2, group)
+    elif outputs.get("SecurityGroupId") and outputs.get("VpcId") == vpc:
+        group = outputs["SecurityGroupId"]
+    else:
+        group = security_group_for(ec2, vpc)
+    return Resources(subnet=subnet, vpc=vpc, instance_profile=profile, security_group=group,
+                     stack_network=stack_network)
+
+
+def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
+    """The instance's user data: packages, the memory-only directory, the hard time limit (and the voice model)."""
     from .sshremote import DEVCONTAINER_CLI
+    from .transcribe import bootstrap_lines
+
+    voice_lines = "\n".join(["# Voice messages, transcribed here (transcribe.py).", *bootstrap_lines()]) + "\n" \
+        if voice else ""
 
     return f"""#!/bin/bash
 # cactus remote host (remote.py): what the session needs, once, at the first boot.
@@ -330,7 +417,7 @@ python3 -m venv /opt/cactus/venv
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
 # The containers never reach the instance's metadata service.
 iptables -I DOCKER-USER -d 169.254.169.254 -j DROP || echo "cactus: DOCKER-USER rule not added" >&2
-mkdir -p /var/lib/cactus
+{voice_lines}mkdir -p /var/lib/cactus
 touch {READY_FILE}
 """
 
@@ -345,32 +432,37 @@ def instance_architecture(ec2: Any, instance_type: str) -> str:
     raise RemoteError(f"{instance_type}: neither x86_64 nor arm64")
 
 
-def launch_instance(session: Any, config: Config, outputs: dict[str, str], remote_id: str, ws_hash: str) -> str:
-    """RunInstances: Ubuntu 24.04, private address only, IMDSv2 out of the containers' reach, encrypted volume, no key pair."""
+def launch_instance(session: Any, config: Config, found: Resources, remote_id: str, ws_hash: str,
+                    public_address: bool = False) -> str:
+    """
+    RunInstances: Ubuntu 24.04, a private address only, IMDSv2 out of the
+    containers' reach, an encrypted volume, no key pair. Spot by default, as
+    a persistent request whose interruption stops the instance (it can then be
+    started again, by AWS or by a fetch) instead of terminating it.
+    `public_address` is for tests only, never set by a user's start.
+    """
     remote = config.remote
     ec2 = session.client("ec2")
     arch = instance_architecture(ec2, remote.instance_type)
     image = session.client("ssm").get_parameter(Name=AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
     root_device = ec2.describe_images(ImageIds=[image])["Images"][0].get("RootDeviceName", "/dev/sda1")
-    subnet = outputs.get("SubnetId")
-    if not subnet:
-        raise RemoteError(f"stack {remote.stack} has no subnet: run cactus remote setup again")
-    if remote.subnet and remote.subnet != subnet:
-        raise RemoteError(f"remote.subnet is {remote.subnet}, the stack has {subnet}: run cactus remote setup again")
     tags = [{"Key": "Name", "Value": f"cactus-{remote_id}"}, {"Key": REMOTE_TAG, "Value": remote_id},
             {"Key": "cactus:workspace", "Value": ws_hash}]
+    spot = {"InstanceMarketOptions": {"MarketType": "spot", "SpotOptions": {
+        "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}} if remote.spot else {}
     response = ec2.run_instances(
         ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
-        UserData=bootstrap_script(remote.max_hours * 60),
-        IamInstanceProfile={"Arn": outputs["InstanceProfileArn"]},
+        UserData=bootstrap_script(remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice),
+        IamInstanceProfile=found.instance_profile,
         MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
         BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {"VolumeSize": remote.volume_gb, "VolumeType": "gp3",
                                                                  "Encrypted": True, "DeleteOnTermination": True}}],
         InstanceInitiatedShutdownBehavior="stop",
-        # Never a public address: the way out is the subnet's NAT, the way in Session Manager.
-        NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": subnet, "Groups": [outputs["SecurityGroupId"]],
-                            "AssociatePublicIpAddress": False}],
+        # The way out is the subnet's NAT, the way in Session Manager.
+        NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": found.subnet, "Groups": [found.security_group],
+                            "AssociatePublicIpAddress": public_address}],
         TagSpecifications=[{"ResourceType": "instance", "Tags": tags}, {"ResourceType": "volume", "Tags": tags}],
+        **spot,
     )
     return response["Instances"][0]["InstanceId"]
 
@@ -945,6 +1037,24 @@ def find_handoff(layout: Layout, ws_hash: str, agent: Any) -> Optional[Handoff]:
     return Handoff(agent=agent.name, thread_id=thread, files=[(newest.relative_to(home).as_posix(), newest)])
 
 
+REMOTE_AGENTS = ("claude-code", "codex")
+
+
+def remote_agent(config: Config) -> str:
+    """
+    The agent a remote session runs, from its CLI, whatever the editor: the
+    session's own, or with an editor that brings its AI (Cursor, Kiro) the
+    configured `agent:` (Claude Code when none is named). The config is set
+    to it, with no editor.
+    """
+    agents = config.agents or config.config_agents[:1]
+    if len(agents) != 1 or agents[0] not in REMOTE_AGENTS:
+        raise RemoteError("a remote session runs one agent from its CLI, Claude Code or Codex (--agent); the "
+                          "editor does not matter")
+    config.agents, config.ide = list(agents), "vscode"
+    return agents[0]
+
+
 @dataclass
 class Plan:
     """What a remote start will do, worked out before anything leaves: shown to the user, who confirms it."""
@@ -968,8 +1078,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     remote = config.remote
     if not remote.enabled:
         raise RemoteError("remote sessions need remote.profile: the profile of the account that runs the instances")
-    if len(config.agents) != 1 or config.agents[0] not in ("claude-code", "codex"):
-        raise RemoteError("a remote session runs one agent from its CLI: Claude Code or Codex (--agent)")
+    remote_agent(config)
     profiles: list[str] = []
     if not config.no_aws:
         import boto3
@@ -981,10 +1090,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
         busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
         if busy:
             raise RemoteError(f"remote session {busy[0].id} still has the channel (one reader per bot): bring it "
-                              f"back first (cactus remote fetch {busy[0].id})")
+                              f"back first (cactus stop {busy[0].workspace})")
     check_tools()
     ws_hash = workspace_hash(str(workspace))
-    lines = [f"Instances: profile {remote.profile}, {remote.instance_type}, private address only, at most "
+    lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, private "
+             f"address only, at most "
              f"{remote.max_hours} h, stops after {remote.idle_minutes} min without new input",
              f"Agent: {config.agents[0]} ({'every tool' if remote.agent_permissions == 'all' else 'file edits'} "
              f"without asking, inside the container)",
@@ -1005,7 +1115,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
 
 def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
            confirm_send: Callable[[Plan], bool], say: Say = print, handoff: Optional[Handoff] = None,
-           remote_id: Optional[str] = None) -> RemoteState:
+           remote_id: Optional[str] = None, public_address: bool = False) -> RemoteState:
     """
     `cactus start --remote`, and the Web UI's: everything up to a running
     session on the instance. `confirm_send` sees the plan before anything
@@ -1035,14 +1145,14 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}", f"cactus: {remote_id}, the folder at the start")
 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
-                        region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
-                        stack=remote.stack)
+                        region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled)
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
     try:
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
-        outputs = stack_outputs(session, remote.stack)
+        found = resources(session, config)
+        state.stack = DEFAULT_REMOTE_STACK if found.stack_network else ""
         instance_account = session.client("sts").get_caller_identity()["Account"]
         accounts = profile_accounts(profiles)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
@@ -1056,12 +1166,13 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
                 + (", unless you renew them (/renew)." if config.remote.renew else "."))
         state.ends_by = bundle.data["ends_by"]
         state.save(layout)
-        if managed_network(outputs):
+        if found.stack_network:
             say("Starting the NAT gateway, the instance's way out (billed by the hour; deleted when no remote "
                 "instance is left)...")
-            ensure_nat(session.client("ec2"), outputs)
-        say("Starting the instance...")
-        state.instance_id = launch_instance(session, config, outputs, remote_id, ws_hash)
+            ensure_nat(session.client("ec2"), found.stack_network)
+        say(f"Starting the instance ({remote.instance_type}{', spot' if remote.spot else ''})...")
+        state.instance_id = launch_instance(session, config, found, remote_id, ws_hash,
+                                            public_address=public_address)
         state.launched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         state.save(layout)
         say(f"  {state.instance_id}: waiting for it to boot and register with Session Manager...")
@@ -1097,7 +1208,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         say(f"Remote session {remote_id} is running. You can close this computer"
             + (f": the agent's replies come on {config.channel.type}, and you answer there." if config.channel.enabled
                else "; the agent works alone (no channel), and its requests are refused."))
-        say(f"Back here: cactus remote fetch {remote_id}")
+        say(f"Back here: cactus stop {workspace}")
         return state
     except BaseException as e:
         interrupted = isinstance(e, KeyboardInterrupt)
@@ -1107,8 +1218,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.save(layout)
         if state.instance_id:
             what = "goes on by itself" if interrupted and state.status == STATUS_LAUNCHED else "is left as it is"
-            say(f"The instance {state.instance_id} {what}: cactus remote fetch {remote_id} "
-                f"(or cactus remote destroy {remote_id})")
+            say(f"The instance {state.instance_id} {what}: cactus stop {workspace} "
+                f"(or cactus stop --discard {remote_id})")
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1175,7 +1286,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         state.status = STATUS_DESTROYED
         state.save(layout)
         raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
-    outputs = stack_outputs(session, state.stack) if state.stack else {}
+    outputs = stack_outputs(session) if state.stack else {}
     if managed_network(outputs):
         ensure_nat(ec2, outputs)  # there while the instance is; made again if it was removed by hand
     if current in ("stopping", "stopped"):
@@ -1240,7 +1351,7 @@ def apply_result(layout: Layout, remote_id: str) -> Any:
 
 def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callable[[str], str] = input,
           say: Say = print) -> RemoteState:
-    """`cactus remote fetch`: the work and the records back, then the instance terminated (each asked first)."""
+    """`cactus stop` of a remote session: the work and the records back, then the instance terminated (each asked first)."""
     try:
         found = retrieve(layout, remote_id, stop_running=assume_yes, say=say)
     except StillRunning as e:
@@ -1273,7 +1384,7 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
     if assume_yes or confirm(f"Terminate the instance {state.instance_id} now?", prompt_input, True):
         destroy(layout, remote_id, say=say)
     else:
-        say(f"It stops by itself within the hour. Later: cactus remote destroy {remote_id}")
+        say(f"It stops by itself within the hour. Later: cactus stop --discard {remote_id}")
     return load_state(layout, remote_id)
 
 
@@ -1283,9 +1394,15 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
     if state.instance_id and state.status != STATUS_DESTROYED:
         session = session or aws_session(state.profile, state.region)
         ec2 = session.client("ec2")
+        # A persistent spot request would start a new instance in its place: cancelled first.
+        reservations = ec2.describe_instances(InstanceIds=[state.instance_id]).get("Reservations", [])
+        request = next((i.get("SpotInstanceRequestId") for r in reservations for i in r.get("Instances", [])
+                        if i.get("SpotInstanceRequestId")), None)
+        if request:
+            ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[request])
         ec2.terminate_instances(InstanceIds=[state.instance_id])
         say(f"{state.instance_id}: terminating (its volume is deleted with it).")
-        outputs = stack_outputs(session, state.stack) if state.stack else {}
+        outputs = stack_outputs(session) if state.stack else {}
         if managed_network(outputs) and find_nat(ec2, outputs["VpcId"]):
             say("Deleting the NAT gateway if no other remote instance needs it...")
             if release_nat(ec2, outputs):

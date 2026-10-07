@@ -73,6 +73,7 @@ DEFAULT_ASSISTANT = True
 # `remote:` - sessions on an EC2 instance of an account of their own (remote.py,
 # remotehost.py), for work that goes on while the user's computer is off. Off
 # until `remote.profile` names the profile whose account runs the instances.
+# The stack `cactus setup remote` deploys, which supplies what the config leaves out.
 DEFAULT_REMOTE_STACK = "cactus-remote"
 DEFAULT_REMOTE_INSTANCE_TYPE = "t3.large"
 DEFAULT_REMOTE_VOLUME_GB = 40
@@ -80,7 +81,7 @@ MIN_REMOTE_VOLUME_GB = 20
 MAX_REMOTE_VOLUME_GB = 500
 DEFAULT_REMOTE_MAX_HOURS = 8
 MAX_REMOTE_HOURS = 36  # the most a session token of an IAM user lasts, the longest source the instance gets
-DEFAULT_REMOTE_IDLE_MINUTES = 60
+DEFAULT_REMOTE_IDLE_MINUTES = 15
 MAX_REMOTE_IDLE_MINUTES = 24 * 60
 # What the agent may do in the container without a prompt nobody is there to
 # answer: `edits`, file edits (Claude Code's acceptEdits; its other tools only
@@ -90,7 +91,8 @@ REMOTE_AGENT_PERMISSIONS = ("edits", "all")
 DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
-STACK_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
+INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-profile/)?[\w+=,.@/-]{1,128}$")
+SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
 
 # `channel:` - a messaging app on the user's phone (channel.py): notifications
 # of local sessions, and for remote sessions the agent's replies, new input,
@@ -100,7 +102,8 @@ STACK_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
 CHANNEL_TELEGRAM = "telegram"
 # The services channel.py has a provider for (channel_telegram.py, ...); a test
 # keeps the two lists equal, so the config never accepts one there is no code for.
-CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram"}
+CHANNEL_SLACK = "slack"
+CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram", CHANNEL_SLACK: "Slack"}
 CHANNEL_TYPES = tuple(CHANNEL_TITLES)
 
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
@@ -390,25 +393,34 @@ class BudgetConfig:
 @dataclass
 class RemoteConfig:
     """
-    `remote:` - where and how remote sessions run (remote.py). `profile` is
-    the host profile of the account that runs the instances, normally a
-    sandbox account of its own, not one the sessions work on; nothing of the
-    sessions' accounts is deployed there. The instance stops by itself when
-    the agent has had no new input for `idle_minutes` after its last turn,
-    and after `max_hours` whatever happens. `renew` lets the user renew the
-    session's source credentials from the channel (/renew), off by default.
+    `remote:` - where and how remote sessions run (remote.py). Nothing needs
+    deploying first: `profile` is any profile of the account that runs the
+    instances (normally a sandbox account of its own) allowed to start them,
+    `subnet` a private subnet with a way out (its NAT), `instance_profile`
+    any instance profile allowed to use Systems Manager; the security group
+    is made at the first start when none is named. `cactus setup remote`
+    can deploy all three instead (a VPC included), and its stack then
+    supplies what the config leaves out.
+
+    The session ends when the agent has had no new input for `idle_minutes`
+    after its last turn, or after `max_hours`; with `end_with_credentials`,
+    also when the session's source credentials end (otherwise the agent goes
+    on without AWS). `renew` lets the user renew them from the channel.
     """
 
     profile: Optional[str] = None
     region: Optional[str] = None
-    instance_type: str = DEFAULT_REMOTE_INSTANCE_TYPE
     subnet: Optional[str] = None
+    instance_profile: Optional[str] = None
+    security_group: Optional[str] = None
+    instance_type: str = DEFAULT_REMOTE_INSTANCE_TYPE
+    spot: bool = True
     volume_gb: int = DEFAULT_REMOTE_VOLUME_GB
     max_hours: int = DEFAULT_REMOTE_MAX_HOURS
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
     agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
+    end_with_credentials: bool = False
     renew: bool = False
-    stack: str = DEFAULT_REMOTE_STACK
 
     @property
     def enabled(self) -> bool:
@@ -426,13 +438,18 @@ class ChannelConfig:
     what the agent read and wrote to a service outside the company; off, the
     user gets only that the turn ended. `totp`: approving a high-risk request
     (and /renew) from the phone also needs a code from an authenticator app,
-    so the channel's account alone cannot approve one.
+    so the channel's account alone cannot approve one. `voice`: a remote
+    session takes voice messages, transcribed on its instance and confirmed
+    by the user before they reach the agent.
     """
 
     type: Optional[str] = None
     notify: bool = True
     agent_replies: bool = True
     totp: bool = False
+    # Voice messages to a remote session, transcribed on its instance (transcribe.py)
+    # and sent to the agent once the user confirms the text.
+    voice: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -2045,42 +2062,38 @@ def parse_remote(value: Any) -> RemoteConfig:
         return RemoteConfig()
     if not isinstance(value, dict):
         raise ValueError("remote must be a mapping")
-    known = {"profile", "region", "instance_type", "subnet", "volume_gb", "max_hours", "idle_minutes",
-             "agent_permissions", "renew", "stack"}
+    known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
+             "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials", "renew"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
     remote = RemoteConfig()
-    profile = value.get("profile")
-    if profile is not None and (not isinstance(profile, str) or not PROFILE_PATTERN.match(profile)):
-        raise ValueError("remote.profile must be null or a profile name")
-    remote.profile = profile
-    region = value.get("region")
-    if region is not None and (not isinstance(region, str) or not REGION_PATTERN.match(region)):
-        raise ValueError("remote.region must be null or an AWS region name")
-    remote.region = region
-    if value.get("instance_type") is not None:
-        if not isinstance(value["instance_type"], str) or not INSTANCE_TYPE_PATTERN.match(value["instance_type"]):
-            raise ValueError("remote.instance_type must be an EC2 instance type (t3.large)")
-        remote.instance_type = value["instance_type"]
-    subnet = value.get("subnet")
-    if subnet is not None and (not isinstance(subnet, str) or not SUBNET_PATTERN.match(subnet)):
-        raise ValueError("remote.subnet must be null (a VPC cactus makes) or the id of a private subnet (subnet-...)")
-    remote.subnet = subnet
+
+    def text(key: str, pattern: re.Pattern, what: str) -> Optional[str]:
+        given = value.get(key)
+        if given is not None and (not isinstance(given, str) or not pattern.match(given)):
+            raise ValueError(f"remote.{key} must be null or {what}")
+        return given
+
+    remote.profile = text("profile", PROFILE_PATTERN, "a profile name")
+    remote.region = text("region", REGION_PATTERN, "an AWS region name")
+    remote.subnet = text("subnet", SUBNET_PATTERN, "the id of a private subnet (subnet-...)")
+    remote.instance_profile = text("instance_profile", INSTANCE_PROFILE_PATTERN, "an instance profile's name or ARN")
+    remote.security_group = text("security_group", SECURITY_GROUP_PATTERN, "a security group id (sg-...)")
+    remote.instance_type = text("instance_type", INSTANCE_TYPE_PATTERN, "an EC2 instance type (t3.large)") \
+        or DEFAULT_REMOTE_INSTANCE_TYPE
+    remote.spot = _bool_key(value, "spot", "remote", True)
     remote.volume_gb = _int_key(value, "volume_gb", "remote", DEFAULT_REMOTE_VOLUME_GB,
                                 MIN_REMOTE_VOLUME_GB, MAX_REMOTE_VOLUME_GB)
     remote.max_hours = _int_key(value, "max_hours", "remote", DEFAULT_REMOTE_MAX_HOURS, 1, MAX_REMOTE_HOURS)
-    remote.idle_minutes = _int_key(value, "idle_minutes", "remote", DEFAULT_REMOTE_IDLE_MINUTES, 5,
+    remote.idle_minutes = _int_key(value, "idle_minutes", "remote", DEFAULT_REMOTE_IDLE_MINUTES, 1,
                                    MAX_REMOTE_IDLE_MINUTES)
     if value.get("agent_permissions") is not None:
         if value["agent_permissions"] not in REMOTE_AGENT_PERMISSIONS:
             raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
         remote.agent_permissions = value["agent_permissions"]
+    remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
     remote.renew = _bool_key(value, "renew", "remote", False)
-    if value.get("stack") is not None:
-        if not isinstance(value["stack"], str) or not STACK_NAME_PATTERN.match(value["stack"]):
-            raise ValueError("remote.stack must be a CloudFormation stack name")
-        remote.stack = value["stack"]
     return remote
 
 
@@ -2090,10 +2103,10 @@ def parse_channel(value: Any) -> ChannelConfig:
         return ChannelConfig()
     if not isinstance(value, dict):
         raise ValueError("channel must be a mapping")
-    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp"})
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice"})
     if unknown:
-        raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the token and the pairing are kept in "
-                         f"~/.cactus/channel/: cactus channel setup)")
+        raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
+                         f"in ~/.cactus/channel/: Settings, or cactus channel setup)")
     channel = ChannelConfig()
     kind = value.get("type")
     if kind is not None and kind not in CHANNEL_TYPES:
@@ -2102,6 +2115,7 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.notify = _bool_key(value, "notify", "channel", True)
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False)
+    channel.voice = _bool_key(value, "voice", "channel", False)
     return channel
 
 

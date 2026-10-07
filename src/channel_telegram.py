@@ -22,10 +22,13 @@ import secrets
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Optional
 
 from .channel import (
+    MAX_AUDIO_BYTES,
+    MAX_AUDIO_SECONDS,
     MAX_BUTTON_DATA_BYTES,
     PairingStart,
     ChannelError,
@@ -91,6 +94,18 @@ class TelegramAPI:
     def get_me(self) -> dict[str, Any]:
         return self.call("getMe")
 
+    def fetch_file(self, path: str) -> bytes:
+        """A file of the bot's, by the path getFile gave (Telegram's file host, the token in the URL)."""
+        request = urllib.request.Request(f"{API_BASE}/file/bot{self._token}/{urllib.parse.quote(path)}")
+        try:
+            with self._open(request, 60) as response:
+                data = response.read(MAX_AUDIO_BYTES + 1)
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as e:
+            raise ChannelError(self._scrub(f"cannot fetch the voice message ({getattr(e, 'reason', None) or e})")) from None
+        if len(data) > MAX_AUDIO_BYTES:
+            raise ChannelError("the voice message is too large")
+        return data
+
     def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
         """Plain text (no parse mode: nothing the agent wrote can turn into markup), with buttons in one row."""
         params: dict[str, Any] = {"chat_id": int(chat), "text": message(text),
@@ -125,6 +140,11 @@ def parse_update(update: dict[str, Any], pairing: Pairing) -> Optional[Event]:
     sender, chat = msg.get("from") or {}, msg.get("chat") or {}
     if str(sender.get("id")) != pairing.user or str(chat.get("id")) != pairing.chat or chat.get("type") != "private":
         return None
+    voice = msg.get("voice") or msg.get("audio")
+    if isinstance(voice, dict) and isinstance(voice.get("file_id"), str):
+        if int(voice.get("duration") or 0) > MAX_AUDIO_SECONDS or int(voice.get("file_size") or 0) > MAX_AUDIO_BYTES:
+            return Event(kind="text", text="(a voice message too long to transcribe)", message_id=_id(msg.get("message_id")))
+        return Event(kind="voice", data=voice["file_id"][:256], message_id=_id(msg.get("message_id")))
     text = msg.get("text")
     if not isinstance(text, str) or not text.strip():
         return None
@@ -168,6 +188,13 @@ class TelegramMessenger(Messenger):
 
     def delete(self, message_id: str) -> None:
         self.api.call("deleteMessage", {"chat_id": int(self.pairing.chat), "message_id": int(message_id)})
+
+    def download(self, event: Event) -> bytes:
+        found = self.api.call("getFile", {"file_id": event.data})
+        path = found.get("file_path") if isinstance(found, dict) else None
+        if not isinstance(path, str) or ".." in path or path.startswith("/"):
+            raise ChannelError("Telegram gave no file for the voice message")
+        return self.api.fetch_file(path)
 
 
 def pair(api: TelegramAPI, code: str, seconds: int = PAIRING_SECONDS,
@@ -213,7 +240,9 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
     store.save_secret(PROVIDER, token)
     code = secrets.token_hex(4)
     bot = str(me.get("username", ""))
-    return PairingStart(code=code, link=f"https://t.me/{bot}?start={code}", bot=bot)
+    link = f"https://t.me/{bot}?start={code}"
+    return PairingStart(code=code, link=link, bot=bot, instructions=(
+        f"On your phone, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."))
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:

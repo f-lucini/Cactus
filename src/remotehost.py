@@ -25,7 +25,7 @@ instance, as a systemd unit, from start to shutdown:
    at `remote.max_hours`, or when the source credentials end (unless renewed
    with /renew, `remote.renew`, off by default); then the folder is committed
    on top of its snapshot, the secrets are deleted, the channel told, and the
-   instance shuts down (it stops: `cactus remote fetch` brings the work back).
+   instance shuts down (it stops: `cactus stop <workspace>` brings the work back).
 
 /renew: in the last hour of the source credentials, `/renew <code>` starts an
 IAM Identity Center device sign-in here, sends its link to the channel and
@@ -68,14 +68,16 @@ MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
 DEVICE_SIGN_IN_SECONDS = 300
 REQUEST_ID = re.compile(r"^req-\d{1,20}$")
+VOICE_CONFIRM_SECONDS = 15 * 60
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 HELP = ("Reply with text to give the agent its next instruction.\n"
         "/status: the session now\n"
-        "/stop: end the session (its work stays on the instance for cactus remote fetch)\n"
+        "/stop: end the session (its work waits on the instance until you bring it back)\n"
         "/revoke: take the session's AWS credentials away\n"
         "/approve <request> [code], /deny <request>: answer a permission request\n"
-        "/renew <code>: sign in again for the session's AWS credentials (when remote.renew is on)")
+        "/renew <code>: sign in again for the session's AWS credentials (when remote.renew is on)\n"
+        "A voice message (with channel.voice): its text comes back, and /y sends it to the agent")
 
 
 def _now() -> datetime:
@@ -239,10 +241,13 @@ class RemoteHost:
         self.messenger: Optional[Messenger] = None
         self._stop_polling = threading.Event()
         self.warned_end = False
+        self.said_ended = False
         self.renewing = False
         self.finished = False
         self.last_reply = ""
         self._last_sync = 0.0
+        # A voice message's text waiting for /y, and until when.
+        self.heard: Optional[tuple[str, float]] = None
 
     # --- records ------------------------------------------------------------------
 
@@ -418,11 +423,13 @@ class RemoteHost:
         self.container = start_container(Path(session.folder))
         self.write_state("running")
         end = self.source_end()
+        ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
         self.send(message(
             f"cactus · remote session {self.id} started on {self.workspace.name}.",
-            f"It ends by {_hhmm(self.ends_by)}"
-            + (f", or when its AWS credentials end ({_hhmm(end)})" if end and end < self.ends_by else "")
-            + f", or {int(self.idle.total_seconds() // 60)} min after the agent's last turn without a reply.",
+            f"It ends {int(self.idle.total_seconds() // 60)} min after the agent's last turn without a reply, or by "
+            f"{_hhmm(self.ends_by)}" + (f", or when its AWS credentials end ({_hhmm(end)})" if ends_with else "")
+            + (f". Its AWS credentials last until {_hhmm(end)}." if end and not ends_with and end < self.ends_by
+               else "."),
             HELP))
         self.start_polling()
         self.start_turn(self.data["task"])
@@ -448,13 +455,19 @@ class RemoteHost:
         if event.kind == "button":
             self.on_button(event)
             return
+        if event.kind == "voice":
+            self.on_voice(event)
+            return
         text = event.text
         if not text.startswith("/"):
+            self.heard = None  # a typed message replaces a voice one not confirmed
             self.give_input(text)
             return
         words = text.split()
         command, args = words[0].split("@", 1)[0].lower(), words[1:]
-        if command in ("/start", "/help"):
+        if command in ("/y", "/yes"):
+            self.confirm_heard()
+        elif command in ("/start", "/help"):
             self.send(HELP)
         elif command == "/status":
             self.send(self.status_text())
@@ -469,6 +482,44 @@ class RemoteHost:
             self.renew(args[0] if args else None, event.message_id)
         else:
             self.send(f"Unknown command.\n\n{HELP}")
+
+    # --- voice messages -------------------------------------------------------------
+
+    def on_voice(self, event: Event) -> None:
+        """Fetched and transcribed here, off the main loop; the text comes back to be confirmed."""
+        if not self.config.channel.voice or self.messenger is None:
+            self.send("Voice messages are off for this session (channel.voice): send text.")
+            return
+        self.send("Transcribing your voice message...")
+        messenger = self.messenger
+
+        def work() -> None:
+            from .transcribe import transcribe
+            try:
+                text = transcribe(messenger.download(event))
+            except Exception as e:  # said on the phone; the session goes on
+                self.events.put(("heard", f"!{type(e).__name__}: {str(e)[:200]}"))
+                return
+            self.events.put(("heard", text))
+        threading.Thread(target=work, name="cactus-voice", daemon=True).start()
+
+    def on_heard(self, text: str) -> None:
+        if text.startswith("!"):
+            self.send(f"The voice message could not be transcribed ({text[1:]}): send text.")
+            return
+        if not text.strip():
+            self.send("No words in that voice message: send it again, or text.")
+            return
+        self.heard = (text, time.monotonic() + VOICE_CONFIRM_SECONDS)
+        self.send(message("I heard:", untrusted(text), "/y sends it to the agent as it is; or send text instead."))
+
+    def confirm_heard(self) -> None:
+        heard, self.heard = self.heard, None
+        if heard is None or time.monotonic() > heard[1]:
+            self.send("Nothing to confirm: send a voice message, or text.")
+            return
+        self.log_decision(action="voice-confirmed", channel_user=self.channel_user)
+        self.give_input(heard[0])
 
     def on_button(self, event: Event) -> None:
         meaning = self.buttons.redeem(event.data)
@@ -742,7 +793,7 @@ class RemoteHost:
                         print(f"renew: sign-out failed ({type(e).__name__})", flush=True)
                     token = ""  # nosec B105: dropping the token, not a password
             end = self.source_end()
-            self.warned_end = False
+            self.warned_end = self.said_ended = False
             self.log_decision(action="renewed", profiles=renewed)
             self.send(f"Renewed: {', '.join(renewed)}" + (f", until {_hhmm(end)}." if end else "."))
         except Exception as e:
@@ -772,16 +823,22 @@ class RemoteHost:
     def check_limits(self) -> None:
         now = _now()
         if (self.root / "stop").exists():
-            self.finish("stopped from your computer (cactus remote fetch)")
+            self.finish("stopped from your computer")
         elif now >= self.ends_by:
             self.finish("the time limit (remote.max_hours)")
-        elif (end := self.source_end()) and now >= end - END_MARGIN:
+        elif (end := self.source_end()) and now >= end - END_MARGIN and self.config.remote.end_with_credentials:
             self.finish("the session's AWS credentials ended")
+        elif end and now >= end and not self.said_ended:
+            self.said_ended = True
+            self.send(f"The session's AWS credentials ended at {_hhmm(end)}: the agent goes on without AWS access "
+                      f"until the session ends.")
         elif end and now >= end - WARN_BEFORE_END and not self.warned_end:
             self.warned_end = True
             renew = (" Renew them with /renew <code> from your authenticator app." if self.config.remote.renew
                      and self.renew_info else "")
-            self.send(f"The session's AWS credentials end at {_hhmm(end)}, and the session with them.{renew}")
+            after = ("and the session with them" if self.config.remote.end_with_credentials
+                     else "and the agent goes on without AWS access")
+            self.send(f"The session's AWS credentials end at {_hhmm(end)}, {after}.{renew}")
         elif not self.busy and self.idle_since and now - self.idle_since >= self.idle:
             self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
 
@@ -792,6 +849,8 @@ class RemoteHost:
                     kind, payload = self.events.get_nowait()
                     if kind == "turn":
                         self.on_turn(payload)
+                    elif kind == "heard":
+                        self.on_heard(payload)
                     else:
                         self.on_event(payload)
                     if self.finished:
@@ -841,8 +900,8 @@ class RemoteHost:
         self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                          last_reply=self.last_reply[:4000])
         self.send(message(f"Remote session {self.id} ended: {reason}.",
-                          f"Its work stays on the instance, which stops now. On your computer: "
-                          f"cactus remote fetch {self.id}"))
+                          "Its work stays on the instance, which stops now. Back at your computer: Bring back in "
+                          f"the Web UI's Sessions, or cactus stop on the folder ({self.workspace.name})."))
         self.shutdown()
 
     def fail(self, error: str) -> None:
@@ -853,7 +912,7 @@ class RemoteHost:
                 self.session.stop()
         except Exception:
             traceback.print_exc()
-        # Whatever the agent did before the failure is kept for `cactus remote fetch`.
+        # Whatever the agent did before the failure is kept, to be brought back.
         result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
         self.wipe_secrets()
         self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])

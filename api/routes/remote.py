@@ -6,7 +6,7 @@ session carried on remotely, and bringing one back.
 Starting and bringing back take minutes (an instance boots, an image is
 built), so each runs as a job in a thread of this server: the page polls
 `GET /remote` for its lines, as a terminal would print them. A job's lines
-are the same text `cactus start --remote` and `cactus remote fetch` print.
+are the same text `cactus start --remote` and `cactus stop` print.
 """
 
 import threading
@@ -30,6 +30,7 @@ from cactus.remote import (
     load_state,
     new_remote_id,
     plan,
+    remote_agent,
     retrieve,
 )
 
@@ -114,10 +115,14 @@ def _carry_on(config: Config, layout: Layout, workspace: Path, session_id: str) 
         manager.stop_session(session_id)
     if layout.active_file(workspace_hash(str(workspace))).exists() and not stop_workspace(str(workspace), layout):
         raise ValueError("the session running on this workspace did not stop")
-    agents = config.agent_records
-    handoff = find_handoff(layout, workspace_hash(str(workspace)), agents[0]) if len(agents) == 1 else None
+    try:
+        remote_agent(config)
+    except RemoteError as e:
+        raise ValueError(str(e)) from e
+    handoff = find_handoff(layout, workspace_hash(str(workspace)), config.agent_records[0])
     if handoff is None:
-        raise ValueError("no conversation of the agent on this workspace to carry on")
+        raise ValueError(f"no conversation of {config.agent_records[0].title} on this workspace to carry on (a "
+                         f"session of the editor's own AI has none cactus can resume)")
     return handoff
 
 

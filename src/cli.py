@@ -40,7 +40,7 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 # In the order of the help: the everyday command first, the one-off setup last.
 # `report` is the earlier name of `scan`, still accepted (and still what a
 # session started before the rename runs on its own afterwards).
-COMMANDS = ("start", "stop", "scan", "remote", "channel", "setup", "report")
+COMMANDS = ("start", "stop", "scan", "channel", "setup", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -52,9 +52,8 @@ TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspac
 # command -> (its argument, its line in the help), in the help's order
 COMMAND_HELP = {
     "start": ("<workspace>", "start a session and open the editor on its container"),
-    "stop": ("<workspace>", "stop the session running on a workspace"),
+    "stop": ("<workspace>", "stop a workspace's session; a remote one's work comes back"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "remote": ("<action>", "sessions on an EC2 instance: setup, list, fetch, destroy"),
     "channel": ("<action>", "the messaging app on your phone: setup, test"),
     "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
 }
@@ -170,7 +169,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if reason := unsupported_platform():
         print(f"Error: {reason}", file=sys.stderr)
         return 1
-    if args.command != "remote":
+    if args.command != "stop":
         print_remote_notices()
     try:
         return args.func(args)
@@ -298,8 +297,15 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(start)
     start.set_defaults(func=cmd_start)
 
-    stop = _command(sub, "stop", help=COMMAND_HELP["stop"][1], usage="cactus stop <workspace>")
-    stop.add_argument("workspace", help="the session's workspace directory")
+    stop = _command(sub, "stop", help=COMMAND_HELP["stop"][1], usage="cactus stop [options] <workspace>",
+                    description="Stop the session running on <workspace>. A remote session (start --remote) is\n"
+                                "stopped on its instance, its work and records come back (you are asked before\n"
+                                "they touch the folder), and its instance is terminated.",
+                    epilog="Docs: docs/remote.md")
+    stop.add_argument("workspace", help="the session's workspace directory, or a remote session's id")
+    stop.add_argument("--discard", action="store_true",
+                      help="a remote session: terminate its instance without bringing anything back")
+    stop.add_argument("-y", "--yes", action="store_true", help="a remote session: do not ask")
     _help_option(stop)
     stop.set_defaults(func=cmd_stop)
 
@@ -328,25 +334,6 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(scan)
     scan.set_defaults(func=cmd_scan)
 
-    remote = _command(
-        sub, "remote", help=COMMAND_HELP["remote"][1],
-        usage="cactus remote <setup|list|fetch|destroy> [options] [<id>]",
-        description="Sessions on an EC2 instance of an account of their own (remote.profile), for work that goes on\n"
-                    "while this computer is off: cactus start --remote --task TEXT <workspace> starts one.\n"
-                    "  setup    deploy the instance role and security group (once per account and region)\n"
-                    "  list     the remote sessions of this computer\n"
-                    "  fetch    bring a session's work and records back, then terminate its instance\n"
-                    "  destroy  terminate a session's instance without bringing anything back",
-        epilog="Docs: docs/remote.md",
-    )
-    remote.add_argument("action", choices=("setup", "list", "fetch", "destroy"), metavar="action")
-    remote.add_argument("remote_id", nargs="?", metavar="id", help="the remote session (fetch, destroy)")
-    remote.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm")
-    remote.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
-    remote.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
-    _help_option(remote)
-    remote.set_defaults(func=cmd_remote)
-
     channel = _command(
         sub, "channel", help=COMMAND_HELP["channel"][1],
         usage="cactus channel <setup|test> [options]",
@@ -374,7 +361,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "same and more (several roles, single accounts of an OU, source identity).",
         epilog=SETUP_EPILOG,
     )
-    setup.add_argument("file", type=Path, nargs="?", help="a setup file (YAML), instead of the options")
+    setup.add_argument("file", type=Path, nargs="?",
+                       help="a setup file (YAML), instead of the options; or `remote`: what remote sessions need")
     setup.add_argument("-p", "--permission", metavar="PROFILE[:ROLE]=POLICY",
                        help="deploy in this profile's account; POLICY is the role's ceiling")
     setup.add_argument("-m", "--management", metavar="PROFILE",
@@ -499,16 +487,17 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
 def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Any:
     """--continue: the workspace's session stopped if it runs, and its last conversation to carry on."""
     from .devcontainer import workspace_hash
-    from .remote import RemoteError, find_handoff
+    from .remote import RemoteError, find_handoff, remote_agent
 
     if layout.active_file(workspace_hash(str(workspace))).exists():
         print("Stopping the session running on this workspace, so the remote one starts from its files...")
         if not stop_workspace(str(workspace), layout):
             raise ValueError("the running session did not stop: stop it, then start the remote one")
-    agents = config.agent_records
-    handoff = find_handoff(layout, workspace_hash(str(workspace)), agents[0]) if len(agents) == 1 else None
+    remote_agent(config)
+    handoff = find_handoff(layout, workspace_hash(str(workspace)), config.agent_records[0])
     if handoff is None:
-        raise RemoteError("--continue: no conversation of the agent on this workspace to carry on")
+        raise RemoteError(f"--continue: no conversation of {config.agent_records[0].title} on this workspace to "
+                          f"carry on (a session of the editor's own AI has none cactus can resume)")
     return handoff
 
 
@@ -520,54 +509,6 @@ def print_remote_notices() -> None:
             print(line, file=sys.stderr)
     except Exception:  # nosec B110: a reminder must never stop a command
         pass
-
-
-def cmd_remote(args: argparse.Namespace) -> int:
-    from .remote import STATUS_DESTROYED, RemoteError, destroy, fetch, list_states, load_state, setup
-
-    layout = Layout()
-    try:
-        if args.action == "list":
-            states = list_states(layout)
-            if not states:
-                print("No remote session on this computer.")
-            for s in states:
-                print(f"  {s.id}  {s.status:<9}  {s.instance_id or '-':<19}  {s.profile}/{s.region}  {s.workspace}")
-            return 0
-        if args.action == "setup":
-            config = Config.load(config_path=args.config, org=selected_org(args))
-            remote = config.remote
-            if not remote.enabled:
-                raise RemoteError("set remote.profile first: the profile of the account that runs the instances")
-            print(f"Deploying stack {remote.stack} with profile {remote.profile}"
-                  f"{' in ' + remote.region if remote.region else ''}: an instance role limited to Session Manager, "
-                  f"and a security group with no inbound rule.")
-            if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
-                print("Nothing deployed.")
-                return 1
-            outputs = setup(remote.profile, remote.region, remote.stack, remote.subnet)
-            print(f"Ready: {outputs.get('InstanceProfileArn')}, {outputs.get('SecurityGroupId')}")
-            return 0
-        if not args.remote_id:
-            raise RemoteError(f"cactus remote {args.action} <id> (cactus remote list)")
-        if args.action == "fetch":
-            fetch(layout, args.remote_id, assume_yes=args.yes)
-            return 0
-        state = load_state(layout, args.remote_id)
-        if state.status == STATUS_DESTROYED:
-            print(f"{args.remote_id}: already terminated.")
-            return 0
-        if not args.yes and input(f"Terminate {state.instance_id} without bringing its work back? [y/N] ").strip() \
-                .lower() not in ("y", "yes"):
-            return 1
-        destroy(layout, args.remote_id)
-        return 0
-    except RemoteError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (ClientError, BotoCoreError) as e:
-        print(f"AWS error: {e}", file=sys.stderr)
-        return 1
 
 
 def cmd_channel(args: argparse.Namespace) -> int:
@@ -592,8 +533,7 @@ def cmd_channel(args: argparse.Namespace) -> int:
             print(service.secret_help[0].upper() + service.secret_help[1:])
             secret = getpass.getpass(f"{service.secret_label} (not shown): ")
         start = service.begin(store, secret)
-        print(f"\n{service.title}: on your phone, open {start.link}\nand tap Start (or send it: /start {start.code} "
-              f"to {start.bot}). Waiting up to 3 minutes...")
+        print(f"\n{service.title}: {start.instructions} Waiting up to 3 minutes...")
         pairing = service.finish(store, start)
         print(f"Paired with {pairing.username or pairing.user} on {service.title}.")
         if args.totp:
@@ -722,6 +662,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
                          plan_from_flags, write_client_settings)
 
     print_banner()
+    if args.file and str(args.file) == "remote" and not args.file.exists():
+        return setup_remote(args)
     try:
         if args.file:
             given = [flag for flag, name in SETUP_PLAN_OPTIONS if getattr(args, name, None)]
@@ -776,8 +718,64 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def setup_remote(args: argparse.Namespace) -> int:
+    """`cactus setup remote`, optional: the instance role, a security group and a VPC for remote sessions."""
+    from .remote import RemoteError, setup
+
+    remote = Config.load(config_path=args.config, org=selected_org(args)).remote
+    profile = args.profile or remote.profile
+    if not profile:
+        print("Error: name the profile of the account that runs the instances: remote.profile, or --profile",
+              file=sys.stderr)
+        return 1
+    region = args.region or remote.region
+    print(f"Deploying what remote sessions need with profile {profile}{' in ' + region if region else ''}: an "
+          f"instance role limited to Session Manager, a security group with no inbound rule, and "
+          f"{'your subnet ' + remote.subnet if remote.subnet else 'a VPC with a private subnet'}.")
+    if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing deployed.")
+        return 1
+    try:
+        outputs = setup(profile, region, remote.subnet)
+    except RemoteError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    print(f"Ready: subnet {outputs.get('SubnetId')}, {outputs.get('InstanceProfileArn')}, "
+          f"{outputs.get('SecurityGroupId')}. Remote sessions use them when the config names none.")
+    return 0
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
-    return 0 if stop_workspace(str(resolve_workspace(args.workspace))) else 1
+    from .remote import OPEN_STATUSES, REMOTE_ID_PATTERN, RemoteError, destroy, fetch, list_states
+
+    layout = Layout()
+    remote = None
+    if REMOTE_ID_PATTERN.match(args.workspace):
+        remote = args.workspace
+    else:
+        workspace = str(resolve_workspace(args.workspace))
+        remote = next((s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES
+                       and s.instance_id), None)
+        if remote is None:
+            return 0 if stop_workspace(workspace) else 1
+    try:
+        if args.discard:
+            if not args.yes and input(f"Terminate remote session {remote}'s instance without bringing its work "
+                                      f"back? [y/N] ").strip().lower() not in ("y", "yes"):
+                return 1
+            destroy(layout, remote)
+        else:
+            fetch(layout, remote, assume_yes=args.yes)
+    except RemoteError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_scan(args: argparse.Namespace) -> int:

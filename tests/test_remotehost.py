@@ -279,9 +279,13 @@ class TestTurnsAndLimits:
         h.check_limits()
         assert ended == ["no new input for 60 minutes"]
 
-    def test_stop_file_and_credentials(self, host):
-        h = host(end_in=timedelta(minutes=3))
+    def test_the_credentials_end_the_session_only_when_asked(self, host):
+        h = host(end_in=timedelta(minutes=-1))
         ended = []
+        h.finish = ended.append
+        h.check_limits()
+        assert ended == [] and "goes on without AWS" in h.client.sent[-1][0]
+        h = host(remote={"end_with_credentials": True}, end_in=timedelta(minutes=3))
         h.finish = ended.append
         h.check_limits()
         assert ended == ["the session's AWS credentials ended"]
@@ -298,7 +302,7 @@ class TestTurnsAndLimits:
         assert state["status"] == "ended" and state["result"] == "a" * 40 and state["left_out"] == [".env"]
         assert h.session.stopped and not h.secrets.exists()
         assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
-        assert "cactus remote fetch" in h.client.sent[-1][0]
+        assert "Bring back" in h.client.sent[-1][0]
 
 
     def test_a_failure_keeps_the_work(self, host, monkeypatch):
@@ -318,6 +322,39 @@ class TestTurnsAndLimits:
         assert host(channel={"agent_replies": False}).reply_context() == []
         h.messenger = None
         assert h.reply_context() == []
+
+
+class TestVoice:
+    def test_off_unless_asked(self, host):
+        h = host()
+        h.on_event(Event(kind="voice", data="file-1"))
+        assert "Voice messages are off" in h.client.sent[-1][0]
+
+    def test_the_text_waits_for_y(self, host):
+        h = host(channel={"voice": True})
+        h.session = FakeSession()
+        h.on_heard("run the tests")
+        assert "I heard:" in h.client.sent[-1][0] and "│ run the tests" in h.client.sent[-1][0]
+        started = []
+        h.start_turn = started.append
+        h.on_event(Event(kind="text", text="/y"))
+        assert started == ["run the tests"]
+        h.on_event(Event(kind="text", text="/y"))
+        assert "Nothing to confirm" in h.client.sent[-1][0] and started == ["run the tests"]
+
+    def test_typed_text_replaces_a_voice_message_not_confirmed(self, host):
+        h = host(channel={"voice": True})
+        h.on_heard("delete everything")
+        started = []
+        h.start_turn = started.append
+        h.on_event(Event(kind="text", text="only list the files"))
+        h.on_event(Event(kind="text", text="/y"))
+        assert started == ["only list the files"]
+
+    def test_a_failed_transcription_is_said(self, host):
+        h = host(channel={"voice": True})
+        h.on_heard("!RuntimeError: no model")
+        assert "could not be transcribed" in h.client.sent[-1][0]
 
 
 class TestHandoff:
