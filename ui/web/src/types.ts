@@ -168,6 +168,11 @@ export type EscalationLevel = SessionEscalationLevel;
 /** The options of `cactus start`, spelled as on the command line. */
 export interface StartSessionOptions {
   workspace: string;
+  /** --remote: on an EC2 instance (remote:), no editor; the agent works on `task`. */
+  remote?: boolean | null;
+  task?: string | null;
+  /** A local session carried on remotely (its conversation resumed). */
+  continue_session?: string | null;
   permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n[@SOURCE]]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
@@ -212,6 +217,8 @@ export interface StartSessionOptions {
 
 export interface SessionStarted {
   session_id: string;
+  /** Set for a remote start: the remote session's id (src/remote.py), and no local session. */
+  remote_id?: string;
   status: string;
   options?: Partial<StartSessionOptions>;
   /** Set by /sessions/{id}/restart */
@@ -626,4 +633,35 @@ export interface SessionTimeline {
   scan_error?: string | null;
   items: TimelineItem[];
   notes: string[];
+}
+
+/** What a remote start would do and send (POST /api/remote/plan). */
+export interface RemotePlan {
+  lines: string[];
+  folder: string[];
+  git: boolean;
+  profiles: string[];
+}
+
+/** A long action on a remote session, and what it said so far. */
+export interface RemoteJob {
+  action: 'start' | 'fetch' | 'destroy';
+  lines: string[];
+  running: boolean;
+  error: string | null;
+  result: Record<string, unknown> | null;
+}
+
+/** A remote session of this computer (~/.cactus/remote/<id>/state.json), with its job if any. */
+export interface RemoteRow {
+  id: string;
+  status: string;
+  workspace: string;
+  instance_id?: string | null;
+  launched_at?: string;
+  ends_by?: string;
+  task?: string;
+  error?: string | null;
+  session_id?: string | null;
+  job: RemoteJob | null;
 }

@@ -38,7 +38,11 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
   if (options.region) parts.push('--region', options.region);
   if (options.org) parts.push('--org', shellQuote(options.org));
-  if (options.launch_ide === false) parts.push('--no-ide');
+  if (options.remote) {
+    parts.push('--remote', '--task', options.task ? shellQuote(options.task) : "'<task>'");
+  } else if (options.launch_ide === false) {
+    parts.push('--no-ide');
+  }
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');
 }

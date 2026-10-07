@@ -16,6 +16,7 @@ import { useCallback, useEffect, useId, useState, type CSSProperties, type React
 import * as api from '../api';
 import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, DefaultSelect, Field, PageHeader, colors, s } from '../ui';
+import { ChannelSetup } from '../components/ChannelSetup';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { BuiltInList, ListEditor } from '../components/ListEditor';
@@ -797,8 +798,8 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="remote.volume_gb" hint="Its encrypted disk (20-500).">
               {text(['remote', 'volume_gb'], config.remote.volume_gb, { type: 'number' })}
             </Field>
-            <Field label="remote.subnet" hint="Empty: the default VPC, with a public address and no inbound rule. A subnet needs a way out (NAT).">
-              {text(['remote', 'subnet'], config.remote.subnet || 'the default VPC', { mono: true })}
+            <Field label="remote.subnet" hint="The instance never gets a public address. Empty: cactus makes a VPC with a private subnet, and a NAT gateway only while a remote instance exists. Or a private subnet of yours, with its own NAT. Then: cactus remote setup.">
+              {text(['remote', 'subnet'], config.remote.subnet || 'a VPC cactus makes', { mono: true })}
             </Field>
             <Field label="remote.stack" hint="The stack cactus remote setup deploys.">
               {text(['remote', 'stack'], config.remote.stack, { mono: true })}
@@ -812,11 +813,8 @@ function ConfigForm({ config, data, org, set }: {
           A messaging app on your phone: local sessions' notifications, and for remote sessions the agent's replies,
           your next instruction and your answers. Off until <code>channel.type</code> is set.
         </div>
-        <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
-          {config.channel.paired
-            ? <>Paired{config.channel.authenticator ? ', with an authenticator app' : ', no authenticator yet (cactus channel setup --totp)'}.</>
-            : <>Not paired yet: run <code>cactus channel setup</code> (your bot's token, then a code from your phone).</>}
-        </div>
+        <ChannelSetup type={String(getPath(data, ['channel', 'type']) ?? config.channel.type ?? '') || null}
+          paired={!!config.channel.paired} authenticator={!!config.channel.authenticator} />
         <div style={GRID}>
           <Field label="channel.type" hint="Where notifications, the agent's replies and your answers go. Empty: no channel.">
             {(id) => (
@@ -831,7 +829,7 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="channel.agent_replies" hint="Remote sessions send the agent's last message at the end of each turn. The agent is told to keep secrets and sensitive data out of it, and what looks like a credential is masked; still, it leaves through the messaging service. Off: you get only that the turn ended.">
             {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
           </Field>
-          <Field label="channel.totp" hint="High-risk requests (and /renew) are approved only with a code from your authenticator app; off, they cannot be approved from the phone.">
+          <Field label="channel.totp" hint="High-risk requests are approved from the phone only with a code from your authenticator app (set it up above); off, they cannot be approved from the phone.">
             {bool(['channel', 'totp'], config.channel.totp)}
           </Field>
         </div>

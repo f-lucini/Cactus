@@ -19,7 +19,7 @@
 
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, GitCredential, OrgList, StartSessionOptions } from '../types';
+import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, GitCredential, OrgList, RemotePlan, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
@@ -42,6 +42,8 @@ const minutes = (v: string): number | null => (v.trim() === '' ? null : Number(v
 
 interface NewSessionFormProps {
   onStarted: (sessionId: string) => void;
+  /** A remote start (src/remote.py): its id, and no local session to show. */
+  onRemoteStarted?: (remoteId: string) => void;
   /** Pre-fill the form from previous session options. */
   initialOptions?: Partial<StartSessionOptions>;
   /** Show a cancel button. */
@@ -50,7 +52,7 @@ interface NewSessionFormProps {
   submitLabel?: string;
 }
 
-export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabel }: NewSessionFormProps) {
+export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [orgs, setOrgs] = useState<OrgList | null>(null);
   // The organization whose settings apply ('' = the main config alone); starts
@@ -82,6 +84,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
   const [tokenBudget, setTokenBudget] = useState(initialOptions?.token_budget != null ? String(initialOptions.token_budget) : '');
   const [awsBudget, setAwsBudget] = useState(initialOptions?.aws_budget != null ? String(initialOptions.aws_budget) : '');
   const [launchIde, setLaunchIde] = useState(initialOptions?.launch_ide !== false);
+  // Where it runs: here, with the editor, or on an EC2 instance (remote:) working on `task`.
+  const [remote, setRemote] = useState(initialOptions?.remote === true);
+  const [task, setTask] = useState(initialOptions?.task || '');
+  const [plan, setPlan] = useState<RemotePlan | null>(null);
+  const [planning, setPlanning] = useState(false);
   const [egressAllow, setEgressAllow] = useState<string[]>(initialOptions?.egress_allow || []);
   const [egressDeny, setEgressDeny] = useState<string[]>(initialOptions?.egress_deny || []);
   const [egressUndeny, setEgressUndeny] = useState<string[]>(initialOptions?.egress_undeny || []);
@@ -219,7 +226,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       monitor_every: minutes(monitorEvery),
       token_budget: minutes(tokenBudget),
       aws_budget: minutes(awsBudget),
-      launch_ide: launchIde,
+      launch_ide: remote ? false : launchIde,
+      remote: remote || null,
+      task: remote ? task.trim() || null : null,
       create_workspace: false,
       config_path: configPath.trim() || null,
       // '' asks for the main config alone; null would mean "the one selected in Settings".
@@ -238,10 +247,12 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
     };
   }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
-      tokenBudget, awsBudget, launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
+      tokenBudget, awsBudget, launchIde, remote, task, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       globalPolicyFile, configPath, org, config, tokenHosts]);
 
   const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
+  // A plan is about one start: any change to it asks for a new one.
+  useEffect(() => { setPlan(null); }, [options]);
 
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
@@ -282,7 +293,11 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
     setError(null);
     try {
       const result = await api.startSession({ ...options, create_workspace: createWorkspace });
-      onStarted(result.session_id);
+      if (result.remote_id) {
+        onRemoteStarted?.(result.remote_id);
+      } else {
+        onStarted(result.session_id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start session');
     } finally {
@@ -430,6 +445,57 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
           <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={showAdvanced} />
         )}
       </Field>
+
+      <Field label="Where it runs" hint={config?.remote?.profile
+        ? 'A remote instance keeps working while this computer is off: you follow it from your phone, and bring its work back with Bring back.'
+        : 'Remote instances need remote.profile, in Settings (Remote sessions).'}>
+        {() => (
+          <div>
+            <label style={{ ...s.row, gap: 8, marginBottom: 4, cursor: 'pointer' }}>
+              <input type="radio" name="where" checked={!remote} onChange={() => { setRemote(false); setPlan(null); }} />
+              <span>This computer, in the editor</span>
+            </label>
+            <label style={{ ...s.row, gap: 8, cursor: config?.remote?.profile ? 'pointer' : 'not-allowed', opacity: config?.remote?.profile ? 1 : 0.55 }}>
+              <input type="radio" name="where" checked={remote} disabled={!config?.remote?.profile}
+                onChange={() => { setRemote(true); setPlan(null); }} />
+              <span>A remote instance{config?.remote?.profile ? <> (profile <code style={s.mono}>{config.remote.profile}</code>)</> : ''}</span>
+            </label>
+          </div>
+        )}
+      </Field>
+      {remote && (
+        <Field label="Task (--task)" hint="The agent's first instruction. It works on it with no editor; its replies come to your phone, where you give it the next one.">
+          {(id) => (
+            <textarea id={id} style={{ ...s.input, minHeight: 90, resize: 'vertical' }} value={task}
+              placeholder="Fix the failing tests in api/, then sum up what you changed in NOTES.md" onChange={(e) => setTask(e.target.value)} />
+          )}
+        </Field>
+      )}
+      {remote && (
+        <div style={{ marginBottom: 12 }}>
+          <Button kind="outline" small disabled={planning || !options.workspace} onClick={async () => {
+            setPlanning(true);
+            setError(null);
+            try {
+              setPlan(await api.planRemote(options));
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Failed to check the remote start');
+            } finally {
+              setPlanning(false);
+            }
+          }}>{planning ? 'Checking…' : 'Check what is sent'}</Button>
+          {plan && (
+            <div style={{ ...styles.note, marginTop: 8 }}>
+              {plan.lines.map((line) => <div key={line}>{line}</div>)}
+              <div style={{ marginTop: 6 }}>
+                {plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'
+                  : 'Not a git repository: cactus keeps a shadow repository for it, and the folder gets no .git:'}
+              </div>
+              {plan.folder.map((line) => <div key={line}>• {line}</div>)}
+            </div>
+          )}
+        </div>
+      )}
 
       <Button kind="link" onClick={() => setShowAdvanced((v) => !v)} style={{ paddingLeft: 0 }}>
         {showAdvanced ? '▾' : '▸'} Advanced
@@ -678,8 +744,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
 
       <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 12 }}>
         {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
-        <Button kind="primary" type="submit" disabled={submitting || !options.workspace}>
-          {submitting ? 'Starting…' : (submitLabel || 'Start session')}
+        <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (remote && (!task.trim() || !plan))}
+          title={remote && !plan ? 'Check what is sent first' : undefined}>
+          {submitting ? 'Starting…' : remote ? 'Start on the remote instance' : (submitLabel || 'Start session')}
         </Button>
       </div>
 

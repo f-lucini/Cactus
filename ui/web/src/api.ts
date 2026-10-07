@@ -20,6 +20,8 @@ import type {
   PermissionRequestInfo,
   PermissionStatement,
   PolicyFileSaved,
+  RemotePlan,
+  RemoteRow,
   ReportContent,
   ReportLevel,
   ReportSummary,
@@ -280,4 +282,55 @@ export async function getAssistant(): Promise<AssistantStatus> {
 
 export async function askAssistant(question: string, history: AssistantTurn[]): Promise<AssistantAnswer> {
   return apiFetch<AssistantAnswer>('/assistant/ask', { method: 'POST', body: JSON.stringify({ question, history }) });
+}
+
+// The phone channel (api/routes/channel.py): pairing a messaging service and the authenticator app.
+
+export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string }
+export interface AuthenticatorStarted { key: string; uri: string; qr_svg: string | null }
+
+export async function startPairing(secret?: string, type?: string | null): Promise<PairingStarted> {
+  return apiFetch('/channel/pairing', { method: 'POST', body: JSON.stringify({ secret: secret || null, type: type || null }) });
+}
+
+export async function waitForPairing(type?: string | null): Promise<{ type: string; title: string; username: string }> {
+  return apiFetch('/channel/pairing/wait', { method: 'POST', body: JSON.stringify({ type: type || null }) });
+}
+
+export async function sendTestMessage(type?: string | null): Promise<{ sent: string }> {
+  return apiFetch('/channel/test', { method: 'POST', body: JSON.stringify({ type: type || null }) });
+}
+
+export async function startAuthenticator(): Promise<AuthenticatorStarted> {
+  return apiFetch('/channel/authenticator', { method: 'POST' });
+}
+
+export async function verifyAuthenticator(code: string): Promise<{ saved: boolean }> {
+  return apiFetch('/channel/authenticator/verify', { method: 'POST', body: JSON.stringify({ code }) });
+}
+
+// Remote sessions (api/routes/remote.py).
+
+export async function planRemote(options: StartSessionOptions): Promise<RemotePlan> {
+  return apiFetch('/remote/plan', { method: 'POST', body: JSON.stringify(options) });
+}
+
+export async function getRemoteSessions(): Promise<RemoteRow[]> {
+  return apiFetch('/remote');
+}
+
+export async function fetchRemote(remoteId: string, stopRunning = false): Promise<{ status: string }> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/fetch`, { method: 'POST', body: JSON.stringify({ stop_running: stopRunning }) });
+}
+
+export async function applyRemote(remoteId: string): Promise<{ written: string[]; deleted: string[]; conflicts: string[]; elsewhere: string | null }> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/apply`, { method: 'POST' });
+}
+
+export async function destroyRemote(remoteId: string): Promise<{ status: string }> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/destroy`, { method: 'POST' });
+}
+
+export async function continueRemote(sessionId: string, task: string): Promise<SessionStarted> {
+  return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/continue-remote`, { method: 'POST', body: JSON.stringify({ task }) });
 }

@@ -9,6 +9,7 @@ import { useWebSocket } from '../hooks';
 import type { BudgetUsage, PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
 import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, baseName, colors, formatDate, s } from '../ui';
 import { NewSessionForm } from '../components/NewSessionForm';
+import { RemoteSessions } from '../components/RemoteSessions';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { SessionTimeline } from '../components/SessionTimeline';
 import { agentsAndEditor, cliCommand } from '../cli';
@@ -33,6 +34,9 @@ export function SessionsPage() {
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
   // Edit options before restarting a session
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
+  // Remote sessions: refreshed when one starts; a session carried on remotely, and its next instruction.
+  const [remoteRefresh, setRemoteRefresh] = useState(0);
+  const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
 
   const loadSessions = useCallback(async () => {
     try {
@@ -154,10 +158,16 @@ export function SessionsPage() {
             setSelectedId(id);
             setShowForm(false);
           }}
+          onRemoteStarted={() => {
+            setShowForm(false);
+            setRemoteRefresh((n) => n + 1);
+          }}
         />
       )}
 
       {error && <div style={s.error}>{error}</div>}
+
+      <RemoteSessions refreshKey={remoteRefresh} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 20, alignItems: 'start' }}>
         <div>
@@ -193,6 +203,14 @@ export function SessionsPage() {
         </div>
 
         <div style={{ ...s.card, minHeight: 300, position: 'sticky', top: 16, alignSelf: 'start', ...(selectedDetail ? {} : styles.emptyDetail) }}>
+          {selectedDetail && (
+            <div style={{ ...s.row, justifyContent: 'flex-end', marginBottom: 6 }}>
+              <Button kind="link" small title="Stops this session if it runs, and carries its conversation on, on an EC2 instance"
+                onClick={() => setContinuing({ sessionId: selectedDetail.session_id, task: '', busy: false, error: null })}>
+                Continue on a remote instance…
+              </Button>
+            </div>
+          )}
           {selectedDetail ? (
             <SessionDetailView
               detail={selectedDetail}
@@ -232,6 +250,33 @@ export function SessionsPage() {
             <Button kind="primary" onClick={() => handleRestart(confirmRestart.sessionId, true)} disabled={restarting !== null}>
               {restarting ? 'Starting…' : 'Create and start'}
             </Button>
+          </div>
+        </Modal>
+      )}
+
+      {continuing && (
+        <Modal title="Continue on a remote instance" onClose={() => setContinuing(null)} width={600}>
+          <p style={{ ...s.muted, marginBottom: 8 }}>
+            The session stops here if it runs; a remote one starts with its options and files, and the agent resumes
+            its conversation with this instruction. You follow it from your phone, and bring its work back here.
+          </p>
+          <textarea style={{ ...s.input, minHeight: 110, resize: 'vertical' }} value={continuing.task} autoFocus
+            placeholder="Go on with the migration; when the tests pass, sum up what is left in NOTES.md"
+            onChange={(e) => setContinuing({ ...continuing, task: e.target.value })} />
+          {continuing.error && <div style={{ ...s.error, marginTop: 8 }}>{continuing.error}</div>}
+          <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 12 }}>
+            <Button onClick={() => setContinuing(null)} disabled={continuing.busy}>Cancel</Button>
+            <Button kind="primary" disabled={continuing.busy || !continuing.task.trim()} onClick={async () => {
+              setContinuing({ ...continuing, busy: true, error: null });
+              try {
+                await api.continueRemote(continuing.sessionId, continuing.task.trim());
+                setContinuing(null);
+                setRemoteRefresh((n) => n + 1);
+                loadSessions();
+              } catch (e) {
+                setContinuing({ ...continuing, busy: false, error: e instanceof Error ? e.message : String(e) });
+              }
+            }}>{continuing.busy ? 'Stopping and starting…' : 'Stop here and continue remotely'}</Button>
           </div>
         </Modal>
       )}
