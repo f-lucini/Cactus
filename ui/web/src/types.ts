@@ -129,14 +129,17 @@ export interface BudgetUsage {
 export interface RemoteConfig {
   profile: string | null;
   region: string | null;
-  instance_type: string;
   subnet: string | null;
+  instance_profile: string | null;
+  security_group: string | null;
+  instance_type: string;
+  spot: boolean;
   volume_gb: number;
   max_hours: number;
   idle_minutes: number;
   agent_permissions: 'edits' | 'all';
+  end_with_credentials: boolean;
   renew: boolean;
-  stack: string;
 }
 
 /** channel: the messaging app on the phone (src/channel.py); off until `type` is set. */
@@ -146,6 +149,7 @@ export interface ChannelConfig {
   notify: boolean;
   agent_replies: boolean;
   totp: boolean;
+  voice: boolean;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
   /** An authenticator app was set up (`cactus channel setup --totp`). */

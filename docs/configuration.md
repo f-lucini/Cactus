@@ -14,8 +14,8 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 4. [Agent, editor and the container](#4-agent-editor-and-the-container)
 5. [Network and git](#5-network-and-git)
 6. [Reports and monitoring](#6-reports-and-monitoring)
-7. [Remote sessions](#7-remote-sessions)
-8. [Notifications and phone](#8-notifications-and-phone)
+7. [Remote](#7-remote)
+8. [Phone](#8-phone)
 9. [Advanced](#9-advanced)
 - [Files on your machine](#files-on-your-machine)
 
@@ -112,33 +112,39 @@ See [Network access](egress.md) and [Git security](git.md).
 
 **`logging_account`** is where the report's CloudTrail events come from. With `athena.enabled`, one query covers every account and region, instead of LookupEvents in each. `cactus setup --org` writes it in the organization's file ([The Athena table](aws-setup.md#the-athena-table)).
 
-## 7. Remote sessions
+## 7. Remote
 
-[Remote sessions](remote.md) on an EC2 instance. Off until `remote.profile` is set.
+[Remote sessions](remote.md). Off until `remote.profile` is set.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `remote.profile` | none (no remote sessions) | The profile of the account that runs the instances, normally a sandbox account of its own |
-| `remote.region` | the profile's | Where the instances run |
-| `remote.instance_type` | `t3.large` | x86 or Graviton |
-| `remote.volume_gb` | `40` | The instance's encrypted disk, 20 to 500 |
-| `remote.subnet` | a VPC cactus makes | The instance never gets a public address. Empty: `cactus remote setup` makes a VPC with a private subnet, and cactus runs a NAT gateway only while a remote instance exists. Or a private subnet of yours with its own NAT gateway |
+| `remote.profile` | none | The account that runs the instances |
+| `remote.subnet` | the stack's | A private subnet with a NAT gateway (no public address, ever) |
+| `remote.instance_profile` | the stack's | Any instance profile allowed to use Systems Manager |
+| `remote.security_group` | made at the first start | One with no inbound rule |
+| `remote.region` | the profile's | |
+| `remote.instance_type` | `t3.large` | |
+| `remote.spot` | `true` | Spot capacity; an interruption stops the instance |
+| `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
+| `remote.idle_minutes` | `15` | The session ends this long after the agent's last turn without a reply |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
-| `remote.idle_minutes` | `60` | How long after the agent's last turn the session waits for your reply before ending |
-| `remote.agent_permissions` | `edits` | What the agent does without asking, in the container: `edits` (file edits and `cactus-perm`) or `all` (every tool) |
-| `remote.renew` | `false` | [`/renew`](remote.md#renewing-the-credentials-from-your-phone) from the phone (IAM Identity Center profiles; needs `channel.totp`) |
-| `remote.stack` | `cactus-remote` | The stack `cactus remote setup` deploys |
+| `remote.agent_permissions` | `edits` | `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
+| `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
+| `remote.renew` | `false` | `/renew` from the phone (IAM Identity Center profiles; needs `channel.totp`) |
 
-## 8. Notifications and phone
+"The stack's": what `cactus setup remote` deployed, when the config names none.
 
-A [messaging app on your phone](remote.md#setting-it-up). Off until `channel.type` is set; it works with or without remote sessions.
+## 8. Phone
+
+[Your phone](remote.md#your-phone). Off until `channel.type` is set.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `channel.type` | none | The messaging service: `telegram` for now. Its secret (the bot's token) and the pairing are kept in `~/.cactus/channel/` by *Pair* in Settings or `cactus channel setup`, never here |
-| `channel.notify` | `true` | Local sessions send their notifications to the phone too (answers stay on the computer) |
-| `channel.agent_replies` | `true` | Remote sessions send the agent's last message at the end of each turn; the agent is told to keep secrets and sensitive data out of it, and what looks like a credential is masked. `false`: only that the turn ended |
-| `channel.totp` | `false` | High-risk requests (and `/renew`) are approved from the phone only with a code from an authenticator app (*Set it up* in Settings, or `cactus channel setup --totp`) |
+| `channel.type` | none | `telegram` or `slack`. The bot token and the pairing are kept in `~/.cactus/channel/` (Settings, or `cactus channel setup`) |
+| `channel.notify` | `true` | Local sessions' notifications too (answers stay on the computer) |
+| `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
+| `channel.totp` | `false` | High-risk requests (and `/renew`) approved only with an authenticator code |
+| `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 
 ## 9. Advanced
 
@@ -168,7 +174,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
 | `claude-auth/`, `codex-auth/`, `kiro-auth/` | The shared logins | Copied into each workspace |
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
-| `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted when its instance is) | Never |
-| `remote/shadow/` | The folders' [shadow repositories](remote.md#a-folder-that-is-not-a-git-repository): snapshots and results | Never |
-| `channel/` | The phone channel's bot token, pairing and authenticator seed | Never (a remote session's instance gets a copy, in memory) |
+| `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
+| `remote/shadow/` | The folders' shadow repositories (remote sessions' snapshots and results) | Never |
+| `channel/` | The phone's bot token, pairing and authenticator seed | Never (a remote session's instance gets a copy, in memory) |
 | `analyzer-token`, `notifications.jsonl` | Optional analysis token; notifications | Never |

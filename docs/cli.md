@@ -15,11 +15,10 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | Command | What it does |
 |---|---|
 | `cactus start <workspace>`, or `cactus <workspace>` | Starts a session: you confirm its roles and policies, the editor opens, and Cactus renews credentials and answers requests until you stop it |
-| `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died |
+| `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died. A [remote](remote.md) one's work comes back (`--discard`: not) |
 | `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
-| `cactus remote setup\|list\|fetch\|destroy` | [Remote sessions](remote.md): deploy what the instances need, list them, bring one's work back, terminate one |
-| `cactus channel setup\|test` | [Your phone](remote.md#setting-it-up): pair a Telegram bot (`--totp`: and an authenticator app), send a test message |
-| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table |
+| `cactus channel setup\|test` | [Your phone](remote.md#your-phone): pair a Telegram or Slack bot (`--totp`: and an authenticator app), send a test message |
+| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `cactus setup remote`: what [remote sessions](remote.md) can use |
 
 One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 
@@ -64,7 +63,7 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 | `--region REGION` | STS region (default: each profile's) |
 | `--org NAME` | The organization settings (default: the one selected in the Web UI) |
 | `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
-| `--remote` | Run the session on an EC2 instance ([Remote sessions](remote.md)), with no editor: the agent works on `--task`, and you follow it from your phone |
+| `--remote` | Run the session on an EC2 instance ([Remote sessions](remote.md)): the agent works on `--task`, and you follow it from your phone. `--continue`: carry on the workspace's last conversation |
 | `--task TEXT`, `--task-file PATH` | With `--remote`: the agent's first instruction |
 
 ### KEY=VALUE options

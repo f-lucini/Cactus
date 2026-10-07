@@ -286,7 +286,7 @@ export async function askAssistant(question: string, history: AssistantTurn[]): 
 
 // The phone channel (api/routes/channel.py): pairing a messaging service and the authenticator app.
 
-export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string }
+export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string; instructions: string }
 export interface AuthenticatorStarted { key: string; uri: string; qr_svg: string | null }
 
 export async function startPairing(secret?: string, type?: string | null): Promise<PairingStarted> {

@@ -762,47 +762,55 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Sessions that go on while this computer is off (<code>cactus start --remote --task …</code>), on an EC2
-          instance of an account of their own. Off until <code>remote.profile</code> is set; with the next section,
-          you follow and answer them from your phone.
+          Sessions on an EC2 instance that go on while this computer is off. Nothing to deploy first: a profile,
+          a private subnet and an instance profile with Systems Manager are enough.
         </div>
         <div style={GRID}>
-          <Field label="remote.profile" hint="The profile of the account that runs the instances, normally a sandbox account of its own. Empty: no remote sessions.">
-            {text(['remote', 'profile'], config.remote.profile || 'none', { mono: true })}
+          <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
+            {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}
           </Field>
-          <Field label="remote.region" hint="Empty: the profile's region.">
-            {text(['remote', 'region'], config.remote.region || "the profile's", { mono: true })}
+          <Field label="remote.subnet" hint="A private subnet with a NAT gateway: the instance never gets a public address.">
+            {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
-          <Field label="remote.max_hours" hint="The instance stops after this, whatever happens (1-36).">
-            {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}
+          <Field label="remote.instance_profile" hint="Any instance profile allowed to use Systems Manager (AmazonSSMManagedInstanceCore).">
+            {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
           </Field>
-          <Field label="remote.idle_minutes" hint="After the agent's last turn, how long to wait for your reply before ending the session and stopping the instance.">
+          <Field label="remote.idle_minutes" hint="The session ends this long after the agent's last turn without your reply.">
             {text(['remote', 'idle_minutes'], config.remote.idle_minutes, { type: 'number' })}
           </Field>
-          <Field label="remote.agent_permissions" hint="What the agent does without asking, inside the container: file edits (and cactus-perm), or every tool. The session policy, the egress allowlist and allowed_tools stay the limits.">
+          <Field label="remote.max_hours" hint="The instance stops after this, whatever happens.">
+            {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}
+          </Field>
+          <Field label="remote.agent_permissions" hint="What the agent does without asking, in the container.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'agent_permissions']) ?? '')}
                 onChange={(v) => set(['remote', 'agent_permissions'], v || undefined)} configValue={d.remote.agent_permissions}
                 defaultTag="default" options={[{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]} />
             )}
           </Field>
-          <Field label="remote.renew" hint="/renew from the phone: sign in to IAM Identity Center again when the session's credentials end. Needs the channel with an authenticator. Off by default.">
-            {bool(['remote', 'renew'], config.remote.renew)}
-          </Field>
         </div>
-        <More title="The instance">
+        <More>
           <div style={GRID}>
-            <Field label="remote.instance_type" hint="x86 or Graviton.">
+            <Field label="remote.region" hint="Empty: the profile's.">
+              {text(['remote', 'region'], config.remote.region || "the profile's", { mono: true })}
+            </Field>
+            <Field label="remote.instance_type" hint="A t instance by default.">
               {text(['remote', 'instance_type'], config.remote.instance_type, { mono: true })}
             </Field>
-            <Field label="remote.volume_gb" hint="Its encrypted disk (20-500).">
+            <Field label="remote.spot" hint="Spot capacity: cheaper; an interruption stops the instance, and Bring back starts it again.">
+              {bool(['remote', 'spot'], config.remote.spot)}
+            </Field>
+            <Field label="remote.security_group" hint="Empty: made at the first start, with no inbound rule.">
+              {text(['remote', 'security_group'], config.remote.security_group || 'made by cactus', { mono: true })}
+            </Field>
+            <Field label="remote.volume_gb" hint="The encrypted disk.">
               {text(['remote', 'volume_gb'], config.remote.volume_gb, { type: 'number' })}
             </Field>
-            <Field label="remote.subnet" hint="The instance never gets a public address. Empty: cactus makes a VPC with a private subnet, and a NAT gateway only while a remote instance exists. Or a private subnet of yours, with its own NAT. Then: cactus remote setup.">
-              {text(['remote', 'subnet'], config.remote.subnet || 'a VPC cactus makes', { mono: true })}
+            <Field label="remote.end_with_credentials" hint="End the session when its AWS credentials end. Off: the agent goes on without AWS.">
+              {bool(['remote', 'end_with_credentials'], config.remote.end_with_credentials)}
             </Field>
-            <Field label="remote.stack" hint="The stack cactus remote setup deploys.">
-              {text(['remote', 'stack'], config.remote.stack, { mono: true })}
+            <Field label="remote.renew" hint="/renew from the phone: sign in to IAM Identity Center again. Needs the authenticator.">
+              {bool(['remote', 'renew'], config.remote.renew)}
             </Field>
           </div>
         </More>
@@ -810,27 +818,30 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={8}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          A messaging app on your phone: local sessions' notifications, and for remote sessions the agent's replies,
-          your next instruction and your answers. Off until <code>channel.type</code> is set.
+          A messaging app: local sessions' notifications; for remote sessions the agent's replies, your next
+          instruction and your answers.
         </div>
         <ChannelSetup type={String(getPath(data, ['channel', 'type']) ?? config.channel.type ?? '') || null}
-          paired={!!config.channel.paired} authenticator={!!config.channel.authenticator} />
+          services={d.channel_types} paired={!!config.channel.paired} authenticator={!!config.channel.authenticator} />
         <div style={GRID}>
-          <Field label="channel.type" hint="Where notifications, the agent's replies and your answers go. Empty: no channel.">
+          <Field label="channel.type" hint="Empty: no channel.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['channel', 'type']) ?? '')}
                 onChange={(v) => set(['channel', 'type'], v || undefined)} configValue={null}
                 configLabel="none" defaultTag="default" options={d.channel_types} />
             )}
           </Field>
-          <Field label="channel.notify" hint="Local sessions send their notifications there too (answers stay on this computer).">
+          <Field label="channel.notify" hint="Local sessions' notifications too.">
             {bool(['channel', 'notify'], config.channel.notify)}
           </Field>
-          <Field label="channel.agent_replies" hint="Remote sessions send the agent's last message at the end of each turn. The agent is told to keep secrets and sensitive data out of it, and what looks like a credential is masked; still, it leaves through the messaging service. Off: you get only that the turn ended.">
+          <Field label="channel.agent_replies" hint="The agent's reply at each turn's end; it is told to keep secrets out, and credentials are masked. Off: only that the turn ended.">
             {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
           </Field>
-          <Field label="channel.totp" hint="High-risk requests are approved from the phone only with a code from your authenticator app (set it up above); off, they cannot be approved from the phone.">
+          <Field label="channel.totp" hint="High-risk requests approved only with an authenticator code.">
             {bool(['channel', 'totp'], config.channel.totp)}
+          </Field>
+          <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
+            {bool(['channel', 'voice'], config.channel.voice)}
           </Field>
         </div>
       </Section>
@@ -899,8 +910,8 @@ const SECTIONS: [string, string, string, string][] = [
   ['settings-container', 'Agent, editor and the container', 'agents-and-editors', 'Agent, editor'],
   ['settings-network', 'Network and git', 'egress', 'Network, git'],
   ['settings-reports', 'Reports and monitoring', 'reports', 'Reports'],
-  ['settings-remote', 'Remote sessions', 'remote', 'Remote'],
-  ['settings-notify', 'Notifications and phone', 'remote#setting-it-up', 'Notify'],
+  ['settings-remote', 'Remote', 'remote', 'Remote'],
+  ['settings-notify', 'Phone', 'remote#your-phone', 'Phone'],
   ['settings-advanced', 'Advanced', 'configuration#9-advanced', 'Advanced'],
 ];
 
