@@ -1,6 +1,7 @@
 """Remote sessions, the instance's side (remotehost.py): the session, the channel and the agent's CLI faked."""
 
 import json
+import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -97,6 +98,14 @@ class FakeMessenger(Messenger):
 
     def delete(self, message_id):
         self.deleted.append(message_id)
+
+
+@pytest.fixture(autouse=True)
+def own_home(monkeypatch, tmp_path):
+    """Whatever the instance side would write in a home directory, never the developer's."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AWS_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
 
 
 @pytest.fixture
@@ -322,6 +331,23 @@ class TestTurnsAndLimits:
         assert host(channel={"agent_replies": False}).reply_context() == []
         h.messenger = None
         assert h.reply_context() == []
+
+
+def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, tmp_path):
+    """Its AWS config lives in the memory-only directory: the tests (and a computer) keep their own ~/.aws."""
+    home = tmp_path / "home"
+    (home / ".aws").mkdir(parents=True)
+    (home / ".aws" / "config").write_text("[profile mine]\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AWS_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
+    h = host()
+    h.write_aws_config()
+    assert os.environ["AWS_CONFIG_FILE"] == str(h.secrets / "aws-config")
+    assert "credential_process" in (h.secrets / "aws-config").read_text()
+    h.session = FakeSession()
+    h.wipe_secrets()
+    assert (home / ".aws" / "config").read_text() == "[profile mine]\n" and not h.secrets.exists()
 
 
 class TestVoice:

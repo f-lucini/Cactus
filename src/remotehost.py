@@ -6,8 +6,8 @@ instance, as a systemd unit, from start to shutdown:
 
 1. the session's profiles as AWS profiles of the instance's host whose
    credential_process reads the source credentials sent to /run/cactus (the
-   memory-only copy; ~/.aws here is the host's, never mounted in the
-   container), the folder checked out from its snapshot, the saved grants
+   memory-only copy, the AWS config file with them: never mounted in the
+   container, and nothing written in the home directory), the folder checked out from its snapshot, the saved grants
    and hosts of the workspace, the agent's login;
 2. the same `Session` a computer runs, with no editor: its policies, checks,
    egress proxy, journal, rotation and monitoring; the container started
@@ -312,9 +312,12 @@ class RemoteHost:
             if region:
                 lines.append(f"region = {region}")
             lines.append("")
-        aws = Path.home() / ".aws"
-        aws.mkdir(mode=0o700, exist_ok=True)
-        atomic_write(aws / "config", "\n".join(lines), 0o600)
+        # In the memory-only directory, named by the environment for this process and what it runs (the
+        # Session's boto3, credential_process): nothing of the host's home is written, or removed at the end.
+        config = self.secrets / "aws-config"
+        atomic_write(config, "\n".join(lines), 0o600)
+        os.environ["AWS_CONFIG_FILE"] = str(config)
+        os.environ["AWS_SHARED_CREDENTIALS_FILE"] = str(self.secrets / "aws-credentials-none")
 
     def checkout(self) -> None:
         """The folder from its snapshot: a clone the agent can use git in, without a remote."""
@@ -881,7 +884,6 @@ class RemoteHost:
     def wipe_secrets(self) -> None:
         self.remove_logins()
         shutil.rmtree(self.secrets, ignore_errors=True)
-        (Path.home() / ".aws" / "config").unlink(missing_ok=True)
 
     def finish(self, reason: str) -> None:
         if self.finished:
