@@ -14,7 +14,8 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 4. [Agent, editor and the container](#4-agent-editor-and-the-container)
 5. [Network and git](#5-network-and-git)
 6. [Reports and monitoring](#6-reports-and-monitoring)
-7. [Advanced](#7-advanced)
+7. [Remote sessions and phone](#7-remote-sessions-and-phone)
+8. [Advanced](#8-advanced)
 - [Files on your machine](#files-on-your-machine)
 
 ## 1. AWS access
@@ -110,7 +111,28 @@ See [Network access](egress.md) and [Git security](git.md).
 
 **`logging_account`** is where the report's CloudTrail events come from. With `athena.enabled`, one query covers every account and region, instead of LookupEvents in each. `cactus setup --org` writes it in the organization's file ([The Athena table](aws-setup.md#the-athena-table)).
 
-## 7. Advanced
+## 7. Remote sessions and phone
+
+[Remote sessions and your phone](remote.md). Both off until set; each works without the other.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `remote.profile` | none (no remote sessions) | The profile of the account that runs the instances, normally a sandbox account of its own |
+| `remote.region` | the profile's | Where the instances run |
+| `remote.instance_type` | `t3.large` | x86 or Graviton |
+| `remote.volume_gb` | `40` | The instance's encrypted disk, 20 to 500 |
+| `remote.subnet` | the default VPC | A subnet with a way out to the internet (a NAT gateway); in the default VPC the instance gets a public address and no inbound rule |
+| `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
+| `remote.idle_minutes` | `60` | How long after the agent's last turn the session waits for your reply before ending |
+| `remote.agent_permissions` | `edits` | What the agent does without asking, in the container: `edits` (file edits and `cactus-perm`) or `all` (every tool) |
+| `remote.renew` | `false` | [`/renew`](remote.md#renewing-the-credentials-from-your-phone) from the phone (IAM Identity Center profiles; needs `channel.totp`) |
+| `remote.stack` | `cactus-remote` | The stack `cactus remote setup` deploys |
+| `channel.type` | none | `telegram`. The bot's token and the pairing are kept in `~/.cactus/channel/` by `cactus channel setup`, never here |
+| `channel.notify` | `true` | Local sessions send their notifications to the phone too (answers stay on the computer) |
+| `channel.agent_replies` | `true` | Remote sessions send the agent's last message at the end of each turn; `false`: only that the turn ended |
+| `channel.totp` | `false` | High-risk requests (and `/renew`) are approved from the phone only with a code from an authenticator app (`cactus channel setup --totp`) |
+
+## 8. Advanced
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -138,4 +160,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
 | `claude-auth/`, `codex-auth/`, `kiro-auth/` | The shared logins | Copied into each workspace |
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
+| `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted when its instance is) | Never |
+| `remote/shadow/` | The folders' [shadow repositories](remote.md#a-folder-that-is-not-a-git-repository): snapshots and results | Never |
+| `channel/` | The phone channel's bot token, pairing and authenticator seed | Never (a remote session's instance gets a copy, in memory) |
 | `analyzer-token`, `notifications.jsonl` | Optional analysis token; notifications | Never |

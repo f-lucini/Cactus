@@ -1,0 +1,178 @@
+# Remote sessions and your phone
+
+A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You give it a task when you start it. From your phone you read its replies, send it the next instruction and answer its permission requests. When you are back, one command brings its work into your folder.
+
+Each half works on its own. Without a phone channel, a remote session works on its task alone and stops when it is done. Without remote sessions, the channel sends your local sessions' notifications to your phone.
+
+## What you need
+
+- **An AWS account for the instances**, normally a sandbox account of its own, not one the sessions work on. Its profile on your computer is `remote.profile`. Nothing is deployed in the session's accounts, and no account trusts another.
+- **The AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)** on your computer. Cactus reaches the instance only through Session Manager.
+- **Claude Code or Codex**, signed in on this computer once (or `auth: bedrock`). A remote session runs the agent from its CLI, with no editor.
+- **For the phone:** Telegram and a bot of your own (the next section). A developer with no company workspace can use it too.
+
+## Setting it up
+
+1. In the config, or in the Web UI's Settings (section 7):
+
+   ```yaml
+   remote:
+     profile: my-sandbox        # the account that runs the instances
+   channel:
+     type: telegram
+     totp: true                 # optional: high-risk approvals need a code from an authenticator app
+   ```
+
+2. Deploy the instances' role and security group, once per account and region:
+
+   ```bash
+   cactus remote setup
+   ```
+
+   It creates an instance role that can only register with Systems Manager, and a security group with no inbound rule.
+
+3. Pair your phone:
+
+   ```bash
+   cactus channel setup --totp
+   ```
+
+   1. In Telegram, ask @BotFather for a new bot (`/newbot`) and paste its token. The token is kept in `~/.cactus/channel/` and never in the config file.
+   2. Open the link `cactus channel setup` prints and tap *Start*. From then on, only your account in that private chat is listened to.
+   3. With `--totp`, add the key it shows to your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password...) and type a code to check it.
+
+   `cactus channel test` sends a test message.
+
+## Starting a remote session
+
+```bash
+cactus start --remote --task "Fix the failing tests in api/, then open a summary in NOTES.md" ~/proj -p dev=poweruser
+```
+
+It takes every option `cactus start` takes: profiles and policies, egress, budget, git tokens. `--task-file PATH` reads a longer instruction from a file. Before anything leaves your computer, Cactus shows:
+
+- the instance, the agent, and what the agent may do without asking (`remote.agent_permissions`);
+- the profiles and their policies;
+- what it will send from your folder, and what it leaves out.
+
+It asks once to confirm. It then starts the instance, installs Docker and the Dev Containers CLI, builds the tools image, starts the session and gives the agent its task. This takes several minutes the first time. Once it says *running*, you can close your computer.
+
+The agent works inside the same container a local session has: the same session policies, permission requests, egress allowlist, chat journal, monitoring and budget. `remote.agent_permissions` sets what it does without asking:
+
+| Value | What the agent may do without asking |
+|---|---|
+| `edits` (default) | Edit files and use `cactus-perm`. Other tools only where its own settings allow them. |
+| `all` | Every tool. The session policy, the egress allowlist and `allowed_tools` stay the limits. |
+
+Codex always runs with full access inside the container, as in a local session.
+
+### A folder that is not a git repository
+
+Remote sessions move files with git, through a *shadow repository* in `~/.cactus/remote/shadow/`. Your folder never gets a `.git`, and if it is already a repository, its history, branches and index are not touched.
+
+The folder goes as it is, uncommitted changes included. Its `.gitignore` files apply, and so does a list of caches and dependencies (`node_modules`, `.venv`, `.terraform`...). Cactus refuses to send, and lists:
+
+- files that look like secrets: `.env`, keys, `*.tfstate`, `*.tfvars`, `.npmrc`, `.aws/`...;
+- files over 50 MB;
+- repositories nested inside the folder.
+
+They stay on your computer. If the agent needs one of them, give it another way: a git token, a permission request.
+
+## From your phone
+
+At the end of each turn the agent's reply comes to the chat. It is marked as the agent's words, with links defanged so they cannot be tapped. Reply with text to give it its next instruction. A message sent while it is working becomes its next instruction.
+
+| Command | What it does |
+|---|---|
+| `/status` | Whether the agent is working, when the session ends, and the requests waiting |
+| `/stop` (or *End the session*) | End the session now. Its work stays on the instance. |
+| `/revoke` | Take the session's AWS credentials away |
+| `/approve <request> [code]`, `/deny <request>` | Answer a permission request |
+| `/renew <code>` | Sign in again for the session's credentials; only with `remote.renew` (see [below](#renewing-the-credentials-from-your-phone)) |
+
+**Permission requests come with their risk:**
+
+| Risk | When | How you approve it |
+|---|---|---|
+| Low | No warning, and the checks on requests ran and found nothing: Access Analyzer and the AI review, which `analysis.auto_minutes` turns on | *Approve* button. A network request: no warning. |
+| High | Everything else: identity actions, deletions, wildcards, a check that could not run, or checks that are off | `/approve req-3 123456` with a code from your authenticator app (`channel.totp`). Without the authenticator it cannot be approved from the phone: deny it, or leave it waiting. |
+
+An approval from the phone is for this session only. The code is accepted once and deleted from the chat. Every answer is recorded on the instance (`decisions.jsonl`).
+
+Without a channel nobody can answer, and every request is refused as in a session with no terminal.
+
+Live-monitoring and budget alerts come with *Revoke AWS credentials* and *End the session* buttons.
+
+## When it ends
+
+A remote session ends at the first of:
+
+- `/stop`;
+- `remote.idle_minutes` (60) after the agent's last turn without a reply from you;
+- `remote.max_hours` (8);
+- the end of the session's AWS credentials.
+
+How long the AWS credentials last depends on the profile:
+
+| Profile | How long its credentials last |
+|---|---|
+| IAM Identity Center | The permission set's session duration, 1 to 12 hours |
+| An IAM user | A session token of its own, for the session's hours |
+| A role profile | One hour |
+
+At the end, the instance commits your folder and deletes everything secret it was given: credentials, logins, tokens. It tells the chat, then stops itself. A shutdown set when it booted also stops it at `remote.max_hours`, whatever the session does. A stopped instance costs only its disk.
+
+## Bringing the work back
+
+Until you bring a session back, every `cactus` command, and the Web UI when it starts, reminds you:
+
+```bash
+cactus remote list
+cactus remote fetch r20261007-210512-a1b2c3
+```
+
+`fetch` starts the instance again if it stopped. If the session is still running, it asks before stopping it. Then it shows what the agent changed and asks before applying it:
+
+- **Your folder changed none of the same files since the start:** the changes are written into it, and files the agent deleted are removed.
+- **Otherwise:** the whole result goes to a new folder next to yours (`proj.cactus-<id>`), and yours is untouched.
+
+The session's records come back too: its chat journal, its requests and its metadata, so `cactus scan <session id>` reports on it like a local session. Then `fetch` offers to terminate the instance. `cactus remote destroy <id>` terminates it without bringing anything back.
+
+The agent's login travels to the instance. If the agent refreshed it there, the copy on your computer may need a new sign-in.
+
+## Renewing the credentials from your phone
+
+With `remote.renew: true` (off by default), a session whose profiles come from IAM Identity Center can outlast the permission set's session duration, up to `remote.max_hours`. It needs the channel with an authenticator (`channel.totp`).
+
+1. In the credentials' last hour, send `/renew <code>`, with a code from your authenticator app.
+2. The chat answers with an AWS sign-in link and a code. Open the link, check that the page shows the same code, and sign in.
+3. The instance gets new credentials for the session's permission sets. It signs out the sign-in it used and keeps nothing else.
+
+**Open a sign-in link only as the answer to your own `/renew`, sent seconds before.** The page is AWS's own, so its address proves nothing: someone who wants your sign-in can send you a real AWS link with their code. The agent cannot send you such a link (its text is never a link in the chat), but whoever controls your Telegram account or the bot could. That is why renewal is off by default.
+
+## Costs
+
+While it runs, the instance costs its hourly price, its disk, and a public IPv4 address (in the default VPC). Stopped, it costs its disk only. Terminating it deletes the disk. Check the prices for your region on the AWS pricing pages; Cactus does not compute them.
+
+## What leaves your computer, and where it goes
+
+- **To the instance, in the account of `remote.profile`:**
+  - the folder, minus what is listed above;
+  - the session's config;
+  - temporary credentials of the session's profiles. Long-term keys never go: an IAM user's become a session token. Your SSO login stays on your computer.
+  - the agent's login, git tokens, and the channel's token and authenticator key.
+
+  The secrets are kept in memory only (`/run`) and deleted when the session ends. The disk is encrypted.
+- **To Telegram:** the agent's replies (`channel.agent_replies`), the permission requests and the alerts. Telegram does not encrypt bot chats end to end. If what the agent works on must not leave the company, set `channel.agent_replies: false`: you then get only that a turn ended, and read the rest when you fetch. Your company may also have rules about which messaging services may carry work data.
+
+## Limits
+
+- One agent per session, Claude Code or Codex, from its CLI. Cursor's and Kiro's own AI, `no_role` profiles and the git clone mode are not supported remotely. Codex in a remote session is experimental.
+- One remote session at a time may use the channel: Telegram has one reader per bot.
+- Local sessions only *send* to the phone. Answering from the phone works for remote sessions.
+- Live monitoring on Bedrock (`analysis.engine: bedrock`) is off remotely; monitoring in the sandbox works.
+- An instance stopped by the end of a session does not start again on a message from the phone.
+
+## How it works
+
+[Remote sessions and the phone](design/remote.md) explains the design: why the host moves with the container, how the instance is reached and what it holds, the channel's tiers, and the renewal.

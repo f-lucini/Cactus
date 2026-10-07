@@ -226,7 +226,34 @@ budget:
 #     workgroup: cactus-audit
 
 # ============================================================================
-# 7. Advanced
+# 7. Remote sessions and phone                                  docs/remote.md
+# ============================================================================
+
+# Sessions on an EC2 instance, for work that goes on while this computer is off
+# (cactus start --remote --task TEXT <workspace>). Off until profile names the
+# account that runs the instances: a sandbox account of its own, prepared once
+# with `cactus remote setup`.
+# remote:
+#   profile: my-sandbox
+#   region: eu-west-1            # default: the profile's
+#   instance_type: t3.large
+#   volume_gb: 40
+#   subnet: null                 # default: the default VPC (public address, no inbound rule)
+#   max_hours: 8                 # the instance stops after this, whatever happens
+#   idle_minutes: 60             # after the agent's last turn without a reply
+#   agent_permissions: edits     # edits (file edits, cactus-perm) or all (every tool)
+#   renew: false                 # /renew from the phone (needs channel.totp)
+
+# The messaging app on your phone. `cactus channel setup` keeps the bot's token
+# and the pairing in ~/.cactus/channel/, never in this file.
+# channel:
+#   type: telegram
+#   notify: true                 # local sessions' notifications, sent only
+#   agent_replies: true          # remote sessions: the agent's reply at each turn's end
+#   totp: false                  # high-risk approvals need an authenticator code
+
+# ============================================================================
+# 8. Advanced
 # ============================================================================
 
 # Where organization files live (main file only). Each has this same schema and
