@@ -122,7 +122,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.region` | the profile's | Where the instances run |
 | `remote.instance_type` | `t3.large` | x86 or Graviton |
 | `remote.volume_gb` | `40` | The instance's encrypted disk, 20 to 500 |
-| `remote.subnet` | the default VPC | A subnet with a way out to the internet (a NAT gateway); in the default VPC the instance gets a public address and no inbound rule |
+| `remote.subnet` | a VPC cactus makes | The instance never gets a public address. Empty: `cactus remote setup` makes a VPC with a private subnet, and cactus runs a NAT gateway only while a remote instance exists. Or a private subnet of yours with its own NAT gateway |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.idle_minutes` | `60` | How long after the agent's last turn the session waits for your reply before ending |
 | `remote.agent_permissions` | `edits` | What the agent does without asking, in the container: `edits` (file edits and `cactus-perm`) or `all` (every tool) |
@@ -135,10 +135,10 @@ A [messaging app on your phone](remote.md#setting-it-up). Off until `channel.typ
 
 | Key | Default | Meaning |
 |---|---|---|
-| `channel.type` | none | The messaging service: `telegram` for now. Its secret (the bot's token) and the pairing are kept in `~/.cactus/channel/` by `cactus channel setup`, never here |
+| `channel.type` | none | The messaging service: `telegram` for now. Its secret (the bot's token) and the pairing are kept in `~/.cactus/channel/` by *Pair* in Settings or `cactus channel setup`, never here |
 | `channel.notify` | `true` | Local sessions send their notifications to the phone too (answers stay on the computer) |
 | `channel.agent_replies` | `true` | Remote sessions send the agent's last message at the end of each turn; the agent is told to keep secrets and sensitive data out of it, and what looks like a credential is masked. `false`: only that the turn ended |
-| `channel.totp` | `false` | High-risk requests (and `/renew`) are approved from the phone only with a code from an authenticator app (`cactus channel setup --totp`) |
+| `channel.totp` | `false` | High-risk requests (and `/renew`) are approved from the phone only with a code from an authenticator app (*Set it up* in Settings, or `cactus channel setup --totp`) |
 
 ## 9. Advanced
 

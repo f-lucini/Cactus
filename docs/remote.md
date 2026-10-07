@@ -23,27 +23,34 @@ Each half works on its own. Without a phone channel, a remote session works on i
      totp: true                 # optional: high-risk approvals need a code from an authenticator app
    ```
 
-2. Deploy the instances' role and security group, once per account and region:
+2. Deploy what the instances need, once per account and region:
 
    ```bash
    cactus remote setup
    ```
 
-   It creates an instance role that can only register with Systems Manager, and a security group with no inbound rule.
+   It creates an instance role that can only register with Systems Manager, a security group with no inbound rule, and the network. **An instance never has a public address**:
 
-3. Pair your phone:
+   | `remote.subnet` | Network |
+   |---|---|
+   | Empty (default) | Cactus makes a VPC with a private subnet for the instances, and a small public subnet for a NAT gateway only. A NAT gateway is billed by the hour whether it is used or not, so cactus creates it when a remote session starts and deletes it when no remote instance is left (at `fetch` or `destroy`). |
+   | A private subnet of yours | Used as it is. It must have a way out to the internet through its own NAT gateway; a subnet whose default route goes to an internet gateway (a public one) is refused. |
+
+3. Pair your phone, in the Web UI's Settings (section 8, *Notifications and phone*), or on a terminal:
 
    ```bash
    cactus channel setup --totp
    ```
 
-   1. In Telegram, ask @BotFather for a new bot (`/newbot`) and paste its token. The token is kept in `~/.cactus/channel/` and never in the config file.
-   2. Open the link `cactus channel setup` prints and tap *Start*. From then on, only your account in that private chat is listened to.
-   3. With `--totp`, add the key it shows to your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password...) and type a code to check it.
+   1. In Telegram, ask @BotFather for a new bot (`/newbot`), and give its token to *Pair* (or paste it in the terminal). The token is kept in `~/.cactus/channel/` and never in the config file, and never shown again.
+   2. Open the link it gives and tap *Start*. From then on, only your account in that private chat is listened to.
+   3. The authenticator app (Microsoft Authenticator, Google Authenticator, 1Password...): *Set it up* (or `--totp`) shows a key; add an account in the app with that key (or scan the QR code, shown when `qrencode` is installed), and type the code the app shows. The key is kept only once a code matches it. Then turn on `channel.totp`.
 
-   `cactus channel test` sends a test message.
+   *Send a test message* (or `cactus channel test`) checks it all.
 
 ## Starting a remote session
+
+In the Web UI: *New session*, *Where it runs: A remote instance*, the agent's first instruction in *Task*, then *Check what is sent* and *Start on the remote instance*. The session appears under *Remote* in Sessions, with what its instance is doing. On a terminal:
 
 ```bash
 cactus start --remote --task "Fix the failing tests in api/, then open a summary in NOTES.md" ~/proj -p dev=poweruser
@@ -66,6 +73,13 @@ The agent works inside the same container a local session has: the same session 
 
 Codex always runs with full access inside the container, as in a local session.
 
+### A session you are running: carry it on remotely
+
+In Sessions, open a session and choose *Continue on a remote instance…*, with the agent's next instruction. On a terminal, `cactus start --remote --continue --task "..." ~/proj`. The session stops here if it runs, a remote one starts with its options and its folder, and the agent resumes the same conversation there: its transcript goes with it, and the first turn picks it up with your instruction.
+
+### When the profiles are in the instances' account
+
+A session may use a profile of the account that runs the instances, even `remote.profile` itself. Then whatever its policy allows there, the session policy of those profiles also denies every way into the session's instance: commands and sessions through Systems Manager, SSH keys through Instance Connect, snapshots of its disk, changes to it, a stop. The deny names the instances by their `cactus:remote` tag, which the session cannot add or remove. It takes about 550 of the session policy's 2,048 characters.
 ### A folder that is not a git repository
 
 Remote sessions move files with git, through a *shadow repository* in `~/.cactus/remote/shadow/`. Your folder never gets a `.git`, and if it is already a repository, its history, branches and index are not touched.
@@ -124,7 +138,7 @@ At the end, the instance commits your folder and deletes everything secret it wa
 
 ## Bringing the work back
 
-Until you bring a session back, every `cactus` command, and the Web UI when it starts, reminds you:
+In the Web UI: *Bring back* on the session under *Remote*, then *Apply*. Until you bring a session back, every `cactus` command, and the Web UI when it starts, reminds you. On a terminal:
 
 ```bash
 cactus remote list
@@ -152,7 +166,7 @@ With `remote.renew: true` (off by default), a session whose profiles come from I
 
 ## Costs
 
-While it runs, the instance costs its hourly price, its disk, and a public IPv4 address (in the default VPC). Stopped, it costs its disk only. Terminating it deletes the disk. Check the prices for your region on the AWS pricing pages; Cactus does not compute them.
+While it runs, the instance costs its hourly price and its disk; stopped, its disk only; terminating it deletes the disk. In the network cactus makes, the NAT gateway costs its hourly price, its public address and the data it carries, from the start of a session until no remote instance is left: an instance that stopped at the end of its session keeps it until you bring it back or terminate it. Check the prices for your region on the AWS pricing pages; Cactus does not compute them.
 
 ## What leaves your computer, and where it goes
 
@@ -172,6 +186,7 @@ While it runs, the instance costs its hourly price, its disk, and a public IPv4 
 - Local sessions only *send* to the phone. Answering from the phone works for remote sessions.
 - Live monitoring on Bedrock (`analysis.engine: bedrock`) is off remotely; monitoring in the sandbox works.
 - An instance stopped by the end of a session does not start again on a message from the phone.
+- A voice message is not an instruction: only text is read.
 
 ## How it works
 

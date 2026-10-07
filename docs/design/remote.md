@@ -12,10 +12,11 @@ The computer still decides before the instance exists. It loads the config and e
 
 ## An account of its own, no trust between accounts
 
-The instances run in the account of `remote.profile`, normally a sandbox account. `cactus remote setup` deploys only two things there:
+The instances run in the account of `remote.profile`, normally a sandbox account. `cactus remote setup` deploys there:
 
 - **an instance role** with `AmazonSSMManagedInstanceCore`: it can register with Systems Manager and do nothing else;
-- **a security group** with no inbound rule, and outbound HTTPS and HTTP only (the package archive).
+- **a security group** with no inbound rule, and outbound HTTPS and HTTP only (the package archive);
+- **the network**, unless the user names a private subnet of theirs: a VPC whose instances live in a private subnet. An instance never has a public address: its way in is Session Manager, its way out a NAT gateway in a public subnet of its own. A NAT gateway is billed by the hour, used or not, so it is not part of the stack: cactus creates it when a session starts and deletes it, with its address, when the last remote instance of the VPC is terminated. A subnet of the user's must be private (no default route to an internet gateway) and have a way out.
 
 No role in the session's accounts trusts the instance. The instance gets the session's *source* credentials from the computer. A cross-account trust would have let the instance assume a role whenever it liked, and it would have needed a change in every account the sessions use.
 
@@ -38,6 +39,8 @@ When the session ends, the secrets are deleted and the instance stops, which cle
 
 The instance uses IMDSv2 only, with a hop limit of 1, and a `DOCKER-USER` rule drops the containers' traffic to the metadata service. A container never reaches the instance role, even though that role can do almost nothing.
 
+When the session itself works in the instances' account, its credentials could reach the instance's host from inside the container (a command through Systems Manager, an SSH key, a snapshot of its disk). The computer compares the accounts before the start, and the profiles of that account get a deny in their session policy on every instance tagged `cactus:remote`, the tag included, whatever else their policy allows.
+
 ## Reaching the instance
 
 The instance has no open port and no key pair:
@@ -57,6 +60,10 @@ A snapshot is the folder's files as they are. What looks like a secret and files
 The result is the folder on the instance, committed on top of the snapshot. It is applied only where the user's folder has not changed the same files since; otherwise all of it goes to a new folder. Git writes the files, and it refuses a path through a symbolic link. Deletions happen only inside the folder.
 
 Git runs with no system or global configuration, no hooks and no fsmonitor. It reads only the shadow repository's configuration, never the folder's.
+
+## A local session carried on
+
+The containers open the folder at the same path on the computer and on the instance (`/workspaces/<name>`), so the agent's transcript has the same place in its home on both. To carry a session on, the computer stops it, sends its newest transcript with the folder, and the instance's first turn resumes that conversation by its id with the user's next instruction.
 
 ## The agent with no editor
 
