@@ -125,6 +125,32 @@ export interface BudgetUsage {
   actions: string[];
 }
 
+/** remote: sessions on an EC2 instance of an account of their own (src/remote.py); off until `profile` is set. */
+export interface RemoteConfig {
+  profile: string | null;
+  region: string | null;
+  instance_type: string;
+  subnet: string | null;
+  volume_gb: number;
+  max_hours: number;
+  idle_minutes: number;
+  agent_permissions: 'edits' | 'all';
+  renew: boolean;
+  stack: string;
+}
+
+/** channel: the messaging app on the phone (src/channel.py); off until `type` is set. */
+export interface ChannelConfig {
+  type: 'telegram' | null;
+  notify: boolean;
+  agent_replies: boolean;
+  totp: boolean;
+  /** `cactus channel setup` was run here (never the token itself). */
+  paired?: boolean;
+  /** An authenticator app was set up (`cactus channel setup --totp`). */
+  authenticator?: boolean;
+}
+
 /** budget: in the config file (null: no limit). */
 export interface BudgetConfig {
   agent_tokens: number | null;
@@ -339,8 +365,8 @@ export interface NotificationRecord {
   report_path: string | null;
   workspace: string | null;
   time: string;
-  /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget. */
-  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session';
+  /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget; remote: a remote session's work to bring back. */
+  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote';
   /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
   actions?: ('stop' | 'revoke')[];
   read: boolean;
@@ -458,6 +484,10 @@ export interface ConfigResponse {
   egress: EgressConfig;
   /** A session's token and AWS budgets (none by default). */
   budget: BudgetConfig;
+  /** Remote sessions (none until remote.profile is set). */
+  remote: RemoteConfig;
+  /** The phone's messaging channel (none until channel.type is set). */
+  channel: ChannelConfig;
   /** The Web UI's help assistant. */
   assistant: boolean;
   /** The organization whose file this is (null: the main config). */
@@ -506,6 +536,10 @@ export interface ConfigResponse {
       agent_hosts: Record<string, string[]>; editor_hosts: Record<string, string[]>;
     };
     common_policies: PolicyOption[];
+    remote: RemoteConfig;
+    remote_agent_permissions: string[];
+    channel: ChannelConfig;
+    channel_types: string[];
     known_keys: string[];
     orgs_dir: string;
   };

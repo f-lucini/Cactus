@@ -514,6 +514,10 @@ class ConfigResponse(BaseModel):
     egress: dict[str, Any] = {}
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
+    # remote: sessions on an EC2 instance (remote.py); channel: the phone (channel.py), with
+    # `paired` and `authenticator` (whether `cactus channel setup` was run, never its secrets).
+    remote: dict[str, Any] = {}
+    channel: dict[str, Any] = {}
     assistant: bool = True
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.

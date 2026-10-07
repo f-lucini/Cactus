@@ -5,6 +5,7 @@ or as text), host profiles, and inline policies pasted in the UI.
 
 import hashlib
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,6 +17,10 @@ from botocore.exceptions import BotoCoreError
 
 from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
 from cactus.config import (
+    CHANNEL_TYPES,
+    REMOTE_AGENT_PERMISSIONS,
+    ChannelConfig,
+    RemoteConfig,
     ANALYSIS_ENGINE_CLAUDE,
     ANALYSIS_ENGINES,
     ANALYSIS_LEVELS,
@@ -171,6 +176,10 @@ DEFAULTS: dict[str, Any] = {
     "egress": {"mode": EGRESS_OPEN, "allow": [], "deny": [], "undeny": [], "packages": True, "analysis": False},
     "egress_modes": list(EGRESS_MODES),
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE, "pricing_profile": None},
+    "remote": asdict(RemoteConfig()),
+    "remote_agent_permissions": list(REMOTE_AGENT_PERMISSIONS),
+    "channel": asdict(ChannelConfig()),
+    "channel_types": list(CHANNEL_TYPES),
     "assistant": DEFAULT_ASSISTANT,
     # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
     "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
@@ -181,6 +190,14 @@ DEFAULTS: dict[str, Any] = {
     "common_policies": COMMON_POLICIES,
     "known_keys": sorted(KNOWN_KEYS),
 }
+
+
+def channel_status() -> dict[str, bool]:
+    """Whether the channel is paired and has an authenticator, from the files `cactus channel setup` writes."""
+    from cactus.channel import PAIRING_FILE, TOKEN_FILE, TOTP_SEED_FILE, ChannelStore
+
+    files = ChannelStore(Layout().channel).files()
+    return {"paired": TOKEN_FILE in files and PAIRING_FILE in files, "authenticator": TOTP_SEED_FILE in files}
 
 
 def _target(org: Optional[str]) -> Path:
@@ -345,6 +362,9 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "undeny": config.egress.undeny, "packages": config.egress.packages, "analysis": config.egress.analysis},
         budget={"agent_tokens": config.budget.agent_tokens, "aws_usd": config.budget.aws_usd,
                 "enforce": config.budget.enforce, "pricing_profile": config.budget.pricing_profile},
+        remote=asdict(config.remote),
+        # Whether `cactus channel setup` was run here: never the token or the seed.
+        channel={**asdict(config.channel), **channel_status()},
         assistant=config.assistant,
         org=org,
         active_org=read_active_org(),
