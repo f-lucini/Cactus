@@ -2505,3 +2505,14 @@ class TestAgentEditorAndJournal:
         with pytest.raises(SessionError, match="Kiro: devcontainer up failed"):
             session.start()
         session.stop()
+
+
+def test_extra_context_reaches_the_agent(tmp_path, layout):
+    """A remote session tells the agent where its replies go (remotehost.py), even with nothing else to say."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    session = make_session(Config._from_dict({"profiles": []}), workspace, layout)
+    session.extra_context = ["", "## Your replies go to the user's phone"]
+    session._write_managed()
+    text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+    assert text.startswith(f"# Session {session.session_id}") and "Your replies go to the user's phone" in text

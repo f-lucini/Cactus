@@ -225,6 +225,30 @@ def render_budget_context(session_id: str, budget: list[str]) -> str:
     ] + budget)
 
 
+def phone_reply_lines(service: str) -> list[str]:
+    """
+    A remote session whose replies go to the phone (remotehost.py,
+    channel.agent_replies): the agent is told where its words end up, so it
+    keeps out of them what must not leave. The host masks what looks like a
+    credential anyway (channel.py); this is for what no pattern can see.
+    """
+    return [
+        "",
+        "## Your replies go to the user's phone",
+        "",
+        "This session runs on a remote instance. At the end of each turn, your last message is copied to the user's "
+        f"phone through {service}, whose servers keep it: the connection is encrypted, the conversation is not "
+        "end-to-end encrypted. So, in your messages:",
+        "",
+        "- Never include secrets: credentials, tokens, keys, passwords, connection strings, or the content of files "
+        "that hold them.",
+        "- Do not paste personal data, customer data, or long excerpts of code, logs or data. Summarise instead: what "
+        "you did, where (file paths), what is left, and what you need from the user.",
+        "- When the user needs to see something sensitive, say where it is in the workspace: they will get it with "
+        "`cactus remote fetch`, not through the chat.",
+    ]
+
+
 def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[list[str]]) -> list[str]:
     """What git and the network can reach from this container."""
     lines = ["## Git and network", ""]

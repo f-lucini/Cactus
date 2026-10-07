@@ -98,7 +98,10 @@ STACK_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
 # `channel.type` names one; its token and pairing live in ~/.cactus/channel/,
 # never in the config file.
 CHANNEL_TELEGRAM = "telegram"
-CHANNEL_TYPES = (CHANNEL_TELEGRAM,)
+# The services channel.py has a provider for (channel_telegram.py, ...); a test
+# keeps the two lists equal, so the config never accepts one there is no code for.
+CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram"}
+CHANNEL_TYPES = tuple(CHANNEL_TITLES)
 
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;

@@ -692,6 +692,8 @@ class Session:
         self._phone: Optional[NotificationForwarder] = None
         # Whether permission requests are checked, when not analysis.auto's choice (remotehost.py).
         self.request_checks: Optional[bool] = None
+        # Lines added to the agent's managed instructions (a remote session's: where its replies go).
+        self.extra_context: list[str] = []
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -1550,6 +1552,8 @@ class Session:
             # budget is tokens only, which the editor's own AI does not
             # record, and its files are mounted only with requests on.
             instructions = render_budget_context(self.session_id, budget)
+        if self.extra_context:
+            instructions = "\n".join([instructions or f"# Session {self.session_id}", *self.extra_context])
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
@@ -1661,15 +1665,15 @@ class Session:
         if not (channel.enabled and channel.notify):
             return
         try:
-            client, pairing = connect_channel(ChannelStore(self.layout.channel))
+            messenger = connect_channel(channel.type, ChannelStore(self.layout.channel))
         except ChannelError as e:
             print(f"Channel: {e}; notifications stay on this computer.")
             return
         self._phone = NotificationForwarder(
-            client, pairing, self.layout.notifications, self.session_id,
+            messenger, self.layout.notifications, self.session_id,
             self.layout.requests_dir(self.session_id) if self._channel else None, self.workspace_path)
         self._phone.start()
-        print("Channel: this session's notifications go to your phone too (answers stay on this computer).")
+        print(f"Channel: this session's notifications go to {messenger.title} too (answers stay on this computer).")
 
     def request_stop(self) -> None:
         """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""

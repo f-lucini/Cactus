@@ -66,7 +66,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import (
-    CHANNEL_TELEGRAM,
     GIT_IDENTITY_HOST,
     GIT_IDENTITY_SET,
     PROFILE_PATTERN,
@@ -657,7 +656,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    full_config: Optional[dict[str, Any]] = None) -> Bundle:
     """Everything the instance gets, in two staging directories."""
     from .agents import AUTH_LOGIN
-    from .channel import ChannelStore
+    from .channel import TOTP_SEED_FILE, ChannelError, ChannelStore, provider
     from .login import has_login
 
     bundle = Bundle(public=staging / "public", secret=staging / "secret")
@@ -693,10 +692,14 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
 
     if config.channel.enabled:
         store = ChannelStore(layout.channel)
-        files = store.files()
-        if "telegram-token" not in files or "telegram.json" not in files:
-            raise RemoteError("channel.type is set but the channel is not paired: cactus channel setup")
-        if config.channel.totp and "totp-seed" not in files:
+        try:
+            service = provider(config.channel.type)
+        except ChannelError as e:
+            raise RemoteError(str(e)) from e
+        files = store.files(service)
+        if not store.paired(service):
+            raise RemoteError(f"channel.type is {service.type} but it is not paired: cactus channel setup")
+        if config.channel.totp and TOTP_SEED_FILE not in files:
             raise RemoteError("channel.totp is on but no authenticator was set up: cactus channel setup --totp")
         target = bundle.secret / "channel"
         target.mkdir(mode=0o700)
@@ -811,7 +814,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
           f"stops after {remote.idle_minutes} min without new input")
     print(f"  Agent: {config.agents[0]} ({'every tool' if remote.agent_permissions == 'all' else 'file edits'} "
           f"without asking, inside the container)")
-    print(f"  Channel: {'Telegram' if config.channel.type == CHANNEL_TELEGRAM else 'none: the agent works alone'}")
+    print(f"  Channel: {config.channel.type or 'none: the agent works alone'}")
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
@@ -884,7 +887,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         if status.get("status") == "failed":
             raise RemoteError(f"the session did not start on the instance: {status.get('error', 'see host.log')}")
         print(f"\nRemote session {remote_id} is running. You can close this computer"
-              + (": the agent's replies come on Telegram, and you answer there." if config.channel.enabled
+              + (f": the agent's replies come on {config.channel.type}, and you answer there." if config.channel.enabled
                  else "; the agent works alone (no channel), and its requests are refused."))
         print(f"Back here: cactus remote fetch {remote_id}")
         return state

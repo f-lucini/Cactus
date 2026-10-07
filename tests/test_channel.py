@@ -14,13 +14,13 @@ from cactus.channel import (
     ChannelStore,
     NotificationForwarder,
     Pairing,
-    Telegram,
     connect,
+    mask_secrets,
     message,
-    pair,
-    parse_update,
+    provider,
     untrusted,
 )
+from cactus.channel_telegram import PROVIDER, TelegramAPI, TelegramMessenger, pair, parse_update
 from cactus.notify import Notification, publish
 
 TOKEN = "123456789:" + "A" * 35
@@ -73,7 +73,7 @@ def message_update(update_id, text, user=42, chat=42, chat_type="private"):
                                                 "chat": {"id": chat, "type": chat_type}}}
 
 
-PAIRING = Pairing(chat_id=42, user_id=42, username="jane", bot="cactus_test_bot")
+PAIRING = Pairing(chat="42", user="42", username="jane", bot="cactus_test_bot")
 
 
 class TestTotp:
@@ -125,11 +125,11 @@ class TestUntrusted:
 class TestTelegram:
     def test_rejects_what_is_not_a_token(self):
         with pytest.raises(ChannelError):
-            Telegram("not-a-token")
+            TelegramAPI("not-a-token")
 
     def test_send_is_plain_text_without_previews(self):
         fake = FakeTelegram()
-        Telegram(TOKEN, fake).send(42, "hello", [("Approve", "n1"), ("Deny", "n2")])
+        TelegramAPI(TOKEN, fake).send("42", "hello", [("Approve", "n1"), ("Deny", "n2")])
         method, params = fake.calls[-1]
         assert method == "sendMessage" and "parse_mode" not in params
         assert params["link_preview_options"] == {"is_disabled": True}
@@ -140,7 +140,7 @@ class TestTelegram:
             raise urllib.error.URLError("boom " + request.full_url)
 
         with pytest.raises(ChannelError) as error:
-            Telegram(TOKEN, failing).get_me()
+            TelegramAPI(TOKEN, failing).get_me()
         assert TOKEN not in str(error.value) and "AAAA" not in str(error.value)
 
     def test_http_error_detail(self):
@@ -149,7 +149,7 @@ class TestTelegram:
                 {"ok": False, "description": "terminated by other getUpdates request"}))
 
         with pytest.raises(ChannelError, match="409 terminated by other getUpdates"):
-            Telegram(TOKEN, conflict).updates(None)
+            TelegramAPI(TOKEN, conflict).updates(None)
 
 
 class TestPairingAndUpdates:
@@ -157,13 +157,13 @@ class TestPairingAndUpdates:
         fake = FakeTelegram(updates=[message_update(1, "/start wrong"),
                                      message_update(2, "/start c0de", chat=-100, chat_type="group"),
                                      message_update(3, "/start c0de")])
-        pairing = pair(Telegram(TOKEN, fake), "c0de", seconds=5)
-        assert (pairing.chat_id, pairing.user_id, pairing.username, pairing.bot) == (42, 42, "jane", "cactus_test_bot")
+        pairing = pair(TelegramAPI(TOKEN, fake), "c0de", seconds=5)
+        assert (pairing.chat, pairing.user, pairing.username, pairing.bot) == ("42", "42", "jane", "cactus_test_bot")
 
     def test_pair_gives_up(self):
         ticks = iter(range(0, 1000, 100))
         with pytest.raises(ChannelError, match="no message with the code"):
-            pair(Telegram(TOKEN, FakeTelegram()), "c0de", seconds=150, clock=lambda: next(ticks))
+            pair(TelegramAPI(TOKEN, FakeTelegram()), "c0de", seconds=150, clock=lambda: next(ticks))
 
     def test_only_the_paired_account_in_its_chat(self):
         assert parse_update(message_update(1, "hi"), PAIRING).text == "hi"
@@ -176,7 +176,7 @@ class TestPairingAndUpdates:
         query = {"update_id": 9, "callback_query": {"id": "cb", "data": "n1", "from": {"id": 42},
                                                     "message": {"message_id": 5, "chat": {"id": 42}}}}
         event = parse_update(query, PAIRING)
-        assert (event.kind, event.data, event.message_id, event.callback_id) == ("button", "n1", 5, "cb")
+        assert (event.kind, event.data, event.message_id, event.callback_id) == ("button", "n1", "5", "cb")
         query["callback_query"]["from"]["id"] = 7
         assert parse_update(query, PAIRING) is None
 
@@ -201,25 +201,71 @@ class TestButtons:
 class TestStore:
     def test_round_trip_and_modes(self, tmp_path):
         store = ChannelStore(tmp_path / "channel")
-        assert store.token() is None and store.pairing() is None
+        assert store.secret(PROVIDER) is None and store.pairing(PROVIDER) is None
         with pytest.raises(ChannelError, match="not set up"):
-            connect(store)
-        store.save_token(TOKEN)
-        store.save_pairing(PAIRING)
+            connect("telegram", store)
+        store.save_secret(PROVIDER, TOKEN)
+        store.save_pairing(PROVIDER, PAIRING)
         store.save_totp_seed(RFC_SEED)
         store.save_totp_step(5)
-        assert store.token() == TOKEN and store.pairing() == PAIRING and store.totp_seed() == RFC_SEED
-        assert store.totp_last_step() == 5
+        assert store.secret(PROVIDER) == TOKEN and store.pairing(PROVIDER) == PAIRING
+        assert store.totp_seed() == RFC_SEED and store.totp_last_step() == 5
         assert (tmp_path / "channel" / "telegram-token").stat().st_mode & 0o777 == 0o600
-        assert sorted(store.files()) == ["telegram-token", "telegram.json", "totp-seed"]
+        assert sorted(store.files(PROVIDER)) == ["telegram-token", "telegram.json", "totp-seed"]
+        assert store.paired(PROVIDER) and isinstance(connect("telegram", store), TelegramMessenger)
         store.save_totp_seed(totp.new_seed())
         assert store.totp_last_step() is None  # a new seed starts over
 
     def test_invalid_pairing(self, tmp_path):
         store = ChannelStore(tmp_path)
-        (tmp_path / "telegram.json").write_text('{"chat_id": "x"}')
+        (tmp_path / "telegram.json").write_text('{"chat": true}')
         with pytest.raises(ChannelError):
-            store.pairing()
+            store.pairing(PROVIDER)
+
+    def test_pairing_written_with_numbers_still_reads(self, tmp_path):
+        store = ChannelStore(tmp_path)
+        (tmp_path / "telegram.json").write_text('{"chat_id": 42, "user_id": 7}')
+        assert (store.pairing(PROVIDER).chat, store.pairing(PROVIDER).user) == ("42", "7")
+
+    def test_the_config_knows_every_service_and_no_other(self):
+        from cactus.channel import providers
+        from cactus.config import CHANNEL_TITLES
+        assert {k: p.title for k, p in providers().items()} == CHANNEL_TITLES
+
+    def test_unknown_service(self):
+        with pytest.raises(ChannelError, match="telegram"):
+            provider("carrier-pigeon")
+
+
+class TestMessenger:
+    def test_receive_keeps_the_offset_and_filters(self):
+        fake = FakeTelegram(updates=[message_update(5, "hi"), message_update(6, "spam", user=9)])
+        messenger = TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING)
+        assert [e.text for e in messenger.receive(1)] == ["hi"]
+        messenger.receive(1)
+        assert fake.calls[-1][1]["offset"] == 7
+
+    def test_buttons_and_deletes(self):
+        fake = FakeTelegram()
+        messenger = TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING)
+        messenger.clear_buttons("5")
+        messenger.delete("6")
+        assert [c[0] for c in fake.calls] == ["editMessageReplyMarkup", "deleteMessage"]
+        assert fake.calls[1][1] == {"chat_id": 42, "message_id": 6}
+
+
+class TestMasking:
+    def test_credentials_masked_names_kept(self):
+        text = mask_secrets("id AKIAIOSFODNN7EXAMPLE, aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY;"
+                            " -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- ghp_" + "a" * 36)
+        assert "AKIA" not in text and "wJalr" not in text and "abc" not in text and "ghp_" not in text
+        assert "aws_secret_access_key = [masked]" in text
+
+    def test_ordinary_text_untouched(self):
+        assert mask_secrets("edit main.py and run make test") == "edit main.py and run make test"
+
+    def test_untrusted_masks(self):
+        assert "[masked]" in untrusted("key " + TOKEN)
 
 
 class TestForwarder:
@@ -229,7 +275,8 @@ class TestForwarder:
         requests.mkdir()
         publish(Notification(session_id="old", severity="low", title="before"), notifications)
         fake = FakeTelegram()
-        forwarder = NotificationForwarder(Telegram(TOKEN, fake), PAIRING, notifications, "s1", requests, "/w/proj")
+        forwarder = NotificationForwarder(TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING), notifications, "s1",
+                                          requests, "/w/proj")
         publish(Notification(session_id="s1", severity="high", title="Anomaly at https://evil.com",
                              reasons=["deleted a bucket"]), notifications)
         publish(Notification(session_id="other", severity="high", title="not mine"), notifications)

@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import totp
-from .channel import Buttons, ChannelError, ChannelStore, Event, Telegram, connect, message, parse_update, untrusted
+from .channel import Buttons, ChannelError, ChannelStore, Event, Messenger, connect, message, untrusted
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
@@ -193,7 +193,7 @@ class Pending:
     tier: str  # "low" or "high"
     summary: str
     checks: Any = None
-    message_id: Optional[int] = None
+    message_id: Optional[str] = None
     reason: str = ""
     digest: str = ""
 
@@ -236,8 +236,7 @@ class RemoteHost:
         self.sent: dict[str, Pending] = {}
         self.buttons = Buttons()
         self.store = ChannelStore(self.secrets / "channel")
-        self.client: Optional[Telegram] = None
-        self.pairing: Any = None
+        self.messenger: Optional[Messenger] = None
         self._stop_polling = threading.Event()
         self.warned_end = False
         self.renewing = False
@@ -258,14 +257,28 @@ class RemoteHost:
         with open(self.root / "decisions.jsonl", "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
-    def send(self, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[int]:
-        if self.client is None:
+    def send(self, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
+        """To the phone; buttons only where the service has them (every message also names its text commands)."""
+        if self.messenger is None:
             return None
         try:
-            return self.client.send(self.pairing.chat_id, text, buttons)
+            return self.messenger.send(text, buttons if self.messenger.supports_buttons else None)
         except ChannelError as e:
             print(f"channel: {e}", flush=True)
             return None
+
+    def _quietly(self, action: Callable[[], Any]) -> None:
+        """A courtesy call to the service (a button cleared, a message deleted): its failure changes nothing."""
+        if self.messenger is None:
+            return
+        try:
+            action()
+        except ChannelError as e:
+            print(f"channel: {e}", flush=True)
+
+    @property
+    def channel_user(self) -> Optional[str]:
+        return self.messenger.pairing.user if self.messenger else None
 
     # --- setting up ---------------------------------------------------------------
 
@@ -343,11 +356,19 @@ class RemoteHost:
                          self.layout.agent_data_dir(ws_hash, agent) / agent.login_file):
                 path.unlink(missing_ok=True)
 
+    def reply_context(self) -> list[str]:
+        """The agent's managed instructions say where its replies go, when they go to the phone."""
+        from .context import phone_reply_lines
+
+        if self.messenger is None or not self.config.channel.agent_replies:
+            return []
+        return phone_reply_lines(self.messenger.title)
+
     def connect_channel(self) -> None:
         if not self.config.channel.enabled or not self.store.dir.is_dir():
             return
         try:
-            self.client, self.pairing = connect(self.store)
+            self.messenger = connect(self.config.channel.type, self.store)
         except ChannelError as e:
             print(f"channel: {e}", flush=True)
 
@@ -364,6 +385,7 @@ class RemoteHost:
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
         session.request_checks = bool(self.data.get("checks"))
+        session.extra_context = self.reply_context()
         self.session = session
         session.start()
         self.container = start_container(Path(session.folder))
@@ -381,18 +403,15 @@ class RemoteHost:
     # --- the channel ---------------------------------------------------------------
 
     def start_polling(self) -> None:
-        if self.client is None:
+        messenger = self.messenger
+        if messenger is None:
             return
 
         def poll() -> None:
-            offset: Optional[int] = None
             while not self._stop_polling.is_set():
                 try:
-                    for update in self.client.updates(offset):
-                        offset = max(offset or 0, int(update.get("update_id", 0)) + 1)
-                        event = parse_update(update, self.pairing)
-                        if event is not None:
-                            self.events.put(("channel", event))
+                    for event in messenger.receive(25):
+                        self.events.put(("channel", event))
                 except ChannelError as e:
                     print(f"channel: {e}", flush=True)
                     self._stop_polling.wait(10)
@@ -426,13 +445,11 @@ class RemoteHost:
 
     def on_button(self, event: Event) -> None:
         meaning = self.buttons.redeem(event.data)
-        try:
-            if event.callback_id and self.client:
-                self.client.answer_button(event.callback_id, "" if meaning else "This button has expired.")
-            if event.message_id and self.client:
-                self.client.drop_buttons(self.pairing.chat_id, event.message_id)
-        except ChannelError:
-            pass
+        messenger = self.messenger
+        if messenger is not None:
+            self._quietly(lambda: messenger.acknowledge(event, "" if meaning else "This button has expired."))
+            if event.message_id:
+                self._quietly(lambda: messenger.clear_buttons(event.message_id))
         if meaning is None:
             return
         action, target = meaning
@@ -510,7 +527,7 @@ class RemoteHost:
         if self.config.channel.agent_replies and turn.reply:
             body = "The agent's reply (its own words, shown as text):\n" + untrusted(turn.reply)
         stop = self.buttons.issue("stop", "")
-        self.send(message(head, body), [("End the session", stop)])
+        self.send(message(head, body, "Reply with text to go on, or /stop."), [("End the session", stop)])
         self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
 
     # --- permission requests ---------------------------------------------------------
@@ -522,7 +539,7 @@ class RemoteHost:
         for incoming in channel.pending():
             if incoming.id in self.sent:
                 continue
-            if self.client is None:
+            if self.messenger is None:
                 self.session._handle_request(incoming, _eof)  # nobody to ask: refused as with no terminal
                 continue
             pending = self.classify(incoming)
@@ -573,26 +590,27 @@ class RemoteHost:
         what = "AWS permission" if pending.kind == "aws" else "network access"
         deny = self.buttons.issue("deny", request_id)
         if pending.tier == "low":
-            head = f"Permission request {request_id} ({what}), low risk: no warning, and the checks found nothing."
+            head = (f"Permission request {request_id} ({what}), low risk: no warning, and the checks found nothing.\n"
+                    f"Approve: /approve {request_id}. Deny: /deny {request_id}.")
             buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
         elif self.config.channel.totp:
             head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"To approve, send: /approve {request_id} <code from your authenticator app>")
+                    f"To approve, send: /approve {request_id} <code from your authenticator app>. "
+                    f"Deny: /deny {request_id}.")
             buttons = [("Deny", deny)]
         else:
             head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    "It cannot be approved from the phone (channel.totp is off): deny it, or leave it waiting.")
+                    f"It cannot be approved from the phone (channel.totp is off): /deny {request_id}, or leave it "
+                    "waiting.")
             buttons = [("Deny", deny)]
         pending.message_id = self.send(message(head, "The request (written by the agent):\n" +
                                                untrusted(pending.summary)), buttons)
 
-    def check_code(self, code: Optional[str], message_id: Optional[int]) -> bool:
+    def check_code(self, code: Optional[str], message_id: Optional[str]) -> bool:
         seed = self.store.totp_seed()
-        if message_id and self.client and code:
-            try:
-                self.client.delete(self.pairing.chat_id, message_id)  # the code does not stay in the chat
-            except ChannelError:
-                pass
+        messenger = self.messenger
+        if message_id and messenger and code:
+            self._quietly(lambda: messenger.delete(message_id))  # the code does not stay in the chat
         if not seed or not code:
             return False
         step = totp.verify(seed, code, self.store.totp_last_step())
@@ -601,7 +619,7 @@ class RemoteHost:
         self.store.save_totp_step(step)
         return True
 
-    def answer(self, request_id: str, approve: bool, code: Optional[str], message_id: Optional[int] = None) -> None:
+    def answer(self, request_id: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
         if not REQUEST_ID.match(request_id) or request_id not in self.sent:
             self.send(f"No request {request_id[:30]} is waiting.")
             return
@@ -622,14 +640,11 @@ class RemoteHost:
             self.session._handle_request(pending.incoming, lambda _prompt: answer)
         del self.sent[request_id]
         self.buttons.revoke(request_id)
-        if pending.message_id and self.client:
-            try:
-                self.client.drop_buttons(self.pairing.chat_id, pending.message_id)
-            except ChannelError:
-                pass
+        messenger = self.messenger
+        if pending.message_id and messenger and messenger.supports_buttons:
+            self._quietly(lambda: messenger.clear_buttons(pending.message_id))
         self.log_decision(action="approve" if approve else "deny", request=request_id, tier=pending.tier,
-                          kind=pending.kind, digest=pending.digest, code=used_code,
-                          channel_user=self.pairing.user_id if self.pairing else None)
+                          kind=pending.kind, digest=pending.digest, code=used_code, channel_user=self.channel_user)
         self.send(f"{request_id}: {'approved for this session' if approve else 'denied'}.")
 
     def forward_alerts(self) -> None:
@@ -642,7 +657,7 @@ class RemoteHost:
 
     # --- renewal -------------------------------------------------------------------
 
-    def renew(self, code: Optional[str], message_id: Optional[int]) -> None:
+    def renew(self, code: Optional[str], message_id: Optional[str]) -> None:
         if not self.config.remote.renew or not self.renew_info:
             self.send("Renewal is off for this session (remote.renew, IAM Identity Center profiles only).")
             return
@@ -657,7 +672,7 @@ class RemoteHost:
             self.send("Renewal needs a valid code from your authenticator app: /renew <code>.")
             return
         self.renewing = True
-        self.log_decision(action="renew-started", channel_user=self.pairing.user_id if self.pairing else None)
+        self.log_decision(action="renew-started", channel_user=self.channel_user)
         threading.Thread(target=self._device_sign_in, name="cactus-renew", daemon=True).start()
 
     def _device_sign_in(self) -> None:

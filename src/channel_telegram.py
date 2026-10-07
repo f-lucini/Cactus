@@ -1,0 +1,225 @@
+"""
+Telegram, as a messaging service of the channel (channel.py).
+
+A bot of the user's own (from @BotFather), reached over HTTPS with the
+standard library: Telegram's Bot API with long polling (getUpdates), so the
+host opens every connection and nothing listens. The connection to Telegram
+is TLS; what Telegram does not do is end-to-end encryption for bots: its
+servers read and keep the messages, which is why `channel.agent_replies` can
+leave the agent's words out.
+
+Telegram allows one reader of a bot's updates at a time: only a remote
+session reads them, a local session only sends.
+
+Pairing: `cactus channel setup` shows a code on the computer; the user opens
+the bot's link on the phone, which sends `/start <code>`, and that private
+chat and account are the only ones listened to from then on.
+"""
+
+import json
+import re
+import socket
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Optional
+
+from .channel import (
+    MAX_BUTTON_DATA_BYTES,
+    ChannelError,
+    ChannelStore,
+    Event,
+    Messenger,
+    Pairing,
+    Provider,
+    clean_input,
+    message,
+)
+
+API_BASE = "https://api.telegram.org"
+TOKEN_FILE = "telegram-token"  # nosec B105: a file name
+POLL_SECONDS = 25  # long polling: Telegram holds the request until a message comes
+PAIRING_SECONDS = 180
+
+# A bot token: <bot id>:<35 characters>. Checked before it is ever put in a URL.
+TOKEN_PATTERN = re.compile(r"^\d{5,16}:[A-Za-z0-9_-]{30,64}$")
+
+Opener = Callable[[urllib.request.Request, float], Any]
+
+
+def _default_opener(request: urllib.request.Request, timeout: float) -> Any:
+    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310: https only, fixed host
+
+
+class TelegramAPI:
+    """The few calls of Telegram's Bot API the channel needs."""
+
+    def __init__(self, token: str, opener: Optional[Opener] = None):
+        if not TOKEN_PATTERN.match(token or ""):
+            raise ChannelError("this is not a Telegram bot token (from @BotFather: digits, a colon, then letters)")
+        self._token = token
+        self._open = opener or _default_opener
+
+    def call(self, method: str, params: Optional[dict[str, Any]] = None, timeout: float = 20) -> Any:
+        body = json.dumps(params or {}).encode("utf-8")
+        request = urllib.request.Request(f"{API_BASE}/bot{self._token}/{method}", data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with self._open(request, timeout) as response:
+                data = json.loads(response.read(1024 * 1024).decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as e:
+            # The error's body says why (a 409: another reader of the same bot); its URL has the token.
+            try:
+                detail = json.loads(e.read(4096).decode("utf-8", errors="replace")).get("description", "")
+            except (ValueError, OSError):
+                detail = ""
+            raise ChannelError(self._scrub(f"Telegram refused {method}: HTTP {e.code} {detail}".strip())) from None
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as e:
+            reason = getattr(e, "reason", None) or type(e).__name__
+            raise ChannelError(self._scrub(f"cannot reach Telegram ({reason})")) from None
+        if not isinstance(data, dict) or not data.get("ok"):
+            detail = data.get("description", "") if isinstance(data, dict) else ""
+            raise ChannelError(self._scrub(f"Telegram refused {method}: {detail}"))
+        return data.get("result")
+
+    def _scrub(self, text: str) -> str:
+        """An error's text, which may quote the URL, without the token in it."""
+        return text.replace(self._token, "<token>")
+
+    def get_me(self) -> dict[str, Any]:
+        return self.call("getMe")
+
+    def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
+        """Plain text (no parse mode: nothing the agent wrote can turn into markup), with buttons in one row."""
+        params: dict[str, Any] = {"chat_id": int(chat), "text": message(text),
+                                  "link_preview_options": {"is_disabled": True}}
+        if buttons:
+            params["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data}
+                                                           for label, data in buttons]]}
+        result = self.call("sendMessage", params)
+        return str(result["message_id"]) if isinstance(result, dict) and "message_id" in result else None
+
+    def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+        if offset is not None:
+            params["offset"] = offset
+        result = self.call("getUpdates", params, timeout=timeout + 15)
+        return result if isinstance(result, list) else []
+
+
+def parse_update(update: dict[str, Any], pairing: Pairing) -> Optional[Event]:
+    """The update as an Event when it comes from the paired account in its private chat; None otherwise."""
+    if "callback_query" in update:
+        query = update["callback_query"] or {}
+        sender, msg = query.get("from") or {}, query.get("message") or {}
+        if str(sender.get("id")) != pairing.user or str((msg.get("chat") or {}).get("id")) != pairing.chat:
+            return None
+        data = query.get("data")
+        if not isinstance(data, str) or len(data.encode("utf-8")) > MAX_BUTTON_DATA_BYTES:
+            return None
+        return Event(kind="button", data=data, message_id=_id(msg.get("message_id")),
+                     callback_id=str(query.get("id", "")))
+    msg = update.get("message") or {}
+    sender, chat = msg.get("from") or {}, msg.get("chat") or {}
+    if str(sender.get("id")) != pairing.user or str(chat.get("id")) != pairing.chat or chat.get("type") != "private":
+        return None
+    text = msg.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return Event(kind="text", text=clean_input(text), message_id=_id(msg.get("message_id")))
+
+
+def _id(value: Any) -> Optional[str]:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class TelegramMessenger(Messenger):
+    """The paired private chat with the user's bot."""
+
+    title = "Telegram"
+    supports_buttons = True
+
+    def __init__(self, api: TelegramAPI, pairing: Pairing):
+        super().__init__(pairing)
+        self.api = api
+        self._offset: Optional[int] = None
+
+    def send(self, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
+        return self.api.send(self.pairing.chat, text, buttons)
+
+    def receive(self, timeout: int = POLL_SECONDS) -> list[Event]:
+        events = []
+        for update in self.api.updates(self._offset, timeout):
+            self._offset = max(self._offset or 0, int(update.get("update_id", 0)) + 1)
+            event = parse_update(update, self.pairing)
+            if event is not None:
+                events.append(event)
+        return events
+
+    def acknowledge(self, event: Event, text: str = "") -> None:
+        if event.callback_id:
+            self.api.call("answerCallbackQuery", {"callback_query_id": event.callback_id, "text": text[:180]})
+
+    def clear_buttons(self, message_id: str) -> None:
+        self.api.call("editMessageReplyMarkup", {"chat_id": int(self.pairing.chat), "message_id": int(message_id),
+                                                 "reply_markup": {"inline_keyboard": []}})
+
+    def delete(self, message_id: str) -> None:
+        self.api.call("deleteMessage", {"chat_id": int(self.pairing.chat), "message_id": int(message_id)})
+
+
+def pair(api: TelegramAPI, code: str, seconds: int = PAIRING_SECONDS,
+         clock: Callable[[], float] = time.monotonic) -> Pairing:
+    """
+    Wait for `/start <code>` (what the bot's link sends) in a private chat with
+    the bot, and pair that chat and account. The code is shown only on the
+    computer, so whoever sends it is the person at the computer.
+    """
+    me = api.get_me()
+    deadline = clock() + seconds
+    offset: Optional[int] = None
+    while clock() < deadline:
+        for update in api.updates(offset, timeout=10):
+            offset = max(offset or 0, int(update.get("update_id", 0)) + 1)
+            msg = update.get("message") or {}
+            chat, sender = msg.get("chat") or {}, msg.get("from") or {}
+            words = str(msg.get("text", "")).split()
+            if chat.get("type") == "private" and words and words[-1] == code and isinstance(sender.get("id"), int):
+                pairing = Pairing(chat=str(chat["id"]), user=str(sender["id"]),
+                                  username=str(sender.get("username") or sender.get("first_name") or "")[:64],
+                                  bot=str(me.get("username", ""))[:64])
+                api.updates(offset, timeout=0)  # acknowledged: the next reader does not see it again
+                return pairing
+    raise ChannelError(f"no message with the code in {seconds // 60} minutes; run cactus channel setup again")
+
+
+def open_messenger(store: ChannelStore, opener: Any = None) -> TelegramMessenger:
+    pairing = store.pairing(PROVIDER)
+    token = store.secret(PROVIDER)
+    if not token or pairing is None:
+        raise ChannelError("Telegram is not set up: run cactus channel setup")
+    return TelegramMessenger(TelegramAPI(token, opener), pairing)
+
+
+def setup(store: ChannelStore, ask_secret: Callable[[str], str], say: Callable[[str], None], new_secret: bool = False,
+          code: str = "", opener: Any = None) -> Pairing:
+    """`cactus channel setup` for Telegram: the bot's token, then the pairing with the user's chat."""
+    token = None if new_secret else store.secret(PROVIDER)
+    if not token:
+        say("Create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
+            "you. The token is kept in ~/.cactus/channel/ (0600), never in the config file.")
+        token = ask_secret("Bot token (not shown): ").strip()
+    api = TelegramAPI(token, opener)
+    me = api.get_me()
+    store.save_secret(PROVIDER, token)
+    say(f"\nBot @{me.get('username')}. On your phone, open https://t.me/{me.get('username')}?start={code}\n"
+        f"and tap Start (or send it: /start {code}). Waiting up to {PAIRING_SECONDS // 60} minutes...")
+    pairing = pair(api, code)
+    store.save_pairing(PROVIDER, pairing)
+    api.send(pairing.chat, "cactus: this chat is now paired with your computer. Only this account, in this chat, "
+                           "is listened to.")
+    return pairing
+
+
+PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE,
+                    open=open_messenger, setup=setup)

@@ -350,14 +350,16 @@ def build_parser() -> argparse.ArgumentParser:
         usage="cactus channel <setup|test> [options]",
         description="The messaging app on your phone (channel:): local sessions' notifications, and for remote\n"
                     "sessions the agent's replies, your next instruction, permission requests and commands.\n"
-                    "  setup  a Telegram bot's token, then pair this computer with your chat (--totp: an\n"
-                    "         authenticator app for the high-risk answers)\n"
+                    "  setup  the service's bot (Telegram: its token), then pair this computer with your chat\n"
+                    "         (--totp: an authenticator app for the high-risk answers)\n"
                     "  test   send a test message",
         epilog="Docs: docs/remote.md",
     )
     channel.add_argument("action", choices=("setup", "test"), metavar="action")
     channel.add_argument("--totp", action="store_true", help="setup: also an authenticator app (a new seed)")
     channel.add_argument("--new-token", action="store_true", help="setup: ask for the bot's token again")
+    channel.add_argument("--type", metavar="SERVICE", help="the messaging service (default channel.type, else telegram)")
+    channel.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
     _help_option(channel)
     channel.set_defaults(func=cmd_channel)
 
@@ -552,34 +554,23 @@ def cmd_channel(args: argparse.Namespace) -> int:
     import subprocess
 
     from . import totp
-    from .channel import ChannelError, ChannelStore, Telegram, connect, pair
+    from .channel import ChannelError, ChannelStore, connect, provider
 
     store = ChannelStore(Layout().channel)
     try:
+        kind = args.type or Config.load(config_path=args.config).channel.type or "telegram"
+        service = provider(kind)
         if args.action == "test":
-            client, pairing = connect(store)
-            client.send(pairing.chat_id, "cactus: a test message from your computer.")
-            print(f"Sent to {pairing.username or pairing.chat_id}.")
+            messenger = connect(service.type, store)
+            messenger.send("cactus: a test message from your computer.")
+            print(f"Sent to {messenger.pairing.username or messenger.pairing.chat} on {service.title}.")
             return 0
-        token = None if args.new_token else store.token()
-        if not token:
-            print("Create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it "
-                  "gives you. The token is kept in ~/.cactus/channel/ (0600), never in the config file.")
-            token = getpass.getpass("Bot token (not shown): ").strip()
-        client = Telegram(token)
-        me = client.get_me()
-        store.save_token(token)
-        code = random.token_hex(4)
-        print(f"\nBot @{me.get('username')}. On your phone, open https://t.me/{me.get('username')}?start={code}\n"
-              f"and tap Start (or send it: /start {code}). Waiting up to 3 minutes...")
-        pairing = pair(client, code)
-        store.save_pairing(pairing)
-        client.send(pairing.chat_id, "cactus: this chat is now paired with your computer. Only this account, in "
-                                     "this chat, is listened to.")
-        print(f"Paired with {pairing.username or pairing.user_id}.")
+        pairing = service.setup(store, ask_secret=getpass.getpass, say=print, new_secret=args.new_token,
+                                code=random.token_hex(4))
+        print(f"Paired with {pairing.username or pairing.user} on {service.title}.")
         if args.totp:
             seed = totp.new_seed()
-            uri = totp.provisioning_uri(seed, f"{me.get('username')}")
+            uri = totp.provisioning_uri(seed, pairing.bot or service.type)
             print("\nAdd this to your authenticator app (scan it, or type the key):")
             if shutil.which("qrencode"):
                 subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
@@ -591,7 +582,7 @@ def cmd_channel(args: argparse.Namespace) -> int:
                 return 1
             store.save_totp_seed(seed)
             print("Authenticator saved. Turn it on with channel.totp: true.")
-        print("\nIn the config (or the Web UI's Settings): channel.type: telegram.")
+        print(f"\nIn the config (or the Web UI's Settings): channel.type: {service.type}.")
         return 0
     except ChannelError as e:
         print(f"Error: {e}", file=sys.stderr)

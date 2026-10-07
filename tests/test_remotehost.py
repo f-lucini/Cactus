@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cactus import remotehost, totp
-from cactus.channel import ChannelStore, Event, Pairing
+from cactus.channel import ChannelStore, Event, Messenger, Pairing
 from cactus.config import Config
 from cactus.permissions import Incoming, parse_request
 from cactus.policycheck import CheckOutcome
@@ -77,21 +77,25 @@ class FakeSession:
         pass
 
 
-class FakeClient:
-    def __init__(self):
+class FakeMessenger(Messenger):
+    title = "FakeChat"
+
+    def __init__(self, buttons=True):
+        super().__init__(Pairing(chat="42", user="42"))
+        self.supports_buttons = buttons
         self.sent, self.deleted, self.dropped = [], [], []
 
-    def send(self, chat_id, text, buttons=None):
+    def send(self, text, buttons=None):
         self.sent.append((text, buttons or []))
-        return len(self.sent)
+        return str(len(self.sent))
 
-    def answer_button(self, callback_id, text=""):
-        pass
+    def receive(self, timeout):
+        return []
 
-    def drop_buttons(self, chat_id, message_id):
+    def clear_buttons(self, message_id):
         self.dropped.append(message_id)
 
-    def delete(self, chat_id, message_id):
+    def delete(self, message_id):
         self.deleted.append(message_id)
 
 
@@ -118,7 +122,8 @@ def host(tmp_path, layout):
         commands = []
         made = RemoteHost(bundle, layout=layout, run=lambda command, **kw: commands.append(command)
                           or subprocess.CompletedProcess(command, 0, b"", b""))
-        made.client, made.pairing = FakeClient(), Pairing(chat_id=42, user_id=42)
+        made.messenger = FakeMessenger()
+        made.client = made.messenger
         made.commands = commands
         return made
     return make
@@ -170,10 +175,10 @@ class TestRequests:
         h.scan_requests()
         text, buttons = h.client.sent[-1]
         assert "low risk" in text and [label for label, _ in buttons] == ["Approve", "Deny"]
-        h.on_button(Event(kind="button", data=buttons[0][1], message_id=1, callback_id="cb"))
+        h.on_button(Event(kind="button", data=buttons[0][1], message_id="1", callback_id="cb"))
         assert h.session.handled == [("req-1", "y", h.session.checks)]
         assert json.loads((h.root / "decisions.jsonl").read_text())["action"] == "approve"
-        h.on_button(Event(kind="button", data=buttons[1][1], message_id=1, callback_id="cb"))  # the other: gone
+        h.on_button(Event(kind="button", data=buttons[1][1], message_id="1", callback_id="cb"))  # the other: gone
         assert len(h.session.handled) == 1
 
     def test_high_risk_needs_the_authenticator(self, host):
@@ -183,13 +188,13 @@ class TestRequests:
         text, buttons = h.client.sent[-1]
         assert "HIGH RISK" in text and "/approve req-2 <code" in text
         assert [label for label, _ in buttons] == ["Deny"]
-        h.on_event(Event(kind="text", text="/approve req-2", message_id=7))
-        h.on_event(Event(kind="text", text="/approve req-2 000000", message_id=8))
+        h.on_event(Event(kind="text", text="/approve req-2", message_id="7"))
+        h.on_event(Event(kind="text", text="/approve req-2 000000", message_id="8"))
         assert h.session.handled == []
         code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
-        h.on_event(Event(kind="text", text=f"/approve req-2 {code}", message_id=9))
+        h.on_event(Event(kind="text", text=f"/approve req-2 {code}", message_id="9"))
         assert h.session.handled == [("req-2", "y", h.session.checks)]
-        assert 9 in h.client.deleted  # the code does not stay in the chat
+        assert "9" in h.client.deleted  # the code does not stay in the chat
         decision = json.loads((h.root / "decisions.jsonl").read_text().splitlines()[-1])
         assert decision["code"] is True and decision["tier"] == "high"
 
@@ -224,10 +229,18 @@ class TestRequests:
 
     def test_without_a_channel_nobody_answers(self, host):
         h = host()
-        h.client = None
+        h.messenger = None
         h.session = FakeSession([incoming("req-6")])
         h.scan_requests()
         assert h.session.handled == [("req-6", "eof", None)]
+
+    def test_a_service_without_buttons_gets_the_commands(self, host):
+        h = host()
+        h.messenger = h.client = FakeMessenger(buttons=False)
+        h.session = FakeSession([incoming("req-8")])
+        h.scan_requests()
+        text, buttons = h.client.sent[-1]
+        assert buttons == [] and "/approve req-8" in text and "/deny req-8" in text
 
     def test_unknown_request(self, host):
         h = host()
@@ -296,6 +309,15 @@ class TestTurnsAndLimits:
         h.fail("RuntimeError: boom")
         state = json.loads((h.root / "state.json").read_text())
         assert (state["status"], state["result"]) == ("failed", "b" * 40) and not h.secrets.exists()
+
+
+    def test_the_agent_is_told_where_its_replies_go(self, host):
+        h = host()
+        lines = "\n".join(h.reply_context())
+        assert "FakeChat" in lines and "Never include secrets" in lines
+        assert host(channel={"agent_replies": False}).reply_context() == []
+        h.messenger = None
+        assert h.reply_context() == []
 
 
 class TestRenew:
