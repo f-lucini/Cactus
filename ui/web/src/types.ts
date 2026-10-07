@@ -141,7 +141,8 @@ export interface RemoteConfig {
 
 /** channel: the messaging app on the phone (src/channel.py); off until `type` is set. */
 export interface ChannelConfig {
-  type: 'telegram' | null;
+  /** A messaging service (`channel_types` in the defaults), or null for none. */
+  type: string | null;
   notify: boolean;
   agent_replies: boolean;
   totp: boolean;
@@ -539,7 +540,8 @@ export interface ConfigResponse {
     remote: RemoteConfig;
     remote_agent_permissions: string[];
     channel: ChannelConfig;
-    channel_types: string[];
+    /** The messaging services, by `channel.type`, with their names. */
+    channel_types: { value: string; label: string }[];
     known_keys: string[];
     orgs_dir: string;
   };

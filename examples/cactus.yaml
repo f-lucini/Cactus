@@ -226,7 +226,7 @@ budget:
 #     workgroup: cactus-audit
 
 # ============================================================================
-# 7. Remote sessions and phone                                  docs/remote.md
+# 7. Remote sessions                                            docs/remote.md
 # ============================================================================
 
 # Sessions on an EC2 instance, for work that goes on while this computer is off
@@ -244,16 +244,22 @@ budget:
 #   agent_permissions: edits     # edits (file edits, cactus-perm) or all (every tool)
 #   renew: false                 # /renew from the phone (needs channel.totp)
 
-# The messaging app on your phone. `cactus channel setup` keeps the bot's token
-# and the pairing in ~/.cactus/channel/, never in this file.
+# ============================================================================
+# 8. Notifications and phone                       docs/remote.md#setting-it-up
+# ============================================================================
+
+# The messaging app on your phone, with or without remote sessions. `cactus
+# channel setup` keeps the service's secret (a bot's token) and the pairing in
+# ~/.cactus/channel/, never in this file.
 # channel:
-#   type: telegram
+#   type: telegram               # the only service for now
 #   notify: true                 # local sessions' notifications, sent only
-#   agent_replies: true          # remote sessions: the agent's reply at each turn's end
+#   agent_replies: true          # remote sessions: the agent's reply at each turn's end (told to keep
+#                                # secrets out of it; credentials are masked anyway)
 #   totp: false                  # high-risk approvals need an authenticator code
 
 # ============================================================================
-# 8. Advanced
+# 9. Advanced
 # ============================================================================
 
 # Where organization files live (main file only). Each has this same schema and

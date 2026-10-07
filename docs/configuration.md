@@ -14,8 +14,9 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 4. [Agent, editor and the container](#4-agent-editor-and-the-container)
 5. [Network and git](#5-network-and-git)
 6. [Reports and monitoring](#6-reports-and-monitoring)
-7. [Remote sessions and phone](#7-remote-sessions-and-phone)
-8. [Advanced](#8-advanced)
+7. [Remote sessions](#7-remote-sessions)
+8. [Notifications and phone](#8-notifications-and-phone)
+9. [Advanced](#9-advanced)
 - [Files on your machine](#files-on-your-machine)
 
 ## 1. AWS access
@@ -111,9 +112,9 @@ See [Network access](egress.md) and [Git security](git.md).
 
 **`logging_account`** is where the report's CloudTrail events come from. With `athena.enabled`, one query covers every account and region, instead of LookupEvents in each. `cactus setup --org` writes it in the organization's file ([The Athena table](aws-setup.md#the-athena-table)).
 
-## 7. Remote sessions and phone
+## 7. Remote sessions
 
-[Remote sessions and your phone](remote.md). Both off until set; each works without the other.
+[Remote sessions](remote.md) on an EC2 instance. Off until `remote.profile` is set.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -127,12 +128,19 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.agent_permissions` | `edits` | What the agent does without asking, in the container: `edits` (file edits and `cactus-perm`) or `all` (every tool) |
 | `remote.renew` | `false` | [`/renew`](remote.md#renewing-the-credentials-from-your-phone) from the phone (IAM Identity Center profiles; needs `channel.totp`) |
 | `remote.stack` | `cactus-remote` | The stack `cactus remote setup` deploys |
-| `channel.type` | none | `telegram`. The bot's token and the pairing are kept in `~/.cactus/channel/` by `cactus channel setup`, never here |
+
+## 8. Notifications and phone
+
+A [messaging app on your phone](remote.md#setting-it-up). Off until `channel.type` is set; it works with or without remote sessions.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `channel.type` | none | The messaging service: `telegram` for now. Its secret (the bot's token) and the pairing are kept in `~/.cactus/channel/` by `cactus channel setup`, never here |
 | `channel.notify` | `true` | Local sessions send their notifications to the phone too (answers stay on the computer) |
-| `channel.agent_replies` | `true` | Remote sessions send the agent's last message at the end of each turn; `false`: only that the turn ended |
+| `channel.agent_replies` | `true` | Remote sessions send the agent's last message at the end of each turn; the agent is told to keep secrets and sensitive data out of it, and what looks like a credential is masked. `false`: only that the turn ended |
 | `channel.totp` | `false` | High-risk requests (and `/renew`) are approved from the phone only with a code from an authenticator app (`cactus channel setup --totp`) |
 
-## 8. Advanced
+## 9. Advanced
 
 | Key | Default | Meaning |
 |---|---|---|

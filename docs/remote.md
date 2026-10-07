@@ -9,11 +9,11 @@ Each half works on its own. Without a phone channel, a remote session works on i
 - **An AWS account for the instances**, normally a sandbox account of its own, not one the sessions work on. Its profile on your computer is `remote.profile`. Nothing is deployed in the session's accounts, and no account trusts another.
 - **The AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)** on your computer. Cactus reaches the instance only through Session Manager.
 - **Claude Code or Codex**, signed in on this computer once (or `auth: bedrock`). A remote session runs the agent from its CLI, with no editor.
-- **For the phone:** Telegram and a bot of your own (the next section). A developer with no company workspace can use it too.
+- **For the phone:** a messaging service and a bot of your own. Telegram is the one supported for now, and it needs no company workspace; the channel is written so that others (Slack) can be added.
 
 ## Setting it up
 
-1. In the config, or in the Web UI's Settings (section 7):
+1. In the config, or in the Web UI's Settings (sections 7, *Remote sessions*, and 8, *Notifications and phone*):
 
    ```yaml
    remote:
@@ -163,7 +163,7 @@ While it runs, the instance costs its hourly price, its disk, and a public IPv4 
   - the agent's login, git tokens, and the channel's token and authenticator key.
 
   The secrets are kept in memory only (`/run`) and deleted when the session ends. The disk is encrypted.
-- **To Telegram:** the agent's replies (`channel.agent_replies`), the permission requests and the alerts. Telegram does not encrypt bot chats end to end. If what the agent works on must not leave the company, set `channel.agent_replies: false`: you then get only that a turn ended, and read the rest when you fetch. Your company may also have rules about which messaging services may carry work data.
+- **To Telegram:** the agent's replies (`channel.agent_replies`), the permission requests and the alerts. The connections are encrypted (HTTPS from the computer or the instance to Telegram, Telegram's own encryption to the app), but bot chats are not end-to-end encrypted: Telegram's servers can read them and keep them. With `agent_replies` on, the agent is told that its replies go to your phone and to keep secrets, personal or customer data and long excerpts out of them, and Cactus masks what looks like a credential (AWS keys, private keys, tokens) before sending; neither catches everything. If what the agent works on must not leave the company, set `channel.agent_replies: false`: you then get only that a turn ended, and read the rest when you fetch. Your company may also have rules about which messaging services may carry work data.
 
 ## Limits
 

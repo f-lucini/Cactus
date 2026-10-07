@@ -64,7 +64,11 @@ Each turn is one run of the agent's CLI in the container (`claude -p --resume`, 
 
 Nobody is there to answer a tool prompt, so `remote.agent_permissions` says beforehand what the agent may do: file edits and `cactus-perm`, or every tool. The boundaries are those of every session: the container, the session policy, the egress allowlist. Codex already runs with full access inside the container in a local session.
 
-## The channel is a transport
+## The channel is a transport, any service
+
+Everything the host needs of a messaging service is five operations on one paired conversation: send, receive, acknowledge a button, clear a message's buttons, delete a message (`Messenger`, channel.py). A service is a module that implements them and its pairing (channel_telegram.py). Every message also names its text commands, so a service without buttons works too. Slack would be a module of the same kind, reached in Socket Mode (outbound, no endpoint); Microsoft Teams needs a public endpoint for its bots, which this design does not have.
+
+## How the channel is trusted
 
 The host talks to Telegram over HTTPS it opens itself (long polling), with no webhook and no listener. That fits Cactus's rule of no listener reachable from the network. Who wrote a message is what Telegram says, and only the account paired by `cactus channel setup`, in its private chat with the bot, is listened to.
 
@@ -83,7 +87,7 @@ Text the container wrote is the agent's words on the way to a person, and it get
 - every line is marked, and only the host's own messages carry buttons;
 - the message has no markup mode, so nothing the agent writes becomes formatting.
 
-Telegram allows one reader per bot, so only a remote session reads it, and a local session only sends. Bot chats are not end-to-end encrypted, which is why the agent's replies can be left out (`channel.agent_replies`).
+Telegram allows one reader per bot, so only a remote session reads it, and a local session only sends. The connections are encrypted, but bot chats are not end-to-end encrypted: the service reads and keeps them. So, with `channel.agent_replies` on, the agent's managed instructions say where its replies go and what to keep out of them, and the host masks what looks like a credential before sending. Neither catches everything, which is why the replies can be left out.
 
 ## Renewal by device sign-in
 
