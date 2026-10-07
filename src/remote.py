@@ -1,0 +1,1025 @@
+"""
+Remote sessions, the computer's side: a session on an EC2 instance, for work
+that goes on while the computer is off (`cactus start --remote`).
+
+The instance is the session's host. It runs the same session code as the
+computer (remotehost.py), with no editor: the agent's CLI takes the task and
+each new input from the channel, and the session's checks, policies, egress
+proxy and journal are the ones a local session has. The computer decides
+everything before the instance exists (the config, the profiles, the
+policies the user confirms) and sends only what this one session needs.
+
+Where it runs: an account of its own (`remote.profile`), normally a sandbox
+account and not one the session works on. `cactus remote setup` deploys
+there an instance role that can only register with Systems Manager and a
+security group with no inbound rule (templates/cactus-remote-host.yaml);
+nothing is deployed in the session's accounts and no account trusts another.
+
+How the computer reaches it: SSH through a Session Manager session, with a
+key made for this session and pushed for 60 seconds before each connection
+by EC2 Instance Connect. No port is open, no key stays on the instance, and
+the connection is AWS-authenticated as the profile's identity. ssh refuses
+every forwarding: the instance can never reach back into the computer.
+
+What it gets:
+- in its home directory (encrypted EBS): the cactus package, the session's
+  config (dataclasses as JSON, with the computer's file paths replaced), the
+  inline policy files, the folder's snapshot (shadow.py);
+- in /run/cactus/<id> (memory only, gone when the instance stops): the
+  source credentials of each session profile, temporary ones only (an IAM
+  user's keys are never sent: a session token of theirs is), the agent's
+  login, the git tokens, the channel's token, pairing and authenticator seed.
+  The SSO login stays on the computer.
+
+The session's source credentials end when their profile says (an IAM
+Identity Center permission set: its session duration, 1 to 12 hours): the
+session ends then, unless the user renews them from the channel
+(`remote.renew`, off by default; remotehost.py).
+
+When it ends (the agent idle for `remote.idle_minutes`, `remote.max_hours`,
+/stop, or its credentials), the instance commits the folder, deletes the
+secrets and stops itself; an OS-level shutdown set at boot stops it at
+`max_hours` whatever the session does. A stopped instance costs only its
+volume. Back at the computer, `cactus remote fetch` starts it again if
+needed, brings the work back (applied to the folder where it changed nothing
+of the user's; otherwise to a new folder) together with the session's
+records (journal, requests, meta.json: `cactus scan` works on them), and
+terminates it.
+"""
+
+import io
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import types
+import typing
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .config import (
+    CHANNEL_TELEGRAM,
+    GIT_IDENTITY_HOST,
+    GIT_IDENTITY_SET,
+    PROFILE_PATTERN,
+    REGION_PATTERN,
+    Config,
+    Layout,
+)
+from .credentials import atomic_write
+
+OS_USER = "ubuntu"
+REMOTE_HOME = f"/home/{OS_USER}"
+REMOTE_ROOT = f"{REMOTE_HOME}/cactus-remote"
+SECRETS_ROOT = "/run/cactus"  # /run is a tmpfs on Ubuntu: memory only
+PACKAGE_DIR = "/opt/cactus/lib"
+PYTHON = "/opt/cactus/venv/bin/python"
+AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/current/{arch}/hvm/ebs-gp3/ami-id"
+READY_FILE = "/var/lib/cactus/ready"
+REMOTE_ID_PATTERN = re.compile(r"^r\d{8}-\d{6}-[0-9a-f]{6}$")
+INSTANCE_ID_PATTERN = re.compile(r"^i-[0-9a-f]{8,17}$")
+SNAPSHOT_BRANCH = "snapshot"
+RESULT_BRANCH = "result"
+BOOT_TIMEOUT = 20 * 60
+START_TIMEOUT = 45 * 60  # the tools image is built on the instance the first time
+STOP_TIMEOUT = 10 * 60
+MAX_RECORD_BYTES = 200 * 1024 * 1024
+# The instance's own clock: a margin before the source credentials end, so the
+# session stops cleanly instead of failing half-way through a call.
+END_MARGIN = timedelta(minutes=5)
+
+STATUS_LAUNCHING = "launching"
+STATUS_LAUNCHED = "launched"
+STATUS_FETCHED = "fetched"
+STATUS_DESTROYED = "destroyed"
+STATUS_FAILED = "failed"
+OPEN_STATUSES = (STATUS_LAUNCHING, STATUS_LAUNCHED)
+
+
+class RemoteError(Exception):
+    """A remote session cannot be started, reached or brought back; the message says what to do."""
+
+
+# --- the config as JSON ------------------------------------------------------------
+
+
+def encode(value: Any) -> Any:
+    """A config (nested dataclasses, lists, dicts, paths) as plain JSON values."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: encode(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return [encode(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): encode(v) for k, v in value.items()}
+    return value
+
+
+def decode(kind: Any, value: Any) -> Any:
+    """`encode`'s inverse, by the type hints: the instance rebuilds the config the computer resolved."""
+    origin = typing.get_origin(kind)
+    if origin in (typing.Union, types.UnionType):
+        if value is None:
+            return None
+        options = [a for a in typing.get_args(kind) if a is not type(None)]
+        return decode(options[0], value)
+    if origin in (list, tuple):
+        (item,) = typing.get_args(kind)[:1] or (Any,)
+        return [decode(item, v) for v in value]
+    if origin is dict:
+        _, item = typing.get_args(kind)
+        return {k: decode(item, v) for k, v in value.items()}
+    if kind is Path:
+        return Path(value)
+    if is_dataclass(kind):
+        hints = typing.get_type_hints(kind)
+        given = {f.name: decode(hints[f.name], value[f.name]) for f in fields(kind) if f.init and f.name in value}
+        result = kind(**given)
+        for f in fields(kind):
+            if not f.init and f.name in value:
+                object.__setattr__(result, f.name, decode(hints[f.name], value[f.name]))
+        return result
+    return value
+
+
+# --- state on the computer -----------------------------------------------------------
+
+
+@dataclass
+class RemoteState:
+    """What the computer remembers of a remote session (~/.cactus/remote/<id>/state.json)."""
+
+    id: str
+    workspace: str
+    ws_hash: str
+    profile: str
+    region: str
+    status: str = STATUS_LAUNCHING
+    instance_id: Optional[str] = None
+    launched_at: str = ""
+    ends_by: str = ""
+    snapshot: str = ""
+    task: str = ""
+    channel: bool = False
+    session_id: Optional[str] = None
+    fetched_at: Optional[str] = None
+    destroyed_at: Optional[str] = None
+    notified: bool = False
+    error: Optional[str] = None
+
+    def save(self, layout: Layout) -> None:
+        directory = layout.remote_dir(self.id)
+        layout.ensure_dirs(layout.remote, directory)
+        atomic_write(directory / "state.json", json.dumps(asdict(self), indent=2) + "\n", 0o600)
+
+
+def new_remote_id() -> str:
+    return f"r{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def load_state(layout: Layout, remote_id: str) -> RemoteState:
+    if not REMOTE_ID_PATTERN.match(remote_id):
+        raise RemoteError(f"{remote_id!r} is not a remote session id (cactus remote list)")
+    path = layout.remote_dir(remote_id) / "state.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RemoteError(f"no remote session {remote_id} on this computer (cactus remote list)") from e
+    known = {f.name for f in fields(RemoteState)}
+    return RemoteState(**{k: v for k, v in data.items() if k in known})
+
+
+def list_states(layout: Layout) -> list[RemoteState]:
+    if not layout.remote.is_dir():
+        return []
+    states = []
+    for directory in sorted(layout.remote.iterdir(), reverse=True):
+        if REMOTE_ID_PATTERN.match(directory.name):
+            try:
+                states.append(load_state(layout, directory.name))
+            except RemoteError:
+                continue
+    return states
+
+
+def pending_notices(layout: Layout) -> list[str]:
+    """One line per remote session whose work has not been brought back yet."""
+    return [f"Remote session {s.id} ({Path(s.workspace).name}, started {s.launched_at[:16].replace('T', ' ')}) "
+            f"has not been brought back: cactus remote fetch {s.id}"
+            for s in list_states(layout) if s.status in OPEN_STATUSES and s.instance_id]
+
+
+def publish_notices(layout: Layout) -> int:
+    """
+    The same, once per remote session, as a notification for the Web UI and
+    VS Code (notify.py): the user is back at the computer when its server
+    starts. Returns how many were published.
+    """
+    from .notify import Notification, publish
+
+    published = 0
+    for state in list_states(layout):
+        if state.status not in OPEN_STATUSES or not state.instance_id or state.notified:
+            continue
+        if publish(Notification(session_id=state.id, severity="medium", kind="remote",
+                                title=f"Remote session {state.id} has work to bring back",
+                                reasons=[f"Started {state.launched_at[:16].replace('T', ' ')} on its instance "
+                                         f"{state.instance_id}.", f"Run: cactus remote fetch {state.id}"],
+                                workspace=state.workspace), layout.notifications):
+            state.notified = True
+            state.save(layout)
+            published += 1
+    return published
+
+
+# --- AWS --------------------------------------------------------------------------
+
+
+def aws_session(profile: str, region: Optional[str]) -> Any:
+    import boto3
+    session = boto3.Session(profile_name=profile, region_name=region)
+    if not session.region_name:
+        raise RemoteError(f"profile {profile!r} has no region: set remote.region")
+    return session
+
+
+def default_vpc(ec2: Any) -> str:
+    vpcs = ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}]).get("Vpcs", [])
+    if not vpcs:
+        raise RemoteError("this region has no default VPC: name a subnet with a way out to the internet "
+                          "(remote.subnet) and run cactus remote setup again")
+    return vpcs[0]["VpcId"]
+
+
+def setup(profile: str, region: Optional[str], stack: str, subnet: Optional[str] = None,
+          sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
+    """Deploy templates/cactus-remote-host.yaml in the remote profile's account; returns its outputs."""
+    from .deploy import TEMPLATES_DIR, deploy_stack
+
+    session = aws_session(profile, region)
+    ec2 = session.client("ec2")
+    if subnet:
+        subnets = ec2.describe_subnets(SubnetIds=[subnet]).get("Subnets", [])
+        if not subnets:
+            raise RemoteError(f"no subnet {subnet} in {session.region_name}")
+        vpc = subnets[0]["VpcId"]
+    else:
+        vpc = default_vpc(ec2)
+    template = (TEMPLATES_DIR / "cactus-remote-host.yaml").read_text(encoding="utf-8")
+    deploy_stack(session.client("cloudformation"), stack, template, {"VpcId": vpc}, sleep)
+    return stack_outputs(session, stack)
+
+
+def stack_outputs(session: Any, stack: str) -> dict[str, str]:
+    from botocore.exceptions import ClientError
+
+    try:
+        described = session.client("cloudformation").describe_stacks(StackName=stack)["Stacks"][0]
+    except ClientError as e:
+        raise RemoteError(f"no stack {stack} in {session.region_name} for remote sessions: "
+                          f"run cactus remote setup") from e
+    return {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}
+
+
+def bootstrap_script(max_minutes: int) -> str:
+    """The instance's user data: packages, the memory-only directory, the hard time limit."""
+    from .sshremote import DEVCONTAINER_CLI
+
+    return f"""#!/bin/bash
+# cactus remote host (remote.py): what the session needs, once, at the first boot.
+set -eu
+# The session's time limit, whatever the session itself does.
+shutdown -h +{max_minutes} "cactus: the remote session's time limit"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q docker.io git python3-venv nodejs npm ec2-instance-connect
+usermod -aG docker {OS_USER}
+systemctl enable --now docker
+npm install -g --no-fund --no-audit {DEVCONTAINER_CLI}
+python3 -m venv /opt/cactus/venv
+/opt/cactus/venv/bin/pip install -q 'boto3>=1.28.0' 'pyyaml>=6.0'
+install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
+# The containers never reach the instance's metadata service.
+iptables -I DOCKER-USER -d 169.254.169.254 -j DROP || echo "cactus: DOCKER-USER rule not added" >&2
+mkdir -p /var/lib/cactus
+touch {READY_FILE}
+"""
+
+
+def instance_architecture(ec2: Any, instance_type: str) -> str:
+    info = ec2.describe_instance_types(InstanceTypes=[instance_type])["InstanceTypes"][0]
+    architectures = info["ProcessorInfo"]["SupportedArchitectures"]
+    if "x86_64" in architectures:
+        return "amd64"
+    if "arm64" in architectures:
+        return "arm64"
+    raise RemoteError(f"{instance_type}: neither x86_64 nor arm64")
+
+
+def launch_instance(session: Any, config: Config, outputs: dict[str, str], remote_id: str, ws_hash: str) -> str:
+    """RunInstances: Ubuntu 24.04, IMDSv2 only and out of the containers' reach, encrypted volume, no key pair."""
+    remote = config.remote
+    ec2 = session.client("ec2")
+    arch = instance_architecture(ec2, remote.instance_type)
+    image = session.client("ssm").get_parameter(Name=AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
+    root_device = ec2.describe_images(ImageIds=[image])["Images"][0].get("RootDeviceName", "/dev/sda1")
+    subnet = remote.subnet
+    if not subnet:
+        found = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [outputs["VpcId"]]},
+                                              {"Name": "default-for-az", "Values": ["true"]}]).get("Subnets", [])
+        if not found:
+            raise RemoteError("the default VPC has no default subnet: set remote.subnet")
+        subnet = found[0]["SubnetId"]
+    tags = [{"Key": "Name", "Value": f"cactus-{remote_id}"}, {"Key": "cactus:remote", "Value": remote_id},
+            {"Key": "cactus:workspace", "Value": ws_hash}]
+    response = ec2.run_instances(
+        ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
+        UserData=bootstrap_script(remote.max_hours * 60),
+        IamInstanceProfile={"Arn": outputs["InstanceProfileArn"]},
+        MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
+        BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {"VolumeSize": remote.volume_gb, "VolumeType": "gp3",
+                                                                 "Encrypted": True, "DeleteOnTermination": True}}],
+        InstanceInitiatedShutdownBehavior="stop",
+        NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": subnet, "Groups": [outputs["SecurityGroupId"]],
+                            "AssociatePublicIpAddress": remote.subnet is None}],
+        TagSpecifications=[{"ResourceType": "instance", "Tags": tags}, {"ResourceType": "volume", "Tags": tags}],
+    )
+    return response["Instances"][0]["InstanceId"]
+
+
+def instance_state(ec2: Any, instance_id: str) -> str:
+    reservations = ec2.describe_instances(InstanceIds=[instance_id]).get("Reservations", [])
+    if not reservations:
+        return "terminated"
+    return reservations[0]["Instances"][0]["State"]["Name"]
+
+
+def wait_for(check: Callable[[], bool], timeout: float, what: str, sleep: Callable[[float], None] = time.sleep,
+             every: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        sleep(every)
+    raise RemoteError(f"{what}: still not done after {int(timeout // 60)} minutes")
+
+
+def ssm_online(ssm: Any, instance_id: str) -> bool:
+    info = ssm.describe_instance_information(
+        Filters=[{"Key": "InstanceIds", "Values": [instance_id]}]).get("InstanceInformationList", [])
+    return bool(info) and info[0].get("PingStatus") == "Online"
+
+
+# --- SSH through Session Manager -------------------------------------------------------
+
+
+def check_tools() -> None:
+    missing = [tool for tool in ("ssh", "ssh-keygen", "git", "aws", "session-manager-plugin") if not shutil.which(tool)]
+    if missing:
+        raise RemoteError(f"remote sessions need {', '.join(missing)} on this computer (the Session Manager plugin: "
+                          f"https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+                          f"session-manager-working-with-install-plugin.html)")
+
+
+class Connection:
+    """ssh and git to the instance: Session Manager underneath, a key valid for 60 seconds at a time."""
+
+    def __init__(self, directory: Path, instance_id: str, profile: str, region: str, session: Any,
+                 run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+        if not INSTANCE_ID_PATTERN.match(instance_id) or not PROFILE_PATTERN.match(profile) \
+                or not REGION_PATTERN.match(region):
+            raise RemoteError("invalid instance id, profile or region")
+        self.dir = directory / "ssh"
+        self.instance_id, self.profile, self.region = instance_id, profile, region
+        self._session = session
+        self._run = run
+        self.key = self.dir / "key"
+
+    def prepare(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not self.key.exists():
+            self._run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"cactus-{self.instance_id}",
+                       "-f", str(self.key)], check=True, capture_output=True)
+        proxy = (f"aws ssm start-session --target %h --document-name AWS-StartSSHSession "
+                 f"--parameters portNumber=%p --profile {self.profile} --region {self.region}")
+        atomic_write(self.config_file, "\n".join([
+            f"Host {self.instance_id}",
+            f"  User {OS_USER}",
+            f"  IdentityFile {self.key}",
+            "  IdentitiesOnly yes",
+            "  IdentityAgent none",
+            f"  ProxyCommand {proxy}",
+            f"  UserKnownHostsFile {self.dir / 'known_hosts'}",
+            "  StrictHostKeyChecking accept-new",
+            "  ForwardAgent no",
+            "  ForwardX11 no",
+            "  ClearAllForwardings yes",
+            "  PermitLocalCommand no",
+            "  ServerAliveInterval 30",
+            "  ConnectTimeout 60",
+            "",
+        ]), 0o600)
+
+    @property
+    def config_file(self) -> Path:
+        return self.dir / "config"
+
+    def _push_key(self) -> None:
+        public = (self.key.with_suffix(".pub")).read_text(encoding="utf-8").strip()
+        self._session.client("ec2-instance-connect").send_ssh_public_key(
+            InstanceId=self.instance_id, InstanceOSUser=OS_USER, SSHPublicKey=public)
+
+    def ssh(self, command: str, stdin: Optional[bytes] = None, timeout: float = 600,
+            check: bool = True) -> subprocess.CompletedProcess:
+        self._push_key()
+        result = self._run(["ssh", "-F", str(self.config_file), self.instance_id, command], input=stdin,
+                           capture_output=True, timeout=timeout)
+        if check and result.returncode != 0:
+            detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-600:]
+            raise RemoteError(f"on the instance: {command.split()[0]} failed: {detail}")
+        return result
+
+    def git_env(self) -> dict[str, str]:
+        self._push_key()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["GIT_SSH_COMMAND"] = f"ssh -F {shlex.quote(str(self.config_file))}"
+        return env
+
+    def url(self, path: str) -> str:
+        return f"{self.instance_id}:{path}"
+
+
+def tar_directory(directory: Path, skip: Callable[[Path], bool] = lambda p: False) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for path in sorted(directory.rglob("*")):
+            if skip(path) or path.is_symlink():
+                continue
+            info = tar.gettarinfo(str(path), arcname=str(path.relative_to(directory)))
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mode = 0o700 if path.is_dir() else 0o600
+            if path.is_file():
+                with open(path, "rb") as f:
+                    tar.addfile(info, f)
+            elif path.is_dir():
+                tar.addfile(info)
+    return buffer.getvalue()
+
+
+def package_tarball() -> bytes:
+    """This cactus, as installed here: the instance runs the same code."""
+    package = Path(__file__).resolve().parent
+    return tar_directory(package, skip=lambda p: "__pycache__" in p.parts or p.suffix == ".pyc"
+                         or "node_modules" in p.parts)
+
+
+def upload(connection: Connection, data: bytes, target: str) -> None:
+    """A gzip tar into `target` on the instance, private to its user."""
+    quoted = shlex.quote(target)
+    connection.ssh(f"umask 077 && mkdir -p {quoted} && tar --no-same-owner -xzf - -C {quoted}", stdin=data)
+
+
+def extract_records(data: bytes, destination: Path, top: str) -> int:
+    """
+    The session's records from the instance, into the computer's session
+    directory: regular files and directories under `top` only, no links, no
+    absolute or parent paths, a size cap. Returns the number of files.
+    """
+    count, total = 0, 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for member in tar:
+            name = member.name
+            parts = Path(name).parts
+            if name.startswith("/") or ".." in parts or not parts or parts[0] != top:
+                continue
+            target = destination.joinpath(*parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                continue
+            if not member.isfile():
+                continue
+            total += member.size
+            if total > MAX_RECORD_BYTES:
+                raise RemoteError("the session's records are larger than expected; not brought back")
+            source = tar.extractfile(member)
+            if source is None:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if target.is_symlink():
+                target.unlink()
+            _write_bytes(target, source.read())
+            count += 1
+    return count
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".cactus-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+# --- what the instance gets ----------------------------------------------------------------
+
+
+def export_credentials(profile: str, hours: int, session_factory: Optional[Callable[..., Any]] = None) -> dict[str, Any]:
+    """
+    Temporary credentials of a profile, as credential_process prints them.
+    A profile with long-term keys (an IAM user) is never sent as such: a
+    session token of those keys goes instead, for the session's hours.
+    """
+    if session_factory is None:
+        import boto3
+        session_factory = boto3.Session
+    session = session_factory(profile_name=profile)
+    credentials = session.get_credentials()
+    if credentials is None:
+        raise RemoteError(f"profile {profile!r} has no credentials (aws sso login?)")
+    frozen = credentials.get_frozen_credentials()
+    if not frozen.token:
+        token = session.client("sts").get_session_token(DurationSeconds=min(max(hours * 3600 + 1800, 900), 129600))
+        issued = token["Credentials"]
+        return {"Version": 1, "AccessKeyId": issued["AccessKeyId"], "SecretAccessKey": issued["SecretAccessKey"],
+                "SessionToken": issued["SessionToken"], "Expiration": issued["Expiration"].isoformat()}
+    expiry = getattr(credentials, "_expiry_time", None)
+    if not isinstance(expiry, datetime):
+        expiry = datetime.now(timezone.utc) + timedelta(hours=1)  # unknown: the shortest temporary credentials
+    return {"Version": 1, "AccessKeyId": frozen.access_key, "SecretAccessKey": frozen.secret_key,
+            "SessionToken": frozen.token, "Expiration": expiry.isoformat()}
+
+
+def sso_details(profile: str, full_config: dict[str, Any]) -> Optional[dict[str, str]]:
+    """What /renew needs to sign in again for this profile (no secret): None when it is not an SSO profile."""
+    section = (full_config.get("profiles") or {}).get(profile) or {}
+    account, role = section.get("sso_account_id"), section.get("sso_role_name")
+    if not account or not role:
+        return None
+    start_url, region = section.get("sso_start_url"), section.get("sso_region")
+    if section.get("sso_session"):
+        sso_session = (full_config.get("sso_sessions") or {}).get(section["sso_session"]) or {}
+        start_url, region = sso_session.get("sso_start_url", start_url), sso_session.get("sso_region", region)
+    if not start_url or not region:
+        return None
+    return {"start_url": str(start_url), "region": str(region), "account_id": str(account), "role_name": str(role)}
+
+
+@dataclass
+class Bundle:
+    """What one remote session sends: public files (home directory) and secret ones (memory only)."""
+
+    public: Path
+    secret: Path
+    data: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    source_expiry: Optional[datetime] = None
+
+
+def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str) -> Config:
+    """
+    The session's config as the instance uses it: the profiles already
+    expanded, the computer's file paths replaced by the copies sent, and what
+    belongs to the computer (the editor, the automatic scan, the Athena
+    reporting, the clone mode, the analysis on Bedrock) left out.
+    """
+    from copy import deepcopy
+
+    from .gitaccess import host_identity
+
+    if config.no_role:
+        raise RemoteError("a remote session assumes the cactus role in each account: no_role and /n are not "
+                          "supported remotely")
+    remote = deepcopy(config)
+    remote.profiles = list(profiles)
+    remote.agent_cli = True  # the agent runs from its CLI
+    remote.ide = "vscode"
+    remote.extensions = []
+    remote.channel.notify = False  # the instance talks to the channel itself
+    remote.git.clone = False
+    remote.git.host_config = []
+    if remote.git.identity == GIT_IDENTITY_HOST:
+        name, email = host_identity()
+        remote.git.identity, remote.git.name, remote.git.email = GIT_IDENTITY_SET, name, email
+    remote.analysis.auto_minutes = 0  # the scan runs here, once the records are back
+    if remote.analysis.bedrock and remote.analysis.monitor_minutes:
+        bundle.notes.append("live monitoring on Bedrock needs analysis.profile on the instance: off remotely")
+        remote.analysis.monitor_minutes = 0
+    remote.budget.pricing_profile = None
+    remote.logging_account = type(remote.logging_account)()
+    remote.orgs_dir = Path(REMOTE_HOME) / ".cactus" / "orgs"
+    if config.git.host_config:
+        bundle.notes.append("git.host_config is not carried to the instance")
+
+    files_dir = f"{REMOTE_ROOT}/{remote_id}/files"
+    secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
+    counter = iter(range(1, 10_000))
+
+    def ship(path: Path, secret: bool) -> Path:
+        source = Path(path).expanduser()
+        if not source.is_file():
+            raise RemoteError(f"{source}: not found; it is needed on the instance")
+        name = f"{next(counter):03d}-{source.name}"
+        target_dir = bundle.secret / "files" if secret else bundle.public / "files"
+        target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.copyfile(source, target_dir / name)
+        return Path(f"{secrets_dir}/files/{name}" if secret else f"{files_dir}/{name}")
+
+    policies = remote.policies
+    if policies.default and policies.default.inline_file:
+        policies.default.inline_file = ship(policies.default.inline_file, secret=False)
+    for rule in policies.rules:
+        if rule.spec.inline_file:
+            rule.spec.inline_file = ship(rule.spec.inline_file, secret=False)
+    policies.inline_overrides = {k: ship(v, secret=False) for k, v in policies.inline_overrides.items()}
+    for credential in remote.git.credentials:
+        credential.token_file = ship(credential.token_file, secret=True)
+    if remote.git.ssh_key:
+        remote.git.ssh_key = ship(remote.git.ssh_key, secret=True)
+    return remote
+
+
+def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str, remote_id: str, task: str,
+                   options: dict[str, Any], profiles: list[str], staging: Path,
+                   full_config: Optional[dict[str, Any]] = None) -> Bundle:
+    """Everything the instance gets, in two staging directories."""
+    from .agents import AUTH_LOGIN
+    from .channel import ChannelStore
+    from .login import has_login
+
+    bundle = Bundle(public=staging / "public", secret=staging / "secret")
+    for directory in (bundle.public, bundle.secret):
+        directory.mkdir(parents=True, mode=0o700)
+    remote = config.remote
+    secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
+
+    exported = list(profiles)
+    if config.auth.bedrock and config.auth.agent_profile:
+        exported.append(config.auth.agent_profile)
+    aws_dir = bundle.secret / "aws"
+    aws_dir.mkdir(mode=0o700)
+    expiries: list[datetime] = []
+    regions: dict[str, Optional[str]] = {}
+    import boto3
+    for profile in exported:
+        credentials = export_credentials(profile, remote.max_hours)
+        atomic_write(aws_dir / f"{profile}.json", json.dumps(credentials) + "\n", 0o600)
+        expiries.append(datetime.fromisoformat(credentials["Expiration"]))
+        regions[profile] = boto3.Session(profile_name=profile).region_name or config.region
+    bundle.source_expiry = min(expiries) if expiries else None
+
+    if full_config is None:
+        import botocore.session
+        full_config = botocore.session.get_session().full_config
+    renew: dict[str, dict[str, str]] = {}
+    if remote.renew:
+        renew = {p: d for p in exported if (d := sso_details(p, full_config))}
+        if not renew:
+            bundle.notes.append("remote.renew: no profile of this session comes from IAM Identity Center; "
+                                "/renew is not offered")
+
+    if config.channel.enabled:
+        store = ChannelStore(layout.channel)
+        files = store.files()
+        if "telegram-token" not in files or "telegram.json" not in files:
+            raise RemoteError("channel.type is set but the channel is not paired: cactus channel setup")
+        if config.channel.totp and "totp-seed" not in files:
+            raise RemoteError("channel.totp is on but no authenticator was set up: cactus channel setup --totp")
+        target = bundle.secret / "channel"
+        target.mkdir(mode=0o700)
+        for name, path in files.items():
+            shutil.copyfile(path, target / name)
+    if remote.renew and not (config.channel.enabled and config.channel.totp):
+        raise RemoteError("remote.renew needs the channel with an authenticator (channel.type and channel.totp): "
+                          "a renewal from the phone is never confirmed by the channel alone")
+
+    logins = bundle.secret / "logins"
+    if config.auth.mode == AUTH_LOGIN:
+        for agent in config.agent_records:
+            source = layout.agent_auth(agent) / agent.login_file
+            if not has_login(source, agent):
+                raise RemoteError(f"{agent.title} has no login on this computer yet: sign in once in a local session")
+            (logins / agent.auth_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.copyfile(source, logins / agent.auth_dir / agent.login_file)
+
+    saved: dict[str, Any] = {"policies": {}, "egress": None}
+    for profile in profiles:
+        path = layout.workspace_policy_file(ws_hash, profile)
+        if path.is_file() and not path.is_symlink():
+            saved["policies"][profile] = path.read_text(encoding="utf-8")
+    egress_file = layout.workspace_egress_file(ws_hash)
+    if egress_file.is_file() and not egress_file.is_symlink():
+        saved["egress"] = egress_file.read_text(encoding="utf-8")
+
+    session_config = remote_config(config, profiles, bundle, remote_id)
+    started = datetime.now(timezone.utc)
+    ends_by = started + timedelta(hours=remote.max_hours)
+    bundle.data = {
+        "version": 1,
+        "id": remote_id,
+        "root": f"{REMOTE_ROOT}/{remote_id}",
+        "secrets": secrets_dir,
+        "workspace_name": workspace.name,
+        "task": task,
+        "config": encode(session_config),
+        "options": {**options, "remote": remote_id},
+        "profiles": exported,
+        "regions": regions,
+        "renew": renew,
+        "saved": saved,
+        "ends_by": ends_by.isoformat(),
+        # The checks on permission requests, as here: analysis.auto_minutes turns them on.
+        "checks": config.analysis.auto,
+        "idle_minutes": remote.idle_minutes,
+        "agent_permissions": remote.agent_permissions,
+    }
+    atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
+    return bundle
+
+
+# --- start, fetch, destroy -------------------------------------------------------------
+
+
+def confirm(question: str, prompt_input: Callable[[str], str], default: bool) -> bool:
+    try:
+        answer = prompt_input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    except EOFError:
+        return default
+    return default if not answer else answer in ("y", "yes")
+
+
+def describe_folder(workspace: Path, snapshot: Any) -> list[str]:
+    lines = [f"  {snapshot.files} files, {snapshot.total_bytes / 1024 / 1024:.1f} MB"]
+    if snapshot.secrets:
+        lines.append(f"  Left out, they look like secrets: {', '.join(snapshot.secrets[:12])}"
+                     + (f" and {len(snapshot.secrets) - 12} more" if len(snapshot.secrets) > 12 else ""))
+    if snapshot.too_large:
+        lines.append(f"  Left out, over 50 MB: {', '.join(snapshot.too_large[:8])}")
+    if snapshot.nested_repos:
+        lines.append(f"  Left out, repositories of their own: {', '.join(snapshot.nested_repos[:8])}")
+    return lines
+
+
+def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
+           assume_yes: bool, prompt_input: Callable[[str], str] = input) -> RemoteState:
+    """`cactus start --remote`: everything up to a running session on the instance."""
+    from .devcontainer import workspace_hash
+    from .policies import expand_profiles, select_spec
+    from .shadow import WARN_TOTAL_BYTES, ShadowRepo, is_git_repository
+
+    remote = config.remote
+    if not remote.enabled:
+        raise RemoteError("remote sessions need remote.profile: the profile of the account that runs the instances")
+    if len(config.agents) != 1 or config.agents[0] not in ("claude-code", "codex"):
+        raise RemoteError("a remote session runs one agent from its CLI: Claude Code or Codex (--agent)")
+    if config.no_aws:
+        profiles: list[str] = []
+    else:
+        import boto3
+
+        from .policies import PolicyError
+        try:
+            profiles = expand_profiles(config.profiles, list(boto3.session.Session().available_profiles))
+        except PolicyError as e:
+            raise RemoteError(str(e)) from e
+    if remote.profile in profiles:
+        raise RemoteError(f"{remote.profile} runs the instances: it cannot also be one of the session's profiles")
+    if config.channel.enabled:
+        busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
+        if busy:
+            raise RemoteError(f"remote session {busy[0].id} still has the channel (one reader per bot): bring it "
+                              f"back first (cactus remote fetch {busy[0].id})")
+    check_tools()
+
+    ws_hash = workspace_hash(str(workspace))
+    remote_id = new_remote_id()
+    print(f"Remote session {remote_id}: {workspace}")
+    print(f"  Instances: profile {remote.profile}, {remote.instance_type}, at most {remote.max_hours} h, "
+          f"stops after {remote.idle_minutes} min without new input")
+    print(f"  Agent: {config.agents[0]} ({'every tool' if remote.agent_permissions == 'all' else 'file edits'} "
+          f"without asking, inside the container)")
+    print(f"  Channel: {'Telegram' if config.channel.type == CHANNEL_TELEGRAM else 'none: the agent works alone'}")
+    for profile in profiles:
+        spec = select_spec(profile, config.policies)
+        inline = f", inline {spec.inline_file}" if spec.inline_file else ""
+        print(f"  Profile {profile}: {', '.join(spec.managed) or 'no managed policy'}{inline}")
+
+    shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
+    if not is_git_repository(workspace):
+        print("\nRemote sessions move files with git, and this folder is not a git repository. Cactus keeps a "
+              f"shadow repository for it in {shadow.git_dir}: the folder itself gets no .git.")
+    else:
+        print(f"\nThe folder goes as it is now, uncommitted changes included, through a shadow repository "
+              f"({shadow.git_dir}); your repository is not touched.")
+    snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}", f"cactus: {remote_id}, the folder at the start")
+    for line in describe_folder(workspace, snapshot):
+        print(line)
+    if snapshot.total_bytes > WARN_TOTAL_BYTES:
+        print("  Warning: that is a lot to send; a .gitignore in the folder leaves out what the agent does not need.")
+    if not assume_yes and not confirm("Start the instance and send these files?", prompt_input, False):
+        raise RemoteError("aborted by the user")
+
+    state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
+                        region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled)
+    session = aws_session(remote.profile, remote.region)
+    state.region = session.region_name
+    outputs = stack_outputs(session, remote.stack)
+    staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
+    try:
+        bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging)
+        for note in bundle.notes:
+            print(f"  Note: {note}")
+        if bundle.source_expiry:
+            left = bundle.source_expiry - datetime.now(timezone.utc)
+            print(f"  The session's credentials last until {bundle.source_expiry.astimezone():%H:%M}"
+                  f" ({max(0, int(left.total_seconds() // 60))} min): the session ends then"
+                  + (", unless you renew them (/renew)." if config.remote.renew else "."))
+        state.ends_by = bundle.data["ends_by"]
+        state.save(layout)
+        print("Starting the instance...")
+        state.instance_id = launch_instance(session, config, outputs, remote_id, ws_hash)
+        state.launched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        state.save(layout)
+        print(f"  {state.instance_id}: waiting for it to boot and register with Session Manager...")
+        ec2, ssm = session.client("ec2"), session.client("ssm")
+        wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
+        wait_for(lambda: ssm_online(ssm, state.instance_id), BOOT_TIMEOUT, "Session Manager registration")
+        connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
+        connection.prepare()
+        print("  Installing what the session needs (Docker, git, the Dev Containers CLI)...")
+        wait_for(lambda: connection.ssh(f"test -f {READY_FILE}", check=False).returncode == 0, BOOT_TIMEOUT,
+                 "the instance's setup (its /var/log/cloud-init-output.log says why)")
+        print("  Sending cactus, the session and the folder...")
+        upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
+        upload(connection, tar_directory(bundle.public), f"{REMOTE_ROOT}/{remote_id}")
+        upload(connection, tar_directory(bundle.secret), f"{SECRETS_ROOT}/{remote_id}")
+        repo = f"{REMOTE_ROOT}/{remote_id}/repo.git"
+        connection.ssh(f"git init -q --bare {shlex.quote(repo)}")
+        shadow.git("push", "-q", connection.url(repo), f"refs/cactus/snapshot/{remote_id}:refs/heads/{SNAPSHOT_BRANCH}",
+                   extra_env=connection.git_env())
+        root = f"{REMOTE_ROOT}/{remote_id}"
+        log = f"{root}/host.log"
+        connection.ssh(
+            f"sudo -n systemd-run --unit cactus-{remote_id} --uid={OS_USER} --gid={OS_USER} "
+            f"--setenv=HOME={REMOTE_HOME} --setenv=PYTHONPATH={PACKAGE_DIR} "
+            f"--property=WorkingDirectory={REMOTE_HOME} --property=StandardOutput=append:{log} "
+            f"--property=StandardError=append:{log} {PYTHON} -m cactus.remotehost run {root}/bundle.json")
+        state.status = STATUS_LAUNCHED
+        state.save(layout)
+        print("  The session is starting on the instance (the first time, it builds the tools image).")
+        status = wait_remote_status(connection, remote_id, ("running", "ended", "failed"), START_TIMEOUT)
+        if status.get("status") == "failed":
+            raise RemoteError(f"the session did not start on the instance: {status.get('error', 'see host.log')}")
+        print(f"\nRemote session {remote_id} is running. You can close this computer"
+              + (": the agent's replies come on Telegram, and you answer there." if config.channel.enabled
+                 else "; the agent works alone (no channel), and its requests are refused."))
+        print(f"Back here: cactus remote fetch {remote_id}")
+        return state
+    except BaseException as e:
+        interrupted = isinstance(e, KeyboardInterrupt)
+        state.error = "interrupted on the computer" if interrupted else str(e)[:500]
+        if state.instance_id is None:
+            state.status = STATUS_FAILED
+        state.save(layout)
+        if state.instance_id:
+            what = "goes on by itself" if interrupted and state.status == STATUS_LAUNCHED else "is left as it is"
+            print(f"\nThe instance {state.instance_id} {what}: cactus remote fetch {remote_id} "
+                  f"(or cactus remote destroy {remote_id})")
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def remote_status(connection: Connection, remote_id: str) -> dict[str, Any]:
+    result = connection.ssh(f"cat {REMOTE_ROOT}/{remote_id}/state.json", check=False, timeout=120)
+    try:
+        data = json.loads(result.stdout.decode("utf-8", errors="replace")[:100_000]) if result.returncode == 0 else {}
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def wait_remote_status(connection: Connection, remote_id: str, statuses: tuple[str, ...], timeout: float,
+                       sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+
+    def done() -> bool:
+        nonlocal found
+        found = remote_status(connection, remote_id)
+        return found.get("status") in statuses
+
+    wait_for(done, timeout, "the session on the instance", sleep, every=15)
+    return found
+
+
+def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callable[[str], str] = input) -> RemoteState:
+    """`cactus remote fetch`: the work and the records back, then the instance terminated (asked first)."""
+    from .shadow import ShadowRepo
+
+    state = load_state(layout, remote_id)
+    if state.status == STATUS_DESTROYED or not state.instance_id:
+        raise RemoteError(f"remote session {remote_id} has no instance any more")
+    check_tools()
+    session = aws_session(state.profile, state.region)
+    ec2, ssm = session.client("ec2"), session.client("ssm")
+    current = instance_state(ec2, state.instance_id)
+    if current in ("terminated", "shutting-down"):
+        state.status = STATUS_DESTROYED
+        state.save(layout)
+        raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
+    if current in ("stopping", "stopped"):
+        print(f"Starting {state.instance_id} again (it stopped when the session ended)...")
+        wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
+        ec2.start_instances(InstanceIds=[state.instance_id])
+    wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
+    wait_for(lambda: ssm_online(ssm, state.instance_id), BOOT_TIMEOUT, "Session Manager registration")
+    connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
+    connection.prepare()
+    connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
+
+    status = remote_status(connection, remote_id)
+    if status.get("status") not in ("ended", "failed"):
+        print(f"The session is still {status.get('status', 'starting')} on the instance.")
+        if not assume_yes and not confirm("Stop it now and bring its work back?", prompt_input, False):
+            raise RemoteError("left running; fetch it again later")
+        connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
+        status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
+    print(f"Session on the instance: {status.get('status')} ({status.get('reason') or status.get('error') or '-'})")
+    if status.get("status") == "failed":
+        log = connection.ssh(f"tail -n 30 {REMOTE_ROOT}/{remote_id}/host.log", check=False, timeout=120)
+        print("The end of its log:\n" + log.stdout.decode("utf-8", errors="replace").rstrip())
+
+    session_id = status.get("session_id")
+    if isinstance(session_id, str) and re.match(r"^[0-9A-Za-z_-]{1,64}$", session_id):
+        records = connection.ssh(f"tar -C {REMOTE_HOME}/.cactus/sessions -czf - {shlex.quote(session_id)}",
+                                 check=False, timeout=900)
+        if records.returncode == 0:
+            count = extract_records(records.stdout, layout.sessions, session_id)
+            state.session_id = session_id
+            print(f"Session records: {count} files in {layout.sessions / session_id} (cactus scan {session_id})")
+
+    result = status.get("result")
+    shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), Path(state.workspace))
+    if isinstance(result, str) and re.match(r"^[0-9a-f]{40}$", result):
+        ref = f"refs/cactus/result/{remote_id}"
+        shadow.git("fetch", "-q", connection.url(f"{REMOTE_ROOT}/{remote_id}/repo.git"),
+                   f"+refs/heads/{RESULT_BRANCH}:{ref}", extra_env=connection.git_env())
+        changes = shadow.changes(state.snapshot, ref)
+        left_out = status.get("left_out") or []
+        if not changes:
+            print("The agent changed no file.")
+        else:
+            print(f"\nThe agent's changes ({len(changes)} files):")
+            print(shadow.stat(state.snapshot, ref).rstrip())
+            links = shadow.symlinks(ref, [p for s, p in changes if s != "D"])
+            if links:
+                print(f"  Symbolic links among them: {', '.join(links[:10])}")
+            if left_out:
+                print(f"  Not brought back, they look like secrets or are too large: {', '.join(map(str, left_out[:10]))}")
+            elsewhere = Path(state.workspace).parent / f"{Path(state.workspace).name}.cactus-{remote_id}"
+            if assume_yes or confirm(f"Apply them to {state.workspace}?", prompt_input, True):
+                outcome = shadow.apply(state.snapshot, ref, elsewhere)
+                if outcome.elsewhere:
+                    print(f"You changed some of the same files since the start ({', '.join(outcome.conflicts[:8])}): "
+                          f"the whole result is in {outcome.elsewhere}, and your folder is untouched.")
+                else:
+                    print(f"Applied: {len(outcome.written)} written, {len(outcome.deleted)} deleted.")
+            else:
+                print(f"Not applied. It stays in {shadow.git_dir} as {ref}.")
+    else:
+        print("The instance has no result to bring back (the session did not get as far as the end).")
+
+    state.status = STATUS_FETCHED
+    state.fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    state.save(layout)
+    if assume_yes or confirm(f"Terminate the instance {state.instance_id} now?", prompt_input, True):
+        destroy(layout, remote_id, session=session)
+    else:
+        print(f"It stops by itself within the hour. Later: cactus remote destroy {remote_id}")
+    return state
+
+
+def destroy(layout: Layout, remote_id: str, session: Any = None) -> None:
+    """Terminate the instance (its volume goes with it) and forget the session's key."""
+    state = load_state(layout, remote_id)
+    if state.instance_id and state.status != STATUS_DESTROYED:
+        session = session or aws_session(state.profile, state.region)
+        session.client("ec2").terminate_instances(InstanceIds=[state.instance_id])
+        print(f"{state.instance_id}: terminating (its volume is deleted with it).")
+    shutil.rmtree(layout.remote_dir(remote_id) / "ssh", ignore_errors=True)
+    state.status = STATUS_DESTROYED
+    state.destroyed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    state.save(layout)

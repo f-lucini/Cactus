@@ -122,6 +122,8 @@ from .permissions import (
     run_editor,
     statements_diff,
 )
+from .channel import ChannelError, ChannelStore, NotificationForwarder
+from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch
 from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, prune_expired, revoke_older_credentials
@@ -686,6 +688,10 @@ class Session:
         self._alerts: "queue.SimpleQueue[Notification]" = queue.SimpleQueue()
         # The session's budget (budget:), counted every minute; its alerts share the queue.
         self.budget: Optional[BudgetWatch] = None
+        # channel.notify: the session's notifications on the phone too (channel.py), sent only.
+        self._phone: Optional[NotificationForwarder] = None
+        # Whether permission requests are checked, when not analysis.auto's choice (remotehost.py).
+        self.request_checks: Optional[bool] = None
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -851,6 +857,7 @@ class Session:
         self._start_rotation()
         self._start_budget()
         self._start_monitor()
+        self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED")
 
     def _start_without_aws(self) -> None:
@@ -881,6 +888,7 @@ class Session:
             self._start_rotation()
         self._start_budget()
         self._start_monitor()
+        self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED (no AWS access)")
 
     def _build_image(self) -> None:
@@ -1028,6 +1036,8 @@ class Session:
             self.budget.stop()
         if self._rotator:
             self._rotator.stop()
+        if self._phone:
+            self._phone.stop()
         # Credentials and tokens first, under the lock: a renewal still running
         # sees _stopped and writes nothing after this, and nothing below (the
         # login sync reads files the container wrote) can keep them on disk.
@@ -1644,6 +1654,22 @@ class Session:
                   "storage over time, requests), resources other services start for you, discounts and the free "
                   "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
                   "(docs/reports.md#what-the-aws-estimate-does-not-see).")
+
+    def _start_phone(self) -> None:
+        """channel.notify: what this session publishes, and the requests waiting here, on the phone too."""
+        channel = self.config.channel
+        if not (channel.enabled and channel.notify):
+            return
+        try:
+            client, pairing = connect_channel(ChannelStore(self.layout.channel))
+        except ChannelError as e:
+            print(f"Channel: {e}; notifications stay on this computer.")
+            return
+        self._phone = NotificationForwarder(
+            client, pairing, self.layout.notifications, self.session_id,
+            self.layout.requests_dir(self.session_id) if self._channel else None, self.workspace_path)
+        self._phone.start()
+        print("Channel: this session's notifications go to your phone too (answers stay on this computer).")
 
     def request_stop(self) -> None:
         """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""
@@ -2422,9 +2448,11 @@ class Session:
         """
         Checks on permission requests - the AI review, and the Access Analyzer
         checks policy_validation turns on: only when the AI analysis is enabled
-        (analysis.auto_minutes, off by default).
+        (analysis.auto_minutes, off by default). A remote session keeps the
+        computer's choice (`request_checks`) without the scan at its end, which
+        runs on the computer once its records are back.
         """
-        return self.config.analysis.auto
+        return self.config.analysis.auto if self.request_checks is None else self.request_checks
 
     def _ai_review(self, state: ProfileState, request: Any, warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         """

@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  cactus remote sessions: what an instance that runs a session needs in the
+  account that hosts them (cactus remote setup). An instance role that can do
+  nothing but register with Systems Manager, and a security group with no
+  inbound rule. Nothing here can reach the accounts the sessions work on: the
+  session's credentials come from the user's computer, for the session only.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: >
+      The VPC of the instances' subnet (the default VPC unless remote.subnet
+      names another). The subnet needs a way out to the internet (a public
+      address, or a NAT gateway) for the agent's model, the packages and AWS.
+
+Resources:
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: cactus remote host - Session Manager only
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - {Key: cactus, Value: remote-host}
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: cactus remote host - no inbound rule; out on HTTPS and HTTP (the Ubuntu archive) only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS}
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: the Ubuntu package archive}
+      Tags:
+        - {Key: cactus, Value: remote-host}
+
+Outputs:
+  InstanceProfileArn:
+    Value: !GetAtt InstanceProfile.Arn
+  SecurityGroupId:
+    Value: !Ref SecurityGroup
+  VpcId:
+    Value: !Ref VpcId

@@ -1,0 +1,870 @@
+"""
+Remote sessions, the instance's side (remote.py is the computer's).
+
+`python -m cactus.remotehost run <bundle.json>` runs one session on the
+instance, as a systemd unit, from start to shutdown:
+
+1. the session's profiles as AWS profiles of the instance's host whose
+   credential_process reads the source credentials sent to /run/cactus (the
+   memory-only copy; ~/.aws here is the host's, never mounted in the
+   container), the folder checked out from its snapshot, the saved grants
+   and hosts of the workspace, the agent's login;
+2. the same `Session` a computer runs, with no editor: its policies, checks,
+   egress proxy, journal, rotation and monitoring; the container started
+   with the Dev Containers CLI;
+3. the agent's CLI in the container for each turn: the task first, then
+   every message the user sends from the channel (`claude -p --resume`,
+   `codex exec resume`). At the end of a turn the channel gets the agent's
+   last message (`channel.agent_replies`) or only that it finished;
+4. permission requests on the channel, by risk: low (no warning, the checks
+   found nothing) with a button; high only with `/approve <id> <code>` and a
+   code from the authenticator app (`channel.totp`), never by a button and
+   never without the code. Without a channel nobody can answer, and a request
+   gets the answer a session with no terminal gets;
+5. the session ends at /stop, after `remote.idle_minutes` with no new input,
+   at `remote.max_hours`, or when the source credentials end (unless renewed
+   with /renew, `remote.renew`, off by default); then the folder is committed
+   on top of its snapshot, the secrets are deleted, the channel told, and the
+   instance shuts down (it stops: `cactus remote fetch` brings the work back).
+
+/renew: in the last hour of the source credentials, `/renew <code>` starts an
+IAM Identity Center device sign-in here, sends its link to the channel and
+waits for the user to sign in on the phone. The SSO token it gets is used once
+here (GetRoleCredentials for the session's permission sets), signed out and
+dropped: only the permission sets' credentials stay, in memory. The link
+comes only as the answer to the user's own /renew with a valid code; a link
+offered any other way is not cactus's.
+"""
+
+import hashlib
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import totp
+from .channel import Buttons, ChannelError, ChannelStore, Event, Telegram, connect, message, parse_update, untrusted
+from .config import Config, Layout
+from .devcontainer import PERM_COMMAND
+from .credentials import atomic_write
+from .remote import END_MARGIN, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
+
+CONTAINER_USER = "vscode"
+WARN_BEFORE_END = timedelta(minutes=30)
+RENEW_WINDOW = timedelta(hours=1)
+TICK_SECONDS = 1.0
+MAX_QUEUED_INPUTS = 3
+MAX_REPLY_CHARS = 200_000
+DEVICE_SIGN_IN_SECONDS = 300
+REQUEST_ID = re.compile(r"^req-\d{1,20}$")
+PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+
+HELP = ("Reply with text to give the agent its next instruction.\n"
+        "/status: the session now\n"
+        "/stop: end the session (its work stays on the instance for cactus remote fetch)\n"
+        "/revoke: take the session's AWS credentials away\n"
+        "/approve <request> [code], /deny <request>: answer a permission request\n"
+        "/renew <code>: sign in again for the session's AWS credentials (when remote.renew is on)")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _hhmm(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%H:%M UTC")
+
+
+# --- the agent's CLI ----------------------------------------------------------------
+
+
+@dataclass
+class Turn:
+    """One run of the agent's CLI, and what it said last."""
+
+    ok: bool
+    reply: str = ""
+    thread_id: Optional[str] = None
+    detail: str = ""
+    seconds: float = 0.0
+
+
+def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[str], permissions: str) -> list[str]:
+    """
+    `docker exec` of the agent's CLI as the container's user. The text goes
+    on stdin, never in the command line. Claude Code: file edits without
+    asking (`edits`, plus cactus-perm), or every tool (`all`); Codex runs with full access in
+    the container as in a local session (its requirements, agents.py), and
+    never asks.
+    """
+    command = ["docker", "exec", "-i", "-u", CONTAINER_USER, "-w", workdir, "-e", f"HOME=/home/{CONTAINER_USER}",
+               container]
+    if agent == "claude-code":
+        command += ["claude", "-p", "--output-format", "json",
+                    "--permission-mode", "bypassPermissions" if permissions == "all" else "acceptEdits"]
+        if permissions != "all":
+            command += ["--allowedTools", f"Bash({PERM_COMMAND}:*)"]  # asking for access needs no prompt
+        if thread_id:
+            command += ["--resume", thread_id]
+        return command
+    command += ["codex", "exec", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"']
+    if thread_id:
+        command += ["resume", thread_id]
+    return command + ["-"]
+
+
+def parse_claude(stdout: str) -> Turn:
+    """`claude -p --output-format json`: one JSON object, the last line that parses."""
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("type") == "result":
+            return Turn(ok=not data.get("is_error") and data.get("subtype") == "success",
+                        reply=str(data.get("result") or "")[:MAX_REPLY_CHARS],
+                        thread_id=data.get("session_id") if isinstance(data.get("session_id"), str) else None,
+                        detail=str(data.get("subtype") or ""))
+    return Turn(ok=False, detail="no result from Claude Code")
+
+
+def parse_codex(stdout: str) -> Turn:
+    """`codex exec --json`: its events, one per line; the thread id and the last agent message."""
+    turn = Turn(ok=False, detail="no message from Codex")
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "thread.started" and isinstance(event.get("thread_id"), str):
+            turn.thread_id = event["thread_id"]
+        elif kind == "item.completed":
+            item = event.get("item") or {}
+            if item.get("type") in ("agent_message", "assistant_message") and isinstance(item.get("text"), str):
+                turn.reply, turn.ok, turn.detail = item["text"][:MAX_REPLY_CHARS], True, ""
+        elif kind in ("turn.failed", "error"):
+            turn.ok, turn.detail = False, str(event.get("message") or (event.get("error") or {}).get("message")
+                                              or kind)[:500]
+    return turn
+
+
+def run_turn(agent: str, command: list[str], text: str, timeout: float,
+             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> Turn:
+    started = time.monotonic()
+    try:
+        result = run(command, input=text.encode("utf-8"), capture_output=True, timeout=max(60.0, timeout))
+    except subprocess.TimeoutExpired:
+        return Turn(ok=False, detail="the turn did not finish before the session's end",
+                    seconds=time.monotonic() - started)
+    except OSError as e:
+        return Turn(ok=False, detail=str(e), seconds=time.monotonic() - started)
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    turn = parse_claude(stdout) if agent == "claude-code" else parse_codex(stdout)
+    if not turn.ok and not turn.reply and result.returncode != 0:
+        turn.detail = (turn.detail + ": " if turn.detail else "") + \
+            result.stderr.decode("utf-8", errors="replace").strip()[-500:]
+    turn.seconds = time.monotonic() - started
+    return turn
+
+
+# --- requests on the channel ------------------------------------------------------------
+
+
+@dataclass
+class Pending:
+    """A permission request shown on the channel: what was shown is what an answer applies to."""
+
+    incoming: Any
+    kind: str  # "aws" or "network"
+    tier: str  # "low" or "high"
+    summary: str
+    checks: Any = None
+    message_id: Optional[int] = None
+    reason: str = ""
+    digest: str = ""
+
+
+def _eof(_prompt: str) -> str:
+    """No one to answer on: what a session with no terminal says."""
+    raise EOFError
+
+
+# --- the host ------------------------------------------------------------------
+
+
+class RemoteHost:
+    """One remote session on its instance."""
+
+    def __init__(self, bundle_path: Path, layout: Optional[Layout] = None,
+                 run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+        data = json.loads(bundle_path.read_text(encoding="utf-8"))
+        self.data = data
+        self.id: str = data["id"]
+        self.root = Path(data["root"])
+        self.secrets = Path(data["secrets"])
+        self.config: Config = decode(Config, data["config"])
+        self.workspace = self.root / "work" / data["workspace_name"]
+        self.ends_by = datetime.fromisoformat(data["ends_by"])
+        self.idle = timedelta(minutes=int(data["idle_minutes"]))
+        self.permissions = str(data.get("agent_permissions", "edits"))
+        self.renew_info: dict[str, dict[str, str]] = data.get("renew") or {}
+        self.agent = self.config.agents[0]
+        self.layout = layout or Layout()
+        self._run = run
+        self.session: Any = None
+        self.container: Optional[str] = None
+        self.thread_id: Optional[str] = None
+        self.events: "queue.SimpleQueue[tuple[str, Any]]" = queue.SimpleQueue()
+        self.inputs: list[str] = []
+        self.busy = False
+        self.turns = 0
+        self.idle_since: Optional[datetime] = None
+        self.sent: dict[str, Pending] = {}
+        self.buttons = Buttons()
+        self.store = ChannelStore(self.secrets / "channel")
+        self.client: Optional[Telegram] = None
+        self.pairing: Any = None
+        self._stop_polling = threading.Event()
+        self.warned_end = False
+        self.renewing = False
+        self.finished = False
+        self.last_reply = ""
+        self._last_sync = 0.0
+
+    # --- records ------------------------------------------------------------------
+
+    def write_state(self, status: str, **extra: Any) -> None:
+        record = {"status": status, "time": _now().isoformat(timespec="seconds"),
+                  "session_id": self.session.session_id if self.session else None,
+                  "ends_by": self.ends_by.isoformat(), "turns": self.turns, **extra}
+        atomic_write(self.root / "state.json", json.dumps(record, indent=2) + "\n", 0o600)
+
+    def log_decision(self, **record: Any) -> None:
+        line = json.dumps({"time": _now().isoformat(timespec="seconds"), **record})
+        with open(self.root / "decisions.jsonl", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def send(self, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[int]:
+        if self.client is None:
+            return None
+        try:
+            return self.client.send(self.pairing.chat_id, text, buttons)
+        except ChannelError as e:
+            print(f"channel: {e}", flush=True)
+            return None
+
+    # --- setting up ---------------------------------------------------------------
+
+    def source_files(self) -> list[Path]:
+        return [self.secrets / "aws" / f"{p}.json" for p in self.data["profiles"] if PROFILE_NAME.match(p)]
+
+    def source_end(self) -> Optional[datetime]:
+        ends = []
+        for path in self.source_files():
+            try:
+                ends.append(datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["Expiration"]))
+            except (OSError, ValueError, KeyError):
+                continue
+        return min(ends) if ends else None
+
+    def write_aws_config(self) -> None:
+        """The instance's own profiles: credential_process on the memory-only copies."""
+        lines = []
+        for profile in self.data["profiles"]:
+            if not PROFILE_NAME.match(profile):
+                continue
+            lines += [f"[profile {profile}]",
+                      f"credential_process = /usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost "
+                      f"credentials --dir {self.secrets / 'aws'} {profile}"]
+            region = (self.data.get("regions") or {}).get(profile)
+            if region:
+                lines.append(f"region = {region}")
+            lines.append("")
+        aws = Path.home() / ".aws"
+        aws.mkdir(mode=0o700, exist_ok=True)
+        atomic_write(aws / "config", "\n".join(lines), 0o600)
+
+    def checkout(self) -> None:
+        """The folder from its snapshot: a clone the agent can use git in, without a remote."""
+        if self.workspace.exists():
+            return
+        self.workspace.parent.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+        for command in (["git", "clone", "-q", "--branch", SNAPSHOT_BRANCH, str(self.root / "repo.git"),
+                         str(self.workspace)],
+                        ["git", "-C", str(self.workspace), "remote", "remove", "origin"]):
+            self._run(command, check=True, capture_output=True, env=env)
+
+    def install_saved(self) -> None:
+        """The workspace's grants and hosts saved on the computer ('always'), for this workspace here."""
+        from .devcontainer import workspace_hash
+
+        ws_hash = workspace_hash(str(self.workspace))
+        saved = self.data.get("saved") or {}
+        for profile, text in (saved.get("policies") or {}).items():
+            if PROFILE_NAME.match(profile) and isinstance(text, str):
+                path = self.layout.workspace_policy_file(ws_hash, profile)
+                self.layout.ensure_dirs(path.parent)
+                atomic_write(path, text, 0o600)
+        if isinstance(saved.get("egress"), str):
+            path = self.layout.workspace_egress_file(ws_hash)
+            self.layout.ensure_dirs(path.parent)
+            atomic_write(path, saved["egress"], 0o600)
+
+    def install_logins(self) -> None:
+        source = self.secrets / "logins"
+        for agent in self.config.agent_records:
+            path = source / agent.auth_dir / agent.login_file
+            if path.is_file() and not path.is_symlink():
+                target = self.layout.agent_auth(agent)
+                self.layout.ensure_dirs(target)
+                atomic_write(target / agent.login_file, path.read_text(encoding="utf-8"), 0o600)
+
+    def remove_logins(self) -> None:
+        from .devcontainer import workspace_hash
+
+        ws_hash = workspace_hash(str(self.workspace))
+        for agent in self.config.agent_records:
+            for path in (self.layout.agent_auth(agent) / agent.login_file,
+                         self.layout.agent_data_dir(ws_hash, agent) / agent.login_file):
+                path.unlink(missing_ok=True)
+
+    def connect_channel(self) -> None:
+        if not self.config.channel.enabled or not self.store.dir.is_dir():
+            return
+        try:
+            self.client, self.pairing = connect(self.store)
+        except ChannelError as e:
+            print(f"channel: {e}", flush=True)
+
+    def start(self) -> None:
+        from .session import Session
+        from .sshremote import start_container
+
+        self.write_state("starting")
+        self.write_aws_config()
+        self.checkout()
+        self.install_saved()
+        self.install_logins()
+        self.connect_channel()
+        session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
+                          options=self.data.get("options"), layout=self.layout)
+        session.request_checks = bool(self.data.get("checks"))
+        self.session = session
+        session.start()
+        self.container = start_container(Path(session.folder))
+        self.write_state("running")
+        end = self.source_end()
+        self.send(message(
+            f"cactus · remote session {self.id} started on {self.workspace.name}.",
+            f"It ends by {_hhmm(self.ends_by)}"
+            + (f", or when its AWS credentials end ({_hhmm(end)})" if end and end < self.ends_by else "")
+            + f", or {int(self.idle.total_seconds() // 60)} min after the agent's last turn without a reply.",
+            HELP))
+        self.start_polling()
+        self.start_turn(self.data["task"])
+
+    # --- the channel ---------------------------------------------------------------
+
+    def start_polling(self) -> None:
+        if self.client is None:
+            return
+
+        def poll() -> None:
+            offset: Optional[int] = None
+            while not self._stop_polling.is_set():
+                try:
+                    for update in self.client.updates(offset):
+                        offset = max(offset or 0, int(update.get("update_id", 0)) + 1)
+                        event = parse_update(update, self.pairing)
+                        if event is not None:
+                            self.events.put(("channel", event))
+                except ChannelError as e:
+                    print(f"channel: {e}", flush=True)
+                    self._stop_polling.wait(10)
+        threading.Thread(target=poll, name="cactus-channel", daemon=True).start()
+
+    def on_event(self, event: Event) -> None:
+        if event.kind == "button":
+            self.on_button(event)
+            return
+        text = event.text
+        if not text.startswith("/"):
+            self.give_input(text)
+            return
+        words = text.split()
+        command, args = words[0].split("@", 1)[0].lower(), words[1:]
+        if command in ("/start", "/help"):
+            self.send(HELP)
+        elif command == "/status":
+            self.send(self.status_text())
+        elif command == "/stop":
+            self.finish("stopped from the channel")
+        elif command == "/revoke":
+            self.revoke()
+        elif command in ("/approve", "/deny") and args:
+            self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
+                        message_id=event.message_id)
+        elif command == "/renew":
+            self.renew(args[0] if args else None, event.message_id)
+        else:
+            self.send(f"Unknown command.\n\n{HELP}")
+
+    def on_button(self, event: Event) -> None:
+        meaning = self.buttons.redeem(event.data)
+        try:
+            if event.callback_id and self.client:
+                self.client.answer_button(event.callback_id, "" if meaning else "This button has expired.")
+            if event.message_id and self.client:
+                self.client.drop_buttons(self.pairing.chat_id, event.message_id)
+        except ChannelError:
+            pass
+        if meaning is None:
+            return
+        action, target = meaning
+        if action == "approve":
+            self.answer(target, approve=True, code=None)
+        elif action == "deny":
+            self.answer(target, approve=False, code=None)
+        elif action == "stop":
+            self.finish("stopped from the channel")
+        elif action == "revoke":
+            self.revoke()
+
+    def status_text(self) -> str:
+        end = self.source_end()
+        waiting = ", ".join(sorted(self.sent)) or "none"
+        state = "working on a turn" if self.busy else "waiting for your reply"
+        idle = ""
+        if not self.busy and self.idle_since:
+            idle = f" (ends at {_hhmm(self.idle_since + self.idle)} without one)"
+        return message(f"Remote session {self.id} on {self.workspace.name}: {state}{idle}.",
+                       f"Turns: {self.turns}. Requests waiting: {waiting}.",
+                       f"Ends by {_hhmm(self.ends_by)}" + (f"; AWS credentials until {_hhmm(end)}" if end else "")
+                       + (". AWS credentials revoked." if self.session and self.session.credentials_revoked else "."))
+
+    def revoke(self) -> None:
+        try:
+            notes = self.session.revoke_credentials()
+        except Exception as e:  # reported, never fatal: the session can still be stopped
+            self.send(f"Revoking failed: {e}")
+            return
+        self.log_decision(action="revoke")
+        self.send(message("The session's AWS credentials are revoked.", "\n".join(notes[:5])))
+
+    # --- turns ---------------------------------------------------------------------
+
+    def give_input(self, text: str) -> None:
+        if self.busy:
+            if len(self.inputs) >= MAX_QUEUED_INPUTS:
+                self.send("The agent is working and already has messages queued; this one is dropped.")
+                return
+            self.inputs.append(text)
+            self.send("The agent is working: your message is its next instruction.")
+            return
+        self.send("Sent to the agent.")
+        self.start_turn(text)
+
+    def start_turn(self, text: str) -> None:
+        self.busy, self.idle_since = True, None
+        workdir = f"/workspaces/{self.workspace.name}"
+        command = agent_command(self.agent, self.container or "", workdir, self.thread_id, self.permissions)
+        timeout = (self.ends_by - _now()).total_seconds()
+
+        def work() -> None:
+            turn = run_turn(self.agent, command, text, timeout, self._run)
+            self.events.put(("turn", turn))
+        threading.Thread(target=work, name="cactus-agent-turn", daemon=True).start()
+
+    def on_turn(self, turn: Turn) -> None:
+        self.busy = False
+        self.turns += 1
+        if turn.thread_id:
+            self.thread_id = turn.thread_id
+        self.last_reply = turn.reply
+        minutes = int(turn.seconds // 60)
+        if self.inputs:
+            self.start_turn(self.inputs.pop(0))
+            head = f"The agent finished turn {self.turns} ({minutes} min); your next message is on its way."
+        else:
+            self.idle_since = _now()
+            head = (f"The agent finished turn {self.turns} ({minutes} min). Reply to go on; without a reply the "
+                    f"session ends at {_hhmm(self.idle_since + self.idle)}.")
+        if not turn.ok:
+            head = f"The agent's turn {self.turns} ended with a problem ({turn.detail or 'no detail'}). " + head
+        body = ""
+        if self.config.channel.agent_replies and turn.reply:
+            body = "The agent's reply (its own words, shown as text):\n" + untrusted(turn.reply)
+        stop = self.buttons.issue("stop", "")
+        self.send(message(head, body), [("End the session", stop)])
+        self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
+
+    # --- permission requests ---------------------------------------------------------
+
+    def scan_requests(self) -> None:
+        channel = self.session._channel if self.session else None
+        if channel is None:
+            return
+        for incoming in channel.pending():
+            if incoming.id in self.sent:
+                continue
+            if self.client is None:
+                self.session._handle_request(incoming, _eof)  # nobody to ask: refused as with no terminal
+                continue
+            pending = self.classify(incoming)
+            if pending is not None:
+                self.sent[incoming.id] = pending
+                self.show(pending)
+
+    def classify(self, incoming: Any) -> Optional[Pending]:
+        """What the request is and how risky; None when the session answered it at once (unreadable, git push)."""
+        from .permissions import (TYPE_GIT_PUSH, TYPE_NETWORK, RequestError, check_network_request, check_request,
+                                  format_network_request, format_request, request_type)
+        from .policies import INLINE_POLICY_MAX_CHARS, PolicyError
+        from .session import describe_grant
+
+        session = self.session
+        kind = request_type(incoming.data)
+        digest = hashlib.sha256(json.dumps(incoming.data, sort_keys=True, default=str).encode()).hexdigest()[:12]
+        try:
+            if kind == TYPE_GIT_PUSH:
+                raise RequestError("no git push in a remote session")
+            if kind == TYPE_NETWORK:
+                request = session.prepare_network_request(incoming)
+                warnings = check_network_request(request)
+                return Pending(incoming, "network", "high" if warnings else "low",
+                               format_network_request(request, warnings),
+                               reason=warnings[0] if warnings else "", digest=digest)
+            request, state, removed, candidate = session.prepare_request(incoming)
+        except (RequestError, PolicyError):
+            session._handle_request(incoming, _eof)  # returned to the agent as it cannot be applied
+            return None
+        warnings = check_request(request)
+        checks = session._check_policy(state, request.statements, request, warnings)
+        # Low risk needs the checks to have run and found nothing: with them off, nothing vouches for it.
+        risky = warnings or not session.checks_enabled or not checks.clean or checks.errors
+        if warnings:
+            reason = warnings[0]
+        elif not session.checks_enabled:
+            reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
+        else:
+            reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
+        summary = format_request(request, state.account_id, warnings, len(candidate.inline_document),
+                                 INLINE_POLICY_MAX_CHARS, checks.describe(), [describe_grant(g) for g in removed])
+        return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
+                       digest=digest)
+
+    def show(self, pending: Pending) -> None:
+        request_id = pending.incoming.id
+        what = "AWS permission" if pending.kind == "aws" else "network access"
+        deny = self.buttons.issue("deny", request_id)
+        if pending.tier == "low":
+            head = f"Permission request {request_id} ({what}), low risk: no warning, and the checks found nothing."
+            buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
+        elif self.config.channel.totp:
+            head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
+                    f"To approve, send: /approve {request_id} <code from your authenticator app>")
+            buttons = [("Deny", deny)]
+        else:
+            head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
+                    "It cannot be approved from the phone (channel.totp is off): deny it, or leave it waiting.")
+            buttons = [("Deny", deny)]
+        pending.message_id = self.send(message(head, "The request (written by the agent):\n" +
+                                               untrusted(pending.summary)), buttons)
+
+    def check_code(self, code: Optional[str], message_id: Optional[int]) -> bool:
+        seed = self.store.totp_seed()
+        if message_id and self.client and code:
+            try:
+                self.client.delete(self.pairing.chat_id, message_id)  # the code does not stay in the chat
+            except ChannelError:
+                pass
+        if not seed or not code:
+            return False
+        step = totp.verify(seed, code, self.store.totp_last_step())
+        if step is None:
+            return False
+        self.store.save_totp_step(step)
+        return True
+
+    def answer(self, request_id: str, approve: bool, code: Optional[str], message_id: Optional[int] = None) -> None:
+        if not REQUEST_ID.match(request_id) or request_id not in self.sent:
+            self.send(f"No request {request_id[:30]} is waiting.")
+            return
+        pending = self.sent[request_id]
+        used_code = False
+        if approve and pending.tier == "high":
+            if not self.config.channel.totp:
+                self.send(f"{request_id} is high risk: it cannot be approved from the phone.")
+                return
+            if not self.check_code(code, message_id):
+                self.send("That code is wrong, expired or already used: nothing was approved.")
+                return
+            used_code = True
+        answer = "y" if approve else "n"
+        if pending.kind == "aws":
+            self.session._handle_request(pending.incoming, lambda _prompt: answer, checks=pending.checks)
+        else:
+            self.session._handle_request(pending.incoming, lambda _prompt: answer)
+        del self.sent[request_id]
+        self.buttons.revoke(request_id)
+        if pending.message_id and self.client:
+            try:
+                self.client.drop_buttons(self.pairing.chat_id, pending.message_id)
+            except ChannelError:
+                pass
+        self.log_decision(action="approve" if approve else "deny", request=request_id, tier=pending.tier,
+                          kind=pending.kind, digest=pending.digest, code=used_code,
+                          channel_user=self.pairing.user_id if self.pairing else None)
+        self.send(f"{request_id}: {'approved for this session' if approve else 'denied'}.")
+
+    def forward_alerts(self) -> None:
+        for alert in self.session.drain_alerts():
+            buttons = [("Revoke AWS credentials", self.buttons.issue("revoke", "")),
+                       ("End the session", self.buttons.issue("stop", ""))]
+            reasons = "\n".join(str(r) for r in (alert.reasons or [])[:5])
+            self.send(message(f"Alert ({alert.severity}): {untrusted(alert.title, 300)[2:]}",
+                              untrusted(reasons, 1200) if reasons else ""), buttons)
+
+    # --- renewal -------------------------------------------------------------------
+
+    def renew(self, code: Optional[str], message_id: Optional[int]) -> None:
+        if not self.config.remote.renew or not self.renew_info:
+            self.send("Renewal is off for this session (remote.renew, IAM Identity Center profiles only).")
+            return
+        if self.renewing:
+            self.send("A renewal is already waiting for your sign-in.")
+            return
+        end = self.source_end()
+        if end and end - _now() > RENEW_WINDOW:
+            self.send(f"The AWS credentials last until {_hhmm(end)}: renew them in their last hour.")
+            return
+        if not self.check_code(code, message_id):
+            self.send("Renewal needs a valid code from your authenticator app: /renew <code>.")
+            return
+        self.renewing = True
+        self.log_decision(action="renew-started", channel_user=self.pairing.user_id if self.pairing else None)
+        threading.Thread(target=self._device_sign_in, name="cactus-renew", daemon=True).start()
+
+    def _device_sign_in(self) -> None:
+        import boto3
+        from botocore import UNSIGNED
+        from botocore.config import Config as BotoConfig
+
+        unsigned = BotoConfig(signature_version=UNSIGNED)
+        groups: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}
+        for profile, info in self.renew_info.items():
+            groups.setdefault((info["start_url"], info["region"]), []).append((profile, info))
+        renewed: list[str] = []
+        try:
+            for (start_url, region), members in groups.items():
+                oidc = boto3.client("sso-oidc", region_name=region, config=unsigned)
+                client = oidc.register_client(clientName=f"cactus-{self.id}", clientType="public")
+                device = oidc.start_device_authorization(clientId=client["clientId"],
+                                                         clientSecret=client["clientSecret"], startUrl=start_url)
+                self.send(message(
+                    "The renewal you asked for with /renew. Sign in to IAM Identity Center with this link and "
+                    f"check that the page shows the code {device['userCode']}. If you did not just send /renew, "
+                    "do not open it.",
+                    device["verificationUriComplete"]))
+                token = self._wait_for_token(oidc, client, device)
+                sso = boto3.client("sso", region_name=region, config=unsigned)
+                try:
+                    for profile, info in members:
+                        role = sso.get_role_credentials(roleName=info["role_name"], accountId=info["account_id"],
+                                                        accessToken=token)["roleCredentials"]
+                        expiration = datetime.fromtimestamp(role["expiration"] / 1000, tz=timezone.utc)
+                        atomic_write(self.secrets / "aws" / f"{profile}.json", json.dumps({
+                            "Version": 1, "AccessKeyId": role["accessKeyId"],
+                            "SecretAccessKey": role["secretAccessKey"], "SessionToken": role["sessionToken"],
+                            "Expiration": expiration.isoformat()}) + "\n", 0o600)
+                        renewed.append(profile)
+                finally:
+                    try:
+                        sso.logout(accessToken=token)  # the token is not kept, here or anywhere
+                    except Exception as e:  # signed out at expiry anyway
+                        print(f"renew: sign-out failed ({type(e).__name__})", flush=True)
+                    token = ""  # nosec B105: dropping the token, not a password
+            end = self.source_end()
+            self.warned_end = False
+            self.log_decision(action="renewed", profiles=renewed)
+            self.send(f"Renewed: {', '.join(renewed)}" + (f", until {_hhmm(end)}." if end else "."))
+        except Exception as e:
+            self.log_decision(action="renew-failed", error=str(e)[:300])
+            self.send(f"The renewal did not complete ({type(e).__name__}); the credentials are unchanged.")
+        finally:
+            self.renewing = False
+
+    @staticmethod
+    def _wait_for_token(oidc: Any, client: dict[str, Any], device: dict[str, Any]) -> str:
+        interval = max(int(device.get("interval", 5)), 1)
+        deadline = time.monotonic() + min(int(device.get("expiresIn", 600)), DEVICE_SIGN_IN_SECONDS)
+        while time.monotonic() < deadline:
+            time.sleep(interval)
+            try:
+                return oidc.create_token(clientId=client["clientId"], clientSecret=client["clientSecret"],
+                                         grantType="urn:ietf:params:oauth:grant-type:device_code",
+                                         deviceCode=device["deviceCode"])["accessToken"]
+            except oidc.exceptions.AuthorizationPendingException:
+                continue
+            except oidc.exceptions.SlowDownException:
+                interval += 5
+        raise TimeoutError("no sign-in in time")
+
+    # --- the loop and the end ----------------------------------------------------------
+
+    def check_limits(self) -> None:
+        now = _now()
+        if (self.root / "stop").exists():
+            self.finish("stopped from your computer (cactus remote fetch)")
+        elif now >= self.ends_by:
+            self.finish("the time limit (remote.max_hours)")
+        elif (end := self.source_end()) and now >= end - END_MARGIN:
+            self.finish("the session's AWS credentials ended")
+        elif end and now >= end - WARN_BEFORE_END and not self.warned_end:
+            self.warned_end = True
+            renew = (" Renew them with /renew <code> from your authenticator app." if self.config.remote.renew
+                     and self.renew_info else "")
+            self.send(f"The session's AWS credentials end at {_hhmm(end)}, and the session with them.{renew}")
+        elif not self.busy and self.idle_since and now - self.idle_since >= self.idle:
+            self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
+
+    def loop(self) -> None:
+        while not self.finished:
+            try:
+                while True:
+                    kind, payload = self.events.get_nowait()
+                    if kind == "turn":
+                        self.on_turn(payload)
+                    else:
+                        self.on_event(payload)
+                    if self.finished:
+                        return
+            except queue.Empty:
+                pass
+            self.scan_requests()
+            self.forward_alerts()
+            if time.monotonic() - self._last_sync > 30:
+                self._last_sync = time.monotonic()
+                self.session._sync_login()
+            self.check_limits()
+            time.sleep(TICK_SECONDS)
+
+    def commit_result(self) -> tuple[Optional[str], list[str]]:
+        from .shadow import ShadowRepo, ShadowError
+
+        repo = ShadowRepo(self.root / "repo.git", self.workspace)
+        try:
+            base = repo.git("rev-parse", f"refs/heads/{SNAPSHOT_BRANCH}").decode().strip()
+            result = repo.snapshot(f"refs/heads/{RESULT_BRANCH}", f"cactus: {self.id}, the folder at the end",
+                                   parent=base)
+        except ShadowError as e:
+            print(f"result: {e}", flush=True)
+            return None, []
+        return result.commit, result.secrets + result.too_large
+
+    def wipe_secrets(self) -> None:
+        self.remove_logins()
+        shutil.rmtree(self.secrets, ignore_errors=True)
+        (Path.home() / ".aws" / "config").unlink(missing_ok=True)
+
+    def finish(self, reason: str) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self._stop_polling.set()
+        print(f"Ending: {reason}", flush=True)
+        self.write_state("ending", reason=reason)
+        try:
+            if self.session:
+                self.session.stop()
+        except Exception:
+            traceback.print_exc()
+        result, left_out = self.commit_result()
+        self.wipe_secrets()
+        self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
+                         last_reply=self.last_reply[:4000])
+        self.send(message(f"Remote session {self.id} ended: {reason}.",
+                          f"Its work stays on the instance, which stops now. On your computer: "
+                          f"cactus remote fetch {self.id}"))
+        self.shutdown()
+
+    def fail(self, error: str) -> None:
+        self._stop_polling.set()
+        self.finished = True
+        try:
+            if self.session:
+                self.session.stop()
+        except Exception:
+            traceback.print_exc()
+        # Whatever the agent did before the failure is kept for `cactus remote fetch`.
+        result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
+        self.wipe_secrets()
+        self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])
+        self.send(f"Remote session {self.id} failed: {error[:300]}. The instance stops now.")
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        self._run(["sudo", "-n", "shutdown", "-h", "+1", "cactus: the remote session ended"], capture_output=True)
+
+
+def print_credentials(directory: Path, profile: str) -> int:
+    """credential_process: the profile's current source credentials, as sent (or renewed)."""
+    if not PROFILE_NAME.match(profile):
+        return 1
+    path = directory / f"{profile}.json"
+    try:
+        sys.stdout.write(path.read_text(encoding="utf-8"))
+    except OSError:
+        print(f"cactus: no credentials for {profile} (the remote session ended)", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 4 and args[0] == "credentials" and args[1] == "--dir":
+        return print_credentials(Path(args[2]), args[3])
+    if len(args) != 2 or args[0] != "run":
+        print("usage: python -m cactus.remotehost run <bundle.json> | credentials --dir DIR PROFILE", file=sys.stderr)
+        return 2
+    host = RemoteHost(Path(args[1]))
+
+    def interrupted(_signal: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupted)  # systemd's stop, or the instance shutting down
+    try:
+        host.start()
+        host.loop()
+    except KeyboardInterrupt:
+        if not host.finished:
+            if host.session is not None and host.container:
+                host.finish("the instance is shutting down")
+            else:
+                host.fail("stopped before it started")
+        return 1
+    except BaseException as e:  # whatever happened, the secrets go and the instance stops
+        traceback.print_exc()
+        if not host.finished:
+            host.fail(f"{type(e).__name__}: {e}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

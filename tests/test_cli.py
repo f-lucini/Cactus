@@ -60,7 +60,7 @@ class TestArgv:
         assert (args.policy_file, args.yes) == (["p.json"], True)
 
     def test_removed_flags(self):
-        for argv in (["start", "ws", "--task", "t"], ["start", "ws", "--policy", "X"], ["start", "ws", "--profile", "p"],
+        for argv in (["start", "ws", "--policy", "X"], ["start", "ws", "--profile", "p"],
                      ["start", "ws", "--sandbox-context"], ["start", "ws", "--permission-requests"],
                      ["start", "ws", "--cactus-perm", "true"], ["start", "ws", "--claude-cli"],
                      ["start", "ws", "--no-aws"], ["start", "ws", "--token-budget", "5"],

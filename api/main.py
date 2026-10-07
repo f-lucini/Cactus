@@ -20,6 +20,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from cactus.host import WSL, detect_platform
+from cactus.remote import publish_notices
 from cactus.session import clean_up_orphans
 
 from . import auth
@@ -72,6 +73,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(clean_up_orphans, session_manager.layout)
     except Exception as e:  # a start must not fail on a cleanup
         print(f"Could not clean up after sessions that lost their process: {e!r}")
+    try:  # remote sessions whose work is still on their instance (remote.py)
+        await asyncio.to_thread(publish_notices, session_manager.layout)
+    except Exception as e:
+        print(f"Could not check the remote sessions: {e!r}")
     await session_manager.start_polling()
 
     yield

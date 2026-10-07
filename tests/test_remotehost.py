@@ -1,0 +1,330 @@
+"""Remote sessions, the instance's side (remotehost.py): the session, the channel and the agent's CLI faked."""
+
+import json
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from cactus import remotehost, totp
+from cactus.channel import ChannelStore, Event, Pairing
+from cactus.config import Config
+from cactus.permissions import Incoming, parse_request
+from cactus.policycheck import CheckOutcome
+from cactus.remote import encode
+from cactus.remotehost import RemoteHost, agent_command, parse_claude, parse_codex, print_credentials, run_turn
+
+SEED = totp.new_seed()
+
+
+def statement(action="s3:GetObject", resource="arn:aws:s3:::bucket/report.json"):
+    return {"Effect": "Allow", "Action": action, "Resource": resource}
+
+
+def incoming(request_id, *statements, kind=None):
+    data = {"profile": "dev", "reason": "read the report", "statements": list(statements) or [statement()],
+            "expected_calls": ["aws s3 cp s3://bucket/report.json ."]}
+    if kind:
+        data = {"type": kind, "hosts": ["pypi.org"], "reason": "install deps"}
+    return Incoming(id=request_id, path=Path(f"/tmp/{request_id}.json"), data=data)
+
+
+class FakeSession:
+    session_id = "s-remote"
+    credentials_revoked = False
+    checks_enabled = True
+
+    def __init__(self, pending=(), checks=None):
+        self._pending = list(pending)
+        self._channel = SimpleNamespace(pending=lambda: list(self._pending))
+        self.handled = []
+        self.checks = checks or CheckOutcome()
+        self.stopped = False
+        self.revoked = 0
+
+    def prepare_request(self, item):
+        request = parse_request(item.id, item.data, ["dev"])
+        return request, SimpleNamespace(account_id="123456789012"), [], SimpleNamespace(inline_document="{}")
+
+    def prepare_network_request(self, item):
+        from cactus.permissions import parse_network_request
+        return parse_network_request(item.id, item.data)
+
+    def _check_policy(self, state, statements, request=None, warnings=None):
+        return self.checks
+
+    def _handle_request(self, item, prompt_input, open_editor=None, checks=None):
+        try:
+            answer = prompt_input("?")
+        except EOFError:
+            answer = "eof"
+        self.handled.append((item.id, answer, checks))
+        self._pending = [p for p in self._pending if p.id != item.id]
+
+    def drain_alerts(self):
+        return []
+
+    def revoke_credentials(self):
+        self.revoked += 1
+        return ["revoked"]
+
+    def stop(self):
+        self.stopped = True
+
+    def _sync_login(self):
+        pass
+
+
+class FakeClient:
+    def __init__(self):
+        self.sent, self.deleted, self.dropped = [], [], []
+
+    def send(self, chat_id, text, buttons=None):
+        self.sent.append((text, buttons or []))
+        return len(self.sent)
+
+    def answer_button(self, callback_id, text=""):
+        pass
+
+    def drop_buttons(self, chat_id, message_id):
+        self.dropped.append(message_id)
+
+    def delete(self, chat_id, message_id):
+        self.deleted.append(message_id)
+
+
+@pytest.fixture
+def host(tmp_path, layout):
+    def make(channel=None, remote=None, renew=None, end_in=timedelta(hours=6)):
+        config = Config._from_dict({"profiles": ["dev"], "agent": "claude-code",
+                                    "channel": {"type": "telegram", **(channel or {})},
+                                    "remote": {"profile": "sandbox", **(remote or {})}})
+        root, secrets = tmp_path / "root", tmp_path / "secrets"
+        (secrets / "aws").mkdir(parents=True, exist_ok=True)
+        root.mkdir(exist_ok=True)
+        (secrets / "aws" / "dev.json").write_text(json.dumps({
+            "Version": 1, "AccessKeyId": "A", "SecretAccessKey": "S", "SessionToken": "T",
+            "Expiration": (datetime.now(timezone.utc) + end_in).isoformat()}))
+        store = ChannelStore(secrets / "channel")
+        store.save_totp_seed(SEED)
+        bundle = tmp_path / "bundle.json"
+        bundle.write_text(json.dumps({
+            "id": "r20300101-000000-abcdef", "root": str(root), "secrets": str(secrets), "workspace_name": "proj",
+            "task": "do it", "config": encode(config), "options": {}, "profiles": ["dev"], "regions": {},
+            "renew": renew or {}, "saved": {}, "ends_by": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
+            "idle_minutes": 60, "agent_permissions": "edits"}))
+        commands = []
+        made = RemoteHost(bundle, layout=layout, run=lambda command, **kw: commands.append(command)
+                          or subprocess.CompletedProcess(command, 0, b"", b""))
+        made.client, made.pairing = FakeClient(), Pairing(chat_id=42, user_id=42)
+        made.commands = commands
+        return made
+    return make
+
+
+class TestAgentCli:
+    def test_commands(self):
+        claude = agent_command("claude-code", "c1", "/workspaces/proj", None, "edits")
+        assert claude[:4] == ["docker", "exec", "-i", "-u"] and "acceptEdits" in claude
+        assert claude[-2:] == ["--allowedTools", "Bash(cactus-perm:*)"]
+        resumed = agent_command("claude-code", "c1", "/w", "abc", "all")
+        assert "bypassPermissions" in resumed and resumed[-2:] == ["--resume", "abc"]
+        codex = agent_command("codex", "c1", "/w", "t1", "edits")
+        assert codex[-4:] == ["approval_policy=\"never\"", "resume", "t1", "-"]
+
+    def test_parse_claude(self):
+        out = "noise\n" + json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                      "result": "Done.", "session_id": "abc"})
+        turn = parse_claude(out)
+        assert (turn.ok, turn.reply, turn.thread_id) == (True, "Done.", "abc")
+        assert not parse_claude("garbage").ok
+
+    def test_parse_codex(self):
+        lines = [{"type": "thread.started", "thread_id": "t1"},
+                 {"type": "item.completed", "item": {"type": "agent_message", "text": "first"}},
+                 {"type": "item.completed", "item": {"type": "agent_message", "text": "last"}},
+                 {"type": "turn.completed"}]
+        turn = parse_codex("\n".join(json.dumps(line) for line in lines))
+        assert (turn.ok, turn.reply, turn.thread_id) == (True, "last", "t1")
+        failed = parse_codex(json.dumps({"type": "turn.failed", "message": "quota"}))
+        assert not failed.ok and failed.detail == "quota"
+
+    def test_run_turn_sends_the_text_on_stdin(self):
+        seen = {}
+
+        def run(command, input, capture_output, timeout):
+            seen.update(command=command, input=input)
+            return subprocess.CompletedProcess(command, 0, json.dumps(
+                {"type": "result", "subtype": "success", "result": "ok", "session_id": "x"}).encode(), b"")
+
+        turn = run_turn("claude-code", ["docker", "exec"], "rm -rf $HOME; echo hi", 600, run)
+        assert turn.ok and seen["input"] == b"rm -rf $HOME; echo hi" and seen["command"] == ["docker", "exec"]
+
+
+class TestRequests:
+    def test_low_risk_by_button(self, host):
+        h = host()
+        h.session = FakeSession([incoming("req-1")])
+        h.scan_requests()
+        text, buttons = h.client.sent[-1]
+        assert "low risk" in text and [label for label, _ in buttons] == ["Approve", "Deny"]
+        h.on_button(Event(kind="button", data=buttons[0][1], message_id=1, callback_id="cb"))
+        assert h.session.handled == [("req-1", "y", h.session.checks)]
+        assert json.loads((h.root / "decisions.jsonl").read_text())["action"] == "approve"
+        h.on_button(Event(kind="button", data=buttons[1][1], message_id=1, callback_id="cb"))  # the other: gone
+        assert len(h.session.handled) == 1
+
+    def test_high_risk_needs_the_authenticator(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        text, buttons = h.client.sent[-1]
+        assert "HIGH RISK" in text and "/approve req-2 <code" in text
+        assert [label for label, _ in buttons] == ["Deny"]
+        h.on_event(Event(kind="text", text="/approve req-2", message_id=7))
+        h.on_event(Event(kind="text", text="/approve req-2 000000", message_id=8))
+        assert h.session.handled == []
+        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
+        h.on_event(Event(kind="text", text=f"/approve req-2 {code}", message_id=9))
+        assert h.session.handled == [("req-2", "y", h.session.checks)]
+        assert 9 in h.client.deleted  # the code does not stay in the chat
+        decision = json.loads((h.root / "decisions.jsonl").read_text().splitlines()[-1])
+        assert decision["code"] is True and decision["tier"] == "high"
+
+    def test_high_risk_without_authenticator_cannot_be_approved(self, host):
+        h = host(channel={"totp": False})
+        h.session = FakeSession([incoming("req-3", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        assert "cannot be approved from the phone" in h.client.sent[-1][0]
+        h.on_event(Event(kind="text", text="/approve req-3 123456"))
+        assert h.session.handled == []
+        h.on_event(Event(kind="text", text="/deny req-3"))
+        assert h.session.handled == [("req-3", "n", h.session.checks)]
+
+    def test_failed_checks_make_it_high_risk(self, host):
+        h = host()
+        h.session = FakeSession([incoming("req-4")], checks=CheckOutcome(errors=["Access Analyzer unreachable"]))
+        h.scan_requests()
+        assert "HIGH RISK" in h.client.sent[-1][0]
+
+    def test_checks_off_make_it_high_risk(self, host):
+        h = host()
+        h.session = FakeSession([incoming("req-7")])
+        h.session.checks_enabled = False
+        h.scan_requests()
+        assert "HIGH RISK" in h.client.sent[-1][0] and "checks on requests are off" in h.client.sent[-1][0]
+
+    def test_network_request(self, host):
+        h = host()
+        h.session = FakeSession([incoming("req-5", kind="network")])
+        h.scan_requests()
+        assert "network access" in h.client.sent[-1][0]
+
+    def test_without_a_channel_nobody_answers(self, host):
+        h = host()
+        h.client = None
+        h.session = FakeSession([incoming("req-6")])
+        h.scan_requests()
+        assert h.session.handled == [("req-6", "eof", None)]
+
+    def test_unknown_request(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_event(Event(kind="text", text="/approve req-99"))
+        assert "No request req-99" in h.client.sent[-1][0]
+
+
+class TestTurnsAndLimits:
+    def test_reply_shown_as_the_agents(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(remotehost.Turn(ok=True, reply="See https://evil.com", thread_id="abc", seconds=120))
+        text, buttons = h.client.sent[-1]
+        assert "turn 1 (2 min)" in text and "│ See https[:]//evil[.]com" in text
+        assert h.thread_id == "abc" and h.idle_since is not None and buttons[0][0] == "End the session"
+
+    def test_reply_left_out_when_asked(self, host):
+        h = host(channel={"agent_replies": False})
+        h.session = FakeSession()
+        h.on_turn(remotehost.Turn(ok=True, reply="secret code here"))
+        assert "secret code here" not in h.client.sent[-1][0]
+
+    def test_input_while_busy_is_queued(self, host):
+        h = host()
+        h.busy = True
+        h.give_input("next")
+        assert h.inputs == ["next"] and "next instruction" in h.client.sent[-1][0]
+
+    def test_idle_ends_the_session(self, host):
+        h = host()
+        h.session = FakeSession()
+        ended = []
+        h.finish = ended.append
+        h.idle_since = datetime.now(timezone.utc) - timedelta(minutes=61)
+        h.check_limits()
+        assert ended == ["no new input for 60 minutes"]
+
+    def test_stop_file_and_credentials(self, host):
+        h = host(end_in=timedelta(minutes=3))
+        ended = []
+        h.finish = ended.append
+        h.check_limits()
+        assert ended == ["the session's AWS credentials ended"]
+        (h.root / "stop").touch()
+        h.check_limits()
+        assert ended[-1].startswith("stopped from your computer")
+
+    def test_finish_commits_wipes_and_shuts_down(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+        monkeypatch.setattr(h, "commit_result", lambda: ("a" * 40, [".env"]))
+        h.finish("stopped from the channel")
+        state = json.loads((h.root / "state.json").read_text())
+        assert state["status"] == "ended" and state["result"] == "a" * 40 and state["left_out"] == [".env"]
+        assert h.session.stopped and not h.secrets.exists()
+        assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
+        assert "cactus remote fetch" in h.client.sent[-1][0]
+
+
+    def test_a_failure_keeps_the_work(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+        h.workspace.mkdir(parents=True)
+        monkeypatch.setattr(h, "commit_result", lambda: ("b" * 40, []))
+        h.fail("RuntimeError: boom")
+        state = json.loads((h.root / "state.json").read_text())
+        assert (state["status"], state["result"]) == ("failed", "b" * 40) and not h.secrets.exists()
+
+
+class TestRenew:
+    def test_off_by_default(self, host):
+        h = host()
+        h.on_event(Event(kind="text", text="/renew 123456"))
+        assert "Renewal is off" in h.client.sent[-1][0]
+
+    def test_only_in_the_last_hour_and_with_a_code(self, host, monkeypatch):
+        info = {"dev": {"start_url": "https://acme.awsapps.com/start", "region": "eu-west-1",
+                        "account_id": "123456789012", "role_name": "Dev"}}
+        early = host(remote={"renew": True}, channel={"totp": True}, renew=info)
+        early.on_event(Event(kind="text", text="/renew 123456"))
+        assert "in their last hour" in early.client.sent[-1][0]
+        late = host(remote={"renew": True}, channel={"totp": True}, renew=info, end_in=timedelta(minutes=40))
+        started = []
+        monkeypatch.setattr(late, "_device_sign_in", lambda: started.append(True))
+        late.on_event(Event(kind="text", text="/renew 000000"))
+        assert "needs a valid code" in late.client.sent[-1][0] and not started
+        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
+        late.on_event(Event(kind="text", text=f"/renew {code}"))
+        late.renewing = False
+        import time
+        time.sleep(0.05)
+        assert started == [True]
+
+
+def test_credential_process(tmp_path, capsys):
+    (tmp_path / "dev.json").write_text('{"Version": 1}')
+    assert print_credentials(tmp_path, "dev") == 0 and capsys.readouterr().out == '{"Version": 1}'
+    assert print_credentials(tmp_path, "../dev") == 1
+    assert print_credentials(tmp_path, "gone") == 1

@@ -40,12 +40,12 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 # In the order of the help: the everyday command first, the one-off setup last.
 # `report` is the earlier name of `scan`, still accepted (and still what a
 # session started before the rename runs on its own afterwards).
-COMMANDS = ("start", "stop", "scan", "setup", "report")
+COMMANDS = ("start", "stop", "scan", "remote", "channel", "setup", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
     "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
-    "--policy-file", "--region", "--org",
+    "--policy-file", "--region", "--org", "--task", "--task-file",
 )
 HELP_OPTIONS = ("--help", "-h")
 TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspace>"
@@ -54,6 +54,8 @@ COMMAND_HELP = {
     "start": ("<workspace>", "start a session and open the editor on its container"),
     "stop": ("<workspace>", "stop the session running on a workspace"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
+    "remote": ("<action>", "sessions on an EC2 instance: setup, list, fetch, destroy"),
+    "channel": ("<action>", "the messaging app on your phone: setup, test"),
     "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
 }
 
@@ -168,6 +170,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if reason := unsupported_platform():
         print(f"Error: {reason}", file=sys.stderr)
         return 1
+    if args.command != "remote":
+        print_remote_notices()
     try:
         return args.func(args)
     except (SessionError, WorkspaceSafetyError, ValueError) as e:
@@ -285,6 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
     start.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
     start.add_argument("--no-ide", action="store_true", help="do not open the editor")
+    start.add_argument("--remote", action="store_true",
+                       help="run on an EC2 instance (remote:), the agent working alone on --task")
+    start.add_argument("--task", metavar="TEXT", help="--remote: the agent's first instruction")
+    start.add_argument("--task-file", type=Path, metavar="PATH", help="--remote: the first instruction, from a file")
     _help_option(start)
     start.set_defaults(func=cmd_start)
 
@@ -317,6 +325,41 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--after", type=int, default=0, help=argparse.SUPPRESS)
     _help_option(scan)
     scan.set_defaults(func=cmd_scan)
+
+    remote = _command(
+        sub, "remote", help=COMMAND_HELP["remote"][1],
+        usage="cactus remote <setup|list|fetch|destroy> [options] [<id>]",
+        description="Sessions on an EC2 instance of an account of their own (remote.profile), for work that goes on\n"
+                    "while this computer is off: cactus start --remote --task TEXT <workspace> starts one.\n"
+                    "  setup    deploy the instance role and security group (once per account and region)\n"
+                    "  list     the remote sessions of this computer\n"
+                    "  fetch    bring a session's work and records back, then terminate its instance\n"
+                    "  destroy  terminate a session's instance without bringing anything back",
+        epilog="Docs: docs/remote.md",
+    )
+    remote.add_argument("action", choices=("setup", "list", "fetch", "destroy"), metavar="action")
+    remote.add_argument("remote_id", nargs="?", metavar="id", help="the remote session (fetch, destroy)")
+    remote.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm")
+    remote.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    remote.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
+    _help_option(remote)
+    remote.set_defaults(func=cmd_remote)
+
+    channel = _command(
+        sub, "channel", help=COMMAND_HELP["channel"][1],
+        usage="cactus channel <setup|test> [options]",
+        description="The messaging app on your phone (channel:): local sessions' notifications, and for remote\n"
+                    "sessions the agent's replies, your next instruction, permission requests and commands.\n"
+                    "  setup  a Telegram bot's token, then pair this computer with your chat (--totp: an\n"
+                    "         authenticator app for the high-risk answers)\n"
+                    "  test   send a test message",
+        epilog="Docs: docs/remote.md",
+    )
+    channel.add_argument("action", choices=("setup", "test"), metavar="action")
+    channel.add_argument("--totp", action="store_true", help="setup: also an authenticator app (a new seed)")
+    channel.add_argument("--new-token", action="store_true", help="setup: ask for the bot's token again")
+    _help_option(channel)
+    channel.set_defaults(func=cmd_channel)
 
     setup = _command(
         sub, "setup", help=COMMAND_HELP["setup"][1],
@@ -401,6 +444,10 @@ def cmd_start(args: argparse.Namespace) -> int:
         settings=settings, git_credentials=grouped.get("git_credentials"),
     )
     options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields
+    if args.remote:
+        return start_remote(args, config, workspace, options)
+    if args.task or args.task_file:
+        raise ValueError("--task is for --remote sessions; a local session takes its instructions in the editor")
     session = Session(
         config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
         options=options,
@@ -414,6 +461,141 @@ def cmd_start(args: argparse.Namespace) -> int:
     finally:
         session.stop()
     return 0
+
+
+def start_remote(args: argparse.Namespace, config: Config, workspace: Path, options: dict[str, Any]) -> int:
+    """`start --remote`: the session on an instance (remote.py); this computer can then be closed."""
+    from .remote import RemoteError, launch
+
+    if args.task_file:
+        try:
+            task = args.task_file.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ValueError(f"--task-file: {e}") from e
+    else:
+        task = args.task or ""
+    if not task.strip():
+        raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task-file PATH")
+    try:
+        launch(config, Layout(), workspace, task.strip(), options, assume_yes=args.yes)
+    except RemoteError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def print_remote_notices() -> None:
+    """Remote sessions whose work is still on their instance: said whenever cactus runs, until fetched."""
+    try:
+        from .remote import pending_notices
+        for line in pending_notices(Layout()):
+            print(line, file=sys.stderr)
+    except Exception:  # nosec B110: a reminder must never stop a command
+        pass
+
+
+def cmd_remote(args: argparse.Namespace) -> int:
+    from .remote import STATUS_DESTROYED, RemoteError, destroy, fetch, list_states, load_state, setup
+
+    layout = Layout()
+    try:
+        if args.action == "list":
+            states = list_states(layout)
+            if not states:
+                print("No remote session on this computer.")
+            for s in states:
+                print(f"  {s.id}  {s.status:<9}  {s.instance_id or '-':<19}  {s.profile}/{s.region}  {s.workspace}")
+            return 0
+        if args.action == "setup":
+            config = Config.load(config_path=args.config, org=selected_org(args))
+            remote = config.remote
+            if not remote.enabled:
+                raise RemoteError("set remote.profile first: the profile of the account that runs the instances")
+            print(f"Deploying stack {remote.stack} with profile {remote.profile}"
+                  f"{' in ' + remote.region if remote.region else ''}: an instance role limited to Session Manager, "
+                  f"and a security group with no inbound rule.")
+            if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Nothing deployed.")
+                return 1
+            outputs = setup(remote.profile, remote.region, remote.stack, remote.subnet)
+            print(f"Ready: {outputs.get('InstanceProfileArn')}, {outputs.get('SecurityGroupId')}")
+            return 0
+        if not args.remote_id:
+            raise RemoteError(f"cactus remote {args.action} <id> (cactus remote list)")
+        if args.action == "fetch":
+            fetch(layout, args.remote_id, assume_yes=args.yes)
+            return 0
+        state = load_state(layout, args.remote_id)
+        if state.status == STATUS_DESTROYED:
+            print(f"{args.remote_id}: already terminated.")
+            return 0
+        if not args.yes and input(f"Terminate {state.instance_id} without bringing its work back? [y/N] ").strip() \
+                .lower() not in ("y", "yes"):
+            return 1
+        destroy(layout, args.remote_id)
+        return 0
+    except RemoteError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_channel(args: argparse.Namespace) -> int:
+    import getpass
+    import secrets as random
+    import shutil
+    import subprocess
+
+    from . import totp
+    from .channel import ChannelError, ChannelStore, Telegram, connect, pair
+
+    store = ChannelStore(Layout().channel)
+    try:
+        if args.action == "test":
+            client, pairing = connect(store)
+            client.send(pairing.chat_id, "cactus: a test message from your computer.")
+            print(f"Sent to {pairing.username or pairing.chat_id}.")
+            return 0
+        token = None if args.new_token else store.token()
+        if not token:
+            print("Create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it "
+                  "gives you. The token is kept in ~/.cactus/channel/ (0600), never in the config file.")
+            token = getpass.getpass("Bot token (not shown): ").strip()
+        client = Telegram(token)
+        me = client.get_me()
+        store.save_token(token)
+        code = random.token_hex(4)
+        print(f"\nBot @{me.get('username')}. On your phone, open https://t.me/{me.get('username')}?start={code}\n"
+              f"and tap Start (or send it: /start {code}). Waiting up to 3 minutes...")
+        pairing = pair(client, code)
+        store.save_pairing(pairing)
+        client.send(pairing.chat_id, "cactus: this chat is now paired with your computer. Only this account, in "
+                                     "this chat, is listened to.")
+        print(f"Paired with {pairing.username or pairing.user_id}.")
+        if args.totp:
+            seed = totp.new_seed()
+            uri = totp.provisioning_uri(seed, f"{me.get('username')}")
+            print("\nAdd this to your authenticator app (scan it, or type the key):")
+            if shutil.which("qrencode"):
+                subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
+            print(f"  key: {seed}\n  link: {uri}")
+            code = input("Then the code it shows, to check: ").strip()
+            if totp.verify(seed, code) is None:
+                print("That code does not match: the authenticator was not saved. Run cactus channel setup --totp "
+                      "again.", file=sys.stderr)
+                return 1
+            store.save_totp_seed(seed)
+            print("Authenticator saved. Turn it on with channel.totp: true.")
+        print("\nIn the config (or the Web UI's Settings): channel.type: telegram.")
+        return 0
+    except ChannelError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
 
 def grouped_options(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:

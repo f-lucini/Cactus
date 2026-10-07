@@ -70,6 +70,36 @@ DEFAULT_BUDGET_ENFORCE = False
 # model the question and the documentation, never session data.
 DEFAULT_ASSISTANT = True
 
+# `remote:` - sessions on an EC2 instance of an account of their own (remote.py,
+# remotehost.py), for work that goes on while the user's computer is off. Off
+# until `remote.profile` names the profile whose account runs the instances.
+DEFAULT_REMOTE_STACK = "cactus-remote"
+DEFAULT_REMOTE_INSTANCE_TYPE = "t3.large"
+DEFAULT_REMOTE_VOLUME_GB = 40
+MIN_REMOTE_VOLUME_GB = 20
+MAX_REMOTE_VOLUME_GB = 500
+DEFAULT_REMOTE_MAX_HOURS = 8
+MAX_REMOTE_HOURS = 36  # the most a session token of an IAM user lasts, the longest source the instance gets
+DEFAULT_REMOTE_IDLE_MINUTES = 60
+MAX_REMOTE_IDLE_MINUTES = 24 * 60
+# What the agent may do in the container without a prompt nobody is there to
+# answer: `edits`, file edits (Claude Code's acceptEdits; its other tools only
+# where its own settings allow them); `all`, every tool (the container, its
+# session policy, its egress and the host's allowed_tools stay the limits).
+REMOTE_AGENT_PERMISSIONS = ("edits", "all")
+DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
+INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
+SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
+STACK_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
+
+# `channel:` - a messaging app on the user's phone (channel.py): notifications
+# of local sessions, and for remote sessions the agent's replies, new input,
+# answers to permission requests and the session's commands. Off until
+# `channel.type` names one; its token and pairing live in ~/.cactus/channel/,
+# never in the config file.
+CHANNEL_TELEGRAM = "telegram"
+CHANNEL_TYPES = (CHANNEL_TELEGRAM,)
+
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py:
@@ -236,7 +266,7 @@ KNOWN_KEYS = {
     "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
-    "assistant", "allowed_tools",
+    "assistant", "allowed_tools", "remote", "channel",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -352,6 +382,58 @@ class BudgetConfig:
     @property
     def enabled(self) -> bool:
         return self.agent_tokens is not None or self.aws_usd is not None
+
+
+@dataclass
+class RemoteConfig:
+    """
+    `remote:` - where and how remote sessions run (remote.py). `profile` is
+    the host profile of the account that runs the instances, normally a
+    sandbox account of its own, not one the sessions work on; nothing of the
+    sessions' accounts is deployed there. The instance stops by itself when
+    the agent has had no new input for `idle_minutes` after its last turn,
+    and after `max_hours` whatever happens. `renew` lets the user renew the
+    session's source credentials from the channel (/renew), off by default.
+    """
+
+    profile: Optional[str] = None
+    region: Optional[str] = None
+    instance_type: str = DEFAULT_REMOTE_INSTANCE_TYPE
+    subnet: Optional[str] = None
+    volume_gb: int = DEFAULT_REMOTE_VOLUME_GB
+    max_hours: int = DEFAULT_REMOTE_MAX_HOURS
+    idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
+    agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
+    renew: bool = False
+    stack: str = DEFAULT_REMOTE_STACK
+
+    @property
+    def enabled(self) -> bool:
+        return self.profile is not None
+
+
+@dataclass
+class ChannelConfig:
+    """
+    `channel:` - the messaging app the user is reached on (channel.py).
+
+    `notify`: local sessions send their notifications there (send only: the
+    phone answers remote sessions alone). `agent_replies`: a remote session
+    sends the agent's last message at the end of each turn, which carries
+    what the agent read and wrote to a service outside the company; off, the
+    user gets only that the turn ended. `totp`: approving a high-risk request
+    (and /renew) from the phone also needs a code from an authenticator app,
+    so the channel's account alone cannot approve one.
+    """
+
+    type: Optional[str] = None
+    notify: bool = True
+    agent_replies: bool = True
+    totp: bool = False
+
+    @property
+    def enabled(self) -> bool:
+        return self.type is not None
 
 
 @dataclass
@@ -621,6 +703,8 @@ class Config:
     git: GitConfig = field(default_factory=GitConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
+    remote: RemoteConfig = field(default_factory=RemoteConfig)
+    channel: ChannelConfig = field(default_factory=ChannelConfig)
     # The Web UI's help assistant (assistant.py).
     assistant: bool = DEFAULT_ASSISTANT
     # The organization settings file this config came from (`--org NAME`), and
@@ -939,6 +1023,12 @@ class Config:
 
         if "budget" in data:
             config.budget = parse_budget(data["budget"])
+
+        if "remote" in data:
+            config.remote = parse_remote(data["remote"])
+
+        if "channel" in data:
+            config.channel = parse_channel(data["channel"])
 
         if "assistant" in data:
             if not isinstance(data["assistant"], bool):
@@ -1929,6 +2019,89 @@ def parse_budget(value: Any) -> BudgetConfig:
     return budget
 
 
+def _bool_key(value: dict[str, Any], key: str, where: str, default: bool) -> bool:
+    if key not in value:
+        return default
+    if not isinstance(value[key], bool):
+        raise ValueError(f"{where}.{key} must be true or false")
+    return value[key]
+
+
+def _int_key(value: dict[str, Any], key: str, where: str, default: int, minimum: int, maximum: int) -> int:
+    if value.get(key) is None:
+        return default
+    number = value[key]
+    if isinstance(number, bool) or not isinstance(number, int) or not minimum <= number <= maximum:
+        raise ValueError(f"{where}.{key} must be a whole number from {minimum} to {maximum}")
+    return number
+
+
+def parse_remote(value: Any) -> RemoteConfig:
+    """`remote:` - a mapping; every key optional, and nothing remote until `profile` is set."""
+    if value is None:
+        return RemoteConfig()
+    if not isinstance(value, dict):
+        raise ValueError("remote must be a mapping")
+    known = {"profile", "region", "instance_type", "subnet", "volume_gb", "max_hours", "idle_minutes",
+             "agent_permissions", "renew", "stack"}
+    unknown = sorted(set(value) - known)
+    if unknown:
+        raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
+    remote = RemoteConfig()
+    profile = value.get("profile")
+    if profile is not None and (not isinstance(profile, str) or not PROFILE_PATTERN.match(profile)):
+        raise ValueError("remote.profile must be null or a profile name")
+    remote.profile = profile
+    region = value.get("region")
+    if region is not None and (not isinstance(region, str) or not REGION_PATTERN.match(region)):
+        raise ValueError("remote.region must be null or an AWS region name")
+    remote.region = region
+    if value.get("instance_type") is not None:
+        if not isinstance(value["instance_type"], str) or not INSTANCE_TYPE_PATTERN.match(value["instance_type"]):
+            raise ValueError("remote.instance_type must be an EC2 instance type (t3.large)")
+        remote.instance_type = value["instance_type"]
+    subnet = value.get("subnet")
+    if subnet is not None and (not isinstance(subnet, str) or not SUBNET_PATTERN.match(subnet)):
+        raise ValueError("remote.subnet must be null (the default VPC) or a subnet id (subnet-...)")
+    remote.subnet = subnet
+    remote.volume_gb = _int_key(value, "volume_gb", "remote", DEFAULT_REMOTE_VOLUME_GB,
+                                MIN_REMOTE_VOLUME_GB, MAX_REMOTE_VOLUME_GB)
+    remote.max_hours = _int_key(value, "max_hours", "remote", DEFAULT_REMOTE_MAX_HOURS, 1, MAX_REMOTE_HOURS)
+    remote.idle_minutes = _int_key(value, "idle_minutes", "remote", DEFAULT_REMOTE_IDLE_MINUTES, 5,
+                                   MAX_REMOTE_IDLE_MINUTES)
+    if value.get("agent_permissions") is not None:
+        if value["agent_permissions"] not in REMOTE_AGENT_PERMISSIONS:
+            raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
+        remote.agent_permissions = value["agent_permissions"]
+    remote.renew = _bool_key(value, "renew", "remote", False)
+    if value.get("stack") is not None:
+        if not isinstance(value["stack"], str) or not STACK_NAME_PATTERN.match(value["stack"]):
+            raise ValueError("remote.stack must be a CloudFormation stack name")
+        remote.stack = value["stack"]
+    return remote
+
+
+def parse_channel(value: Any) -> ChannelConfig:
+    """`channel:` - a mapping; nothing is sent until `type` names a channel."""
+    if value is None:
+        return ChannelConfig()
+    if not isinstance(value, dict):
+        raise ValueError("channel must be a mapping")
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp"})
+    if unknown:
+        raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the token and the pairing are kept in "
+                         f"~/.cactus/channel/: cactus channel setup)")
+    channel = ChannelConfig()
+    kind = value.get("type")
+    if kind is not None and kind not in CHANNEL_TYPES:
+        raise ValueError(f"channel.type must be null or one of {', '.join(CHANNEL_TYPES)}")
+    channel.type = kind
+    channel.notify = _bool_key(value, "notify", "channel", True)
+    channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
+    channel.totp = _bool_key(value, "totp", "channel", False)
+    return channel
+
+
 def _parse_escalation(value: Any) -> EscalationConfig:
     """
     `escalation_guard:` - the session level as a string (`off` | `low` | `medium`),
@@ -2126,6 +2299,23 @@ class Layout:
         nothing under the base is ever mounted whole.
         """
         return self.base.parent / "cactus-clones"
+
+    @property
+    def remote(self) -> Path:
+        """Remote sessions (remote.py): one directory each, their state and SSH key; the shadow repositories."""
+        return self.base / "remote"
+
+    def remote_dir(self, remote_id: str) -> Path:
+        return self.remote / remote_id
+
+    def shadow_repo(self, workspace_hash: str) -> Path:
+        """The workspace's shadow repository (shadow.py): git's data for it, outside the workspace."""
+        return self.remote / "shadow" / f"{workspace_hash}.git"
+
+    @property
+    def channel(self) -> Path:
+        """The messaging channel's token, pairing and authenticator seed (channel.py): never in the config file."""
+        return self.base / "channel"
 
     def workspace_egress_file(self, workspace_hash: str) -> Path:
         """The hosts the user approved with `a` for this workspace (egress allowlist)."""

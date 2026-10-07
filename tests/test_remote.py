@@ -1,0 +1,272 @@
+"""Remote sessions, the computer's side (remote.py) and their settings: AWS stubbed, nothing launched."""
+
+import io
+import json
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import boto3
+import pytest
+from botocore.stub import Stubber
+
+from cactus.config import Config, ChannelConfig, OwnRole, RemoteConfig, parse_channel, parse_remote
+from cactus.remote import (
+    OPEN_STATUSES,
+    STATUS_LAUNCHED,
+    Bundle,
+    Connection,
+    RemoteError,
+    RemoteState,
+    bootstrap_script,
+    decode,
+    encode,
+    export_credentials,
+    extract_records,
+    launch_instance,
+    list_states,
+    load_state,
+    pending_notices,
+    publish_notices,
+    remote_config,
+    sso_details,
+)
+
+EXPIRY = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+class TestSettings:
+    def test_off_by_default(self):
+        config = Config._from_dict({})
+        assert not config.remote.enabled and not config.channel.enabled
+        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.renew) == (8, 60, False)
+        assert config.remote.agent_permissions == "edits"
+
+    def test_parsed(self):
+        config = Config._from_dict({
+            "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
+                       "idle_minutes": 30, "agent_permissions": "all", "renew": True, "subnet": "subnet-0123abcd"},
+            "channel": {"type": "telegram", "agent_replies": False, "totp": True},
+        })
+        assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
+                                             subnet="subnet-0123abcd", max_hours=12, idle_minutes=30,
+                                             agent_permissions="all", renew=True)
+        assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True)
+
+    @pytest.mark.parametrize("value, message", [
+        ({"profile": "bad profile"}, "remote.profile"),
+        ({"max_hours": 0}, "remote.max_hours"),
+        ({"max_hours": 37}, "remote.max_hours"),
+        ({"idle_minutes": True}, "remote.idle_minutes"),
+        ({"agent_permissions": "root"}, "remote.agent_permissions"),
+        ({"renew": "yes"}, "remote.renew"),
+        ({"subnet": "vpc-1"}, "remote.subnet"),
+        ({"instance_type": "large"}, "remote.instance_type"),
+        ({"token": "x"}, "unknown keys"),
+    ])
+    def test_remote_refused(self, value, message):
+        with pytest.raises(ValueError, match=message):
+            parse_remote(value)
+
+    def test_channel_never_holds_the_token(self):
+        with pytest.raises(ValueError, match="cactus channel setup"):
+            parse_channel({"type": "telegram", "token": "123:abc"})
+        with pytest.raises(ValueError, match="channel.type"):
+            parse_channel({"type": "slack"})
+
+
+class TestConfigAsJson:
+    def test_round_trip(self, tmp_path):
+        config = Config._from_dict({
+            "profiles": ["dev", "prod"], "roles": {"prod": "Other"},
+            "policies": {"default": {"managed": ["ReadOnlyAccess"]},
+                         "rules": [{"match": ["prod"], "managed": ["ViewOnlyAccess"]}]},
+            "egress": {"mode": "allowlist", "allow": ["example.com"]},
+            "budget": {"agent_tokens": 1000},
+            "remote": {"profile": "sandbox"}, "channel": {"type": "telegram"},
+        })
+        config.no_role = [OwnRole(profile="x", role="R", source="s")]
+        again = decode(Config, json.loads(json.dumps(encode(config))))
+        assert again == config
+
+
+def frozen(token):
+    return SimpleNamespace(access_key="AKIA", secret_key="secret", token=token)
+
+
+class FakeSession:
+    def __init__(self, token=None, expiry=None, sts=None):
+        self.credentials = SimpleNamespace(get_frozen_credentials=lambda: frozen(token), _expiry_time=expiry)
+        self._sts = sts
+
+    def get_credentials(self):
+        return self.credentials
+
+    def client(self, name):
+        return self._sts
+
+
+class TestCredentials:
+    def test_temporary_ones_as_they_are(self):
+        exported = export_credentials("dev", 8, lambda profile_name: FakeSession(token="tok", expiry=EXPIRY))
+        assert exported == {"Version": 1, "AccessKeyId": "AKIA", "SecretAccessKey": "secret", "SessionToken": "tok",
+                            "Expiration": EXPIRY.isoformat()}
+
+    def test_long_term_keys_are_never_sent(self):
+        sts = boto3.client("sts", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="y")
+        stub = Stubber(sts)
+        stub.add_response("get_session_token", {"Credentials": {
+            "AccessKeyId": "ASIATEMPEXAMPLE00", "SecretAccessKey": "s", "SessionToken": "t", "Expiration": EXPIRY}},
+            {"DurationSeconds": 8 * 3600 + 1800})
+        with stub:
+            exported = export_credentials("iam-user", 8, lambda profile_name: FakeSession(token=None, sts=sts))
+        assert exported["AccessKeyId"] == "ASIATEMPEXAMPLE00" and exported["SessionToken"] == "t"
+
+    def test_sso_details(self):
+        full = {"profiles": {"legacy": {"sso_start_url": "https://acme.awsapps.com/start", "sso_region": "eu-west-1",
+                                        "sso_account_id": "123456789012", "sso_role_name": "Dev"},
+                             "modern": {"sso_session": "acme", "sso_account_id": "123456789012",
+                                        "sso_role_name": "Dev"},
+                             "keys": {"aws_access_key_id": "x"}},
+                "sso_sessions": {"acme": {"sso_start_url": "https://acme.awsapps.com/start", "sso_region": "eu-west-1"}}}
+        expected = {"start_url": "https://acme.awsapps.com/start", "region": "eu-west-1",
+                    "account_id": "123456789012", "role_name": "Dev"}
+        assert sso_details("legacy", full) == expected == sso_details("modern", full)
+        assert sso_details("keys", full) is None and sso_details("missing", full) is None
+
+
+class TestRemoteConfig:
+    def test_paths_replaced_and_computer_settings_left_out(self, tmp_path):
+        inline = tmp_path / "extra.json"
+        inline.write_text("{}")
+        token = tmp_path / "gh-token"
+        token.write_text("ghp_x")
+        config = Config._from_dict({
+            "profiles": ["dev-*"],
+            "policies": {"default": {"managed": ["ReadOnlyAccess"], "inline": str(inline)}},
+            "git": {"credentials": [{"host": "github.com", "token_file": str(token)}], "clone": True},
+            "analysis": {"auto_minutes": 5},
+            "channel": {"type": "telegram"},
+        })
+        bundle = Bundle(public=tmp_path / "public", secret=tmp_path / "secret")
+        result = remote_config(config, ["dev-a"], bundle, "r20300101-000000-abcdef")
+        assert result.profiles == ["dev-a"] and result.agent_cli and not result.git.clone
+        assert result.analysis.auto_minutes == 0 and not result.channel.notify
+        assert str(result.policies.default.inline_file).startswith("/home/ubuntu/cactus-remote/r20300101-000000-abcdef/files/")
+        assert str(result.git.credentials[0].token_file).startswith("/run/cactus/r20300101-000000-abcdef/files/")
+        assert (bundle.secret / "files").is_dir() and not list((bundle.public / "files").glob("*token*"))
+        assert config.policies.default.inline_file == inline  # the computer's config is left as it was
+
+    def test_no_role_refused(self, tmp_path):
+        config = Config._from_dict({"no_role": ["*"]})
+        with pytest.raises(RemoteError, match="no_role"):
+            remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
+
+
+class TestInstance:
+    def test_bootstrap(self):
+        script = bootstrap_script(480)
+        assert script.startswith("#!/bin/bash") and "shutdown -h +480" in script
+        assert "DOCKER-USER -d 169.254.169.254 -j DROP" in script and "ec2-instance-connect" in script
+
+    def test_launch_parameters(self):
+        session = boto3.Session(region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+        ec2, ssm = session.client("ec2"), session.client("ssm")
+        config = Config._from_dict({"remote": {"profile": "sandbox", "max_hours": 4}})
+        outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/p",
+                   "SecurityGroupId": "sg-0123456789abcdef0", "VpcId": "vpc-0123abcd"}
+        stub_ec2, stub_ssm = Stubber(ec2), Stubber(ssm)
+        stub_ec2.add_response("describe_instance_types", {"InstanceTypes": [
+            {"InstanceType": "t3.large", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}}]})
+        stub_ssm.add_response("get_parameter", {"Parameter": {"Value": "ami-0123456789abcdef0"}}, {
+            "Name": "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"})
+        stub_ec2.add_response("describe_images", {"Images": [{"RootDeviceName": "/dev/sda1"}]})
+        stub_ec2.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        captured = {}
+
+        def run_instances(**kwargs):
+            captured.update(kwargs)
+            return {"Instances": [{"InstanceId": "i-0123456789abcdef0"}]}
+
+        clients = {"ec2": ec2, "ssm": ssm}
+        fake = SimpleNamespace(client=lambda name: clients[name])
+        with stub_ec2, stub_ssm:
+            ec2.run_instances = run_instances
+            assert launch_instance(fake, config, outputs, "r1", "abc") == "i-0123456789abcdef0"
+        assert captured["MetadataOptions"] == {"HttpTokens": "required", "HttpPutResponseHopLimit": 1,
+                                               "HttpEndpoint": "enabled"}
+        assert captured["BlockDeviceMappings"][0]["Ebs"]["Encrypted"] is True
+        assert captured["InstanceInitiatedShutdownBehavior"] == "stop"
+        assert "KeyName" not in captured
+        interface = captured["NetworkInterfaces"][0]
+        assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["AssociatePublicIpAddress"] is True
+        assert "shutdown -h +240" in captured["UserData"]
+
+    def test_ssh_config_refuses_every_forwarding(self, tmp_path):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            Path(command[-1]).write_text("private")
+            Path(command[-1] + ".pub").write_text("ssh-ed25519 AAAA cactus")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        connection = Connection(tmp_path, "i-0123456789abcdef0", "sandbox", "eu-west-1", session=None, run=run)
+        connection.prepare()
+        text = connection.config_file.read_text()
+        for line in ("ForwardAgent no", "ClearAllForwardings yes", "IdentityAgent none", "PermitLocalCommand no",
+                     "AWS-StartSSHSession", "--profile sandbox --region eu-west-1"):
+            assert line in text
+        assert connection.config_file.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(RemoteError):
+            Connection(tmp_path, "i-0123; rm -rf /", "sandbox", "eu-west-1", session=None)
+
+
+def make_tar(entries):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, kind, data in entries:
+            info = tarfile.TarInfo(name)
+            if kind == "file":
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            elif kind == "dir":
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif kind == "link":
+                info.type = tarfile.SYMTYPE
+                info.linkname = data
+                tar.addfile(info)
+    return buffer.getvalue()
+
+
+def test_extract_records_keeps_to_the_session(tmp_path):
+    data = make_tar([("s1", "dir", None), ("s1/meta.json", "file", b"{}"), ("s1/journal/a.jsonl", "file", b"x"),
+                     ("s1/evil", "link", "/etc/passwd"), ("../escape", "file", b"x"), ("/abs", "file", b"x"),
+                     ("other/meta.json", "file", b"x")])
+    assert extract_records(data, tmp_path / "sessions", "s1") == 2
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in (tmp_path / "sessions").rglob("*") if p.is_file()) == [
+        "sessions/s1/journal/a.jsonl", "sessions/s1/meta.json"]
+    assert not (tmp_path / "escape").exists() and not (tmp_path / "sessions" / "s1" / "evil").exists()
+
+
+class TestNotices:
+    def test_until_fetched(self, layout):
+        state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
+                            region="eu-west-1", status=STATUS_LAUNCHED, instance_id="i-0123456789abcdef0",
+                            launched_at="2030-01-01T10:00:00+00:00")
+        state.save(layout)
+        assert [s.id for s in list_states(layout)] == [state.id]
+        assert "cactus remote fetch r20300101-000000-abcdef" in pending_notices(layout)[0]
+        assert publish_notices(layout) == 1 and publish_notices(layout) == 0  # once
+        record = json.loads(layout.notifications.read_text().splitlines()[-1])
+        assert record["kind"] == "remote" and record["session_id"] == state.id
+        state = load_state(layout, state.id)
+        state.status = "fetched"
+        state.save(layout)
+        assert pending_notices(layout) == [] and "fetched" not in OPEN_STATUSES
+
+    def test_ids_checked(self, layout):
+        with pytest.raises(RemoteError):
+            load_state(layout, "../../etc")
