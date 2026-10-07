@@ -69,6 +69,8 @@ MAX_REPLY_CHARS = 200_000
 DEVICE_SIGN_IN_SECONDS = 300
 REQUEST_ID = re.compile(r"^req-\d{1,20}$")
 VOICE_CONFIRM_SECONDS = 15 * 60
+# A command named in the host's own text (the agent's never has one: untrusted() makes its slashes inert).
+HOST_COMMAND = re.compile(r"(^|[\s(])/(status|stop|revoke|approve|deny|renew|y|help)\b")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 HELP = ("Reply with text to give the agent its next instruction.\n"
@@ -266,6 +268,9 @@ class RemoteHost:
         """To the phone; buttons only where the service has them (every message also names its text commands)."""
         if self.messenger is None:
             return None
+        if self.messenger.command_prefix != "/":
+            # The service's own command prefix (Slack's "!"): the host's text names the commands it can send.
+            text = HOST_COMMAND.sub(lambda m: m.group(1) + self.messenger.command_prefix + m.group(2), text)
         try:
             return self.messenger.send(text, buttons if self.messenger.supports_buttons else None)
         except ChannelError as e:
@@ -449,8 +454,8 @@ class RemoteHost:
                 try:
                     for event in messenger.receive(25):
                         self.events.put(("channel", event))
-                except ChannelError as e:
-                    print(f"channel: {e}", flush=True)
+                except Exception as e:  # whatever the service sent, the phone must not go quiet
+                    print(f"channel: {type(e).__name__}: {e}", flush=True)
                     self._stop_polling.wait(10)
         threading.Thread(target=poll, name="cactus-channel", daemon=True).start()
 
@@ -462,12 +467,12 @@ class RemoteHost:
             self.on_voice(event)
             return
         text = event.text
-        if not text.startswith("/"):
+        if not text.startswith(("/", "!")):
             self.heard = None  # a typed message replaces a voice one not confirmed
             self.give_input(text)
             return
         words = text.split()
-        command, args = words[0].split("@", 1)[0].lower(), words[1:]
+        command, args = "/" + words[0][1:].split("@", 1)[0].lower(), words[1:]
         if command in ("/y", "/yes"):
             self.confirm_heard()
         elif command in ("/start", "/help"):
@@ -603,7 +608,9 @@ class RemoteHost:
             head = (f"The agent finished turn {self.turns} ({minutes} min). Reply to go on; without a reply the "
                     f"session ends at {_hhmm(self.idle_since + self.idle)}.")
         if not turn.ok:
-            head = f"The agent's turn {self.turns} ended with a problem ({turn.detail or 'no detail'}). " + head
+            # The detail is the CLI's own output, so the container's: shown as such.
+            detail = untrusted(turn.detail or "no detail", 300)
+            head = f"The agent's turn {self.turns} ended with a problem:\n{detail}\n" + head
         body = ""
         if self.config.channel.agent_replies and turn.reply:
             body = "The agent's reply (its own words, shown as text):\n" + untrusted(turn.reply)
@@ -925,6 +932,35 @@ class RemoteHost:
         self._run(["sudo", "-n", "shutdown", "-h", "+1", "cactus: the remote session ended"], capture_output=True)
 
 
+def finalize(bundle: Path) -> int:
+    """
+    The end of a session whose process stopped before it (a reboot, a spot
+    interruption, a crash), run by `cactus stop` from the computer: its
+    container removed, the folder committed, the secrets wiped, the state
+    `ended`. Its records stay as the process left them.
+    """
+    from .devcontainer import workspace_hash
+    from .session import teardown_container
+
+    host = RemoteHost(bundle)
+    try:
+        teardown_container(str(host.workspace), workspace_hash(str(host.workspace)))
+    except Exception:  # gone with the reboot, most often
+        traceback.print_exc()
+    previous: dict[str, Any] = {}
+    try:
+        previous = json.loads((host.root / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    result, left_out = host.commit_result() if host.workspace.is_dir() else (None, [])
+    host.wipe_secrets()
+    record = {"status": "ended", "time": _now().isoformat(timespec="seconds"),
+              "reason": "the session's process stopped before its end (a reboot, an interruption, a crash)",
+              "session_id": previous.get("session_id"), "result": result, "left_out": left_out[:50]}
+    atomic_write(host.root / "state.json", json.dumps(record, indent=2) + "\n", 0o600)
+    return 0
+
+
 def print_credentials(directory: Path, profile: str) -> int:
     """credential_process: the profile's current source credentials, as sent (or renewed)."""
     if not PROFILE_NAME.match(profile):
@@ -942,8 +978,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) == 4 and args[0] == "credentials" and args[1] == "--dir":
         return print_credentials(Path(args[2]), args[3])
+    if len(args) == 2 and args[0] == "finalize":
+        return finalize(Path(args[1]))
     if len(args) != 2 or args[0] != "run":
-        print("usage: python -m cactus.remotehost run <bundle.json> | credentials --dir DIR PROFILE", file=sys.stderr)
+        print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE",
+              file=sys.stderr)
         return 2
     host = RemoteHost(Path(args[1]))
 

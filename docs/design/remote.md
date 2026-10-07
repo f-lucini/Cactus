@@ -14,17 +14,18 @@ The instances run in the account of `remote.profile`, normally a sandbox account
 
 - **No public address, ever:** a user's subnet whose default route goes to an internet gateway is refused, as is a security group with an inbound rule.
 - **No trust between accounts:** no role of the session's accounts trusts the instance; it gets the session's *source* credentials from the computer.
-- **Spot by default:** a persistent request that stops the instance when interrupted, so its disk and work stay. The request is cancelled before the instance is terminated.
+- **Spot by default:** a persistent request that stops the instance when interrupted, so its disk and work stay. The request is cancelled on every way out (before termination, or when the instance is found gone), or it would start a new one. The time limit and the metadata block are set again at every boot; a session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
 - **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule: the containers never reach the instance role (which can only use Systems Manager anyway).
 
-When the session itself uses a profile of the instances' account, its credentials could reach the instance's host from the container. Those profiles get a deny in their session policy on every instance tagged `cactus:remote` (Systems Manager, Instance Connect, every EC2 action on it and its disk), the tag included.
+When the session itself uses a profile of the instances' account, its credentials could reach the instance's host from the container. Systems Manager runs commands in ways authorized against something else than the instance (an automation, an association, a maintenance window), so those profiles' session policy denies its ways to run anything in the whole account, with Instance Connect, and every EC2 action on whatever carries the `cactus:remote` tag (the instance, its volume, its network interface, the security group); the tags themselves cannot be changed.
 
 ## What the instance holds
 
 | Where | What |
 |---|---|
 | Its home (encrypted EBS) | The cactus package, the session's config, the folder's snapshot, the session's records |
-| `/run/cactus/<id>` (memory) | The source credentials, the agent's login, git tokens, the bot token, pairing and authenticator seed |
+| `/run/cactus/<id>` (memory) | The source credentials and the AWS config that reads them, git tokens, the bot token, pairing and authenticator seed |
+| The agent's home (EBS) | The agent's login, copied where the agent reads it, deleted at the end |
 
 The source credentials are temporary only: a permission set's, a role's, or an IAM user's session token. The SSO login stays on the computer. The instance's profiles read them through `credential_process`. When they end, the agent goes on without AWS, unless `end_with_credentials`. Everything secret is deleted when the session ends, and the instance stops (clearing memory).
 
@@ -41,13 +42,13 @@ To carry a local session on, the computer stops it and sends its newest transcri
 Any service is a module with a pairing (two steps, shared by the terminal and the Web UI) and five operations: send, receive, acknowledge a button, clear buttons, delete. The connections are always opened by the host, so there is no listener and no webhook:
 
 - **Telegram:** long polling.
-- **Slack:** polling the direct conversation, with the Web API only. No Socket Mode, so no buttons: every message names its text commands. Slack's markup characters are always escaped.
+- **Slack:** polling the direct conversation, with the Web API only. No Socket Mode, so no buttons: every message names its text commands, with `!` since Slack keeps `/` for its own. Slack's markup characters are always escaped.
 
 The channel is a transport, not an authority:
 
 - **Who is read:** only the paired account, in its private conversation.
 - **Approvals by risk:** a low-risk request is approved by a button whose random nonce names the request as shown. A high-risk one only with an authenticator code, whose seed is made on the computer and never sent through the channel. Taking access away works from the channel alone.
-- **The agent's words:** sanitized (control characters out, links and mentions defanged, credentials masked) and marked. The agent is also told its replies go there.
+- **The agent's words:** sanitized and marked: control characters out, every name with a dot and every IP defanged (any top-level domain, short links included), slashes made inert so nothing reads as a command, credentials masked. The agent is also told its replies go there. Requests to the service never follow a redirect, since they carry its token.
 - **Retention:** bot chats are not end-to-end encrypted, so the replies can be left out (`agent_replies`).
 
 **Voice messages** (`channel.voice`) are fetched only from the paired account, and only from the service's own host. They are transcribed on the instance by faster-whisper, whose model is installed at boot, so the audio goes to no other service. The text reaches the agent only after `/y`.

@@ -183,6 +183,11 @@ def fetch_remote(remote_id: str, request: FetchRequest) -> dict[str, Any]:
 @router.post("/{remote_id}/apply", summary="Apply the fetched result to the folder (or to a new folder next to it)")
 def apply_remote(remote_id: str) -> dict[str, Any]:
     _checked(remote_id)
+    with _lock:
+        current = _jobs.get(remote_id)
+        if current and current.running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"{remote_id} is busy ({current.action}): apply once it is done")
     try:
         outcome = apply_result(_layout(), remote_id)
     except Exception as e:

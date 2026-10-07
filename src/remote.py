@@ -175,6 +175,7 @@ class RemoteState:
     task: str = ""
     channel: bool = False
     stack: str = ""
+    spot_request: Optional[str] = None
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
     destroyed_at: Optional[str] = None
@@ -335,12 +336,14 @@ def security_group_for(ec2: Any, vpc: str) -> str:
     found = ec2.describe_security_groups(Filters=[{"Name": "vpc-id", "Values": [vpc]},
                                                  {"Name": "tag-key", "Values": [SG_TAG]}]).get("SecurityGroups", [])
     if found:
+        check_no_inbound(ec2, found[0]["GroupId"])
         return found[0]["GroupId"]
     group = ec2.create_security_group(
         GroupName=f"cactus-remote-{vpc}", VpcId=vpc,
         Description="cactus remote host - no inbound rule; out on HTTPS and HTTP (the Ubuntu archive) only",
-        TagSpecifications=[{"ResourceType": "security-group", "Tags": [{"Key": SG_TAG, "Value": "1"},
-                                                                       {"Key": "Name", "Value": "cactus-remote"}]}],
+        TagSpecifications=[{"ResourceType": "security-group", "Tags": [
+            {"Key": SG_TAG, "Value": "1"}, {"Key": REMOTE_TAG, "Value": "security-group"},
+            {"Key": "Name", "Value": "cactus-remote"}]}],
     )["GroupId"]
     ec2.revoke_security_group_egress(GroupId=group, IpPermissions=[
         {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
@@ -387,6 +390,7 @@ def resources(session: Any, config: Config) -> Resources:
         check_no_inbound(ec2, group)
     elif outputs.get("SecurityGroupId") and outputs.get("VpcId") == vpc:
         group = outputs["SecurityGroupId"]
+        check_no_inbound(ec2, group)
     else:
         group = security_group_for(ec2, vpc)
     return Resources(subnet=subnet, vpc=vpc, instance_profile=profile, security_group=group,
@@ -404,7 +408,12 @@ def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
     return f"""#!/bin/bash
 # cactus remote host (remote.py): what the session needs, once, at the first boot.
 set -eu
-# The session's time limit, whatever the session itself does.
+# The memory-only directory for the session's secrets, made again at every boot.
+install -d -o {OS_USER} -g {OS_USER} -m 0700 {SECRETS_ROOT}
+echo "d {SECRETS_ROOT} 0700 {OS_USER} {OS_USER} -" > /etc/tmpfiles.d/cactus.conf
+# The session's time limit, whatever the session itself does; kept at every boot
+# (a spot instance AWS starts again, a fetch), with ten minutes at least.
+echo $(( $(date +%s) + {max_minutes} * 60 )) > /etc/cactus-deadline
 shutdown -h +{max_minutes} "cactus: the remote session's time limit"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
@@ -415,8 +424,29 @@ npm install -g --no-fund --no-audit {DEVCONTAINER_CLI}
 python3 -m venv /opt/cactus/venv
 /opt/cactus/venv/bin/pip install -q 'boto3>=1.28.0' 'pyyaml>=6.0'
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
-# The containers never reach the instance's metadata service.
-iptables -I DOCKER-USER -d 169.254.169.254 -j DROP || echo "cactus: DOCKER-USER rule not added" >&2
+# At every boot: the containers never reach the instance's metadata service, and the time limit holds.
+cat > /usr/local/sbin/cactus-boot <<'BOOT'
+#!/bin/bash
+iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP
+left=$(( ($(cat /etc/cactus-deadline) - $(date +%s)) / 60 ))
+if [ "$left" -lt 10 ]; then left=10; fi
+shutdown -h +"$left" "cactus: the remote session's time limit"
+BOOT
+chmod 0755 /usr/local/sbin/cactus-boot
+cat > /etc/systemd/system/cactus-boot.service <<'UNIT'
+[Unit]
+Description=cactus remote host: the containers' metadata block and the time limit
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cactus-boot
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable cactus-boot.service
+/usr/local/sbin/cactus-boot
 {voice_lines}mkdir -p /var/lib/cactus
 touch {READY_FILE}
 """
@@ -460,8 +490,8 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         InstanceInitiatedShutdownBehavior="stop",
         # The way out is the subnet's NAT, the way in Session Manager.
         NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": found.subnet, "Groups": [found.security_group],
-                            "AssociatePublicIpAddress": public_address}],
-        TagSpecifications=[{"ResourceType": "instance", "Tags": tags}, {"ResourceType": "volume", "Tags": tags}],
+                            "AssociatePublicIpAddress": public_address, "Ipv6AddressCount": 0}],
+        TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume", "network-interface")],
         **spot,
     )
     return response["Instances"][0]["InstanceId"]
@@ -538,6 +568,32 @@ def release_nat(ec2: Any, outputs: dict[str, str], sleep: Callable[[float], None
         if address.get("AllocationId"):
             ec2.release_address(AllocationId=address["AllocationId"])
     return True
+
+
+def spot_request_of(ec2: Any, instance_id: str) -> Optional[str]:
+    from botocore.exceptions import ClientError
+
+    try:
+        reservations = ec2.describe_instances(InstanceIds=[instance_id]).get("Reservations", [])
+    except ClientError:
+        return None
+    return next((i.get("SpotInstanceRequestId") for r in reservations for i in r.get("Instances", [])
+                 if i.get("SpotInstanceRequestId")), None)
+
+
+def cancel_spot_request(ec2: Any, state: "RemoteState") -> None:
+    """
+    A persistent spot request starts a new instance when its own is
+    terminated: cancelled on every way out, whatever the instance's state.
+    """
+    from botocore.exceptions import ClientError
+
+    request = state.spot_request or (spot_request_of(ec2, state.instance_id) if state.instance_id else None)
+    if request:
+        try:
+            ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[request])
+        except ClientError:
+            pass  # gone already
 
 
 def instance_state(ec2: Any, instance_id: str) -> str:
@@ -725,21 +781,21 @@ def instance_deny_statements() -> list[dict[str, Any]]:
     """
     For the profiles of a session that works in the account that runs its
     instance: no way into the instance, whatever the session's policy allows.
-    A command or a session through Systems Manager, an SSH key through
-    Instance Connect, a snapshot of its volume, a change of its attributes, a
-    stop: each would reach the instance's host, where the session's secrets
-    are, from inside the container. By tag, so it covers every remote
-    instance of the account, and the tag itself cannot be added or removed.
+    Systems Manager can run a command on an instance in many ways that are
+    authorized against something else than the instance (an automation, an
+    association, a maintenance window), so its ways in are denied in the whole
+    account, as is Instance Connect. Every EC2 action on the instance, its
+    volume, its network interface and its security group is denied by their
+    tag, and the tags themselves cannot be added or removed.
     """
-    present = {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}
     return [
-        {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": ["ec2:*", "ec2-instance-connect:*"],
-         "Resource": "*", "Condition": present},
-        {"Sid": "CactusRemoteHostSsm", "Effect": "Deny",
-         "Action": ["ssm:SendCommand", "ssm:StartSession", "ssm:StartAutomationExecution"], "Resource": "*",
-         "Condition": {"Null": {f"ssm:resourceTag/{REMOTE_TAG}": "false"}}},
+        {"Sid": "CactusRemoteNoRunAnywhere", "Effect": "Deny", "Resource": "*", "Action": [
+            "ssm:SendCommand", "ssm:StartSession", "ssm:ResumeSession", "ssm:Start*Execution", "ssm:*Association*",
+            "ssm:*MaintenanceWindow*", "ec2-instance-connect:*"]},
+        {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": "ec2:*", "Resource": "*",
+         "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
-         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG]}}},
+         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG, SG_TAG]}}},
     ]
 
 
@@ -975,10 +1031,10 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "agent_permissions": remote.agent_permissions,
     }
     if handoff:
-        for rel, source in handoff.files:
+        for rel, content in handoff.files:
             target = bundle.public / "handoff" / rel
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.copyfile(source, target)
+            _write_bytes(target, content)
     atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
     return bundle
 
@@ -1018,23 +1074,65 @@ class Handoff:
 
     agent: str
     thread_id: str
-    files: list[tuple[str, Path]]  # (path under the agent's home, the file here)
+    files: list[tuple[str, bytes]]  # (path under the agent's home, its content)
+
+
+MAX_HANDOFF_BYTES = 100 * 1024 * 1024
+
+
+def _regular_files(directory: Path, depth: int) -> list[tuple[Path, float]]:
+    """
+    Regular files under `directory`, `depth` levels at most, never through a
+    symbolic link: the agent's home is the container's, and a link there could
+    point at anything of the computer's.
+    """
+    found: list[tuple[Path, float]] = []
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return found
+        entries = list(os.scandir(directory))
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_file(follow_symlinks=False):
+            found.append((Path(entry.path), entry.stat(follow_symlinks=False).st_mtime))
+        elif depth > 0 and entry.is_dir(follow_symlinks=False):
+            found += _regular_files(Path(entry.path), depth - 1)
+    return found
+
+
+def _read_nofollow(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if os.fstat(fd).st_size > MAX_HANDOFF_BYTES:
+            raise RemoteError("the agent's conversation is too large to carry on")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return f.read(MAX_HANDOFF_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def find_handoff(layout: Layout, ws_hash: str, agent: Any) -> Optional[Handoff]:
-    """The newest conversation of the agent on this workspace, if it has one."""
+    """The newest conversation of the agent on this workspace, if it has one, read without following links."""
     home = layout.agent_data_dir(ws_hash, agent)
     if agent.name == "claude-code":
-        found = [p for p in home.glob("projects/*/*.jsonl") if p.is_file() and not p.is_symlink()]
+        found = [(p, t) for p, t in _regular_files(home / "projects", 1) if p.suffix == ".jsonl"
+                 and p.parent.parent == home / "projects"]
     else:
-        found = [p for p in home.glob("sessions/**/rollout-*.jsonl") if p.is_file() and not p.is_symlink()]
+        found = [(p, t) for p, t in _regular_files(home / "sessions", 4)
+                 if p.name.startswith("rollout-") and p.suffix == ".jsonl"]
     if not found:
         return None
-    newest = max(found, key=lambda p: p.stat().st_mtime)
+    newest = max(found, key=lambda item: item[1])[0]
     thread = newest.stem if agent.name == "claude-code" else newest.stem[-36:]
     if not re.match(r"^[0-9a-f-]{36}$", thread):
         return None
-    return Handoff(agent=agent.name, thread_id=thread, files=[(newest.relative_to(home).as_posix(), newest)])
+    return Handoff(agent=agent.name, thread_id=thread,
+                   files=[(newest.relative_to(home).as_posix(), _read_nofollow(newest))])
 
 
 REMOTE_AGENTS = ("claude-code", "codex")
@@ -1177,6 +1275,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.save(layout)
         say(f"  {state.instance_id}: waiting for it to boot and register with Session Manager...")
         ec2, ssm = session.client("ec2"), session.client("ssm")
+        state.spot_request = spot_request_of(ec2, state.instance_id) if remote.spot else None
+        state.save(layout)
         wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
         wait_for(lambda: ssm_online(ssm, state.instance_id), BOOT_TIMEOUT, "Session Manager registration")
         connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
@@ -1283,6 +1383,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     ec2, ssm = session.client("ec2"), session.client("ssm")
     current = instance_state(ec2, state.instance_id)
     if current in ("terminated", "shutting-down"):
+        cancel_spot_request(ec2, state)
         state.status = STATUS_DESTROYED
         state.save(layout)
         raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
@@ -1301,11 +1402,19 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
 
     status = remote_status(connection, remote_id)
     if status.get("status") not in ("ended", "failed"):
-        if not stop_running:
+        alive = connection.ssh(f"systemctl is-active --quiet cactus-{remote_id}", check=False).returncode == 0
+        if not alive:
+            # Its process is gone (a reboot, a spot interruption, a crash): its end is made now.
+            say("The session's process stopped before its end: finishing it...")
+            connection.ssh(f"PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost finalize "
+                           f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
+            status = remote_status(connection, remote_id)
+        elif not stop_running:
             raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
-        say("Stopping the session on the instance...")
-        connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
-        status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
+        else:
+            say("Stopping the session on the instance...")
+            connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
+            status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
     found = Retrieved(status=str(status.get("status")), reason=str(status.get("reason") or status.get("error") or ""),
                       left_out=[str(p) for p in (status.get("left_out") or [])][:50])
     say(f"Session on the instance: {found.status} ({found.reason or '-'})")
@@ -1392,15 +1501,16 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
     """Terminate the instance (its volume goes with it), the NAT gateway with the last one, and the session's key."""
     state = load_state(layout, remote_id)
     if state.instance_id and state.status != STATUS_DESTROYED:
+        from botocore.exceptions import ClientError
+
         session = session or aws_session(state.profile, state.region)
         ec2 = session.client("ec2")
-        # A persistent spot request would start a new instance in its place: cancelled first.
-        reservations = ec2.describe_instances(InstanceIds=[state.instance_id]).get("Reservations", [])
-        request = next((i.get("SpotInstanceRequestId") for r in reservations for i in r.get("Instances", [])
-                        if i.get("SpotInstanceRequestId")), None)
-        if request:
-            ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[request])
-        ec2.terminate_instances(InstanceIds=[state.instance_id])
+        cancel_spot_request(ec2, state)  # first: a persistent request would start a new instance in its place
+        try:
+            ec2.terminate_instances(InstanceIds=[state.instance_id])
+        except ClientError as e:
+            if "NotFound" not in str(e):
+                raise
         say(f"{state.instance_id}: terminating (its volume is deleted with it).")
         outputs = stack_outputs(session) if state.stack else {}
         if managed_network(outputs) and find_nat(ec2, outputs["VpcId"]):

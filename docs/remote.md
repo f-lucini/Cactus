@@ -58,11 +58,13 @@ At the end of each turn the agent's reply comes to the chat, as text (links defa
 | `/revoke` | Take its AWS credentials away |
 | `/approve <request> [code]`, `/deny <request>` | Answer a permission request |
 
+On Slack, commands start with `!` (`!stop`, `!approve req-3`): Slack keeps `/` for its own commands. Every message names the commands it expects.
+
 A low-risk request (no warning, and the checks, on with `analysis.auto_minutes`, found nothing) is approved with a button (Telegram) or `/approve`. Any other only with `/approve <request> <code>` from your authenticator (`channel.totp`).
 
 ## When it ends
 
-`remote.idle_minutes` (15) after the agent's last turn with no reply from you, at `remote.max_hours` (8), or with `/stop`. If its AWS credentials end before (a permission set's session duration, 1 to 12 hours), the agent goes on without AWS; with `remote.end_with_credentials` the session ends then. At the end, the instance commits the folder, deletes everything secret, tells you, and stops.
+`remote.idle_minutes` (15) after the agent's last turn with no reply from you, at `remote.max_hours` (8, held at every boot), or with `/stop`. If the instance stopped mid-session (a spot interruption), *Bring back* finishes the session first. If its AWS credentials end before (a permission set's session duration, 1 to 12 hours), the agent goes on without AWS; with `remote.end_with_credentials` the session ends then. At the end, the instance commits the folder, deletes everything secret, tells you, and stops.
 
 ## Bringing the work back
 
@@ -73,8 +75,8 @@ The changes are applied to your folder when you changed none of the same files s
 ## Security, in short
 
 - **The instance:** an account of its own, no trust between accounts. No public address, no open port: the computer reaches it over SSH inside Session Manager, with a key valid for 60 seconds.
-- **What it gets:** the session's temporary credentials only (your SSO login stays here; an IAM user's keys become a session token), the agent's login, git tokens, the bot token. All kept in memory, and deleted at the end.
-- **A profile of the instances' own account** may be used: its session policy then denies every way into the instance (Systems Manager, SSH, snapshots of its disk).
+- **What it gets:** the session's temporary credentials only (your SSO login stays here; an IAM user's keys become a session token), git tokens and the bot token, in memory; the agent's login, on the encrypted disk while the session runs. All deleted at the end. If the agent refreshes its login there, the copy on your computer may need a new sign-in.
+- **A profile of the instances' own account** may be used: its session policy then denies Systems Manager's ways to run anything (in the whole account), Instance Connect, and every EC2 action on the instance, its disk, its network interface and its security group.
 - **The messaging service:** the connection is encrypted, but bot chats are not end-to-end, and the service keeps them. If what the agent works on must not leave the company, set `channel.agent_replies: false`.
 
 **Optional, `remote.renew`** (off; IAM Identity Center profiles, with the authenticator): in the credentials' last hour, `/renew <code>` answers with an AWS sign-in link and a code. Open it, check the code, sign in. Open such a link only right after your own `/renew`: the page is AWS's own, so its address proves nothing.

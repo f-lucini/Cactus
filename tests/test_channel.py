@@ -108,8 +108,11 @@ class TestUntrusted:
         assert "@\u200cadmin" in text
         assert all(line.startswith("│ ") for line in text.splitlines())
 
-    def test_file_names_stay_readable(self):
-        assert "main.py, README.md, app.config.json" in untrusted("main.py, README.md, app.config.json")
+    def test_every_name_with_a_dot_ip_and_command_is_defanged(self):
+        # Short-link services and any top-level domain, at the price of file names.
+        text = untrusted("see is.gd/x, 10.0.0.1, main.py then /approve req-1 or /y")
+        assert "is[.]gd" in text and "10[.]0[.]0[.]1" in text and "main[.]py" in text
+        assert "/approve" not in text and "/y" not in text and "\u2215approve" in text
 
     def test_control_and_direction_characters_removed(self):
         assert untrusted("a\u202eb\x1bc\u200bd") == "│ abcd"

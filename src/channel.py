@@ -43,6 +43,8 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,15 +61,14 @@ MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
 
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
-# What a messaging app turns into a link: a scheme, or a host name under a
-# top-level domain. Only the common ones are defanged, so file names (main.py,
-# README.md) stay readable; a link written to deceive needs a domain people
-# trust, and those are here.
+# What a messaging app turns into a link or a tappable command: a scheme, any
+# name with a dot before letters (every top-level domain, short-link services
+# included: file names become main[.]py, the price of never missing one), an
+# IP address, and a word that starts with a slash (Telegram's /commands).
 _SCHEME = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15})://")
-_LINK_TLDS = ("com", "net", "org", "io", "ai", "dev", "app", "co", "me", "info", "biz", "xyz", "site", "online",
-              "link", "click", "top", "cloud", "aws", "eu", "it", "uk", "de", "fr", "es", "us", "ru", "cn", "in",
-              "ly", "gl", "gg", "to", "cc", "tk", "page", "live", "tech", "gov", "edu")
-_DOMAIN_DOT = re.compile(r"(?i)([a-z0-9-])\.(" + "|".join(_LINK_TLDS) + r")\b")
+_DOMAIN_DOT = re.compile(r"(?i)([a-z0-9-])\.(?=[a-z])")
+_IP_DOT = re.compile(r"(\d)\.(?=\d)")
+_COMMAND = re.compile(r"(^|\s)/(?=[A-Za-z])")
 _MENTION = re.compile(r"(?<![\w@])@(\w)")
 # What a credential looks like when an agent prints one: masked before it
 # leaves, whatever the agent was told (the managed instructions ask it not to).
@@ -87,6 +88,21 @@ _SECRETS: list[tuple[re.Pattern, int]] = [
 
 class ChannelError(Exception):
     """The channel could not be reached or refused the call. Never carries a secret."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001 (urllib's signature)
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused: the token stays with the service",
+                                     headers, fp)
+
+
+def no_redirect_opener(request: urllib.request.Request, timeout: float) -> Any:
+    """
+    urlopen without redirects: a request carries the service's token (in its
+    URL, or as a bearer urllib would copy to the next host), so it goes to
+    the address it was made for and nowhere else.
+    """
+    return urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout)  # nosec B310: https only
 
 
 # --- what is sent ----------------------------------------------------------------
@@ -109,7 +125,9 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
     cleaned = _CONTROL.sub("", text or "").replace("\r\n", "\n").replace("\r", "\n")
     cleaned = mask_secrets(cleaned)
     cleaned = _SCHEME.sub(r"\1[:]//", cleaned)
-    cleaned = _DOMAIN_DOT.sub(r"\1[.]\2", cleaned)
+    cleaned = _DOMAIN_DOT.sub(r"\1[.]", cleaned)
+    cleaned = _IP_DOT.sub(r"\1[.]", cleaned)
+    cleaned = _COMMAND.sub("\\1\u2215", cleaned)  # a division slash: reads as one, is not a command
     cleaned = _MENTION.sub("@\u200c\\1", cleaned)  # a zero-width non-joiner: no mention, still readable
     if len(cleaned) > limit:
         cleaned = cleaned[:limit].rstrip() + "\n[... cut]"
@@ -176,6 +194,8 @@ class Messenger(ABC):
     title = "the channel"
     # Without buttons every action is a text command, which every message names.
     supports_buttons = True
+    # What a command starts with: Slack keeps "/" for its own slash commands.
+    command_prefix = "/"
 
     def __init__(self, pairing: Pairing):
         self.pairing = pairing

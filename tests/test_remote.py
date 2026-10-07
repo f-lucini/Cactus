@@ -411,7 +411,10 @@ class TestResources:
                    "InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
                    "NatSubnetId": "subnet-0ccc3333", "PrivateRouteTableId": "rtb-0ddd4444"}
         config = Config._from_dict({"remote": {"profile": "sandbox"}})
-        found = remote_module.resources(self.session(ec2, outputs), config)
+        stub = Stubber(ec2)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": []}]})
+        with stub:
+            found = remote_module.resources(self.session(ec2, outputs), config)
         assert found.subnet == "subnet-0aaa1111" and found.security_group == "sg-0bbb2222"
         assert found.stack_network == outputs  # its NAT gateway is cactus's to run
 
@@ -446,3 +449,52 @@ class TestAgentWhateverTheEditor:
     def test_the_bootstrap_installs_the_voice_model_only_when_asked(self):
         from cactus.transcribe import PACKAGE
         assert PACKAGE in bootstrap_script(60, voice=True) and PACKAGE not in bootstrap_script(60)
+
+
+class TestSecurityFixes:
+    def test_the_handoff_never_follows_a_link(self, layout, tmp_path):
+        from cactus.agents import CLAUDE_CODE
+        from cactus.remote import find_handoff
+
+        outside = tmp_path / "host-claude" / "projects" / "other"
+        outside.mkdir(parents=True)
+        (outside / "0123abcd-0000-4000-8000-00000000000f.jsonl").write_text("host transcript")
+        projects = layout.agent_data_dir("h1", CLAUDE_CODE) / "projects"
+        projects.mkdir(parents=True)
+        (projects / "evil").symlink_to(outside)  # what an agent can plant in its own home
+        assert find_handoff(layout, "h1", CLAUDE_CODE) is None
+        mine = projects / "-workspaces-proj"
+        mine.mkdir()
+        (mine / "0123abcd-0000-4000-8000-000000000001.jsonl").symlink_to(outside / "0123abcd-0000-4000-8000-00000000000f.jsonl")
+        assert find_handoff(layout, "h1", CLAUDE_CODE) is None
+        (mine / "0123abcd-0000-4000-8000-000000000002.jsonl").write_text("mine")
+        found = find_handoff(layout, "h1", CLAUDE_CODE)
+        assert found.files[0][1] == b"mine"
+
+    def test_systems_manager_is_denied_in_the_whole_account(self):
+        from cactus.remote import instance_deny_statements
+
+        first = instance_deny_statements()[0]
+        assert "Condition" not in first and first["Resource"] == "*"
+        for action in ("ssm:SendCommand", "ssm:StartSession", "ssm:*Association*", "ssm:*MaintenanceWindow*",
+                       "ssm:Start*Execution", "ec2-instance-connect:*"):
+            assert action in first["Action"]
+        tags = instance_deny_statements()[2]["Condition"]["ForAnyValue:StringEquals"]["aws:TagKeys"]
+        assert set(tags) == {"cactus:remote", "cactus:remote-sg"}
+
+    def test_the_bootstrap_makes_the_secrets_directory_and_holds_the_limits_at_every_boot(self):
+        script = bootstrap_script(120)
+        assert "install -d -o ubuntu -g ubuntu -m 0700 /run/cactus" in script and "tmpfiles.d" in script
+        assert "cactus-boot.service" in script and "systemctl enable cactus-boot.service" in script
+        assert "/etc/cactus-deadline" in script
+
+
+def test_tokens_never_follow_a_redirect():
+    import urllib.error
+    import urllib.request
+
+    from cactus.channel import _NoRedirect
+
+    request = urllib.request.Request("https://files.slack.com/x", headers={"Authorization": "Bearer xoxb-secret"})
+    with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
+        _NoRedirect().redirect_request(request, None, 302, "Found", {}, "https://attacker.example/")

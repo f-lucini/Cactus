@@ -31,6 +31,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from .channel import (
+    no_redirect_opener,
     MAX_AUDIO_BYTES,
     ChannelError,
     ChannelStore,
@@ -58,8 +59,7 @@ SECRET_HELP = ("create a Slack app for cactus (api.slack.com/apps, From scratch,
 Opener = Callable[[urllib.request.Request, float], Any]
 
 
-def _default_opener(request: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310: https only, fixed hosts
+_default_opener = no_redirect_opener
 
 
 def escape(text: str) -> str:
@@ -132,6 +132,7 @@ class SlackMessenger(Messenger):
 
     title = "Slack"
     supports_buttons = False
+    command_prefix = "!"  # a message starting with "/" is a Slack slash command, never sent
 
     def __init__(self, api: SlackAPI, pairing: Pairing, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep):

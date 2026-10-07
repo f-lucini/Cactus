@@ -124,3 +124,20 @@ def test_the_folders_git_config_is_never_read(tmp_path, folder):
     subprocess.run(["git", "-C", str(folder), "config", "core.fsmonitor", f"touch {marker}"], check=True)
     repo_for(tmp_path, folder).snapshot("refs/cactus/snapshot/r1", "start")
     assert not marker.exists()
+
+
+def test_a_file_never_sent_is_never_overwritten(tmp_path, folder):
+    """The agent un-ignores and writes a file of the user's that stayed home: a conflict, not an overwrite."""
+    (folder / ".gitignore").write_text("local.yaml\n")
+    (folder / "local.yaml").write_text("mine\n")
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit
+
+    def change(work):
+        (work / ".gitignore").write_text("")
+        (work / "local.yaml").write_text("the agent's\n")
+
+    result = result_from(tmp_path, repo, base, change)
+    outcome = repo.apply(base, result, tmp_path / "elsewhere")
+    assert "local.yaml" in outcome.conflicts and outcome.elsewhere is not None
+    assert (folder / "local.yaml").read_text() == "mine\n"

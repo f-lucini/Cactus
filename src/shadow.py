@@ -235,12 +235,19 @@ class ShadowRepo:
     def apply(self, base: str, result: str, elsewhere: Path) -> ApplyOutcome:
         """
         The result into the folder when the folder has not changed the same
-        files since `base`; otherwise all of it into `elsewhere` (a new folder).
+        files since `base`, and the result writes none of the folder's files
+        that were not sent; otherwise all of it into `elsewhere` (a new folder).
         """
         changes = self.changes(base, result)
         outcome = ApplyOutcome()
         mine = self.changed_since(base)
-        outcome.conflicts = sorted(mine & {path for _, path in changes})
+        # A file the result writes that the snapshot did not have, but the folder does: one that was never
+        # sent (ignored, a secret, too large, in a repository of its own). Never overwritten.
+        sent = set(self.git("ls-tree", "-r", "--name-only", "-z", base).decode("utf-8", errors="surrogateescape")
+                   .split("\0"))
+        unsent = {path for status, path in changes
+                  if status != "D" and path not in sent and os.path.lexists(self.worktree / path)}
+        outcome.conflicts = sorted((mine & {path for _, path in changes}) | unsent)
         if outcome.conflicts:
             self.materialize(result, elsewhere)
             outcome.elsewhere = elsewhere

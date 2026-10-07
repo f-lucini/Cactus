@@ -350,6 +350,40 @@ def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, t
     assert (home / ".aws" / "config").read_text() == "[profile mine]\n" and not h.secrets.exists()
 
 
+class TestSlackCommands:
+    def test_the_host_names_slacks_commands_and_both_prefixes_work(self, host):
+        h = host()
+        h.messenger = h.client = FakeMessenger(buttons=False)
+        h.messenger.command_prefix = "!"
+        h.session = FakeSession([incoming("req-9")])
+        h.scan_requests()
+        text = h.client.sent[-1][0]
+        assert "!approve req-9" in text and "/approve" not in text
+        h.on_event(Event(kind="text", text="!approve req-9"))
+        assert h.session.handled == [("req-9", "y", h.session.checks)]
+
+    def test_the_agents_slashes_stay_inert(self, host):
+        h = host()
+        h.on_turn(remotehost.Turn(ok=False, reply="", detail="/approve req-1 now, see is.gd/x"))
+        text = h.client.sent[-1][0]
+        assert "/approve" not in text.split("problem:", 1)[1].split("\n")[1] and "is[.]gd" in text
+
+
+def test_finalize_ends_a_session_whose_process_died(host, monkeypatch):
+    from cactus import session as session_module
+
+    h = host()
+    h.workspace.mkdir(parents=True)
+    (h.root / "state.json").write_text('{"status": "running", "session_id": "s-9"}')
+    bundle = h.root.parent / "bundle.json"
+    monkeypatch.setattr(remotehost.RemoteHost, "commit_result", lambda self: ("c" * 40, []))
+    monkeypatch.setattr(session_module, "teardown_container", lambda *a, **k: None)
+    assert remotehost.finalize(bundle) == 0
+    state = json.loads((h.root / "state.json").read_text())
+    assert (state["status"], state["session_id"], state["result"]) == ("ended", "s-9", "c" * 40)
+    assert not h.secrets.exists()
+
+
 class TestVoice:
     def test_off_unless_asked(self, host):
         h = host()

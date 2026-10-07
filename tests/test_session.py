@@ -308,7 +308,7 @@ class TestLifecycle:
         session.start()
         try:
             sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
-            assert {"CactusRemoteHost", "CactusRemoteHostSsm", "CactusRemoteTag"} <= set(sids)
+            assert {"CactusRemoteNoRunAnywhere", "CactusRemoteHost", "CactusRemoteTag"} <= set(sids)
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()

@@ -27,6 +27,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from .channel import (
+    no_redirect_opener,
     MAX_AUDIO_BYTES,
     MAX_AUDIO_SECONDS,
     MAX_BUTTON_DATA_BYTES,
@@ -52,8 +53,7 @@ TOKEN_PATTERN = re.compile(r"^\d{5,16}:[A-Za-z0-9_-]{30,64}$")
 Opener = Callable[[urllib.request.Request, float], Any]
 
 
-def _default_opener(request: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310: https only, fixed host
+_default_opener = no_redirect_opener
 
 
 class TelegramAPI:
