@@ -69,7 +69,9 @@ A remote session that has no credentials of the user's (`remote.credentials: pho
 
 **Two bots:** the session chat's bot token is on every instance, and a bot's token can make the bot open any page as its Mini App, where SecureStorage (per bot) would be readable. The companion is the Mini App of a second bot whose token nobody uses, so only the user, from BotFather, chooses its page.
 
-**What it rests on:** the hosted page, whoever can change it can change what it does with the sign-in; and Telegram's apps, which hold the pairing.
+**Against phishing**, the device code's weakness is that approving is enough: the token goes to whoever started the sign-in, and the user cannot tell who did. In the companion's flow the code goes back to the page that started it, and is useless without that page's PKCE verifier; the page acts only on requests made with the computer's key, opens only the paired portal, and seals what it gets for one session. What a phisher can still try is social: make the user sign in from the phisher's own link and hand over the address the sign-in ends on. Three things narrow it. The bot never sends AWS sign-in links and says so (the chat rule, at pairing, in `/help`, with each request). A sign-in address or an AWS sign-in link pasted in the chat is deleted at once, with a warning. And the companion says that address goes nowhere but into it. A look-alike Mini App cannot show the user's phrase, kept in the companion bot's SecureStorage on the device (per bot, not in Telegram's cloud).
+
+**What it rests on:** the hosted page, whoever can change it can change what it does with the sign-in; Telegram's apps, which hold the pairing; and the account that runs the instance, since whoever may use Session Manager, Instance Connect or its volume there can read the token while the session runs.
 
 ## Not done, on purpose
 

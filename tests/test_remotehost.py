@@ -560,3 +560,27 @@ class TestPhoneSignIn:
         out = capsys.readouterr().out
         assert json.loads(out)["AccessKeyId"] == "ASIA"
         assert remotehost.main(["sso-credentials", "--dir", str(h.secrets / "sso"), "1111", "Developers"]) == 1
+
+
+class TestWhatTheChatNeverCarries:
+    def test_the_rules_are_said(self, host, phone_host):
+        from cactus.channel import CHAT_RULES
+        assert CHAT_RULES in remotehost.HELP
+        h = phone_host()
+        h.ask_signin("it needs your AWS sign-in")
+        assert CHAT_RULES in h.client.sent[-1][0] and "127.0.0.1" in h.client.sent[-1][0]
+
+    def test_a_sign_in_address_sent_to_the_chat_is_deleted_and_never_used(self, host, phone_host):
+        h = host()
+        h.busy = False
+        started = []
+        h.start_turn = started.append
+        h.on_event(Event(kind="text", text="http://127.0.0.1/oauth/callback?code=c0de&state=s", message_id="9"))
+        assert h.client.deleted == ["9"] and not started
+        assert "deleted and not used" in h.client.sent[-1][0]
+        waiting = phone_host()
+        waiting.events.put(("channel", Event(kind="text", text="https://oidc.eu-west-1.amazonaws.com/authorize?x=1",
+                                             message_id="5")))
+        waiting.events.put(("channel", phone_reply()))
+        waiting.wait_for_signin()
+        assert "5" in waiting.client.deleted and "Signed in" in waiting.client.sent[-1][0]

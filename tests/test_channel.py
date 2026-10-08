@@ -300,3 +300,17 @@ def test_telegram_voice_messages():
     assert (event.kind, event.data) == ("voice", "AwAC1")
     voice["message"]["voice"]["duration"] = 3600
     assert parse_update(voice, PAIRING).kind == "text"  # too long: said, not fetched
+
+
+def test_what_belongs_in_the_companion_only_is_recognised():
+    from cactus.channel import CHAT_RULES, looks_like_signin_secret
+
+    for text in ("http://127.0.0.1/oauth/callback?code=abc&state=x", "here: http://localhost:53111/cb?state=x&code=y",
+                 "https://oidc.eu-west-1.amazonaws.com/authorize?response_type=code&client_id=x",
+                 "https://device.sso.eu-west-1.amazonaws.com/?user_code=ABCD-EFGH",
+                 "https://d-1234567890.awsapps.com/start/#/device?user_code=ABCD-EFGH"):
+        assert looks_like_signin_secret(text), text
+    for text in ("fix the tests", "cactus-signin:AQID", "https://t.me/acme_companion_bot/signin?startapp=x",
+                 "http://127.0.0.1:8000/ is where the app runs"):
+        assert not looks_like_signin_secret(text), text
+    assert "never asks you in this chat" in CHAT_RULES and '"cactus" entry' in CHAT_RULES

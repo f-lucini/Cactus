@@ -50,7 +50,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import totp
-from .channel import Buttons, ChannelError, ChannelStore, Event, Messenger, connect, message, untrusted
+from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
+                      looks_like_signin_secret, message, untrusted)
 from .companion import REPLY_PREFIX
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
@@ -79,7 +80,8 @@ HELP = ("Reply with text to give the agent its next instruction.\n"
         "/revoke: take the session's AWS credentials away for good (and log out the phone's sign-in)\n"
         "/signin: the companion's link, to sign in to AWS again (signed in from the phone)\n"
         "/approve <request> [code], /deny <request>: answer a permission request\n"
-        "A voice message (with channel.voice): its text comes back, and /y sends it to the agent")
+        "A voice message (with channel.voice): its text comes back, and /y sends it to the agent\n\n"
+        + CHAT_RULES)
 
 
 def _now() -> datetime:
@@ -544,6 +546,8 @@ class RemoteHost:
             self.on_voice(event)
             return
         text = event.text
+        if self.misplaced(event):
+            return
         if self.phone and text.lstrip().startswith(REPLY_PREFIX):
             self.on_signin(event)
             return
@@ -640,7 +644,26 @@ class RemoteHost:
         self.send(message(f"cactus · remote session {self.id} on {self.workspace.name}: {why}.",
                           f"Open the companion: {link}",
                           "It shows the phrase you chose when you paired it: if it does not, close it. Sign in "
-                          "there, then send here the text it gives you (it starts with cactus-signin:)."))
+                          "there, then send here the text it gives you (it starts with cactus-signin:). Never send "
+                          "here the address of the page that does not load (127.0.0.1), a password or a code.",
+                          CHAT_RULES))
+
+    def misplaced(self, event: Event) -> bool:
+        """
+        A sign-in's callback address or an AWS sign-in link sent to the chat:
+        deleted at once (whoever reads the chat must not get it) and never used;
+        the user is told it belongs in the companion only.
+        """
+        if not looks_like_signin_secret(event.text):
+            return False
+        if event.message_id and self.messenger is not None:
+            messenger, message_id = self.messenger, event.message_id
+            self._quietly(lambda: messenger.delete(message_id))
+        self.log_decision(action="signin-secret-deleted", channel_user=self.channel_user)
+        self.send("That message held a sign-in address or an AWS sign-in link: it was deleted and not used. It "
+                  "belongs in your companion only, never in a chat. If you did not just sign in from your "
+                  "companion, someone may be trying to trick you: do not sign in from that link.")
+        return True
 
     def wait_for_signin(self) -> None:
         """Before the session starts: its profiles have no credentials until the user signs in from the phone."""
@@ -663,6 +686,8 @@ class RemoteHost:
                 continue
             text = event.text if event.kind == "text" else ""
             command = text.split()[0].split("@", 1)[0].lower() if text.startswith("/") else ""
+            if event.kind == "text" and self.misplaced(event):
+                continue
             if text.lstrip().startswith(REPLY_PREFIX):
                 if self.on_signin(event):
                     return
@@ -924,7 +949,7 @@ class RemoteHost:
             buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
         elif self.config.channel.totp:
             head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"To approve, send: /approve {request_id} <code from your authenticator app>. "
+                    f"To approve, send: /approve {request_id} <code from the \"cactus\" entry of your authenticator app>. "
                     f"Deny: /deny {request_id}.")
             buttons = [("Deny", deny)]
         else:

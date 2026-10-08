@@ -27,6 +27,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from .channel import (
+    CHAT_RULES,
     no_redirect_opener,
     MAX_AUDIO_BYTES,
     MAX_AUDIO_SECONDS,
@@ -254,7 +255,7 @@ def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECO
     pairing = pair(api, start.code, seconds)
     store.save_pairing(PROVIDER, pairing)
     api.send(pairing.chat, "cactus: this chat is now paired with your computer. Only this account, in this chat, "
-                           "is listened to.")
+                           "is listened to.\n\n" + CHAT_RULES)
     return pairing
 
 

@@ -121,6 +121,21 @@ The changes go into your folder when you changed none of the same files since th
 - **Its secrets:** the user way's credentials, the phone way's sign-in, git tokens, API keys and the bot token are in memory; the agent's login is on the encrypted disk. All are deleted at the end.
 - **A profile of the instances' own account** may be used: its session policy then denies Systems Manager's ways to run anything (account-wide), Instance Connect, and every EC2 action on the instance and what belongs to it.
 - **Telegram:** the connection is encrypted, but bot chats are not end-to-end, and Telegram keeps them. If what the agent works on must not leave the company, set `channel.agent_replies: false`.
+- **Phishing:** cactus never asks you in the chat for a password or a sign-in code: [Telegram › security](telegram.md#security-phishing-and-what-remains).
+
+### Who can reach the instance
+
+While it runs, the instance holds what the session works with: your temporary credentials, or your sign-in from the phone, which reaches every account of that Identity Center. It also holds your folder and the agent's login. Anyone the account of `remote.profile` allows these things can read them:
+- Session Manager on its instances (a session, a command, an automation);
+- EC2 Instance Connect;
+- a snapshot of its volume.
+
+The start's plan says so.
+
+- **Use an account only you can reach**, such as a personal sandbox account. This matters most with the phone way.
+- **In a shared account**, only its administrators can keep the others out, for example with a service control policy that denies Session Manager, Instance Connect and snapshots on what carries the `cactus:remote` tag to everyone but you. Cactus cannot set that itself: a session policy limits only the session.
+- **The disk** is encrypted with the account's default EBS key, which anyone allowed to use EBS there can use too.
+- **Afterwards**, that account's CloudTrail shows who started a session on the instance, or sent it a command.
 
 ## Costs
 

@@ -47,7 +47,8 @@
   <p id="not-paired" hidden>Not paired yet. On your computer, run <span class="mono">cactus channel companion</span>
      (or Settings › Phone › Pair the companion), then scan its code.</p>
   <button id="scan">Pair: scan the code on your computer</button>
-  <p class="hint">A sign-in request comes as a link in your cactus chat. You can also paste it here:</p>
+  <p class="hint">cactus never asks you in a chat for a password, a code or a sign-in: AWS sign-ins start only
+     here, from a request of your computer. A request comes as a link in your cactus chat; you can also paste it here:</p>
   <input id="request-text" placeholder="https://t.me/…?startapp=…" autocomplete="off">
   <button class="secondary" id="request-open">Open this request</button>
 </section>
@@ -67,7 +68,8 @@
     <div class="hint">Your phrase</div>
     <div class="phrase" id="request-phrase"></div>
   </div>
-  <p>A remote session asks for your AWS sign-in.</p>
+  <p>A remote session asks for your AWS sign-in. If you did not just start one, or your phrase above is not
+     yours, close this.</p>
   <p class="hint" id="request-detail"></p>
   <button id="signin">Sign in to AWS</button>
   <button class="secondary" id="request-cancel">Not now</button>
@@ -76,6 +78,7 @@
 <section id="redirect" hidden>
   <p>Sign in on the page that opened. It ends on a page that cannot load (its address starts with
      <span class="mono">http://127.0.0.1</span>): copy that address, come back here and paste it.</p>
+  <p class="hint">Paste it here only: never in a chat, never to anyone. Whoever asks for it is not cactus.</p>
   <textarea id="redirect-text" rows="3" placeholder="http://127.0.0.1/oauth/callback?code=…&state=…"></textarea>
   <button id="redirect-continue">Continue</button>
   <button class="secondary" id="redirect-again">Open the sign-in again</button>

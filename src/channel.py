@@ -84,6 +84,25 @@ _SECRETS: list[tuple[re.Pattern, int]] = [
 ]
 
 
+# Said when the chat is paired, in /help and with every sign-in request: what cactus never asks
+# for here, so a message that does is recognised as someone else's.
+CHAT_RULES = ("cactus never asks you in this chat for a password, a sign-in code, or an MFA code of AWS or of "
+              "your company, and never sends you a link to sign in to AWS. The only code you type here is one "
+              "from the \"cactus\" entry of your authenticator app, in /approve, for a request cactus has just "
+              "shown you. AWS sign-ins happen only in your companion, which shows your phrase.")
+
+# What belongs in the companion only (companion.py): the address the sign-in ends on, which holds its
+# code, and AWS sign-in links (an authorization or a device code page). Pasted in a chat, it is deleted.
+_SIGNIN_SECRET = re.compile(r"(?i)https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/[^\s]*[?&]code=|"
+                            r"oidc\.[a-z0-9-]+\.amazonaws\.com/authorize|device\.sso\.[a-z0-9-]+\.amazonaws\.com|"
+                            r"/start/?#/device")
+
+
+def looks_like_signin_secret(text: str) -> bool:
+    """A message that should never be in a chat: the sign-in's callback address, or an AWS sign-in link."""
+    return bool(_SIGNIN_SECRET.search(text or ""))
+
+
 class ChannelError(Exception):
     """The channel could not be reached or refused the call. Never carries a secret."""
 

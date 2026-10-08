@@ -1232,7 +1232,12 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
              "AWS credentials: " + {"role": "the instances' role, trusted by the cactus role of each account (no end)",
                                     "phone": "a sign-in from your phone, in the companion, when the session asks; "
                                              "renewed while it lasts, logged out at the end"}.get(
-                                        remote.credentials, "yours, temporary, until your profiles' sessions end")]
+                                        remote.credentials, "yours, temporary, until your profiles' sessions end"),
+             f"Who can reach it: anyone allowed Session Manager, EC2 Instance Connect or its volume in the account of "
+             f"{remote.profile} can read what it holds while it runs ("
+             + {"phone": "your sign-in, good for every account of your Identity Center",
+                "role": "the sessions of the cactus role"}.get(remote.credentials, "your temporary credentials")
+             + ", your folder, the agent's login): use an account only you can reach"]
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
