@@ -1,5 +1,5 @@
 """
-The messaging channel: the user's phone, through Telegram.
+The messaging channel: the user's mobile device, through Telegram.
 
 What it carries:
 
@@ -7,7 +7,7 @@ What it carries:
 - remote sessions (remotehost.py): the agent's replies at the end of each turn,
   new input in reply, permission requests with their answers, the session's
   commands (/status, /stop, /revoke, /signin), and the sealed AWS sign-in
-  the companion makes on the phone (companion.py).
+  the companion makes on the mobile device (companion.py).
 
 Nothing here is Telegram's own: a service is a `Provider` (how to pair it,
 `cactus channel setup`) and a `Messenger` for one paired conversation, with
@@ -134,7 +134,7 @@ def mask_secrets(text: str) -> str:
 
 def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
     """
-    Text the container wrote, ready to be shown on the phone as what it is:
+    Text the container wrote, ready to be shown on the mobile device as what it is:
     control and direction-changing characters removed, credentials masked,
     links and @mentions defanged (`https[:]//example[.]com`), capped, and
     every line marked `│`.
@@ -242,7 +242,7 @@ class Messenger(ABC):
 
 @dataclass
 class PairingStart:
-    """What the user does on the phone to pair: `instructions`, sending `code` to the bot `bot` (`link` opens it)."""
+    """What the user does on the mobile device to pair: `instructions`, sending `code` to the bot `bot` (`link` opens it)."""
 
     code: str
     link: str
@@ -255,7 +255,7 @@ class Provider:
     """
     A messaging service: its files in the store, and how to pair it in two
     steps, so the terminal and the Web UI share them: `begin` checks and keeps
-    the service's secret and says what to do on the phone; `finish` waits for
+    the service's secret and says what to do on the mobile device; `finish` waits for
     it and keeps the pairing.
     """
 
@@ -392,10 +392,10 @@ class Buttons:
 
 class NotificationForwarder:
     """
-    A local session's notifications on the phone (`channel.notify`): what the
+    A local session's notifications on the mobile device (`channel.notify`): what the
     session publishes for the Web UI (notifications.jsonl, this session's
     only), and a line when a permission request waits on the computer. Sent
-    only; the phone answers on the computer.
+    only; the user answers on the computer.
     """
 
     def __init__(self, messenger: Messenger, notifications: Path, session_id: str,

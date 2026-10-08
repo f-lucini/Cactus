@@ -92,11 +92,11 @@ MAX_REMOTE_IDLE_MINUTES = 24 * 60
 REMOTE_AGENT_PERMISSIONS = ("edits", "all")
 # Where a remote session's AWS credentials come from: `user`, the user's own
 # temporary credentials sent from the computer (they end with their profile's
-# session); `phone`, an IAM Identity Center sign-in the user makes from the
-# phone (the Telegram companion, companion.py), renewed while it lasts;
+# session, unless `mobile_signin` renews them: an IAM Identity Center sign-in
+# the user makes on a mobile device, in the Telegram companion, companion.py);
 # `role`, the instances' role, trusted by the cactus role of the sessions'
 # accounts (cactus setup --remote), with no end and no sign-in.
-REMOTE_CREDENTIALS = ("user", "phone", "role")
+REMOTE_CREDENTIALS = ("user", "role")
 DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
@@ -104,10 +104,9 @@ INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-pr
 SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
 # What encrypts a remote instance's disk (diskkey.py): `cactus`, a KMS key of the user's own that only they
 # may use; `account`, the account's default EBS key (anyone allowed EBS there can read the disk); or a key's
-# ARN or alias. Who may administer cactus's key: the account, principals tagged cactus:key-admin, or nobody else.
+# ARN or alias.
 DISK_KEY_PATTERN = re.compile(r"^(cactus|account|arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:(key|alias)/[\w/+=,.@-]+|"
                               r"alias/[\w/+=,.@-]+)$")
-DISK_KEY_ADMINS = ("account", "tagged", "none")
 
 # `models:` - the model and the reasoning effort each agent starts with, by
 # agent: Claude Code and Codex (their managed settings, and their CLI in a
@@ -117,7 +116,7 @@ MODEL_AGENTS = ("claude-code", "codex", "kiro", "cursor")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$")
 
-# `channel:` - Telegram on the user's phone (channel.py): notifications of
+# `channel:` - Telegram on the user's mobile device (channel.py): notifications of
 # local sessions, and for remote sessions the agent's replies, new input,
 # answers to permission requests and the session's commands. Off until
 # `channel.type` names it; its token and pairing live in ~/.cactus/channel/,
@@ -439,7 +438,8 @@ class RemoteConfig:
     after its last turn, or after `max_hours`; with `end_with_credentials`,
     also when the session's source credentials end (otherwise the agent goes
     on without AWS). `credentials` picks where they come from (the user's,
-    a sign-in from the phone, or the instances' trusted role).
+    or the instances' trusted role); with the user's, `mobile_signin` renews
+    them by a sign-in on the mobile device (None: when the companion is set).
     """
 
     profile: Optional[str] = None
@@ -455,8 +455,8 @@ class RemoteConfig:
     agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
     end_with_credentials: bool = False
     credentials: str = "user"
+    mobile_signin: Optional[bool] = None
     disk_key: str = "cactus"
-    disk_key_admins: str = "none"
 
     @property
     def enabled(self) -> bool:
@@ -469,16 +469,16 @@ class ChannelConfig:
     `channel:` - the messaging app the user is reached on (channel.py).
 
     `notify`: local sessions send their notifications there (send only: the
-    phone answers remote sessions alone). `agent_replies`: a remote session
+    mobile device answers remote sessions alone). `agent_replies`: a remote session
     sends the agent's last message at the end of each turn, which carries
     what the agent read and wrote to a service outside the company; off, the
     user gets only that the turn ended. `totp`: approving a high-risk request
-    from the phone also needs a code from an authenticator app,
+    from the mobile device also needs a code from an authenticator app,
     so the channel's account alone cannot approve one. `voice`: a remote
     session takes voice messages, transcribed on its instance and confirmed
     by the user before they reach the agent. `companion`: the link of the
     Telegram Mini App a remote session asks for an AWS sign-in on
-    (`remote.credentials: phone`).
+    (`remote.mobile_signin`).
     """
 
     type: Optional[str] = None
@@ -2108,7 +2108,7 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "disk_key", "disk_key_admins"}
+             "credentials", "mobile_signin", "disk_key"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2143,10 +2143,8 @@ def parse_remote(value: Any) -> RemoteConfig:
             raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")
         remote.credentials = value["credentials"]
     remote.disk_key = text("disk_key", DISK_KEY_PATTERN, "cactus, account, or a KMS key's ARN or alias") or "cactus"
-    if value.get("disk_key_admins") is not None:
-        if value["disk_key_admins"] not in DISK_KEY_ADMINS:
-            raise ValueError(f"remote.disk_key_admins must be one of {', '.join(DISK_KEY_ADMINS)}")
-        remote.disk_key_admins = value["disk_key_admins"]
+    if value.get("mobile_signin") is not None:
+        remote.mobile_signin = _bool_key(value, "mobile_signin", "remote", False)
     return remote
 
 

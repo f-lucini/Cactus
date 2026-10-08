@@ -1,5 +1,5 @@
 """
-The phone channel from the Web UI: pairing Telegram, setting up the
+The mobile channel from the Web UI: pairing Telegram, setting up the
 authenticator app and showing the companion's pairing code, what `cactus
 channel setup [--totp]` and `cactus channel companion` do on a terminal
 (channel.py, totp.py, companion.py).
@@ -90,7 +90,7 @@ def _service(kind: Optional[str]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
-@router.post("/pairing", response_model=PairingStarted, summary="Start pairing the phone")
+@router.post("/pairing", response_model=PairingStarted, summary="Start pairing the mobile device")
 def start_pairing(request: PairingRequest) -> PairingStarted:
     service = _service(request.type)
     try:
@@ -103,7 +103,7 @@ def start_pairing(request: PairingRequest) -> PairingStarted:
                           instructions=start.instructions)
 
 
-@router.post("/pairing/wait", response_model=Paired, summary="Wait for the phone (up to three minutes)")
+@router.post("/pairing/wait", response_model=Paired, summary="Wait for the mobile device (up to three minutes)")
 def wait_for_pairing(request: PairingRequest) -> Paired:
     service = _service(request.type)
     with _lock:
@@ -117,7 +117,7 @@ def wait_for_pairing(request: PairingRequest) -> Paired:
     return Paired(type=service.type, title=service.title, username=pairing.username or pairing.user)
 
 
-@router.post("/test", summary="Send a test message to the phone")
+@router.post("/test", summary="Send a test message to the mobile device")
 def send_test(request: PairingRequest) -> dict[str, str]:
     service = _service(request.type)
     try:
@@ -168,7 +168,7 @@ def verify_authenticator(request: CodeRequest) -> dict[str, bool]:
                                                                          "start it again")
     if totp.verify(pending[0], request.code.replace(" ", "")) is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="that code does not match: check the phone's clock, and type the newest code")
+                            detail="that code does not match: check the device's clock, and type the newest code")
     _store().save_totp_seed(pending[0])
     with _lock:
         _pending_seed.pop("seed", None)
@@ -179,7 +179,7 @@ def verify_authenticator(request: CodeRequest) -> dict[str, bool]:
 def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     import botocore.session
 
-    from cactus.companion import Pairing, portals
+    from cactus.companion import CompanionError, Pairing, check_two_bots, portals
 
     service = _service(None)
     try:
@@ -188,6 +188,10 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if pairing is None or not pairing.bot:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="pair Telegram first")
+    try:
+        check_two_bots(Config.load().channel.companion, pairing.bot)
+    except (CompanionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     found = portals(botocore.session.get_session().full_config)
     if not found:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,

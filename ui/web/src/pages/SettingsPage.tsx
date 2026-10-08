@@ -391,6 +391,10 @@ function ConfigForm({ config, data, org, set }: {
       />
     );
   };
+  // What the remote section shows depends on the way the session's credentials come.
+  const credentials = String(getPath(data, ['remote', 'credentials']) ?? config.remote.credentials ?? 'user');
+  const companionReady = !!(config.channel.type && (getPath(data, ['channel', 'companion']) ?? config.channel.companion)
+    && config.channel.companion_paired);
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
@@ -798,17 +802,23 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
-          <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. From your phone: you sign in to AWS in the companion when the session asks, renewed while it lasts (Phone section). The instances' role: trusted by the cactus role of each account (cactus setup --remote), no end, no sign-in.">
+          <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote), no end.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'credentials']) ?? '')}
                 onChange={(v) => set(['remote', 'credentials'], v || undefined)} configValue="user" defaultTag="default"
-                options={[{ value: 'user', label: 'Yours' }, { value: 'phone', label: 'From your phone' },
-                          { value: 'role', label: "The instances' role" }]} />
+                options={[{ value: 'user', label: 'Yours' }, { value: 'role', label: "The instances' role" }]} />
             )}
           </Field>
-          <Field label="remote.instance_profile" hint="The role way only: the other ways give the instance no role. Empty: cactus setup remote's.">
-            {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
-          </Field>
+          {credentials === 'user' && (
+            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion (section Mobile), and renews itself while that sign-in lasts. Default: on once the companion is set up.">
+              {bool(['remote', 'mobile_signin'], config.remote.mobile_signin ?? companionReady)}
+            </Field>
+          )}
+          {credentials === 'role' && (
+            <Field label="remote.instance_profile" hint="The instances' role. Empty: cactus setup remote's.">
+              {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
+            </Field>
+          )}
           <Field label="remote.idle_minutes" hint="The session ends this long after the agent's last turn without your reply.">
             {text(['remote', 'idle_minutes'], config.remote.idle_minutes, { type: 'number' })}
           </Field>
@@ -846,14 +856,6 @@ function ConfigForm({ config, data, org, set }: {
             <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use, made once), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias.">
               {text(['remote', 'disk_key'], config.remote.disk_key, { mono: true })}
             </Field>
-            <Field label="remote.disk_key_admins" hint="Who besides you may manage your disk key, never use it: nobody, principals tagged cactus:key-admin (a break-glass role), or the account's administrators (it is never lost).">
-              {(id) => (
-                <DefaultSelect id={id} value={String(getPath(data, ['remote', 'disk_key_admins']) ?? '')}
-                  onChange={(v) => set(['remote', 'disk_key_admins'], v || undefined)} configValue="none" defaultTag="default"
-                  options={[{ value: 'none', label: 'Nobody but you' }, { value: 'tagged', label: 'Tagged cactus:key-admin' },
-                            { value: 'account', label: "The account's administrators" }]} />
-              )}
-            </Field>
           </div>
         </More>
       </Section>
@@ -861,7 +863,7 @@ function ConfigForm({ config, data, org, set }: {
       <Section n={8}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
           Telegram: local sessions' notifications; for remote sessions the agent's replies, your next instruction,
-          your answers, and the AWS sign-in from the companion.
+          your answers, and the AWS sign-in on your mobile device (the companion).
         </div>
         <ChannelSetup paired={!!config.channel.paired} authenticator={!!config.channel.authenticator}
           companion={String(getPath(data, ['channel', 'companion']) ?? config.channel.companion ?? '') || null}
@@ -886,7 +888,7 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
             {bool(['channel', 'voice'], config.channel.voice)}
           </Field>
-          <Field label="channel.companion" hint="The companion's Mini App link, from BotFather (/newapp): where a remote session asks for your AWS sign-in (remote.credentials: from your phone).">
+          <Field label="channel.companion" hint="The companion's Mini App link, from BotFather (/newapp): where a remote session asks for your AWS sign-in (remote.mobile_signin).">
             {text(['channel', 'companion'], config.channel.companion || 'https://t.me/<bot>/<app>', { mono: true })}
           </Field>
         </div>
@@ -957,7 +959,7 @@ const SECTIONS: [string, string, string, string][] = [
   ['settings-network', 'Network and git', 'egress', 'Network, git'],
   ['settings-reports', 'Reports and monitoring', 'reports', 'Reports'],
   ['settings-remote', 'Remote', 'remote', 'Remote'],
-  ['settings-notify', 'Phone', 'telegram', 'Phone'],
+  ['settings-notify', 'Mobile', 'telegram', 'Mobile'],
   ['settings-advanced', 'Advanced', 'configuration#9-advanced', 'Advanced'],
 ];
 

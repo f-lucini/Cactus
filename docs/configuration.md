@@ -15,7 +15,7 @@ The sections follow the annotated [examples/cactus.yaml](../examples/cactus.yaml
 5. [Network and git](#5-network-and-git)
 6. [Reports and monitoring](#6-reports-and-monitoring)
 7. [Remote](#7-remote)
-8. [Phone](#8-phone)
+8. [Mobile](#8-mobile)
 9. [Advanced](#9-advanced)
 - [Files on your machine](#files-on-your-machine)
 
@@ -130,23 +130,21 @@ See [Network access](egress.md) and [Git security](git.md).
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
 | `remote.subnet` | none (required) | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only |
-| `remote.instance_profile` | `cactus setup remote`'s | The role way only (the other ways give the instance no role) |
+| `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account ([the two ways](remote.md#the-sessions-aws-credentials)) |
+| `remote.mobile_signin` | on once the companion is set up | With `user`: before your credentials end, a sign-in on your mobile device renews them ([the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) |
+| `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
 | `remote.security_group` | made at the first start | One that lets in only SSH from the VPC's EC2 Instance Connect Endpoint |
 | `remote.disk_key` | `cactus` | What encrypts the instance's disk: `cactus` (a KMS key of yours that only you may use, made once), `account` (the account's default EBS key), or a KMS key's ARN or alias |
-| `remote.disk_key_admins` | `none` | Who besides you may manage cactus's disk key, never use it: `none`, `tagged` (principals tagged `cactus:key-admin=true`), `account` (its administrators: the key is never lost) |
 | `remote.region` | the profile's | |
 | `remote.instance_type` | `t3.large` | |
 | `remote.spot` | `true` | Spot capacity; an interruption stops the instance |
 | `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
 | `remote.idle_minutes` | `15` | The session ends this long after the agent's last turn without a reply |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
-| `remote.agent_permissions` | `edits` | `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
+| `remote.agent_permissions` | `edits` | What the agent does without asking, since nobody answers its prompts: `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
 | `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
-| `remote.credentials` | `user` | `user`: your temporary credentials; `phone`: a sign-in from your phone, in the companion; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote`, or `cactus setup remote` for roles deployed before) |
 
-Three ways for the session's AWS credentials: [the user, phone and role ways](remote.md#the-sessions-aws-credentials-three-ways).
-
-## 8. Phone
+## 8. Mobile
 
 [Telegram](telegram.md). Off until `channel.type` is set.
 
@@ -157,7 +155,7 @@ Three ways for the session's AWS credentials: [the user, phone and role ways](re
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | `false` | High-risk requests approved only with an authenticator code |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
-| `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.credentials: phone`) |
+| `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.mobile_signin`) |
 
 ## 9. Advanced
 
@@ -189,5 +187,5 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | The folders' shadow repositories (remote sessions' snapshots and results) | Never |
-| `channel/` | The phone's bot token, pairing and authenticator seed | Never (a remote session's instance gets a copy, in memory) |
+| `channel/` | The Telegram bot's token, pairing and authenticator seed; the companion's pairing key | Never (a remote session's instance gets a copy, in memory) |
 | `analyzer-token`, `notifications.jsonl` | Optional analysis token; notifications | Never |

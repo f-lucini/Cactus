@@ -1,18 +1,19 @@
 """
-Signing in from the phone (`remote.credentials: phone`): the Telegram companion.
+Signing in on the mobile device (`remote.mobile_signin`): the Telegram companion.
 
-A remote session that has no credentials of the user's gets them from the
-user's phone, the way `aws sso login` gets them on a computer: the companion
-(companion/index.html, a Telegram Mini App the user hosts) registers an
+A remote session whose credentials from the computer are about to end gets
+new ones from the user's mobile device, the way `aws sso login` gets them on
+a computer: the companion (companion/index.html, a Telegram Mini App the
+user hosts) registers an
 OAuth client with IAM Identity Center, signs in with the authorization code
-and PKCE (its verifier never leaves the phone), takes the token, and seals
+and PKCE (its verifier never leaves the device), takes the token, and seals
 the AWS CLI's token cache for the instance. The user pastes the sealed text
 in the session's chat; the instance reads it over its own connection to
 Telegram (nothing comes in), opens it, and from then on behaves as the CLI:
 role credentials from the token (GetRoleCredentials), the token refreshed
 while the user's Identity Center session lasts, a logout at the end.
 
-Why it is safe to ask for a sign-in on the phone, where a sign-in code sent
+Why it is safe to ask for a sign-in on the mobile device, where a sign-in code sent
 by the instance was not: the user starts nothing that came in a message.
 
 - Pairing, once, from the computer's screen: the companion scans a QR code
@@ -177,6 +178,22 @@ class Pairing:
         """Four groups the companion shows too, to compare after scanning."""
         digest = hashlib.sha256(REQUEST_LABEL + self.key).hexdigest()[:16].upper()
         return " ".join(digest[i:i + 4] for i in range(0, 16, 4))
+
+
+def companion_bot(link: str) -> str:
+    """The bot of a Mini App link (https://t.me/<bot>/<app>)."""
+    return link.split("/")[3] if link.count("/") >= 4 else ""
+
+
+def check_two_bots(link: Optional[str], chat_bot: str) -> None:
+    """
+    The companion must be another bot's Mini App than the chat's: the chat's
+    bot token is on every remote instance, and a bot's token can make it open
+    any page as its Mini App, where the companion's storage would be readable.
+    """
+    if link and chat_bot and companion_bot(link).lower() == chat_bot.lower():
+        raise CompanionError(f"channel.companion is a Mini App of @{chat_bot}, the chat's own bot: make the "
+                             f"companion the Mini App of a second bot (docs/telegram.md)")
 
 
 def session_key(key: bytes, nonce: bytes) -> bytes:

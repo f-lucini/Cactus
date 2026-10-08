@@ -24,8 +24,8 @@ Read this first; it saves reading the whole repository. The details are in the c
 | AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Remote sessions on EC2 (the computer's side, the instance's side; reached by SSH through an EC2 Instance Connect Endpoint, no Systems Manager), the user's disk key, the folder's shadow repository | `remote.py`, `remotehost.py`, `diskkey.py`, `shadow.py`, `templates/cactus-remote-host.yaml` |
-| The phone channel (notifications, answers) on Telegram, authenticator codes, voice | `channel.py`, `channel_telegram.py`, `totp.py`, `transcribe.py` |
-| Signing in to AWS from the phone: the companion (a Telegram Mini App the user hosts) and both sides of its protocol | `companion/` (the page), `companion.py` (computer and instance); wired in `remote.py`, `remotehost.py` |
+| The mobile channel (notifications, answers) on Telegram, authenticator codes, voice | `channel.py`, `channel_telegram.py`, `totp.py`, `transcribe.py` |
+| Signing in to AWS on the mobile device: the companion (a Telegram Mini App hosted in the user's account) and both sides of its protocol | `companion/` (the page), `companion.py` (computer and instance), `templates/cactus-companion.yaml` (its hosting); wired in `remote.py`, `remotehost.py` |
 | Network allowlist (egress proxy container) | `egress.py`, `egress-proxy/` |
 | Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `auth.py` the token, `security.py` the browser guards; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |
 

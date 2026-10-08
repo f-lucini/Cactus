@@ -242,20 +242,20 @@ budget:
 # remote:
 #   profile: my-sandbox                     # the account that runs the instances: best, one only you reach
 #   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
-#   instance_profile: null                  # the role way only (cactus setup remote)
+#   credentials: user                       # user (yours) or role (cactus setup --remote)
+#   mobile_signin: null                     # user only: renewed on your mobile device (null: once the companion is set up)
+#   instance_profile: null                  # role only (cactus setup remote)
 #   security_group: null                    # made at the first start: SSH from the endpoint only
 #   disk_key: cactus                        # cactus (your own KMS key), account, or a key's ARN or alias
-#   disk_key_admins: none                   # who else may manage it, never use it: none, tagged, account
 #   instance_type: t3.large
 #   spot: true
 #   idle_minutes: 15                        # after the agent's last turn without a reply
 #   max_hours: 8
 #   agent_permissions: edits                # edits (file edits, cactus-perm) or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
-#   credentials: user                       # user (yours), phone (the companion) or role (cactus setup --remote)
 
 # ============================================================================
-# 8. Phone                                                    docs/telegram.md
+# 8. Mobile                                                   docs/telegram.md
 # ============================================================================
 
 # Telegram. The bot token and the pairing are kept in ~/.cactus/channel/
@@ -266,7 +266,7 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
-#   companion: https://t.me/acme_cactus_companion_bot/signin   # remote.credentials: phone (docs/telegram.md)
+#   companion: https://t.me/acme_cactus_companion_bot/signin   # remote.mobile_signin (docs/telegram.md)
 
 # ============================================================================
 # 9. Advanced

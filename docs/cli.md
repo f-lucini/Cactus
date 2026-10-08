@@ -18,7 +18,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died. A [remote](remote.md) one's work comes back (`--discard`: not) |
 | `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
 | `cactus channel setup\|test\|companion` | [Telegram](telegram.md): pair your bot (`--totp`: and an authenticator app), send a test message, show the code that pairs the companion (`--new-key`: a new one) |
-| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote PROFILE[=ROLE]`: also the remote instances' role, which the roles trust. `cactus setup remote [--remote PROFILE[=ROLE]] [--roles-in PROFILE]`: that role, and the roles deployed before updated to trust it ([remote sessions](remote.md)) |
+| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote PROFILE[=ROLE]`: also the remote instances' role, which the roles trust. `cactus setup remote [--remote PROFILE[=ROLE]] [--roles-in PROFILE]`: that role, and the roles deployed before updated to trust it ([remote sessions](remote.md)); `cactus setup remote --companion` (`--remove-companion`): the companion's hosting ([Telegram](telegram.md#1-host-it)) |
 
 One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 
@@ -63,7 +63,7 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 | `--region REGION` | STS region (default: each profile's) |
 | `--org NAME` | The organization settings (default: the one selected in the Web UI) |
 | `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
-| `--remote` | Run the session on an EC2 instance ([Remote sessions](remote.md)): the agent works on `--task`, and you follow it from your phone. `--continue`: carry on the workspace's last conversation |
+| `--remote` | Run the session on an EC2 instance ([Remote sessions](remote.md)): the agent works on `--task`, and you follow it from your mobile device. `--continue`: carry on the workspace's last conversation |
 | `--task TEXT`, `--task-file PATH` | With `--remote`: the agent's first instruction |
 
 ### KEY=VALUE options

@@ -1,4 +1,4 @@
-"""The remote instances' disk key (diskkey.py): who may use it, who may administer it, made or brought up to date."""
+"""The remote instances' disk key (diskkey.py): who may use it, who may only delete it, made or brought up to date."""
 
 import json
 
@@ -6,7 +6,7 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from cactus.diskkey import DiskKeyError, alias_for, ensure, key_policy, owner
+from cactus.diskkey import DELETE_ACTIONS, DiskKeyError, alias_for, ensure, key_policy, owner
 
 SSO = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Developers_0123456789abcdef/jane.doe@acme.example"
 SSO_ID = "AROAEXAMPLEID:jane.doe@acme.example"
@@ -35,23 +35,22 @@ def test_another_role_or_a_user():
         owner("arn:aws:iam::123456789012:root", "123456789012")
 
 
-def test_who_administers_it():
-    found = owner(SSO, SSO_ID)
-    by_sid = lambda policy: {s["Sid"]: s for s in policy["Statement"]}  # noqa: E731
-    account = by_sid(key_policy(found, "account"))
-    assert account["TheOwner"]["Action"] == "kms:*" and account["TheOwner"]["Principal"] == {"AWS": "*"}
-    assert account["SpotRestarts"]["Condition"]["ArnEquals"]["aws:PrincipalArn"].endswith("AWSServiceRoleForEC2Spot")
-    administration = account["Administration"]
-    assert administration["Principal"] == {"AWS": "arn:aws:iam::123456789012:root"}
-    assert not {"kms:Decrypt", "kms:CreateGrant", "kms:*"} & set(administration["Action"])  # manage, never use
-    tagged = by_sid(key_policy(found, "tagged"))["Administration"]
-    assert tagged["Condition"] == {"StringEquals": {"aws:PrincipalTag/cactus:key-admin": "true"}}
-    assert set(by_sid(key_policy(found, "none"))) == {"TheOwner", "SpotRestarts"}
-    with pytest.raises(DiskKeyError):
-        key_policy(found, "everyone")
+def test_the_owner_uses_it_spot_restarts_with_it_the_account_only_deletes_it():
+    by_sid = {s["Sid"]: s for s in key_policy(owner(SSO, SSO_ID))["Statement"]}
+    assert set(by_sid) == {"TheOwner", "SpotRestarts", "TheAccountMayDeleteIt"}
+    assert by_sid["TheOwner"]["Action"] == "kms:*" and by_sid["TheOwner"]["Principal"] == {"AWS": "*"}
+    assert by_sid["SpotRestarts"]["Condition"]["ArnEquals"]["aws:PrincipalArn"].endswith("AWSServiceRoleForEC2Spot")
+    account = by_sid["TheAccountMayDeleteIt"]
+    assert account["Principal"] == {"AWS": "arn:aws:iam::123456789012:root"} and account["Action"] == DELETE_ACTIONS
+    # Whoever the account allows can end its cost; never use it, grant it, or change who may.
+    assert "kms:ScheduleKeyDeletion" in DELETE_ACTIONS
+    assert not {"kms:Decrypt", "kms:Encrypt", "kms:CreateGrant", "kms:PutKeyPolicy", "kms:EnableKey", "kms:*"} \
+        & set(DELETE_ACTIONS)
 
 
 class FakeSession:
+    region_name = "eu-west-1"
+
     def __init__(self, kms):
         self.kms = kms
         self.sts = type("Sts", (), {"get_caller_identity": lambda _self: {"Arn": SSO, "UserId": SSO_ID}})()
@@ -64,7 +63,7 @@ def kms_client():
     return boto3.client("kms", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
 
 
-def test_made_the_first_time():
+def test_made_the_first_time_and_remembered(tmp_path):
     kms = kms_client()
     stub = Stubber(kms)
     stub.add_client_error("describe_key", "NotFoundException")
@@ -72,21 +71,39 @@ def test_made_the_first_time():
     stub.add_response("create_key", {"KeyMetadata": {"KeyId": "0123abcd-0000-4000-8000-000000000001", "Arn": arn}})
     stub.add_response("create_alias", {}, {"AliasName": "alias/cactus-remote/jane-doe-acme-example",
                                            "TargetKeyId": "0123abcd-0000-4000-8000-000000000001"})
+    record = tmp_path / "disk-keys.json"
     with stub:
-        assert ensure(FakeSession(kms), "account", say=lambda _: None) == arn
+        assert ensure(FakeSession(kms), say=lambda _: None, record=record) == arn
+    assert json.loads(record.read_text()) == {
+        "123456789012/eu-west-1/alias/cactus-remote/jane-doe-acme-example": arn}
+    assert oct(record.stat().st_mode & 0o777) == "0o600"
 
 
-def test_its_policy_follows_the_setting():
+def test_a_key_this_computer_did_not_make_is_refused(tmp_path):
+    """Someone made a key under the alias first, with a grant of their own that a new policy would not remove."""
+    kms = kms_client()
+    arn = "arn:aws:kms:eu-west-1:123456789012:key/0123abcd-0000-4000-8000-00000000beef"
+    stub = Stubber(kms)
+    stub.add_response("describe_key", {"KeyMetadata": {"KeyId": "0123abcd-0000-4000-8000-00000000beef", "Arn": arn,
+                                                       "KeyState": "Enabled"}})
+    with stub, pytest.raises(DiskKeyError, match="did not make"):
+        ensure(FakeSession(kms), say=lambda _: None, record=tmp_path / "disk-keys.json")
+    stub.assert_no_pending_responses()  # and its policy was not touched
+
+
+def test_an_older_policy_is_brought_up_to_date_and_a_disabled_key_refused(tmp_path):
     kms = kms_client()
     arn = "arn:aws:kms:eu-west-1:123456789012:key/0123abcd-0000-4000-8000-000000000001"
+    record = tmp_path / "disk-keys.json"
+    record.write_text(json.dumps({"123456789012/eu-west-1/alias/cactus-remote/jane-doe-acme-example": arn}))
     metadata = {"KeyMetadata": {"KeyId": "0123abcd-0000-4000-8000-000000000001", "Arn": arn, "KeyState": "Enabled"}}
     stub = Stubber(kms)
     stub.add_response("describe_key", metadata)
-    stub.add_response("get_key_policy", {"Policy": json.dumps(key_policy(owner(SSO, SSO_ID), "account"))})
+    stub.add_response("get_key_policy", {"Policy": json.dumps({"Version": "2012-10-17", "Statement": []})})
     stub.add_response("put_key_policy", {}, {"KeyId": "0123abcd-0000-4000-8000-000000000001", "PolicyName": "default",
-                                             "Policy": json.dumps(key_policy(owner(SSO, SSO_ID), "none"))})
+                                             "Policy": json.dumps(key_policy(owner(SSO, SSO_ID)))})
     stub.add_response("describe_key", {"KeyMetadata": {**metadata["KeyMetadata"], "KeyState": "PendingDeletion"}})
     with stub:
-        assert ensure(FakeSession(kms), "none", say=lambda _: None) == arn
+        assert ensure(FakeSession(kms), say=lambda _: None, record=record) == arn
         with pytest.raises(DiskKeyError, match="PendingDeletion"):
-            ensure(FakeSession(kms), "none", say=lambda _: None)
+            ensure(FakeSession(kms), say=lambda _: None, record=record)

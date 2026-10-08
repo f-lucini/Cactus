@@ -29,7 +29,9 @@ def incoming(request_id, *statements, kind=None):
             "expected_calls": ["aws s3 cp s3://bucket/report.json ."]}
     if kind:
         data = {"type": kind, "hosts": ["pypi.org"], "reason": "install deps"}
-    return Incoming(id=request_id, path=Path(f"/tmp/{request_id}.json"), data=data)
+    # As permissions.py names them: req-<n>.json, the id <n>.
+    number = request_id.removeprefix("req-")
+    return Incoming(id=number, path=Path(f"/tmp/req-{number}.json"), data=data)
 
 
 class FakeSession:
@@ -199,7 +201,7 @@ class TestRequests:
         text, buttons = h.client.sent[-1]
         assert "low risk" in text and [label for label, _ in buttons] == ["Approve", "Deny"]
         h.on_button(Event(kind="button", data=buttons[0][1], message_id="1", callback_id="cb"))
-        assert h.session.handled == [("req-1", "y", h.session.checks)]
+        assert h.session.handled == [("1", "y", h.session.checks)]
         assert json.loads((h.root / "decisions.jsonl").read_text())["action"] == "approve"
         h.on_button(Event(kind="button", data=buttons[1][1], message_id="1", callback_id="cb"))  # the other: gone
         assert len(h.session.handled) == 1
@@ -209,14 +211,14 @@ class TestRequests:
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
         h.scan_requests()
         text, buttons = h.client.sent[-1]
-        assert "HIGH RISK" in text and "/approve req-2 <code" in text
+        assert "HIGH RISK" in text and "/approve 2 <code" in text
         assert [label for label, _ in buttons] == ["Deny"]
         h.on_event(Event(kind="text", text="/approve req-2", message_id="7"))
         h.on_event(Event(kind="text", text="/approve req-2 000000", message_id="8"))
         assert h.session.handled == []
         code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
         h.on_event(Event(kind="text", text=f"/approve req-2 {code}", message_id="9"))
-        assert h.session.handled == [("req-2", "y", h.session.checks)]
+        assert h.session.handled == [("2", "y", h.session.checks)]
         assert "9" in h.client.deleted  # the code does not stay in the chat
         decision = json.loads((h.root / "decisions.jsonl").read_text().splitlines()[-1])
         assert decision["code"] is True and decision["tier"] == "high"
@@ -225,11 +227,11 @@ class TestRequests:
         h = host(channel={"totp": False})
         h.session = FakeSession([incoming("req-3", statement("iam:PassRole", "*"))])
         h.scan_requests()
-        assert "cannot be approved from the phone" in h.client.sent[-1][0]
+        assert "cannot be approved from the mobile device" in h.client.sent[-1][0]
         h.on_event(Event(kind="text", text="/approve req-3 123456"))
         assert h.session.handled == []
         h.on_event(Event(kind="text", text="/deny req-3"))
-        assert h.session.handled == [("req-3", "n", h.session.checks)]
+        assert h.session.handled == [("3", "n", h.session.checks)]
 
     def test_failed_checks_make_it_high_risk(self, host):
         h = host()
@@ -255,7 +257,7 @@ class TestRequests:
         h.messenger = None
         h.session = FakeSession([incoming("req-6")])
         h.scan_requests()
-        assert h.session.handled == [("req-6", "eof", None)]
+        assert h.session.handled == [("6", "eof", None)]
 
     def test_a_service_without_buttons_gets_the_commands(self, host):
         h = host()
@@ -263,7 +265,7 @@ class TestRequests:
         h.session = FakeSession([incoming("req-8")])
         h.scan_requests()
         text, buttons = h.client.sent[-1]
-        assert buttons == [] and "/approve req-8" in text and "/deny req-8" in text
+        assert buttons == [] and "/approve 8" in text and "/deny 8" in text
 
     def test_unknown_request(self, host):
         h = host()
@@ -444,24 +446,23 @@ def test_credential_process(tmp_path, capsys):
     assert print_credentials(tmp_path, "gone") == 1
 
 
-# --- signing in from the phone (remote.credentials: phone, companion.py) ---------------------------
+# --- the mobile sign-in (remote.mobile_signin, companion.py) ---------------------------------------
 
 PHONE_KEY, PHONE_NONCE = os.urandom(32), os.urandom(16)
 DEV_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Developers_0123456789abcdef/jane.doe"
 
 
 @pytest.fixture
-def phone_host(host, monkeypatch):
+def mobile_host(host, monkeypatch):
     from cactus import companion
     from tests.test_companion import FakeIdentityCenter
 
-    def make():
-        h = host(bundle_extra={"credentials": "phone", "signin": {
+    def make(end_in=timedelta(hours=6)):
+        h = host(end_in=end_in, bundle_extra={"signin": {
             "link": "https://t.me/acme_companion_bot/signin?startapp=abc", "nonce": companion.b64u(PHONE_NONCE),
             "start_url": "https://d-1234567890.awsapps.com/start", "region": "eu-west-1",
             "profiles": {"dev": {"account": "111122223333", "role": "Developers"}},
             "identities": {"dev": DEV_ARN}}})
-        (h.secrets / "aws" / "dev.json").unlink()  # nothing of the computer's: the phone signs in
         (h.secrets / "signin-key").write_text(companion.b64u(companion.session_key(PHONE_KEY, PHONE_NONCE)))
         h.start_polling = lambda: None  # the tests put the channel's events themselves
         h.idc = FakeIdentityCenter()
@@ -480,69 +481,61 @@ def phone_reply(**overrides):
                  message_id="77")
 
 
-class TestPhoneSignIn:
-    def test_the_profiles_ask_the_token_for_credentials(self, phone_host):
-        h = phone_host()
-        assert h.phone
+class TestMobileSignIn:
+    def test_the_profiles_take_the_computers_credentials_then_the_token(self, mobile_host):
+        h = mobile_host()
+        assert h.mobile
         h.write_aws_config()
         text = (h.secrets / "aws-config").read_text()
-        assert f"cactus.remotehost sso-credentials --dir {h.secrets / 'sso'} 111122223333 Developers" in text
+        assert (f"cactus.remotehost credentials --dir {h.secrets / 'aws'} dev --sso {h.secrets / 'sso'} "
+                f"111122223333 Developers") in text
 
-    def test_a_sign_in_is_opened_checked_and_kept(self, phone_host):
-        h = phone_host()
+    def test_a_sign_in_is_opened_checked_and_kept(self, mobile_host):
+        h = mobile_host()
         assert h.on_signin(phone_reply())
-        assert h.tokens.read()["accessToken"] == "access-1"
+        assert h.tokens.read()["accessToken"] == "access-1" and h.signed_in and h.source_end() is None
         assert h.client.deleted == ["77"]  # sealed, and still not left in the chat
         assert "Signed in" in h.client.sent[-1][0]
         assert ("get_role_credentials", "111122223333", "Developers", "access-1") in h.idc.calls
 
-    def test_another_identity_is_logged_out(self, phone_host):
-        h = phone_host()
+    def test_another_identity_is_logged_out(self, mobile_host):
+        h = mobile_host()
         h.arn = DEV_ARN.replace("jane.doe", "mallory")
         assert not h.on_signin(phone_reply())
         assert h.tokens.read() is None and ("logout", "access-1") in h.idc.calls
         assert "not the identity dev had" in h.client.sent[-1][0]
 
-    def test_another_portal_or_session_is_refused(self, phone_host):
-        h = phone_host()
+    def test_another_portal_or_session_is_refused(self, mobile_host):
+        h = mobile_host()
         assert not h.on_signin(phone_reply(startUrl="https://acme.awsapps.com/start"))
         assert "another AWS portal" in h.client.sent[-1][0] and h.tokens.read() is None
         from tests.test_companion import cache, seal
         other = Event(kind="text", text=seal(PHONE_KEY, os.urandom(16), cache()))
         assert not h.on_signin(other) and "not for this session" in h.client.sent[-1][0]
 
-    def test_the_session_waits_for_the_sign_in(self, phone_host):
-        h = phone_host()
-        h.events.put(("channel", Event(kind="text", text="hello")))
-        h.events.put(("channel", phone_reply()))
-        h.wait_for_signin()
-        texts = [t for t, _ in h.client.sent]
-        assert "Open the companion: https://t.me/acme_companion_bot/signin?startapp=abc" in texts[0]
-        assert "starts once you sign in" in texts[1] and "Signed in" in texts[2]
-        assert not h.finished
+    def test_asked_before_the_computers_credentials_end_once(self, mobile_host):
+        far = mobile_host()
+        far.check_signin()
+        assert not far.client.sent  # six hours left: not yet
+        near = mobile_host(end_in=timedelta(minutes=10))
+        near.check_signin()
+        assert "end at" in near.client.sent[-1][0] and "Open the companion" in near.client.sent[-1][0]
+        count = len(near.client.sent)
+        near._last_signin_check = 0.0
+        near.check_signin()
+        assert len(near.client.sent) == count  # not again for SIGN_IN_ASK_AGAIN_SECONDS
 
-    def test_stop_while_waiting(self, phone_host):
-        h = phone_host()
-        h.checkout = lambda: None
-        h.events.put(("channel", Event(kind="text", text="/stop")))
-        h.wait_for_signin()
-        assert h.finished
+    def test_no_warning_of_the_end_when_a_sign_in_can_renew(self, mobile_host):
+        h = mobile_host(end_in=timedelta(minutes=25))
+        h.check_limits()
+        assert not h.warned_end and not h.client.sent
 
-    def test_a_sign_in_that_ends_is_asked_again_once(self, phone_host):
-        h = phone_host()
-        h.check_signin()
-        assert "your AWS sign-in ended" in h.client.sent[-1][0]
-        count = len(h.client.sent)
-        h._last_signin_check = 0.0
-        h.check_signin()
-        assert len(h.client.sent) == count  # not again for SIGN_IN_ASK_AGAIN_SECONDS
-
-    def test_revoke_and_the_end_log_the_token_out(self, phone_host):
-        h = phone_host()
+    def test_revoke_and_the_end_log_the_token_out(self, mobile_host):
+        h = mobile_host()
         h.on_signin(phone_reply())
         h.session = FakeSession()
         h.revoke()
-        assert ("logout", "access-1") in h.idc.calls and "logged out" in h.client.sent[-1][0]
+        assert ("logout", "access-1") in h.idc.calls and "logged out" in h.client.sent[-1][0] and not h.signed_in
         h.session.credentials_revoked = True
         h.on_event(Event(kind="text", text="/signin"))
         assert "stays off" in h.client.sent[-1][0]
@@ -550,37 +543,75 @@ class TestPhoneSignIn:
         h.wipe_secrets()
         assert ("logout", "access-9") in h.idc.calls and not h.secrets.exists()
 
-    def test_credential_process_prints_json_only(self, phone_host, capsys, monkeypatch):
+    def test_credential_process_prints_json_only(self, mobile_host, capsys, monkeypatch):
         from cactus import companion
-        h = phone_host()
+        h = mobile_host()
+        monkeypatch.setattr(companion, "_unsigned", h.idc)
+        command = ["credentials", "--dir", str(h.secrets / "aws"), "dev", "--sso", str(h.secrets / "sso"),
+                   "111122223333", "Developers"]
+        capsys.readouterr()
+        assert remotehost.main(command) == 0
+        assert json.loads(capsys.readouterr().out)["AccessKeyId"] == "A"  # the computer's, before a sign-in
         h.on_signin(phone_reply())
         capsys.readouterr()
-        monkeypatch.setattr(companion, "_unsigned", h.idc)
-        assert remotehost.main(["sso-credentials", "--dir", str(h.secrets / "sso"), "111122223333", "Developers"]) == 0
-        out = capsys.readouterr().out
-        assert json.loads(out)["AccessKeyId"] == "ASIA"
-        assert remotehost.main(["sso-credentials", "--dir", str(h.secrets / "sso"), "1111", "Developers"]) == 1
+        assert remotehost.main(command) == 0
+        assert json.loads(capsys.readouterr().out)["AccessKeyId"] == "ASIA"  # the sign-in's, after
+        assert remotehost.main(command[:-2] + ["1111", "Developers"]) == 1
 
 
 class TestWhatTheChatNeverCarries:
-    def test_the_rules_are_said(self, host, phone_host):
+    def test_the_rules_are_said(self, host, mobile_host):
         from cactus.channel import CHAT_RULES
         assert CHAT_RULES in remotehost.HELP
-        h = phone_host()
+        h = mobile_host()
         h.ask_signin("it needs your AWS sign-in")
         assert CHAT_RULES in h.client.sent[-1][0] and "127.0.0.1" in h.client.sent[-1][0]
 
-    def test_a_sign_in_address_sent_to_the_chat_is_deleted_and_never_used(self, host, phone_host):
+    def test_a_sign_in_address_sent_to_the_chat_is_deleted_and_never_used(self, host):
         h = host()
         h.busy = False
         started = []
         h.start_turn = started.append
-        h.on_event(Event(kind="text", text="http://127.0.0.1/oauth/callback?code=c0de&state=s", message_id="9"))
-        assert h.client.deleted == ["9"] and not started
-        assert "deleted and not used" in h.client.sent[-1][0]
-        waiting = phone_host()
-        waiting.events.put(("channel", Event(kind="text", text="https://oidc.eu-west-1.amazonaws.com/authorize?x=1",
-                                             message_id="5")))
-        waiting.events.put(("channel", phone_reply()))
-        waiting.wait_for_signin()
-        assert "5" in waiting.client.deleted and "Signed in" in waiting.client.sent[-1][0]
+        for text in ("http://127.0.0.1/oauth/callback?code=c0de&state=s",
+                     "https://oidc.eu-west-1.amazonaws.com/authorize?x=1"):
+            h.on_event(Event(kind="text", text=text, message_id="9"))
+            assert "deleted and not used" in h.client.sent[-1][0]
+        assert h.client.deleted == ["9", "9"] and not started
+
+
+class TestCodes:
+    def test_a_request_is_answered_by_its_number_with_or_without_req(self, host):
+        h = host()
+        h.session = FakeSession([incoming("req-4"), incoming("req-5")])
+        h.scan_requests()
+        h.on_event(Event(kind="text", text="/approve 4"))
+        h.on_event(Event(kind="text", text="/approve req-5"))
+        assert [answer[:2] for answer in h.session.handled] == [("4", "y"), ("5", "y")]
+
+    def test_wrong_codes_stop_after_a_few(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-7", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        for _ in range(remotehost.MAX_CODE_FAILURES):
+            h.on_event(Event(kind="text", text="/approve 7 000000"))
+        assert "takes no more codes" in h.client.sent[-1][0] and "/revoke" in h.client.sent[-1][0]
+        import time as clock
+        good = totp.code_at(SEED, int(clock.time()) // totp.STEP_SECONDS)
+        h.on_event(Event(kind="text", text=f"/approve 7 {good}"))
+        assert h.session.handled == [] and "no more codes" in h.client.sent[-1][0]  # even a right one now
+
+
+def test_no_sign_in_once_access_was_revoked(mobile_host):
+    h = mobile_host()
+    h.session = FakeSession()
+    h.session.credentials_revoked = True
+    assert not h.on_signin(phone_reply())
+    assert h.tokens.read() is None and "revoked" in h.client.sent[-1][0] and not h.idc.calls
+
+
+def test_a_new_sign_in_replaces_the_one_before(mobile_host):
+    h = mobile_host()
+    assert h.on_signin(phone_reply())
+    assert h.on_signin(phone_reply(accessToken="access-2"))
+    assert ("logout", "access-1") in h.idc.calls and h.tokens.read()["accessToken"] == "access-2"
+    assert not (h.secrets / "sso-trial").exists()

@@ -284,7 +284,7 @@ export async function askAssistant(question: string, history: AssistantTurn[]): 
   return apiFetch<AssistantAnswer>('/assistant/ask', { method: 'POST', body: JSON.stringify({ question, history }) });
 }
 
-// The phone channel (api/routes/channel.py): pairing Telegram, the authenticator app, the companion.
+// The mobile channel (api/routes/channel.py): pairing Telegram, the authenticator app, the companion.
 
 export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string; instructions: string }
 export interface AuthenticatorStarted { key: string; uri: string; qr_svg: string | null }

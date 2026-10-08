@@ -26,17 +26,17 @@ anything: whoever else may use Session Manager, Instance Connect or the
 endpoint in that account has no way in without that key. ssh refuses every
 forwarding: the instance can never reach back into the computer.
 
-The session's AWS credentials, three ways (`remote.credentials`):
+The session's AWS credentials, two ways (`remote.credentials`):
 - `user` (default): the user's own temporary credentials of each session
   profile (an IAM user's keys are never sent: a session token of theirs is),
   sent to the instance's memory. They end with their profile's session (an
   Identity Center permission set: 1 to 12 hours); the agent then goes on
-  without AWS, or the session ends (`remote.end_with_credentials`).
-- `phone`: an IAM Identity Center sign-in the user makes on the phone, in the
-  Telegram companion, when the session asks (companion.py): the session gets
-  a token of its own, renewed while the user's sign-in lasts, logged out at
-  its end. The computer sends a request only the paired companion accepts,
-  and the key its reply is sealed with.
+  without AWS, or the session ends (`remote.end_with_credentials`). With
+  `remote.mobile_signin`, before they end the session asks for an IAM
+  Identity Center sign-in on the user's mobile device, in the Telegram
+  companion (companion.py), and gets a token of its own, renewed while that
+  sign-in lasts and logged out at its end. The computer sends a request only
+  the paired companion accepts, and the key its reply is sealed with.
 - `role`: nothing of the user's: the instance's role (cactus setup remote) is
   trusted by the cactus role of each account (cactus setup --remote),
   with no end and no sign-in; the computer says each session's account and
@@ -61,6 +61,8 @@ together with the session's records (journal, requests, meta.json: `cactus
 scan` works on them), and terminates it.
 """
 
+import base64
+import hashlib
 import io
 import json
 import os
@@ -197,6 +199,7 @@ class RemoteState:
     channel: bool = False
     spot_request: Optional[str] = None
     endpoint: Optional[str] = None  # the VPC's EC2 Instance Connect Endpoint
+    user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
     destroyed_at: Optional[str] = None
@@ -590,7 +593,10 @@ UNIT
 systemctl daemon-reload
 systemctl enable cactus-boot.service
 /usr/local/sbin/cactus-boot
-{voice_lines}mkdir -p /var/lib/cactus
+{voice_lines}# Later boots run no cloud-init: user data someone put on the stopped instance never runs (the computer
+# also checks it is the one it launched with before it starts the instance again).
+touch /etc/cloud/cloud-init.disabled
+mkdir -p /var/lib/cactus
 touch {READY_FILE}
 """
 
@@ -603,6 +609,35 @@ def instance_architecture(ec2: Any, instance_type: str) -> str:
     if "arm64" in architectures:
         return "arm64"
     raise RemoteError(f"{instance_type}: neither x86_64 nor arm64")
+
+
+def user_data_of(config: Config, public_key: str) -> str:
+    return bootstrap_script(config.remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice,
+                            public_key=public_key)
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_user_data(ec2: Any, state: "RemoteState") -> None:
+    """
+    The instance's user data is still the one it was launched with: anyone
+    allowed EC2 in the account can stop the instance and change it, and the
+    owner's own start would then run it (cloud-init, disabled after the
+    first boot, is the other guard).
+    """
+    if not state.user_data or not state.instance_id:
+        return
+    value = ec2.describe_instance_attribute(InstanceId=state.instance_id, Attribute="userData").get(
+        "UserData", {}).get("Value", "")
+    try:
+        found = hashlib.sha256(base64.b64decode(value)).hexdigest()
+    except ValueError:
+        found = ""
+    if found != state.user_data:
+        raise RemoteError(f"the user data of {state.instance_id} was changed since it was launched: it is not "
+                          f"started, and nothing is read from it. Terminate it: cactus stop --discard {state.id}")
 
 
 def launch_instance(session: Any, config: Config, found: Resources, remote_id: str, ws_hash: str,
@@ -627,8 +662,7 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}} if remote.spot else {}
     response = ec2.run_instances(
         ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
-        UserData=bootstrap_script(remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice,
-                                  public_key=public_key),
+        UserData=user_data_of(config, public_key),
         **({"IamInstanceProfile": found.instance_profile} if found.instance_profile else {}),
         MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
         BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {
@@ -838,33 +872,45 @@ def extract_records(data: bytes, destination: Path, top: str) -> int:
     """
     The session's records from the instance, into the computer's session
     directory: regular files and directories under `top` only, no links, no
-    absolute or parent paths, a size cap. Returns the number of files.
+    absolute or parent paths, a size cap. Unpacked into a new directory, then
+    put in place, so nothing already there (a link a container left in an old
+    session) is written through. Returns the number of files.
     """
-    count, total = 0, 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar:
-            name = member.name
-            parts = Path(name).parts
-            if name.startswith("/") or ".." in parts or not parts or parts[0] != top:
-                continue
-            target = destination.joinpath(*parts)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True, mode=0o700)
-                continue
-            if not member.isfile():
-                continue
-            total += member.size
-            if total > MAX_RECORD_BYTES:
-                raise RemoteError("the session's records are larger than expected; not brought back")
-            source = tar.extractfile(member)
-            if source is None:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if target.is_symlink():
-                target.unlink()
-            _write_bytes(target, source.read())
-            count += 1
-    return count
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fresh = Path(tempfile.mkdtemp(prefix=".cactus-records-", dir=str(destination)))
+    try:
+        count, total = 0, 0
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            for member in tar:
+                name = member.name
+                parts = Path(name).parts
+                if name.startswith("/") or ".." in parts or not parts or parts[0] != top:
+                    continue
+                target = fresh.joinpath(*parts)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    continue
+                if not member.isfile():
+                    continue
+                total += member.size
+                if total > MAX_RECORD_BYTES:
+                    raise RemoteError("the session's records are larger than expected; not brought back")
+                source = tar.extractfile(member)
+                if source is None:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _write_bytes(target, source.read())
+                count += 1
+        unpacked, final = fresh / top, destination / top
+        if unpacked.is_dir():
+            if final.is_symlink() or final.is_file():
+                final.unlink()
+            elif final.exists():
+                shutil.rmtree(final)  # an earlier copy of the same session's records (rmtree follows no link)
+            os.rename(unpacked, final)
+        return count
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -885,22 +931,23 @@ def _write_bytes(path: Path, data: bytes) -> None:
 def instance_deny_statements() -> list[dict[str, Any]]:
     """
     For the profiles of a session that works in the account that runs its
-    instance: no way into the instance, whatever the session's policy allows.
-    Systems Manager can run a command on an instance in many ways that are
-    authorized against something else than the instance (an automation, an
-    association, a maintenance window), so its ways in are denied in the whole
-    account, as is Instance Connect. Every EC2 action on the instance, its
-    volume, its network interface and its security group is denied by their
-    tag, and the tags themselves cannot be added or removed.
+    instance: the agent may not act on its own host or what serves it.
+    Nothing there lets it in (no Systems Manager agent, SSH with the
+    computer's key only, the disk on the user's key), but its session could
+    otherwise stop or terminate the instance, open its security group, delete
+    the endpoint the computer comes back through, or schedule the deletion of
+    the user's disk key. So every EC2 action on whatever carries the
+    `cactus:remote` tag (the instance, its volume and network interface, the
+    security groups, the endpoint) and every KMS action on a key that carries
+    it are denied, and the tag itself cannot be added or removed.
     """
     return [
-        {"Sid": "CactusRemoteNoRunAnywhere", "Effect": "Deny", "Resource": "*", "Action": [
-            "ssm:SendCommand", "ssm:StartSession", "ssm:ResumeSession", "ssm:Start*Execution", "ssm:*Association*",
-            "ssm:*MaintenanceWindow*", "ec2-instance-connect:*"]},
         {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": "ec2:*", "Resource": "*",
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
+        {"Sid": "CactusRemoteDiskKey", "Effect": "Deny", "Action": "kms:*", "Resource": "*",
+         "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
-         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG, SG_TAG]}}},
+         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG, SG_TAG, ENDPOINT_SG_TAG]}}},
     ]
 
 
@@ -1040,8 +1087,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
 
     role_way = remote.credentials == "role"
     # The role way sends none of the session profiles' credentials: the instance's role is trusted instead.
-    phone_way = remote.credentials == "phone"
-    exported = [] if role_way or phone_way else list(profiles)
+    exported = [] if role_way else list(profiles)
     if config.auth.bedrock and config.auth.agent_profile:
         exported.append(config.auth.agent_profile)
     aws_dir = bundle.secret / "aws"
@@ -1113,9 +1159,15 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     started = datetime.now(timezone.utc)
     ends_by = started + timedelta(hours=remote.max_hours)
     signin = None
-    if phone_way and profiles:
-        signin, key = phone_signin(config, layout, profiles, full_config, identities, ends_by)
-        _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
+    if profiles and mobile_signin_on(config, layout):
+        try:
+            signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by)
+        except RemoteError as e:
+            if config.remote.mobile_signin:  # asked for: refused; on by default only: said, and off
+                raise
+            bundle.notes.append(f"no sign-in from your mobile device for this session ({e})")
+        else:
+            _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
@@ -1137,7 +1189,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         # which the instance's role cannot tell.
         "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
         "role_identities": {p: source_identity_for(arn) for p, (_a, arn) in identities.items()} if role_way else {},
-        # Signed in from the phone: the companion's link for this session, and what the sign-in must give.
+        # The mobile device's sign-in: the companion's link for this session, and what the sign-in must give.
         "signin": signin,
         "regions": regions,
         "saved": saved,
@@ -1161,32 +1213,54 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     return bundle
 
 
-def phone_signin(config: Config, layout: Layout, profiles: list[str], full_config: dict[str, Any],
-                 identities: dict[str, tuple[str, str]], ends_by: datetime) -> tuple[dict[str, Any], bytes]:
+def mobile_signin_on(config: Config, layout: Layout) -> bool:
     """
-    `remote.credentials: phone`: the session's request to the companion (a
-    link only the paired companion accepts, until the session's end) and the
-    key its reply is sealed with, which only this instance gets. Every
-    profile signs in with the same IAM Identity Center, one the companion was
-    paired for.
+    `remote.mobile_signin`: True and False as set; unset, on when the
+    companion is set up (channel.companion, paired). The user way only.
     """
-    from .companion import Pairing, request_link, request_payload, session_key, sso_of
+    from .companion import Pairing
+
+    remote = config.remote
+    if remote.credentials != "user" or remote.mobile_signin is False or config.no_aws:
+        return False
+    ready = config.channel.enabled and bool(config.channel.companion) and Pairing.load(layout.channel) is not None
+    if remote.mobile_signin and not ready:
+        raise RemoteError("remote.mobile_signin needs the Telegram companion: channel.type, channel.companion, "
+                          "and its pairing (cactus channel companion, or Settings › Mobile)")
+    return ready
+
+
+def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], full_config: dict[str, Any],
+                          identities: dict[str, tuple[str, str]],
+                          ends_by: datetime) -> tuple[dict[str, Any], bytes]:
+    """
+    `remote.mobile_signin`: the session's request to the companion (a link
+    only the paired companion accepts, until the session's end) and the key
+    its reply is sealed with, which only this instance gets. Every profile
+    signs in with the same IAM Identity Center, one the companion was paired
+    for.
+    """
+    from .companion import CompanionError, Pairing, check_two_bots, request_link, request_payload, session_key, sso_of
 
     pairing = Pairing.load(layout.channel)
     if pairing is None or not config.channel.companion:
-        raise RemoteError("remote.credentials: phone needs the companion: set channel.companion and pair it "
-                          "(cactus channel companion, or Settings › Phone)")
+        raise RemoteError("the companion is not set up: set channel.companion and pair it (cactus channel "
+                          "companion, or Settings › Mobile)")
+    try:
+        check_two_bots(config.channel.companion, pairing.bot)
+    except CompanionError as e:
+        raise RemoteError(str(e)) from e
     signs_in: dict[str, dict[str, str]] = {}
     for profile in profiles:
         found = sso_of(full_config, profile)
         if found is None:
             raise RemoteError(f"profile {profile} does not sign in with IAM Identity Center: a sign-in from the "
-                              f"phone cannot give it credentials (remote.credentials: user or role)")
+                              f"mobile device cannot renew its credentials")
         signs_in[profile] = found
     used = {(s["start_url"], s["region"]) for s in signs_in.values()}
     if len(used) != 1:
-        raise RemoteError("a remote session signed in from the phone uses one IAM Identity Center; these profiles "
-                          f"use {len(used)}")
+        raise RemoteError(f"a sign-in from the mobile device covers one IAM Identity Center; these profiles use "
+                          f"{len(used)}")
     portal = used.pop()
     if portal not in pairing.portals:
         raise RemoteError(f"the companion was paired before {portal[0]} was in your AWS config: pair it again "
@@ -1385,11 +1459,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
             profiles = expand_profiles(config.profiles, list(boto3.session.Session().available_profiles))
         except PolicyError as e:
             raise RemoteError(str(e)) from e
-    if remote.credentials == "phone" and not config.no_aws:
-        from .companion import Pairing
-        if not config.channel.enabled or not config.channel.companion or Pairing.load(layout.channel) is None:
-            raise RemoteError("remote.credentials: phone signs in from the Telegram companion: set channel.type, "
-                              "channel.companion, and pair it (cactus channel companion, or Settings › Phone)")
+    mobile = mobile_signin_on(config, layout)
     if config.channel.enabled:
         busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
         if busy:
@@ -1409,13 +1479,14 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
              f"({'every tool' if remote.agent_permissions == 'all' else 'file edits'} without asking, inside the "
              f"container)" + (", experimental: its tool calls are not recorded" if native else ""),
              f"Channel: {config.channel.type or 'none: the agent works alone'}",
-             "AWS credentials: " + {"role": "the instances' role, trusted by the cactus role of each account (no end)",
-                                    "phone": "a sign-in from your phone, in the companion, when the session asks; "
-                                             "renewed while it lasts, logged out at the end"}.get(
-                                        remote.credentials, "yours, temporary, until your profiles' sessions end"),
+             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
+                                    if remote.credentials == "role" else
+                                    "yours, temporary; before they end, a sign-in on your mobile device renews them"
+                                    if mobile else "yours, temporary, until your profiles' sessions end"),
              "Who else could read it while it runs ("
-             + {"phone": "your sign-in, good for every account of your Identity Center",
-                "role": "the sessions of the cactus role"}.get(remote.credentials, "your temporary credentials")
+             + ("the sessions of the cactus role" if remote.credentials == "role" else
+                "your temporary credentials, then your sign-in, good for every account of your Identity Center"
+                if mobile else "your temporary credentials")
              + f", your folder, the agent's login): only who can change the instance or its key in the account of "
              f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
     for profile in profiles:
@@ -1473,11 +1544,12 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         found = resources(session, config, say)
         from .diskkey import DiskKeyError, disk_key
         try:
-            key = disk_key(session, remote.disk_key, remote.disk_key_admins, say)
+            key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json")
         except DiskKeyError as e:
             raise RemoteError(str(e)) from e
         public_key = session_key(layout.remote_dir(remote_id))
         state.endpoint = found.endpoint
+        state.user_data = digest(user_data_of(config, public_key))
         instance_account = session.client("sts").get_caller_identity()["Account"]
         identities = profile_identities(profiles)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
@@ -1590,7 +1662,7 @@ def instance_ready(connection: Connection) -> bool:
 
 
 def remote_status(connection: Connection, remote_id: str) -> dict[str, Any]:
-    result = connection.ssh(f"cat {REMOTE_ROOT}/{remote_id}/state.json", check=False, timeout=120)
+    result = connection.ssh(f"head -c 100000 {REMOTE_ROOT}/{remote_id}/state.json", check=False, timeout=120)
     try:
         data = json.loads(result.stdout.decode("utf-8", errors="replace")[:100_000]) if result.returncode == 0 else {}
     except ValueError:
@@ -1630,6 +1702,18 @@ class Retrieved:
     log_tail: str = ""
 
 
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def plain(say: Say) -> Say:
+    """
+    What is said on this computer's terminal, without control characters:
+    much of it comes from the instance (a reason, a log, file names the agent
+    chose), and an escape sequence there could reach the terminal.
+    """
+    return lambda text: say(_CONTROL.sub("", text))
+
+
 def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = print) -> Retrieved:
     """
     The instance started again if it stopped, the session stopped if asked
@@ -1639,6 +1723,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     """
     from .shadow import ShadowRepo
 
+    say = plain(say)
     state = load_state(layout, remote_id)
     if state.status == STATUS_DESTROYED or not state.instance_id:
         raise RemoteError(f"remote session {remote_id} has no instance any more")
@@ -1654,7 +1739,10 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     if current in ("stopping", "stopped"):
         say(f"Starting {state.instance_id} again (it stopped when the session ended)...")
         wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
+        check_user_data(ec2, state)
         ec2.start_instances(InstanceIds=[state.instance_id])
+    else:
+        check_user_data(ec2, state)
     wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
     state.endpoint = state.endpoint or endpoint_of(ec2, state.instance_id)
     connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
@@ -1662,6 +1750,10 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     connection.prepare()
     wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
              "SSH to the instance")
+    open_ways = other_ways_in(connection)
+    if open_ways:
+        raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have changed "
+                          f"it, so nothing is read from it. Terminate it: cactus stop --discard {remote_id}")
     connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
 
     status = remote_status(connection, remote_id)
@@ -1683,15 +1775,24 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
                       left_out=[str(p) for p in (status.get("left_out") or [])][:50])
     say(f"Session on the instance: {found.status} ({found.reason or '-'})")
     if found.status == "failed":
-        log = connection.ssh(f"tail -n 30 {REMOTE_ROOT}/{remote_id}/host.log", check=False, timeout=120)
+        log = connection.ssh(f"tail -n 30 {REMOTE_ROOT}/{remote_id}/host.log | head -c 20000", check=False,
+                             timeout=120)
         found.log_tail = log.stdout.decode("utf-8", errors="replace").rstrip()
 
     session_id = status.get("session_id")
     if isinstance(session_id, str) and re.match(r"^[0-9A-Za-z_-]{1,64}$", session_id):
-        records = connection.ssh(f"tar -C {REMOTE_HOME}/.cactus/sessions -czf - {shlex.quote(session_id)}",
-                                 check=False, timeout=900)
-        if records.returncode == 0:
-            count = extract_records(records.stdout, layout.sessions, session_id)
+        if (layout.sessions / session_id).exists() and session_id != state.session_id:
+            raise RemoteError(f"the instance names its session {session_id}, which this computer already has: its "
+                              f"records are not brought back over it")
+        records = connection.ssh(f"tar -C {REMOTE_HOME}/.cactus/sessions -czf - {shlex.quote(session_id)} "
+                                 f"| head -c {MAX_RECORD_BYTES + 1}", check=False, timeout=900)
+        if len(records.stdout) > MAX_RECORD_BYTES:
+            raise RemoteError("the session's records are larger than expected; not brought back")
+        if records.stdout:
+            try:
+                count = extract_records(records.stdout, layout.sessions, session_id)
+            except (tarfile.TarError, EOFError, OSError) as e:
+                raise RemoteError(f"the session's records could not be read ({type(e).__name__})") from e
             state.session_id = found.session_id = session_id
             say(f"Session records: {count} files in {layout.sessions / session_id} (cactus scan {session_id})")
 
@@ -1725,6 +1826,7 @@ def apply_result(layout: Layout, remote_id: str) -> Any:
 def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callable[[str], str] = input,
           say: Say = print) -> RemoteState:
     """`cactus stop` of a remote session: the work and the records back, then the instance terminated (each asked first)."""
+    say = plain(say)
     try:
         found = retrieve(layout, remote_id, stop_running=assume_yes, say=say)
     except StillRunning as e:

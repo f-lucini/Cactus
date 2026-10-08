@@ -447,7 +447,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       </Field>
 
       <Field label="Where it runs" hint={config?.remote?.profile
-        ? 'A remote instance keeps working while this computer is off: you follow it from your phone, and bring its work back with Bring back.'
+        ? 'A remote instance keeps working while this computer is off: you follow it from your mobile device, and bring its work back with Bring back.'
         : 'Remote instances need remote.profile, in Settings (Remote sessions).'}>
         {() => (
           <div>
@@ -464,7 +464,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         )}
       </Field>
       {remote && (
-        <Field label="Task (--task)" hint="The agent's first instruction. It works on it with no editor; its replies come to your phone, where you give it the next one.">
+        <Field label="Task (--task)" hint="The agent's first instruction. It works on it with no editor; its replies come to your mobile device, where you give it the next one.">
           {(id) => (
             <textarea id={id} style={{ ...s.input, minHeight: 90, resize: 'vertical' }} value={task}
               placeholder="Fix the failing tests in api/, then sum up what you changed in NOTES.md" onChange={(e) => setTask(e.target.value)} />

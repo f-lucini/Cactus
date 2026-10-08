@@ -6,7 +6,7 @@ The audio never goes to another service: faster-whisper (CTranslate2's
 Whisper, MIT) runs on the instance's CPU with the multilingual `base`
 model, installed with the instance at its first boot (remote.py's bootstrap)
 and loaded from there with no download afterwards. The text is shown back on
-the phone, and reaches the agent only when the user confirms it (/y): a
+the mobile device, and reaches the agent only when the user confirms it (/y): a
 misheard instruction is worse than none.
 
 Only the paired account's voice messages are fetched (channel.py), at most

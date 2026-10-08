@@ -688,7 +688,7 @@ class Session:
         self._alerts: "queue.SimpleQueue[Notification]" = queue.SimpleQueue()
         # The session's budget (budget:), counted every minute; its alerts share the queue.
         self.budget: Optional[BudgetWatch] = None
-        # channel.notify: the session's notifications on the phone too (channel.py), sent only.
+        # channel.notify: the session's notifications on the mobile device too (channel.py), sent only.
         self._phone: Optional[NotificationForwarder] = None
         # Whether permission requests are checked, when not analysis.auto's choice (remotehost.py).
         self.request_checks: Optional[bool] = None
@@ -1673,7 +1673,7 @@ class Session:
                   "(docs/reports.md#what-the-aws-estimate-does-not-see).")
 
     def _start_phone(self) -> None:
-        """channel.notify: what this session publishes, and the requests waiting here, on the phone too."""
+        """channel.notify: what this session publishes, and the requests waiting here, on the mobile device too."""
         channel = self.config.channel
         if not (channel.enabled and channel.notify):
             return

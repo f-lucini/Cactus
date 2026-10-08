@@ -258,7 +258,7 @@ export function SessionsPage() {
         <Modal title="Continue on a remote instance" onClose={() => setContinuing(null)} width={600}>
           <p style={{ ...s.muted, marginBottom: 8 }}>
             The session stops here if it runs; a remote one starts with its options and files, and the agent resumes
-            its conversation with this instruction. You follow it from your phone, and bring its work back here.
+            its conversation with this instruction. You follow it from your mobile device, and bring its work back here.
           </p>
           <textarea style={{ ...s.input, minHeight: 110, resize: 'vertical' }} value={continuing.task} autoFocus
             placeholder="Go on with the migration; when the tests pass, sum up what is left in NOTES.md"

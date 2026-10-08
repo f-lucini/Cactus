@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 DIGITS = 6
 STEP_SECONDS = 30
-# One step either side: a phone's clock is rarely exact, and typing takes time.
+# One step either side: a mobile device's clock is rarely exact, and typing takes time.
 WINDOW = 1
 SEED_BYTES = 20
 

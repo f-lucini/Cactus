@@ -73,6 +73,10 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
 REMOTE_TEMPLATE = TEMPLATES_DIR / "cactus-remote-host.yaml"
+COMPANION_TEMPLATE = TEMPLATES_DIR / "cactus-companion.yaml"
+COMPANION_STACK = "cactus-companion"
+COMPANION_DIR = Path(__file__).resolve().parents[1] / "companion"
+COMPANION_FILES = {"index.html": "text/html; charset=utf-8", "companion.js": "text/javascript; charset=utf-8"}
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -1278,3 +1282,63 @@ def trust_remote(session: Any, deployed: DeployedRole, arn: str, sleep: Callable
         raise SetupError(f"{deployed.name}: CloudFormation refused the update: {e}") from e
     _wait_operation(cfn, deployed.name, operation, deployed.call_as, sleep)
     print(f"{deployed.name}: updated.")
+
+
+# --- the companion's hosting ----------------------------------------------------------
+
+
+def deploy_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
+                     stack_name: str = COMPANION_STACK) -> str:
+    """
+    `cactus setup remote --companion`: the companion's two files in a private
+    bucket of the session's account, served by CloudFront only
+    (templates/cactus-companion.yaml); made the first time, the files sent
+    again every time. Returns the address BotFather takes.
+    """
+    from botocore.exceptions import ClientError
+
+    cfn = session.client("cloudformation")
+    deploy_stack(cfn, stack_name, _read(COMPANION_TEMPLATE), {}, sleep)
+    outputs = {o["OutputKey"]: o["OutputValue"] for o in (_stack(cfn, stack_name) or {}).get("Outputs", [])}
+    s3 = session.client("s3")
+    try:
+        for name, kind in COMPANION_FILES.items():
+            s3.put_object(Bucket=outputs["BucketName"], Key=name, Body=_read(COMPANION_DIR / name).encode("utf-8"),
+                          ContentType=kind, CacheControl="no-cache")
+    except (ClientError, KeyError) as e:
+        raise SetupError(f"{stack_name}: the companion's files could not be sent: {e}") from e
+    return outputs["Url"]
+
+
+def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
+                     stack_name: str = COMPANION_STACK) -> bool:
+    """The companion's hosting deleted: its bucket emptied (every version), then its stack. False if there was none."""
+    from botocore.exceptions import ClientError
+
+    cfn = session.client("cloudformation")
+    described = _stack(cfn, stack_name)
+    if described is None:
+        return False
+    bucket = {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("BucketName")
+    if bucket:
+        s3 = session.client("s3")
+        try:
+            for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket):
+                objects = [{"Key": v["Key"], "VersionId": v["VersionId"]}
+                           for v in page.get("Versions", []) + page.get("DeleteMarkers", [])]
+                if objects:
+                    s3.delete_objects(Bucket=bucket, Delete={"Objects": objects, "Quiet": True})
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "NoSuchBucket":
+                raise SetupError(f"{stack_name}: its bucket could not be emptied: {e}") from e
+    cfn.delete_stack(StackName=stack_name)
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        described = _stack(cfn, stack_name)
+        status = (described or {}).get("StackStatus", "DELETE_COMPLETE")
+        if status == "DELETE_COMPLETE":
+            return True
+        if status == "DELETE_FAILED":
+            raise SetupError(f"{stack_name} could not be deleted; its events in the CloudFormation console say why")
+        sleep(POLL_SECONDS)
+    raise SetupError(f"{stack_name} was still being deleted after {TIMEOUT_SECONDS // 60} minutes")

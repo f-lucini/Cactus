@@ -54,7 +54,7 @@ COMMAND_HELP = {
     "start": ("<workspace>", "start a session and open the editor on its container"),
     "stop": ("<workspace>", "stop a workspace's session; a remote one's work comes back"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "channel": ("<action>", "the messaging app on your phone: setup, test"),
+    "channel": ("<action>", "Telegram on your mobile device: setup, test, companion"),
     "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
 }
 
@@ -343,13 +343,13 @@ def build_parser() -> argparse.ArgumentParser:
     channel = _command(
         sub, "channel", help=COMMAND_HELP["channel"][1],
         usage="cactus channel <setup|test|companion> [options]",
-        description="Telegram on your phone (channel:): local sessions' notifications, and for remote sessions\n"
+        description="Telegram on your mobile device (channel:): local sessions' notifications, and for remote sessions\n"
                     "the agent's replies, your next instruction, permission requests and commands.\n"
                     "  setup      your bot's token, then pair this computer with your chat\n"
                     "             (--totp: an authenticator app for the high-risk answers)\n"
                     "  test       send a test message\n"
-                    "  companion  the QR code the companion scans, to sign in to AWS from the phone\n"
-                    "             (remote.credentials: phone; --new-key: replace its key)",
+                    "  companion  the QR code the companion scans, to sign in to AWS from the mobile device\n"
+                    "             (remote.mobile_signin; --new-key: replace its key)",
         epilog="Docs: docs/telegram.md",
     )
     channel.add_argument("action", choices=("setup", "test", "companion"), metavar="action")
@@ -393,6 +393,10 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--remote", metavar="PROFILE[=ROLE]|ROLE_ARN",
                        help="remote sessions, the role way: deploy the instances' role ROLE (default CactusRemoteHost) "
                             "in that profile's account first, or name one deployed before, and have the roles trust it")
+    setup.add_argument("--companion", action="store_true",
+                       help="setup remote: host the companion (the Telegram Mini App of the mobile sign-in) in the "
+                            "remote profile's account: a private bucket behind CloudFront; prints its address")
+    setup.add_argument("--remove-companion", action="store_true", help="setup remote: delete the companion's hosting")
     setup.add_argument("--roles-in", action="append", metavar="PROFILE",
                        help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
                             "to trust the instances' role; the remote profile's own are always looked for")
@@ -535,9 +539,10 @@ def cmd_channel(args: argparse.Namespace) -> int:
 
     store = ChannelStore(Layout().channel)
     try:
-        service = provider(Config.load(config_path=args.config).channel.type or "telegram")
+        loaded = Config.load(config_path=args.config)
+        service = provider(loaded.channel.type or "telegram")
         if args.action == "companion":
-            return companion_pairing(store, service, args.new_key)
+            return companion_pairing(store, service, args.new_key, loaded.channel.companion)
         if args.action == "test":
             messenger = connect(service.type, store)
             messenger.send("cactus: a test message from your computer.")
@@ -572,7 +577,7 @@ def cmd_channel(args: argparse.Namespace) -> int:
         return 1
 
 
-def companion_pairing(store: Any, service: Any, new_key: bool) -> int:
+def companion_pairing(store: Any, service: Any, new_key: bool, link: Optional[str] = None) -> int:
     """
     `cactus channel companion`: the QR code the companion scans, with a key
     shared with this computer and the Identity Center portals of the AWS
@@ -583,11 +588,16 @@ def companion_pairing(store: Any, service: Any, new_key: bool) -> int:
 
     import botocore.session
 
-    from .companion import Pairing, portals
+    from .companion import CompanionError, Pairing, check_two_bots, portals
 
     pairing = store.pairing(service)
     if pairing is None or not pairing.bot:
         print("Error: pair Telegram first: cactus channel setup", file=sys.stderr)
+        return 1
+    try:
+        check_two_bots(link, pairing.bot)
+    except CompanionError as e:
+        print(f"Error: {e}", file=sys.stderr)
         return 1
     found = portals(botocore.session.get_session().full_config)
     if not found:
@@ -794,6 +804,8 @@ def setup_remote(args: argparse.Namespace) -> int:
         return 1
     profile = spec.profile
     region = args.region or (remote.region if profile == remote.profile else None)
+    if args.companion or args.remove_companion:
+        return setup_companion(profile, region, remove=args.remove_companion, assume_yes=args.yes)
     try:
         session = aws_session(profile, region)
         sessions = {profile: session}
@@ -852,6 +864,38 @@ def setup_remote(args: argparse.Namespace) -> int:
     print(f"\nRoles deployed elsewhere: cactus setup remote --roles-in <the profile that deployed them>, or, "
           f"when deploying them, cactus setup ... --remote {arn}. Then set remote.credentials: role.")
     return 1 if failed else 0
+
+
+def setup_companion(profile: str, region: Optional[str], remove: bool, assume_yes: bool) -> int:
+    """`cactus setup remote --companion` (or --remove-companion): the companion's hosting, in that profile's account."""
+    from .deploy import SetupError, deploy_companion, remove_companion
+    from .remote import RemoteError, aws_session
+
+    what = ("Delete the companion's hosting (its bucket and its CloudFront distribution)" if remove else
+            "Host the companion: its two files in a private S3 bucket, read only by a CloudFront distribution "
+            "(HTTPS, within CloudFront's free tier for this use; the bucket costs cents)")
+    print(f"Profile {profile}: {what}.")
+    if not assume_yes and input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing done.")
+        return 1
+    try:
+        session = aws_session(profile, region)
+        if remove:
+            print("Deleted." if remove_companion(session) else "There was no companion hosting.")
+            return 0
+        print("Making it (the first time, CloudFront takes some minutes)...")
+        url = deploy_companion(session)
+    except (RemoteError, SetupError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    print(f"The companion is at {url}\n"
+          "In Telegram's @BotFather: /newbot (a second bot, for the companion only; keep its token to yourself), "
+          f"then /newapp with that bot and {url} as the web app's address. BotFather answers with a link "
+          "(https://t.me/<bot>/<app>): set it as channel.companion, then pair it: cactus channel companion.")
+    return 0
 
 
 def cmd_stop(args: argparse.Namespace) -> int:

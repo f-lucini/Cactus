@@ -139,15 +139,15 @@ export interface RemoteConfig {
   idle_minutes: number;
   agent_permissions: 'edits' | 'all';
   end_with_credentials: boolean;
-  /** user: the user's temporary credentials; phone: a sign-in from the companion; role: the instances' role. */
-  credentials: 'user' | 'phone' | 'role';
+  /** user: the user's temporary credentials; role: the instances' role. */
+  credentials: 'user' | 'role';
+  /** The user's way: renewed by a sign-in on the mobile device (null: when the companion is set up). */
+  mobile_signin: boolean | null;
   /** cactus (the user's own KMS key), account (the account's EBS key), or a key's ARN or alias. */
   disk_key: string;
-  /** Who may manage cactus's disk key, never use it. */
-  disk_key_admins: 'account' | 'tagged' | 'none';
 }
 
-/** channel: Telegram on the phone (src/channel.py); off until `type` is set. */
+/** channel: Telegram on the mobile device (src/channel.py); off until `type` is set. */
 export interface ChannelConfig {
   /** `telegram` (`channel_types` in the defaults), or null for none. */
   type: string | null;
@@ -155,7 +155,7 @@ export interface ChannelConfig {
   agent_replies: boolean;
   totp: boolean;
   voice: boolean;
-  /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.credentials: phone. */
+  /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.mobile_signin. */
   companion: string | null;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
@@ -509,7 +509,7 @@ export interface ConfigResponse {
   remote: RemoteConfig;
   /** The model and effort each agent starts with (models:). */
   models: Record<string, { model: string | null; effort: string | null }>;
-  /** The phone's messaging channel (none until channel.type is set). */
+  /** Telegram on the mobile device (none until channel.type is set). */
   channel: ChannelConfig;
   /** The Web UI's help assistant. */
   assistant: boolean;

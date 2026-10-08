@@ -270,3 +270,30 @@ class TestRemoteTrust:
         assert role["RoleName"] == {"Ref": "RoleName"}  # the name --remote PROFILE=ROLE gives
         assert host["Resources"]["InstanceProfile"]["Properties"]["InstanceProfileName"] == {"Ref": "RoleName"}
         assert "Vpc" not in host["Resources"] and "SecurityGroup" not in host["Resources"]
+
+
+class TestCompanionHosting:
+    """templates/cactus-companion.yaml: the companion's two files, private, read by CloudFront only."""
+
+    def test_the_bucket_is_private_and_read_by_its_distribution_only(self):
+        companion = load(AGENT_ROLE.parent / "cactus-companion.yaml")
+        resources = companion["Resources"]
+        bucket = resources["Bucket"]["Properties"]
+        assert all(bucket["PublicAccessBlockConfiguration"].values())
+        assert bucket["VersioningConfiguration"] == {"Status": "Enabled"}
+        allow, tls = resources["BucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        assert allow["Principal"] == {"Service": "cloudfront.amazonaws.com"} and allow["Action"] == "s3:GetObject"
+        assert "AWS:SourceArn" in allow["Condition"]["StringEquals"]
+        assert tls["Effect"] == "Deny" and tls["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+        behavior = resources["Distribution"]["Properties"]["DistributionConfig"]["DefaultCacheBehavior"]
+        assert behavior["ViewerProtocolPolicy"] == "https-only" and behavior["AllowedMethods"] == ["GET", "HEAD"]
+
+    def test_its_content_policy_is_the_pages_own(self):
+        import re
+
+        companion = load(AGENT_ROLE.parent / "cactus-companion.yaml")
+        header = companion["Resources"]["Headers"]["Properties"]["ResponseHeadersPolicyConfig"][
+            "SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"]
+        page = (AGENT_ROLE.parents[1] / "companion" / "index.html").read_text()
+        meta = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
+        assert header.startswith(meta)  # the header adds frame-ancestors, which a meta tag cannot set

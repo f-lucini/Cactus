@@ -15,30 +15,32 @@ stopped instance again with other user data. With this key:
   kept out too;
 - EC2's Spot service may use it, so an interrupted spot instance can start
   again;
-- who may administer it (`remote.disk_key_admins`): `none` (default), only
-  the user; `tagged`, also principals tagged `cactus:key-admin=true` (a
-  break-glass role); `account`, the account through IAM, for administration
-  only (changing the policy, deleting the key), so the key is never lost, at
-  the price that an administrator could rewrite its policy, which CloudTrail
-  records. Nobody but the user means nobody can recover the key if the user
-  loses access: only the work not yet brought back is lost then, and the
-  key stays (and is billed) until AWS Support helps the account regain it.
+- the account, through IAM, may only read it and schedule (or cancel) its
+  deletion, never use it, change its policy or grant it: whoever the account
+  allows can end its cost even when the user can no longer sign in, which
+  makes the disk unreadable, as terminating the instance does anyway.
 
 Starting an instance whose volume uses the key needs kms:CreateGrant on it,
 so nobody else can start it again either.
+
+The computer remembers the keys it made (`record`): an alias it did not
+make the key of is refused, never adopted. Anyone in the account could make
+a key under the alias cactus would look for, grant themselves its use, and
+let the user rewrite its policy: a grant outlives the policy.
 """
 
 import json
 import re
+from pathlib import Path
 from typing import Any, Optional
 
+from .credentials import atomic_write
+
 ALIAS_PREFIX = "alias/cactus-remote/"
-ADMIN_TAG = "cactus:key-admin"
-ADMIN_MODES = ("account", "tagged", "none")
 SPOT_ROLE = "role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot"
-ADMIN_ACTIONS = ["kms:Describe*", "kms:Get*", "kms:List*", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion",
-                 "kms:CancelKeyDeletion", "kms:EnableKey", "kms:DisableKey", "kms:TagResource",
-                 "kms:UntagResource", "kms:UpdateKeyDescription", "kms:RevokeGrant", "kms:RetireGrant"]
+# What the account may do with the key: read it, delete it. Nothing that uses it or changes who may.
+DELETE_ACTIONS = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListResourceTags", "kms:ScheduleKeyDeletion",
+                  "kms:CancelKeyDeletion"]
 USE_ACTIONS = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey*", "kms:ReEncrypt*", "kms:CreateGrant",
                "kms:DescribeKey"]
 _ASSUMED = re.compile(r"^arn:(aws[a-z-]*):sts::(\d{12}):assumed-role/([\w+=,.@-]+)/(.+)$")
@@ -80,10 +82,8 @@ def alias_for(found: dict[str, Any]) -> str:
     return ALIAS_PREFIX + re.sub(r"[^A-Za-z0-9/_-]", "-", found["label"])[:200]
 
 
-def key_policy(found: dict[str, Any], admins: str) -> dict[str, Any]:
-    """The key's policy: the owner may do anything with it, the Spot service use it, the admins (if any) manage it."""
-    if admins not in ADMIN_MODES:
-        raise DiskKeyError(f"remote.disk_key_admins must be one of {', '.join(ADMIN_MODES)}")
+def key_policy(found: dict[str, Any]) -> dict[str, Any]:
+    """The key's policy: the owner may do anything with it, the Spot service use it, the account only delete it."""
     account, partition = found["account"], found["partition"]
     statements: list[dict[str, Any]] = [
         {"Sid": "TheOwner", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*",
@@ -91,30 +91,38 @@ def key_policy(found: dict[str, Any], admins: str) -> dict[str, Any]:
         {"Sid": "SpotRestarts", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": USE_ACTIONS, "Resource": "*",
          "Condition": {"StringEquals": {"aws:PrincipalAccount": account},
                        "ArnEquals": {"aws:PrincipalArn": f"arn:{partition}:iam::{account}:{SPOT_ROLE}"}}},
+        {"Sid": "TheAccountMayDeleteIt", "Effect": "Allow", "Principal": {"AWS": f"arn:{partition}:iam::{account}:root"},
+         "Action": DELETE_ACTIONS, "Resource": "*"},
     ]
-    if admins != "none":
-        admin: dict[str, Any] = {"Sid": "Administration", "Effect": "Allow",
-                                 "Principal": {"AWS": f"arn:{partition}:iam::{account}:root"},
-                                 "Action": ADMIN_ACTIONS, "Resource": "*"}
-        if admins == "tagged":
-            admin["Condition"] = {"StringEquals": {f"aws:PrincipalTag/{ADMIN_TAG}": "true"}}
-        statements.append(admin)
     return {"Version": "2012-10-17", "Statement": statements}
 
 
-def ensure(session: Any, admins: str, say: Any = print) -> str:
+def _remembered(record: Optional[Path]) -> dict[str, str]:
+    if record is None or not record.is_file() or record.is_symlink():
+        return {}
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def ensure(session: Any, say: Any = print, record: Optional[Path] = None) -> str:
     """
     The caller's disk key in the session's account and region: made the
-    first time, its policy brought up to date when `admins` changed.
-    Returns its ARN.
+    first time (and remembered in `record`), its policy brought up to date
+    when it differs. A key under the alias this computer did not make is
+    refused. Returns its ARN.
     """
     from botocore.exceptions import ClientError
 
     identity = session.client("sts").get_caller_identity()
     found = owner(identity["Arn"], identity["UserId"])
-    policy = key_policy(found, admins)
+    policy = key_policy(found)
     kms = session.client("kms")
     alias = alias_for(found)
+    where = f"{found['account']}/{session.region_name}/{alias}"
+    known = _remembered(record)
     try:
         try:
             described = kms.describe_key(KeyId=alias)["KeyMetadata"]
@@ -130,22 +138,29 @@ def ensure(session: Any, admins: str, say: Any = print) -> str:
                 Tags=[{"TagKey": "cactus:remote", "TagValue": "disk-key"},
                       {"TagKey": "cactus:owner", "TagValue": found["label"][:256]}])["KeyMetadata"]
             kms.create_alias(AliasName=alias, TargetKeyId=described["KeyId"])
+            if record is not None:
+                record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                atomic_write(record, json.dumps({**known, where: described["Arn"]}, indent=2) + "\n", 0o600)
             return described["Arn"]
+        if known.get(where) != described["Arn"]:
+            raise DiskKeyError(f"{alias} points to a key this computer did not make: it is not used. If it is "
+                               f"yours (made from another computer), delete the alias and cactus makes a new key; "
+                               f"if not, someone else made it")
         if described.get("KeyState") != "Enabled":
             raise DiskKeyError(f"{alias} is {described.get('KeyState')}: enable it, or delete the alias for a new key")
         current = json.loads(kms.get_key_policy(KeyId=described["KeyId"], PolicyName="default")["Policy"])
         if current != policy:
-            say(f"  Updating the policy of {alias} (remote.disk_key_admins: {admins})...")
+            say(f"  Updating the policy of {alias}...")
             kms.put_key_policy(KeyId=described["KeyId"], PolicyName="default", Policy=json.dumps(policy))
         return described["Arn"]
     except ClientError as e:
         raise DiskKeyError(f"the disk key {alias}: {e}") from e
 
 
-def disk_key(session: Any, setting: str, admins: str, say: Any = print) -> Optional[str]:
+def disk_key(session: Any, setting: str, say: Any = print, record: Optional[Path] = None) -> Optional[str]:
     """What the volume is encrypted with: the user's key, a key named in the config, or None (the account's)."""
     if setting == "account":
         return None
     if setting == "cactus":
-        return ensure(session, admins, say)
+        return ensure(session, say, record)
     return setting  # a key ARN or alias of the user's choosing

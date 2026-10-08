@@ -12,7 +12,7 @@ Telegram allows one reader of a bot's updates at a time: only a remote
 session reads them, a local session only sends.
 
 Pairing: `cactus channel setup` shows a code on the computer; the user opens
-the bot's link on the phone, which sends `/start <code>`, and that private
+the bot's link on the mobile device, which sends `/start <code>`, and that private
 chat and account are the only ones listened to from then on.
 """
 
@@ -232,7 +232,7 @@ def open_messenger(store: ChannelStore, opener: Any = None) -> TelegramMessenger
 
 
 def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None) -> PairingStart:
-    """The bot's token checked (getMe) and kept, and the link the user opens on the phone."""
+    """The bot's token checked (getMe) and kept, and the link the user opens on the mobile device."""
     token = (secret or "").strip() or store.secret(PROVIDER)
     if not token:
         raise ChannelError("no bot token yet: " + SECRET_HELP)
@@ -243,11 +243,11 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
     bot = str(me.get("username", ""))
     link = f"https://t.me/{bot}?start={code}"
     return PairingStart(code=code, link=link, bot=bot, instructions=(
-        f"On your phone, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."))
+        f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."))
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:
-    """Wait for the phone, then keep the pairing and say so in the chat."""
+    """Wait for the mobile device, then keep the pairing and say so in the chat."""
     token = store.secret(PROVIDER)
     if not token:
         raise ChannelError("no bot token: start the pairing again")
