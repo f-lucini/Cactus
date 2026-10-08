@@ -267,4 +267,6 @@ class TestRemoteTrust:
         assert statement["Action"] == ["sts:AssumeRole", "sts:SetSourceIdentity"]
         assert statement["Resource"] == {"Ref": "CactusRoleArns"}  # cactus setup keeps the list (deploy_remote_host)
         assert host["Parameters"]["CactusRoleArns"]["Type"] == "CommaDelimitedList"
+        assert role["RoleName"] == {"Ref": "RoleName"}  # the name --remote PROFILE=ROLE gives
+        assert host["Resources"]["InstanceProfile"]["Properties"]["InstanceProfileName"] == {"Ref": "RoleName"}
         assert "Vpc" not in host["Resources"] and "SecurityGroup" not in host["Resources"]

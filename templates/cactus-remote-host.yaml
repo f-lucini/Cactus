@@ -7,6 +7,11 @@ Description: >
   The network is the user's: remote.subnet names a subnet with a way out.
 
 Parameters:
+  RoleName:
+    Type: String
+    Default: CactusRemoteHost
+    AllowedPattern: '^[\w+=,.@-]{1,64}$'
+    Description: The instances' role and instance profile (cactus setup --remote PROFILE=ROLE).
   CactusRoleArns:
     Type: CommaDelimitedList
     Default: 'arn:aws:iam::*:role/CactusAgentRole'
@@ -19,6 +24,7 @@ Resources:
   InstanceRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !Ref RoleName
       Description: cactus remote host - Session Manager only
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -44,6 +50,7 @@ Resources:
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile
     Properties:
+      InstanceProfileName: !Ref RoleName
       Roles: [!Ref InstanceRole]
 
 Outputs:

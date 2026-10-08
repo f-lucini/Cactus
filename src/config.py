@@ -75,6 +75,8 @@ DEFAULT_ASSISTANT = True
 # until `remote.profile` names the profile whose account runs the instances.
 # The stack `cactus setup remote` deploys, which supplies what the config leaves out.
 DEFAULT_REMOTE_STACK = "cactus-remote"
+# Its role and instance profile, unless `cactus setup --remote PROFILE=ROLE` names them.
+DEFAULT_REMOTE_ROLE = "CactusRemoteHost"
 DEFAULT_REMOTE_INSTANCE_TYPE = "t3.large"
 DEFAULT_REMOTE_VOLUME_GB = 40
 MIN_REMOTE_VOLUME_GB = 20

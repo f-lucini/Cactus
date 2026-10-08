@@ -55,6 +55,7 @@ from .config import (
     DEFAULT_ATHENA_DATABASE,
     DEFAULT_ATHENA_TABLE,
     DEFAULT_ATHENA_WORKGROUP,
+    DEFAULT_REMOTE_ROLE,
     DEFAULT_REMOTE_STACK,
     DEFAULT_ROLE_NAME,
     ORG_ID_PATTERN,
@@ -95,7 +96,7 @@ ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "requir
              "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 # The remote instances' role (cactus setup remote): a plain role ARN of one account, no wildcard.
 REMOTE_TRUST_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
-REMOTE_KEYS = {"profile", "region"}
+REMOTE_KEYS = {"profile", "role", "region"}
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
                "kms_key_arn", "database", "table", "workgroup"}
@@ -194,12 +195,13 @@ class AthenaSpec:
 @dataclass
 class RemoteHostSpec:
     """
-    The remote instances' role, deployed before the roles that trust it, in
-    the account of `profile`. `region` is where its stack lives (sessions look
-    for it in remote.region): None is the profile's own.
+    The remote instances' role, named `role`, deployed before the roles that
+    trust it, in the account of `profile`. `region` is where its stack lives
+    (sessions look for it in remote.region): None is the profile's own.
     """
 
     profile: str
+    role: str = DEFAULT_REMOTE_ROLE
     region: Optional[str] = None
     stack_name: str = DEFAULT_REMOTE_STACK
 
@@ -303,25 +305,30 @@ def parse_setup(data: Any, profile: Optional[str] = None, base_dir: Optional[Pat
 
 def remote_of(value: Any, where: str) -> tuple[Optional[RemoteHostSpec], str]:
     """
-    `remote:` (or --remote): a profile, whose account gets the instances' role
-    first, or the ARN of that role deployed before. (spec, "") or (None, arn).
+    `remote:` (or --remote): PROFILE[=ROLE], the account that gets the
+    instances' role first and that role's name (default CactusRemoteHost),
+    or the ARN of that role deployed before. (spec, "") or (None, arn).
     """
     if value is None or value == "":
         return None, ""
+    if isinstance(value, str) and REMOTE_TRUST_PATTERN.match(value):
+        return None, value
     if isinstance(value, dict):
         _no_unknown(value, REMOTE_KEYS, where)
-        profile, region = value.get("profile"), value.get("region")
+        profile, role, region = value.get("profile"), value.get("role", DEFAULT_REMOTE_ROLE), value.get("region")
         if region is not None and (not isinstance(region, str) or not REGION_PATTERN.match(region)):
             raise SetupError(f"{where}.region must be an AWS region")
+    elif isinstance(value, str):
+        profile, _, role = value.partition("=")
+        role, region = role or DEFAULT_REMOTE_ROLE, None
     else:
-        profile, region = value, None
-    if not isinstance(profile, str):
-        raise SetupError(f"{where} must be the profile of the account that runs the instances, or their role's ARN")
-    if REMOTE_TRUST_PATTERN.match(profile) and region is None:
-        return None, profile
-    if not PROFILE_PATTERN.match(profile):
-        raise SetupError(f"{where}: {profile!r} is neither an AWS profile name nor the remote instances' role ARN")
-    return RemoteHostSpec(profile=profile, region=region), ""
+        profile = None
+    if not isinstance(profile, str) or not PROFILE_PATTERN.match(profile):
+        raise SetupError(f"{where} must be PROFILE[=ROLE] (the account that runs the instances, and the name of "
+                         f"their role) or the ARN of that role deployed before")
+    if not isinstance(role, str) or not ROLE_NAME_PATTERN.match(role):
+        raise SetupError(f"{where}: {role!r} is not an IAM role name")
+    return RemoteHostSpec(profile=profile, role=role, region=region), ""
 
 
 def policy_arn(ref: Any, where: str) -> str:
@@ -824,7 +831,7 @@ def describe_plan(plan: SetupPlan) -> list[str]:
     lines = [f"Profile {plan.profile}, region {plan.region}: {how}", ""]
     if plan.remote:
         r = plan.remote
-        lines += [f"  {r.stack_name}: the remote instances' role, first, on profile {r.profile}"
+        lines += [f"  {r.stack_name}: role {r.role} for the remote instances, first, on profile {r.profile}"
                   f"{' (' + r.region + ')' if r.region else ''}; it may assume {', '.join(sorted({x.name for x in plan.roles}))}",
                   "      trusted by every role below (remote sessions, the role way)", ""]
     for role in plan.roles:
@@ -940,7 +947,8 @@ def deploy(plan: SetupPlan, session_factory: Callable[..., Any], sleep: Callable
         remote_session = session_factory(profile_name=plan.remote.profile, region_name=plan.remote.region)
         if not getattr(remote_session, "region_name", None):
             remote_session = session_factory(profile_name=plan.remote.profile, region_name=plan.region)
-        arn = deploy_remote_host(remote_session, [r.name for r in plan.roles], sleep).get("InstanceRoleArn", "")
+        arn = deploy_remote_host(remote_session, [r.name for r in plan.roles], sleep,
+                                 role_name=plan.remote.role).get("InstanceRoleArn", "")
         if not arn:
             raise SetupError(f"{plan.remote.stack_name} gave no InstanceRoleArn: is it the stack cactus deploys?")
         for role in plan.roles:
@@ -1150,19 +1158,24 @@ def remote_host_outputs(cfn: Any, stack_name: str = DEFAULT_REMOTE_STACK) -> dic
 
 
 def deploy_remote_host(session: Any, role_names: list[str], sleep: Callable[[float], None] = time.sleep,
-                       stack_name: str = DEFAULT_REMOTE_STACK) -> dict[str, str]:
+                       stack_name: str = DEFAULT_REMOTE_STACK, role_name: str = DEFAULT_REMOTE_ROLE) -> dict[str, str]:
     """
     Create or update the remote instances' role (templates/cactus-remote-host.yaml)
     in the session's account; returns the stack's outputs. The roles it may
     assume are the ones it already could plus `role_names`: one remote role
     serves every cactus role that trusts it, whichever setup deployed them.
+    Its name never changes: the roles that trust it name it.
     """
     cfn = session.client("cloudformation")
     partition = session.client("sts").get_caller_identity()["Arn"].split(":")[1]
-    described = _stack(cfn, stack_name)
-    allowed = {arn for arn in _parameters(described or {}).get("CactusRoleArns", "").split(",") if arn}
+    deployed = _parameters(_stack(cfn, stack_name) or {})
+    if deployed.get("RoleName", role_name) != role_name:
+        raise SetupError(f"{stack_name} holds the instances' role {deployed['RoleName']}, which cactus roles may "
+                         f"trust already: name that one (PROFILE={deployed['RoleName']}), or delete the stack first")
+    allowed = {arn for arn in deployed.get("CactusRoleArns", "").split(",") if arn}
     allowed.update(f"arn:{partition}:iam::*:role/{name}" for name in role_names)
-    deploy_stack(cfn, stack_name, _read(REMOTE_TEMPLATE), {"CactusRoleArns": ",".join(sorted(allowed))}, sleep)
+    deploy_stack(cfn, stack_name, _read(REMOTE_TEMPLATE),
+                 {"RoleName": role_name, "CactusRoleArns": ",".join(sorted(allowed))}, sleep)
     return remote_host_outputs(cfn, stack_name)
 
 

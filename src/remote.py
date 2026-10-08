@@ -291,18 +291,18 @@ def check_private_subnet(ec2: Any, subnet: str) -> str:
     return vpc
 
 
-def setup(profile: str, region: Optional[str], role_names: list[str],
+def setup(profile: str, region: Optional[str], role_names: list[str], role_name: Optional[str] = None,
           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
     """
     `cactus setup remote`: deploy templates/cactus-remote-host.yaml in the
     remote profile's account, a role for the instances limited to Systems
-    Manager, dedicated to cactus (what the role way trusts), allowed to
-    assume `role_names`. Its instance profile is then used when the config
+    Manager, dedicated to cactus (what the role way trusts), named
+    `role_name` (default CactusRemoteHost), allowed to assume `role_names`. Its instance profile is then used when the config
     names none.
     """
-    from .deploy import deploy_remote_host
+    from .deploy import DEFAULT_REMOTE_ROLE, deploy_remote_host
 
-    return deploy_remote_host(aws_session(profile, region), role_names, sleep)
+    return deploy_remote_host(aws_session(profile, region), role_names, sleep, role_name=role_name or DEFAULT_REMOTE_ROLE)
 
 
 def stack_outputs(session: Any) -> dict[str, str]:

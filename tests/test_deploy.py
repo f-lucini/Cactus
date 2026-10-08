@@ -558,10 +558,12 @@ class TestRemoteTrust:
         plan = parse_setup(minimal(remote=REMOTE_ARN))
         assert plan.remote is None and plan.roles[0].parameters()["RemoteTrustedRoleArn"] == REMOTE_ARN
         plan = parse_setup(minimal(remote="my-ec2"))
-        assert (plan.remote.profile, plan.remote.region) == ("my-ec2", None)
+        assert (plan.remote.profile, plan.remote.role, plan.remote.region) == ("my-ec2", "CactusRemoteHost", None)
+        assert parse_setup(minimal(remote="my-ec2=AcmeAgents")).remote.role == "AcmeAgents"
+        assert parse_setup(minimal(remote={"profile": "my-ec2", "role": "AcmeAgents"})).remote.role == "AcmeAgents"
         assert plan.roles[0].remote_trust == ""  # filled in once the role exists (deploy)
         assert parse_setup(minimal(remote={"profile": "my-ec2", "region": "eu-south-1"})).remote.region == "eu-south-1"
-        for bad in ("arn:aws:iam::*:role/*", {"profile": "my-ec2", "zone": "a"}, 12):
+        for bad in ("arn:aws:iam::*:role/*", {"profile": "my-ec2", "zone": "a"}, 12, "my-ec2=bad name", "=Role"):
             with pytest.raises(SetupError, match="remote"):
                 parse_setup(minimal(remote=bad))
         role = minimal()["roles"][0]
@@ -569,15 +571,16 @@ class TestRemoteTrust:
             parse_setup(minimal(roles=[{**role, "remote_trust": REMOTE_ARN}]))
 
     def test_the_flag_puts_the_instances_role_first_in_the_plan(self):
-        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=poweruser", remote="my-ec2")
-        assert plan.remote.profile == "my-ec2"
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=poweruser", remote="my-ec2=AcmeAgents")
+        assert (plan.remote.profile, plan.remote.role) == ("my-ec2", "AcmeAgents")
         text = "\n".join(describe_plan(plan))
+        assert "role AcmeAgents for the remote instances" in text
         assert text.index("cactus-remote") < text.index("cactus-CactusAgentRole") and "may assume CactusAgentRole" in text
         plan, _ = plan_from_flags(sessions(), permission="my-sandbox=poweruser", remote=REMOTE_ARN)
         assert plan.remote is None and REMOTE_ARN in "\n".join(describe_plan(plan))
 
     def test_deploy_makes_the_instances_role_then_the_roles_that_trust_it(self):
-        plan = parse_setup(minimal(target="account", remote="my-ec2",
+        plan = parse_setup(minimal(target="account", remote="my-ec2=AcmeAgents",
                                    roles=[{"name": "CactusDev", "policy": "PowerUserAccess", "permission_set": "Dev"}]))
         roles_cfn, remote_cfn = FakeCfn(), RemoteCfn()
         clients = {"mgmt": roles_cfn, "my-ec2": remote_cfn}
@@ -585,7 +588,8 @@ class TestRemoteTrust:
                       sleep=lambda _: None)
         [(_, name, request)] = [c for c in remote_cfn.calls if c[0] == "create_stack"]
         assert name == "cactus-remote"
-        assert request["Parameters"] == [{"ParameterKey": "CactusRoleArns",
+        assert request["Parameters"] == [{"ParameterKey": "RoleName", "ParameterValue": "AcmeAgents"},
+                                         {"ParameterKey": "CactusRoleArns",
                                           "ParameterValue": "arn:aws:iam::*:role/CactusDev"}]
         [(_, _, role)] = [c for c in roles_cfn.calls if c[0] == "create_stack"]
         params = {p["ParameterKey"]: p["ParameterValue"] for p in role["Parameters"]}
@@ -595,8 +599,15 @@ class TestRemoteTrust:
         cfn = RemoteCfn(allowed="arn:aws:iam::*:role/CactusOld")
         deploy.deploy_remote_host(AwsSession(cfn), ["CactusNew"], sleep=lambda _: None)
         [(_, _, request)] = [c for c in cfn.calls if c[0] == "update_stack"]
-        assert request["Parameters"][0]["ParameterValue"] == ("arn:aws:iam::*:role/CactusNew,"
+        assert request["Parameters"][1]["ParameterValue"] == ("arn:aws:iam::*:role/CactusNew,"
                                                               "arn:aws:iam::*:role/CactusOld")
+
+    def test_the_instances_role_is_never_renamed(self):
+        """The cactus roles trust it by its ARN: a new name would leave them trusting a role that is gone."""
+        cfn = RemoteCfn(allowed="arn:aws:iam::*:role/CactusOld", role="CactusRemoteHost")
+        with pytest.raises(SetupError, match="PROFILE=CactusRemoteHost"):
+            deploy.deploy_remote_host(AwsSession(cfn), ["CactusNew"], sleep=lambda _: None, role_name="Other")
+        assert not cfn.calls
 
     def test_roles_are_found_by_their_parameters(self):
         role_params = [{"ParameterKey": k, "ParameterValue": "x"} for k in ("RoleName", "PermissionSetName",
@@ -646,7 +657,7 @@ class TestRemoteTrust:
         monkeypatch.setattr(deploy, "find_roles", lambda session, profile: (
             [r for r in found if r.profile == profile], []))
         deployed = []
-        monkeypatch.setattr(remote, "setup", lambda profile, region, names: deployed.append(names) or {
+        monkeypatch.setattr(remote, "setup", lambda profile, region, names, role: deployed.append((names, role)) or {
             "InstanceRoleArn": REMOTE_ARN, "InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/x"})
         updated = []
         monkeypatch.setattr(deploy, "trust_remote", lambda session, role, arn: updated.append((session.profile, role.name)))
@@ -655,7 +666,7 @@ class TestRemoteTrust:
         config = tmp_path / "cactus.yaml"
         config.write_text("remote:\n  profile: my-ec2\n")
         assert cli.main(["setup", "remote", "-c", str(config), "--roles-in", "mgmt"]) == 0
-        assert deployed == [["CactusA", "CactusAgentRole", "CactusB", "CactusC"]]
+        assert deployed == [(["CactusA", "CactusAgentRole", "CactusB", "CactusC"], "CactusRemoteHost")]
         assert updated == [("mgmt", "cactus-B")]  # cactus-A declined, cactus-C already trusts it
         assert "cactus-C" in capsys.readouterr().out
 
@@ -675,13 +686,15 @@ class AwsSession:
 class RemoteCfn(FakeCfn):
     """The instances' stack: its parameter and its outputs once created."""
 
-    def __init__(self, allowed=None):
+    def __init__(self, allowed=None, role=None):
         super().__init__(stacks={"cactus-remote": "CREATE_COMPLETE"} if allowed else None)
-        self.allowed = allowed
+        self.allowed, self.role = allowed, role
 
     def describe_stacks(self, StackName):
         described = super().describe_stacks(StackName)["Stacks"][0]
         described["Parameters"] = [{"ParameterKey": "CactusRoleArns", "ParameterValue": self.allowed or ""}]
+        if self.role:
+            described["Parameters"].append({"ParameterKey": "RoleName", "ParameterValue": self.role})
         described["Outputs"] = [{"OutputKey": "InstanceRoleArn", "OutputValue": REMOTE_ARN}]
         return {"Stacks": [described]}
 

@@ -21,5 +21,5 @@ roles:
     trust: AdministratorAccess     # the permission set you sign in with (aws sts get-caller-identity)
 
 # Remote sessions, the role way (docs/remote.md): the instances' role, deployed
-# first in that profile's account, then trusted by the roles above.
-# remote: my-ec2
+# first in that profile's account with that name, then trusted by the roles above.
+# remote: my-ec2=CactusRemoteHost

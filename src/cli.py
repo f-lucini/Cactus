@@ -139,8 +139,10 @@ examples:
   cactus setup examples/setup/teams.yaml
 
 remote sessions, the role way (docs/remote.md):
-  cactus setup -p my-sandbox=poweruser --remote my-ec2     the instances' role first, trusted
-  cactus setup remote --roles-in org-management            roles deployed before, updated to trust it
+  cactus setup -p my-sandbox=poweruser --remote my-ec2=CactusRemoteHost
+                                     the instances' role, in my-ec2's account, first; then the role trusting it
+  cactus setup remote --remote my-ec2 --roles-in org-management
+                                     the instances' role; roles deployed before, updated to trust it
 
 Running it again applies the changes. Docs: docs/aws-setup.md"""
 
@@ -386,9 +388,9 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--org", metavar="NAME",
                        help="write the client settings to ~/.cactus/orgs/NAME.yaml")
     setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
-    setup.add_argument("--remote", metavar="PROFILE|ROLE_ARN",
-                       help="remote sessions, the role way: deploy the instances' role in that profile's account "
-                            "first (or name one deployed before), and have the roles trust it")
+    setup.add_argument("--remote", metavar="PROFILE[=ROLE]|ROLE_ARN",
+                       help="remote sessions, the role way: deploy the instances' role ROLE (default CactusRemoteHost) "
+                            "in that profile's account first, or name one deployed before, and have the roles trust it")
     setup.add_argument("--roles-in", action="append", metavar="PROFILE",
                        help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
                             "to trust the instances' role; the remote profile's own are always looked for")
@@ -737,21 +739,22 @@ def setup_remote(args: argparse.Namespace) -> int:
     to cactus, then the cactus roles already deployed (by the remote profile,
     and by each --roles-in profile) updated to trust it, each one confirmed.
     """
-    from .deploy import SetupError, find_roles, remote_host_outputs, trust_remote
+    from .deploy import SetupError, find_roles, remote_host_outputs, remote_of, trust_remote
     from .remote import RemoteError, aws_session, setup
 
     loaded = Config.load(config_path=args.config, org=selected_org(args))
     remote = loaded.remote
-    profile = args.profile or remote.profile
-    if not profile:
-        print("Error: name the profile of the account that runs the instances: remote.profile, or --profile",
-              file=sys.stderr)
+    try:
+        spec, arn = remote_of(args.remote or args.profile or remote.profile, "--remote")
+    except SetupError as e:
+        print(f"Error: {e}", file=sys.stderr)
         return 1
-    if args.remote:
-        print("Error: --remote is for the roles' setup; setup remote deploys the instances' role itself",
-              file=sys.stderr)
+    if spec is None:
+        print("Error: name the account that runs the instances, and optionally their role: --remote PROFILE[=ROLE] "
+              "(default remote.profile)" + (f"; {arn} is a role deployed already" if arn else ""), file=sys.stderr)
         return 1
-    region = args.region or remote.region
+    profile = spec.profile
+    region = args.region or (remote.region if profile == remote.profile else None)
     try:
         session = aws_session(profile, region)
         sessions = {profile: session}
@@ -772,13 +775,13 @@ def setup_remote(args: argparse.Namespace) -> int:
         return 1
 
     names = sorted({role.role for role in found} | {args.role or loaded.role_name})
-    print(f"Profile {profile} ({session.region_name}): {'update' if current else 'create'} the stack of the remote "
-          f"instances' role, limited to Session Manager, dedicated to cactus, that may assume {', '.join(names)}.")
+    print(f"Profile {profile} ({session.region_name}): {'update' if current else 'create'} role {spec.role} for the "
+          f"remote instances, limited to Session Manager, dedicated to cactus, that may assume {', '.join(names)}.")
     if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
         print("Nothing deployed.")
         return 1
     try:
-        outputs = setup(profile, region, names)
+        outputs = setup(profile, region, names, spec.role)
     except (RemoteError, SetupError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
