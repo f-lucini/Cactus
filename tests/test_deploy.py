@@ -548,16 +548,158 @@ class TestCli:
         assert cli.main(["setup", str(EXAMPLES / "developer.yaml")]) == 1
 
 
-def test_the_remote_trust_is_a_role_arn_of_one_account(tmp_path):
-    from cactus.deploy import SetupError, load_setup
+REMOTE_ARN = "arn:aws:iam::123456789012:role/cactus-remote-InstanceRole-X"
 
-    base = {"target": "account", "profile": "dev", "region": "eu-west-1", "roles": [{"name": "CactusDev", "policy": "PowerUserAccess",
-                                                              "permission_set": "Developers"}]}
-    good = tmp_path / "good.yaml"
-    good.write_text(yaml.safe_dump({**base, "roles": [{**base["roles"][0],
-                                   "remote_trust": "arn:aws:iam::123456789012:role/cactus-remote-InstanceRole-X"}]}))
-    assert load_setup(good).roles[0].parameters()["RemoteTrustedRoleArn"].endswith("InstanceRole-X")
-    bad = tmp_path / "bad.yaml"
-    bad.write_text(yaml.safe_dump({**base, "roles": [{**base["roles"][0], "remote_trust": "arn:aws:iam::*:role/*"}]}))
-    with pytest.raises(SetupError, match="remote_trust"):
-        load_setup(bad)
+
+class TestRemoteTrust:
+    """Remote sessions, the role way: the instances' role made first, or found roles updated to trust it."""
+
+    def test_the_setup_file_names_a_profile_or_a_role(self):
+        plan = parse_setup(minimal(remote=REMOTE_ARN))
+        assert plan.remote is None and plan.roles[0].parameters()["RemoteTrustedRoleArn"] == REMOTE_ARN
+        plan = parse_setup(minimal(remote="my-ec2"))
+        assert (plan.remote.profile, plan.remote.region) == ("my-ec2", None)
+        assert plan.roles[0].remote_trust == ""  # filled in once the role exists (deploy)
+        assert parse_setup(minimal(remote={"profile": "my-ec2", "region": "eu-south-1"})).remote.region == "eu-south-1"
+        for bad in ("arn:aws:iam::*:role/*", {"profile": "my-ec2", "zone": "a"}, 12):
+            with pytest.raises(SetupError, match="remote"):
+                parse_setup(minimal(remote=bad))
+        role = minimal()["roles"][0]
+        with pytest.raises(SetupError, match="unknown keys remote_trust"):
+            parse_setup(minimal(roles=[{**role, "remote_trust": REMOTE_ARN}]))
+
+    def test_the_flag_puts_the_instances_role_first_in_the_plan(self):
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=poweruser", remote="my-ec2")
+        assert plan.remote.profile == "my-ec2"
+        text = "\n".join(describe_plan(plan))
+        assert text.index("cactus-remote") < text.index("cactus-CactusAgentRole") and "may assume CactusAgentRole" in text
+        plan, _ = plan_from_flags(sessions(), permission="my-sandbox=poweruser", remote=REMOTE_ARN)
+        assert plan.remote is None and REMOTE_ARN in "\n".join(describe_plan(plan))
+
+    def test_deploy_makes_the_instances_role_then_the_roles_that_trust_it(self):
+        plan = parse_setup(minimal(target="account", remote="my-ec2",
+                                   roles=[{"name": "CactusDev", "policy": "PowerUserAccess", "permission_set": "Dev"}]))
+        roles_cfn, remote_cfn = FakeCfn(), RemoteCfn()
+        clients = {"mgmt": roles_cfn, "my-ec2": remote_cfn}
+        deploy.deploy(plan, lambda profile_name=None, region_name=None: AwsSession(clients[profile_name]),
+                      sleep=lambda _: None)
+        [(_, name, request)] = [c for c in remote_cfn.calls if c[0] == "create_stack"]
+        assert name == "cactus-remote"
+        assert request["Parameters"] == [{"ParameterKey": "CactusRoleArns",
+                                          "ParameterValue": "arn:aws:iam::*:role/CactusDev"}]
+        [(_, _, role)] = [c for c in roles_cfn.calls if c[0] == "create_stack"]
+        params = {p["ParameterKey"]: p["ParameterValue"] for p in role["Parameters"]}
+        assert params["RemoteTrustedRoleArn"] == REMOTE_ARN
+
+    def test_the_instances_role_keeps_the_roles_it_could_assume(self):
+        cfn = RemoteCfn(allowed="arn:aws:iam::*:role/CactusOld")
+        deploy.deploy_remote_host(AwsSession(cfn), ["CactusNew"], sleep=lambda _: None)
+        [(_, _, request)] = [c for c in cfn.calls if c[0] == "update_stack"]
+        assert request["Parameters"][0]["ParameterValue"] == ("arn:aws:iam::*:role/CactusNew,"
+                                                              "arn:aws:iam::*:role/CactusOld")
+
+    def test_roles_are_found_by_their_parameters(self):
+        role_params = [{"ParameterKey": k, "ParameterValue": "x"} for k in ("RoleName", "PermissionSetName",
+                                                                              "RolePolicyArn")]
+        cfn = FindCfn(
+            stacks=[{"StackName": "cactus-CactusDev", "StackStatus": "CREATE_COMPLETE", "Parameters": role_params},
+                    {"StackName": "StackSet-cactus-CactusOrg-1234", "StackStatus": "CREATE_COMPLETE",
+                     "Parameters": role_params},
+                    {"StackName": "other", "StackStatus": "CREATE_COMPLETE", "Parameters": []},
+                    {"StackName": "cactus-Gone", "StackStatus": "ROLLBACK_COMPLETE", "Parameters": role_params}],
+            stack_sets={"cactus-CactusOrg": {"Parameters": role_params + [
+                {"ParameterKey": "RemoteTrustedRoleArn", "ParameterValue": REMOTE_ARN}],
+                "PermissionModel": "SERVICE_MANAGED", "AutoDeployment": {"Enabled": True}},
+                "unrelated": {"Parameters": []}})
+        found, notes = deploy.find_roles(AwsSession(cfn), "dev")
+        assert [(r.kind, r.name, r.remote_trust) for r in found] == [("stack", "cactus-CactusDev", ""),
+                                                                    ("StackSet", "cactus-CactusOrg", REMOTE_ARN)]
+        assert found[1].settings == {"PermissionModel": "SERVICE_MANAGED", "AutoDeployment": {"Enabled": True}}
+        assert "StackSet-cactus-CactusOrg-1234" in notes[0]  # its StackSet's to update, never the stack itself
+
+    def test_only_the_trust_changes(self):
+        role = deploy.DeployedRole("stack", "cactus-CactusDev", "CactusDev", "dev", "eu-west-1", "",
+                                   ["RoleName", "PermissionSetName", "RolePolicyArn", "Retired"])
+        cfn = FakeCfn(stacks={"cactus-CactusDev": "CREATE_COMPLETE"})
+        deploy.trust_remote(AwsSession(cfn), role, REMOTE_ARN, sleep=lambda _: None)
+        [(_, _, request)] = cfn.calls
+        assert request["Parameters"] == [{"ParameterKey": "RoleName", "UsePreviousValue": True},
+                                         {"ParameterKey": "PermissionSetName", "UsePreviousValue": True},
+                                         {"ParameterKey": "RolePolicyArn", "UsePreviousValue": True},
+                                         {"ParameterKey": "RemoteTrustedRoleArn", "ParameterValue": REMOTE_ARN}]
+        stack_set = deploy.DeployedRole("StackSet", "cactus-CactusOrg", "CactusOrg", "mgmt", "eu-west-1", "",
+                                        ["RoleName"], "DELEGATED_ADMIN", {"PermissionModel": "SERVICE_MANAGED"})
+        cfn = FakeCfn(stack_sets={"cactus-CactusOrg": []})
+        deploy.trust_remote(AwsSession(cfn), stack_set, REMOTE_ARN, sleep=lambda _: None)
+        [(_, _, request)] = cfn.calls
+        assert request["CallAs"] == "DELEGATED_ADMIN" and request["PermissionModel"] == "SERVICE_MANAGED"
+        assert request["Parameters"][-1] == {"ParameterKey": "RemoteTrustedRoleArn", "ParameterValue": REMOTE_ARN}
+
+    def test_setup_remote_asks_before_each_role(self, monkeypatch, capsys, tmp_path):
+        from cactus import remote
+
+        found = [deploy.DeployedRole("stack", "cactus-A", "CactusA", "my-ec2", "eu-west-1", "", []),
+                 deploy.DeployedRole("StackSet", "cactus-B", "CactusB", "mgmt", "eu-west-1", "", []),
+                 deploy.DeployedRole("stack", "cactus-C", "CactusC", "my-ec2", "eu-west-1", REMOTE_ARN, [])]
+        monkeypatch.setattr(remote, "aws_session", lambda profile, region: SimpleNamespace(
+            profile=profile, region_name="eu-west-1", client=lambda service: FakeCfn()))
+        monkeypatch.setattr(deploy, "find_roles", lambda session, profile: (
+            [r for r in found if r.profile == profile], []))
+        deployed = []
+        monkeypatch.setattr(remote, "setup", lambda profile, region, names: deployed.append(names) or {
+            "InstanceRoleArn": REMOTE_ARN, "InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/x"})
+        updated = []
+        monkeypatch.setattr(deploy, "trust_remote", lambda session, role, arn: updated.append((session.profile, role.name)))
+        answers = iter(["y", "n", "y"])  # the instances' role, cactus-A, cactus-B
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        config = tmp_path / "cactus.yaml"
+        config.write_text("remote:\n  profile: my-ec2\n")
+        assert cli.main(["setup", "remote", "-c", str(config), "--roles-in", "mgmt"]) == 0
+        assert deployed == [["CactusA", "CactusAgentRole", "CactusB", "CactusC"]]
+        assert updated == [("mgmt", "cactus-B")]  # cactus-A declined, cactus-C already trusts it
+        assert "cactus-C" in capsys.readouterr().out
+
+
+class AwsSession:
+    """A boto3.Session stand-in for the role way: one CloudFormation client, who the profile is."""
+
+    def __init__(self, cfn, region_name="eu-west-1"):
+        self.cfn, self.region_name = cfn, region_name
+
+    def client(self, service):
+        if service == "sts":
+            return SimpleNamespace(get_caller_identity=lambda: {"Arn": "arn:aws:sts::123456789012:assumed-role/r/x"})
+        return self.cfn
+
+
+class RemoteCfn(FakeCfn):
+    """The instances' stack: its parameter and its outputs once created."""
+
+    def __init__(self, allowed=None):
+        super().__init__(stacks={"cactus-remote": "CREATE_COMPLETE"} if allowed else None)
+        self.allowed = allowed
+
+    def describe_stacks(self, StackName):
+        described = super().describe_stacks(StackName)["Stacks"][0]
+        described["Parameters"] = [{"ParameterKey": "CactusRoleArns", "ParameterValue": self.allowed or ""}]
+        described["Outputs"] = [{"OutputKey": "InstanceRoleArn", "OutputValue": REMOTE_ARN}]
+        return {"Stacks": [described]}
+
+
+class FindCfn:
+    """Stacks and StackSets to list; a delegated administrator's view is refused."""
+
+    def __init__(self, stacks, stack_sets):
+        self.stacks, self.stack_sets = stacks, stack_sets
+
+    def get_paginator(self, name):
+        def paginate(**kwargs):
+            if name == "describe_stacks":
+                return [{"Stacks": self.stacks}]
+            if kwargs["CallAs"] == "DELEGATED_ADMIN":
+                raise error("ValidationError", "Account is not a registered delegated administrator")
+            return [{"Summaries": [{"StackSetName": n} for n in self.stack_sets]}]
+        return SimpleNamespace(paginate=paginate)
+
+    def describe_stack_set(self, StackSetName, CallAs):
+        return {"StackSet": self.stack_sets[StackSetName]}

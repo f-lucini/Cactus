@@ -18,7 +18,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died. A [remote](remote.md) one's work comes back (`--discard`: not) |
 | `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
 | `cactus channel setup\|test` | [Your phone](remote.md#your-phone): pair a Telegram or Slack bot (`--totp`: and an authenticator app), send a test message |
-| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote-trust ARN`: also trust the remote instances' role. `cactus setup remote`: a role for [remote sessions](remote.md)' instances |
+| `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote PROFILE`: also the remote instances' role, which the roles trust. `cactus setup remote [--roles-in PROFILE]`: that role, and the roles deployed before updated to trust it ([remote sessions](remote.md)) |
 
 One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 

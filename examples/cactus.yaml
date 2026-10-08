@@ -249,7 +249,7 @@ budget:
 #   max_hours: 8
 #   agent_permissions: edits                # edits (file edits, cactus-perm) or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
-#   credentials: user                       # user (yours) or role (cactus setup --remote-trust)
+#   credentials: user                       # user (yours) or role (cactus setup --remote)
 
 # ============================================================================
 # 8. Phone                                            docs/remote.md#your-phone

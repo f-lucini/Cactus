@@ -140,7 +140,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `edits` | `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
 | `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
-| `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote-trust`) |
+| `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote`, or `cactus setup remote` for roles deployed before) |
 
 Two ways for the session's AWS credentials: [the user way and the role way](remote.md#the-sessions-aws-credentials-two-ways).
 

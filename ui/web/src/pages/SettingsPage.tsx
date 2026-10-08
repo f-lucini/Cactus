@@ -798,7 +798,7 @@ function ConfigForm({ config, data, org, set }: {
           <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
-          <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote-trust), no end, no sign-in.">
+          <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote, or cactus setup remote for roles deployed before), no end, no sign-in.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'credentials']) ?? '')}
                 onChange={(v) => set(['remote', 'credentials'], v || undefined)} configValue="user" defaultTag="default"

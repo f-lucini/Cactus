@@ -242,10 +242,10 @@ See [Configuration](configuration.md).
 
 **Removing.** Before you delete a role stack or StackSet, delete the role's `CactusRevokedSessions` inline policy if it has one. Revocations add it, and CloudFormation cannot delete a role with a policy it does not manage. Cactus removes it at the first session start after its entries expire. Deleting the Athena stack keeps its results bucket (`cactus-athena-results-<account>-<region>`): empty and delete it yourself. If a first deployment fails, running setup again deletes the failed stack and starts over.
 
+## Remote sessions, the role way
+
+[Remote sessions](remote.md) can use the instances' own role instead of your credentials. Add `--remote <profile of the instances' account>` (or `remote:` in a setup file) and setup deploys that role there first, then the cactus roles trusting it. For roles deployed before, `cactus setup remote --roles-in <deploying profile>` finds their stacks and StackSets and, after asking, updates only their trust. The trust admits sessions named `claude-*` that carry a source identity. Without it, remote sessions use your own temporary credentials.
+
 ## How it works
 
 Why it is built this way: [AWS access](design/overview.md#aws-access), in [Architecture and design](design/overview.md).
-
-## Remote sessions, the role way
-
-[Remote sessions](remote.md) can use the instances' own role instead of your credentials. `cactus setup remote` deploys that role in the instances' account; `--remote-trust <its ARN>` (or `remote_trust:` for a role of a setup file) makes the cactus role of the accounts you deploy also trust it, for sessions named `claude-*` that carry a source identity. Leave it out and remote sessions use your own temporary credentials.

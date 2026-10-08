@@ -265,5 +265,6 @@ class TestRemoteTrust:
         role = host["Resources"]["InstanceRole"]["Properties"]
         statement = role["Policies"][0]["PolicyDocument"]["Statement"][0]
         assert statement["Action"] == ["sts:AssumeRole", "sts:SetSourceIdentity"]
-        assert statement["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:iam::*:role/${CactusRoleName}"}
+        assert statement["Resource"] == {"Ref": "CactusRoleArns"}  # cactus setup keeps the list (deploy_remote_host)
+        assert host["Parameters"]["CactusRoleArns"]["Type"] == "CommaDelimitedList"
         assert "Vpc" not in host["Resources"] and "SecurityGroup" not in host["Resources"]

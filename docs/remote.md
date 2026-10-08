@@ -28,22 +28,23 @@ On this computer you need the AWS CLI v2 and the [Session Manager plugin](https:
 
 **The user way** needs nothing more. Your SSO login never leaves your computer, and an IAM user's keys become a session token.
 
-**The role way:**
+**The role way** is set up once, from whoever deploys the cactus role. Two roads:
 
-1. Deploy a role for the instances, dedicated to cactus, in the instances' account:
+- **While deploying the cactus role** (a first setup, or running it again): add `--remote` with the profile of the instances' account. Cactus deploys the instances' role there first (stack `cactus-remote`), then the cactus role trusting it, as one plan you confirm:
 
-   ```bash
-   cactus setup remote            # prints the role's ARN
-   ```
+  ```bash
+  cactus setup -p dev=poweruser --remote my-sandbox
+  cactus setup -m org-management -o ou-abcd-dev00000=poweruser --remote my-sandbox
+  ```
 
-   Then use its instance profile: leave `remote.instance_profile` empty and cactus takes it.
-2. In each account the sessions work in, let the cactus role trust it, whether that is one account, a whole OU, or a setup file (`remote_trust:`):
+  In a setup file: `remote: my-sandbox` (or `remote: {profile: my-sandbox, region: eu-west-1}`). When the instances' role exists already, `--remote` (or `remote:`) also takes its ARN.
+- **For cactus roles deployed before:** `cactus setup remote` deploys the instances' role in `remote.profile`'s account, then looks for the cactus roles that profile deployed, and those of each `--roles-in` profile (stacks, and the StackSets a management account or delegated administrator manages), and asks before updating each one. Only the trust changes; everything else stays as deployed.
 
-   ```bash
-   cactus setup -p dev=poweruser --remote-trust arn:aws:iam::123456789012:role/cactus-remote-InstanceRole-ABC
-   ```
+  ```bash
+  cactus setup remote --roles-in dev --roles-in org-management
+  ```
 
-3. Set `remote.credentials: role`.
+Then leave `remote.instance_profile` empty (cactus takes the role's), and set `remote.credentials: role`. Running either again is safe: the instances' role keeps every cactus role it may already assume.
 
 The trust admits only sessions named `claude-*` that carry a source identity; the session policy still applies, within the role's ceiling. Any instance with that role can assume the cactus role while the trust stays, so keep the role to cactus alone.
 

@@ -29,7 +29,7 @@ The session's AWS credentials, two ways (`remote.credentials`):
   Identity Center permission set: 1 to 12 hours); the agent then goes on
   without AWS, or the session ends (`remote.end_with_credentials`).
 - `role`: nothing of the user's: the instance's role (cactus setup remote) is
-  trusted by the cactus role of each account (cactus setup --remote-trust),
+  trusted by the cactus role of each account (cactus setup --remote),
   with no end and no sign-in; the computer says each session's account and
   the user it is for (the source identity).
 The SSO login stays on the computer either way.
@@ -71,8 +71,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import (
-    DEFAULT_REMOTE_STACK,
-    DEFAULT_ROLE_NAME,
     GIT_IDENTITY_HOST,
     GIT_IDENTITY_SET,
     PROFILE_PATTERN,
@@ -293,32 +291,25 @@ def check_private_subnet(ec2: Any, subnet: str) -> str:
     return vpc
 
 
-def setup(profile: str, region: Optional[str], role_name: str = DEFAULT_ROLE_NAME,
+def setup(profile: str, region: Optional[str], role_names: list[str],
           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
     """
-    `cactus setup remote`, optional: deploy templates/cactus-remote-host.yaml
-    in the remote profile's account, a role for the instances limited to
-    Systems Manager, dedicated to cactus (what the role way trusts). Its
-    instance profile is then used when the config names none.
+    `cactus setup remote`: deploy templates/cactus-remote-host.yaml in the
+    remote profile's account, a role for the instances limited to Systems
+    Manager, dedicated to cactus (what the role way trusts), allowed to
+    assume `role_names`. Its instance profile is then used when the config
+    names none.
     """
-    from .deploy import TEMPLATES_DIR, deploy_stack
+    from .deploy import deploy_remote_host
 
-    session = aws_session(profile, region)
-    template = (TEMPLATES_DIR / "cactus-remote-host.yaml").read_text(encoding="utf-8")
-    deploy_stack(session.client("cloudformation"), DEFAULT_REMOTE_STACK, template,
-                 {"CactusRoleName": role_name}, sleep)
-    return stack_outputs(session)
+    return deploy_remote_host(aws_session(profile, region), role_names, sleep)
 
 
 def stack_outputs(session: Any) -> dict[str, str]:
     """The outputs of the stack `cactus setup remote` deployed, or {} when there is none."""
-    from botocore.exceptions import ClientError
+    from .deploy import remote_host_outputs
 
-    try:
-        described = session.client("cloudformation").describe_stacks(StackName=DEFAULT_REMOTE_STACK)["Stacks"][0]
-    except ClientError:
-        return {}
-    return {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}
+    return remote_host_outputs(session.client("cloudformation"))
 
 
 SG_TAG = "cactus:remote-sg"

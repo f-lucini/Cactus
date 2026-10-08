@@ -21,6 +21,13 @@ IAM Identity Center permission set, and where:
   OUs later get the role automatically;
 - `target: account`: one stack per role in the profile's own account.
 
+Remote sessions, the role way (docs/remote.md): `--remote PROFILE` (or
+`remote:` in the file) first deploys the remote instances' role in that
+profile's account (templates/cactus-remote-host.yaml), then the roles that
+trust it; `--remote ARN` trusts a role deployed before. For roles deployed
+already, `cactus setup remote` finds their stacks and StackSets and updates
+only that trust (`find_roles`, `trust_remote`), after the user confirms.
+
 Optionally it also deploys the Athena table over the organizational trail into
 the log archive account (templates/cactus-athena-audit.yaml), and writes the matching
 client settings: an organization file under ~/.cactus/orgs with the role name
@@ -48,6 +55,7 @@ from .config import (
     DEFAULT_ATHENA_DATABASE,
     DEFAULT_ATHENA_TABLE,
     DEFAULT_ATHENA_WORKGROUP,
+    DEFAULT_REMOTE_STACK,
     DEFAULT_ROLE_NAME,
     ORG_ID_PATTERN,
     ORG_NAME_PATTERN,
@@ -63,6 +71,7 @@ from .config import (
 TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
+REMOTE_TEMPLATE = TEMPLATES_DIR / "cactus-remote-host.yaml"
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -81,11 +90,12 @@ ATHENA_IDENT_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,127}$")
 WORKGROUP_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,127}$")
 PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
-SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
+SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client", "remote"}
 ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "require_source_identity",
-             "bind_source_identity", "ous", "accounts", "profiles", "stack_name", "remote_trust"}
+             "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 # The remote instances' role (cactus setup remote): a plain role ARN of one account, no wildcard.
 REMOTE_TRUST_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
+REMOTE_KEYS = {"profile", "region"}
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
                "kms_key_arn", "database", "table", "workgroup"}
@@ -97,6 +107,8 @@ STACK_DONE = ("CREATE_COMPLETE", "UPDATE_COMPLETE")
 STACK_FAILED = ("CREATE_FAILED", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "UPDATE_ROLLBACK_COMPLETE",
                 "UPDATE_ROLLBACK_FAILED", "DELETE_COMPLETE", "DELETE_FAILED")
 OPERATION_RUNNING = ("RUNNING", "QUEUED", "STOPPING")
+OPERATION_PREFERENCES = {"FailureTolerancePercentage": 0, "MaxConcurrentPercentage": 100,
+                         "RegionConcurrencyType": "PARALLEL"}
 
 
 class SetupError(Exception):
@@ -118,7 +130,7 @@ class RoleSpec:
     policy_document: str = ""
     require_source_identity: bool = False
     bind_source_identity: bool = True
-    # Remote sessions, the role way: the remote instances' role, trusted too (`remote_trust`, --remote-trust).
+    # Remote sessions, the role way: the remote instances' role, trusted too (--remote, `remote:`).
     remote_trust: str = ""
     ous: list[str] = field(default_factory=list)
     # Only these accounts of the OUs (a foundation account such as Network in
@@ -180,6 +192,19 @@ class AthenaSpec:
 
 
 @dataclass
+class RemoteHostSpec:
+    """
+    The remote instances' role, deployed before the roles that trust it, in
+    the account of `profile`. `region` is where its stack lives (sessions look
+    for it in remote.region): None is the profile's own.
+    """
+
+    profile: str
+    region: Optional[str] = None
+    stack_name: str = DEFAULT_REMOTE_STACK
+
+
+@dataclass
 class SetupPlan:
     target: str
     profile: str
@@ -188,6 +213,7 @@ class SetupPlan:
     call_as: str = "SELF"
     athena: Optional[AthenaSpec] = None
     client_org: Optional[str] = None
+    remote: Optional[RemoteHostSpec] = None
 
 
 # --- the setup file ---------------------------------------------------------
@@ -268,8 +294,34 @@ def parse_setup(data: Any, profile: Optional[str] = None, base_dir: Optional[Pat
     if client_org is not None and (not isinstance(client_org, str) or not ORG_NAME_PATTERN.match(client_org)):
         raise SetupError("client.org must be an organization name (letters, digits, '.', '_' or '-')")
 
+    remote, remote_arn = remote_of(data.get("remote"), "remote")
+    for role in roles:
+        role.remote_trust = remote_arn
     return SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
-                     athena=athena, client_org=client_org)
+                     athena=athena, client_org=client_org, remote=remote)
+
+
+def remote_of(value: Any, where: str) -> tuple[Optional[RemoteHostSpec], str]:
+    """
+    `remote:` (or --remote): a profile, whose account gets the instances' role
+    first, or the ARN of that role deployed before. (spec, "") or (None, arn).
+    """
+    if value is None or value == "":
+        return None, ""
+    if isinstance(value, dict):
+        _no_unknown(value, REMOTE_KEYS, where)
+        profile, region = value.get("profile"), value.get("region")
+        if region is not None and (not isinstance(region, str) or not REGION_PATTERN.match(region)):
+            raise SetupError(f"{where}.region must be an AWS region")
+    else:
+        profile, region = value, None
+    if not isinstance(profile, str):
+        raise SetupError(f"{where} must be the profile of the account that runs the instances, or their role's ARN")
+    if REMOTE_TRUST_PATTERN.match(profile) and region is None:
+        return None, profile
+    if not PROFILE_PATTERN.match(profile):
+        raise SetupError(f"{where}: {profile!r} is neither an AWS profile name nor the remote instances' role ARN")
+    return RemoteHostSpec(profile=profile, region=region), ""
 
 
 def policy_arn(ref: Any, where: str) -> str:
@@ -345,11 +397,8 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     if "stack_name" not in data and names.count(name) > 1:
         raise SetupError(f"role {name} is listed more than once: give each entry its own `stack_name:`")
 
-    remote_trust = data.get("remote_trust") or ""
-    if remote_trust and (not isinstance(remote_trust, str) or not REMOTE_TRUST_PATTERN.match(remote_trust)):
-        raise SetupError(f"{where}: remote_trust must be the remote instances' role ARN (cactus setup remote)")
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
-                    trusted_arn=trusted_arn, policy_document=document, remote_trust=remote_trust,
+                    trusted_arn=trusted_arn, policy_document=document,
                     ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
                     profiles=list(dict.fromkeys(profiles)), **flags)
 
@@ -470,7 +519,7 @@ def plan_from_flags(
     role: Optional[str] = None,
     org: Optional[str] = None,
     ask: Optional[Callable[[str], str]] = None,
-    remote_trust: Optional[str] = None,
+    remote: Optional[str] = None,
 ) -> tuple[SetupPlan, list[str]]:
     """
     The plan of a `cactus setup` without a setup file:
@@ -480,6 +529,7 @@ def plan_from_flags(
         -a [PROFILE=]BUCKET             the Athena table on the organization trail
         -r NAME                         the role's name, instead of the default (:ROLE of -p too)
         -t PERMISSION_SET|ARN           who may assume it, instead of the deploying profile's own
+        --remote PROFILE|ARN            remote sessions, the role way: the instances' role, trusted too
 
     POLICY may also be a JSON policy file (`*.json`), created as the role's own
     customer managed policy.
@@ -545,13 +595,12 @@ def plan_from_flags(
         roles = [_role(role or DEFAULT_ROLE_NAME, _ceiling(permission, "-p"), permission_set)]
     else:
         target, roles = "organization", _ou_roles(ous, permission_set, role)
-    if remote_trust and not REMOTE_TRUST_PATTERN.match(remote_trust):
-        raise SetupError("--remote-trust must be the remote instances' role ARN (cactus setup remote prints it)")
+    remote_host, remote_arn = remote_of(remote, "--remote")
     for spec in roles:
         spec.trusted_arn = trusted_arn
-        spec.remote_trust = remote_trust or ""
+        spec.remote_trust = remote_arn
     plan = SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
-                     athena=_athena_spec(athena, organization, profile), client_org=org_name(org))
+                     athena=_athena_spec(athena, organization, profile), client_org=org_name(org), remote=remote_host)
     return plan, notes
 
 
@@ -773,6 +822,11 @@ def describe_plan(plan: SetupPlan) -> list[str]:
            else "StackSets (service-managed) as a delegated administrator") if plan.target == "organization" \
         else "one stack per role in this account"
     lines = [f"Profile {plan.profile}, region {plan.region}: {how}", ""]
+    if plan.remote:
+        r = plan.remote
+        lines += [f"  {r.stack_name}: the remote instances' role, first, on profile {r.profile}"
+                  f"{' (' + r.region + ')' if r.region else ''}; it may assume {', '.join(sorted({x.name for x in plan.roles}))}",
+                  "      trusted by every role below (remote sessions, the role way)", ""]
     for role in plan.roles:
         where = ", ".join(role.ous) if plan.target == "organization" else "this account"
         if role.accounts:
@@ -881,6 +935,16 @@ def deploy(plan: SetupPlan, session_factory: Callable[..., Any], sleep: Callable
         SetupError: CloudFormation refused something, or an operation failed.
     """
     role_template = _read(ROLE_TEMPLATE)
+    if plan.remote:
+        # First: the trust policies name it, and IAM refuses a principal that does not exist.
+        remote_session = session_factory(profile_name=plan.remote.profile, region_name=plan.remote.region)
+        if not getattr(remote_session, "region_name", None):
+            remote_session = session_factory(profile_name=plan.remote.profile, region_name=plan.region)
+        arn = deploy_remote_host(remote_session, [r.name for r in plan.roles], sleep).get("InstanceRoleArn", "")
+        if not arn:
+            raise SetupError(f"{plan.remote.stack_name} gave no InstanceRoleArn: is it the stack cactus deploys?")
+        for role in plan.roles:
+            role.remote_trust = arn
     cfn = session_factory(profile_name=plan.profile, region_name=plan.region).client("cloudformation")
     if plan.target == "organization":
         _require_trusted_access(cfn, plan)
@@ -903,15 +967,17 @@ def _read(path: Path) -> str:
         raise SetupError(f"cannot read the template {path}: {e}") from e
 
 
-def _params(parameters: dict[str, str]) -> list[dict[str, str]]:
-    return [{"ParameterKey": k, "ParameterValue": v} for k, v in parameters.items()]
+def _params(parameters: dict[str, Optional[str]]) -> list[dict[str, Any]]:
+    """CloudFormation's parameters; None keeps the deployed value."""
+    return [{"ParameterKey": k, "UsePreviousValue": True} if v is None else {"ParameterKey": k, "ParameterValue": v}
+            for k, v in parameters.items()]
 
 
 def _error_code(error: Exception) -> str:
     return getattr(error, "response", {}).get("Error", {}).get("Code", "")
 
 
-def deploy_stack(cfn: Any, stack_name: str, template: str, parameters: dict[str, str],
+def deploy_stack(cfn: Any, stack_name: str, template: str, parameters: dict[str, Optional[str]],
                  sleep: Callable[[float], None] = time.sleep) -> str:
     """Create or update one stack and wait for it; "nothing to update" is a success. Returns the final status."""
     from botocore.exceptions import ClientError
@@ -990,7 +1056,7 @@ def deploy_stack_set(cfn: Any, role: RoleSpec, template: str, plan: SetupPlan,
         # Accounts that join the OUs later get the role; leaving removes it.
         "AutoDeployment": {"Enabled": True, "RetainStacksOnAccountRemoval": False},
     }
-    preferences = {"FailureTolerancePercentage": 0, "MaxConcurrentPercentage": 100, "RegionConcurrencyType": "PARALLEL"}
+    preferences = OPERATION_PREFERENCES
     try:
         cfn.describe_stack_set(**common)
         exists = True
@@ -1055,3 +1121,147 @@ def _operation_failures(cfn: Any, stack_set: str, operation_id: str, call_as: st
         return "see the StackSet's operations in the CloudFormation console"
     failed = [f"{r.get('Account')}: {r.get('StatusReason')}" for r in results if r.get("Status") != "SUCCEEDED"]
     return "; ".join(failed[:5]) or "no per-account detail"
+
+
+# --- remote sessions, the role way ------------------------------------------
+
+# The parameters every cactus role's stack has: how its stacks and StackSets are recognised.
+ROLE_SIGNATURE = {"RoleName", "PermissionSetName", "RolePolicyArn"}
+ROLE_PARAMETERS = tuple(RoleSpec(name="x", policy_arn="", permission_set="", stack_name="x").parameters())
+
+
+def _stack(cfn: Any, name: str) -> Optional[dict[str, Any]]:
+    from botocore.exceptions import ClientError
+
+    try:
+        return cfn.describe_stacks(StackName=name)["Stacks"][0]
+    except ClientError:
+        return None
+
+
+def _parameters(described: dict[str, Any]) -> dict[str, str]:
+    return {p["ParameterKey"]: p.get("ParameterValue", "") for p in described.get("Parameters", [])}
+
+
+def remote_host_outputs(cfn: Any, stack_name: str = DEFAULT_REMOTE_STACK) -> dict[str, str]:
+    """The outputs of the remote instances' stack, or {} when there is none."""
+    described = _stack(cfn, stack_name)
+    return {o["OutputKey"]: o["OutputValue"] for o in (described or {}).get("Outputs", [])}
+
+
+def deploy_remote_host(session: Any, role_names: list[str], sleep: Callable[[float], None] = time.sleep,
+                       stack_name: str = DEFAULT_REMOTE_STACK) -> dict[str, str]:
+    """
+    Create or update the remote instances' role (templates/cactus-remote-host.yaml)
+    in the session's account; returns the stack's outputs. The roles it may
+    assume are the ones it already could plus `role_names`: one remote role
+    serves every cactus role that trusts it, whichever setup deployed them.
+    """
+    cfn = session.client("cloudformation")
+    partition = session.client("sts").get_caller_identity()["Arn"].split(":")[1]
+    described = _stack(cfn, stack_name)
+    allowed = {arn for arn in _parameters(described or {}).get("CactusRoleArns", "").split(",") if arn}
+    allowed.update(f"arn:{partition}:iam::*:role/{name}" for name in role_names)
+    deploy_stack(cfn, stack_name, _read(REMOTE_TEMPLATE), {"CactusRoleArns": ",".join(sorted(allowed))}, sleep)
+    return remote_host_outputs(cfn, stack_name)
+
+
+@dataclass
+class DeployedRole:
+    """A cactus role found deployed by a profile: a stack in its account, or a StackSet it manages."""
+
+    kind: str  # "stack" or "StackSet"
+    name: str
+    role: str
+    profile: str
+    region: str
+    remote_trust: str
+    parameters: list[str]
+    call_as: str = "SELF"
+    # A StackSet's PermissionModel and AutoDeployment, given back unchanged on update.
+    settings: dict[str, Any] = field(default_factory=dict)
+
+    def describe(self) -> str:
+        where = ("every account of its organizational units" if self.kind == "StackSet"
+                 else "the profile's account")
+        return f"{self.kind} {self.name} (profile {self.profile}, {self.region}): role {self.role}, in {where}"
+
+
+def find_roles(session: Any, profile: str) -> tuple[list[DeployedRole], list[str]]:
+    """
+    The cactus roles a profile deployed, recognised by their parameters: its
+    account's stacks and the StackSets it manages (as the management account
+    or a delegated administrator), in the session's region. Returns them and
+    notes: a StackSet's own stack in a member account is reported, never
+    updated, since the StackSet would undo it.
+    """
+    from botocore.exceptions import ClientError
+
+    cfn = session.client("cloudformation")
+    region = session.region_name
+    found: list[DeployedRole] = []
+    notes: list[str] = []
+    try:
+        stacks = [stack for page in cfn.get_paginator("describe_stacks").paginate() for stack in page["Stacks"]]
+    except ClientError as e:
+        raise SetupError(f"cannot list the stacks of profile {profile}: {e}") from e
+    for stack in stacks:
+        params = _parameters(stack)
+        if not ROLE_SIGNATURE <= params.keys() or stack["StackStatus"].startswith(("DELETE", "ROLLBACK_COMPLETE")):
+            continue
+        if stack["StackName"].startswith("StackSet-"):
+            notes.append(f"{stack['StackName']} (profile {profile}) belongs to a StackSet: it is updated from the "
+                         f"profile that manages the StackSet")
+            continue
+        found.append(DeployedRole("stack", stack["StackName"], params["RoleName"], profile, region,
+                                  params.get("RemoteTrustedRoleArn", ""), list(params)))
+    seen: set[str] = set()
+    for call_as in CALL_AS:
+        try:
+            summaries = [summary for page in cfn.get_paginator("list_stack_sets").paginate(
+                Status="ACTIVE", CallAs=call_as) for summary in page["Summaries"]]
+        except ClientError:
+            continue  # not a delegated administrator, or no StackSets at all
+        for summary in summaries:
+            name = summary["StackSetName"]
+            if name in seen:
+                continue
+            try:
+                described = cfn.describe_stack_set(StackSetName=name, CallAs=call_as)["StackSet"]
+            except ClientError:
+                continue
+            params = _parameters(described)
+            if not ROLE_SIGNATURE <= params.keys():
+                continue
+            seen.add(name)
+            settings = {key: described[key] for key in ("PermissionModel", "AutoDeployment") if key in described}
+            found.append(DeployedRole("StackSet", name, params["RoleName"], profile, region,
+                                      params.get("RemoteTrustedRoleArn", ""), list(params), call_as, settings))
+    return found, notes
+
+
+def trust_remote(session: Any, deployed: DeployedRole, arn: str, sleep: Callable[[float], None] = time.sleep) -> None:
+    """
+    Update a cactus role's stack or StackSet to trust the remote instances'
+    role `arn`, with today's template and every other parameter as deployed.
+    """
+    from botocore.exceptions import ClientError
+
+    parameters: dict[str, Optional[str]] = {key: None for key in deployed.parameters
+                                            if key in ROLE_PARAMETERS and key != "RemoteTrustedRoleArn"}
+    parameters["RemoteTrustedRoleArn"] = arn
+    cfn = session.client("cloudformation")
+    template = _read(ROLE_TEMPLATE)
+    if deployed.kind == "stack":
+        deploy_stack(cfn, deployed.name, template, parameters, sleep)
+        return
+    print(f"{deployed.name}: updating the StackSet and its instances...")
+    try:
+        operation = cfn.update_stack_set(
+            StackSetName=deployed.name, CallAs=deployed.call_as, TemplateBody=template, Parameters=_params(parameters),
+            Capabilities=["CAPABILITY_NAMED_IAM"], OperationPreferences=OPERATION_PREFERENCES, **deployed.settings,
+        )["OperationId"]
+    except ClientError as e:
+        raise SetupError(f"{deployed.name}: CloudFormation refused the update: {e}") from e
+    _wait_operation(cfn, deployed.name, operation, deployed.call_as, sleep)
+    print(f"{deployed.name}: updated.")

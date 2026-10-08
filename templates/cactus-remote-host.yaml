@@ -3,14 +3,17 @@ Description: >
   cactus remote sessions, optional (cactus setup remote): a role for the
   instances, in the account that runs them, that can do nothing but register
   with Systems Manager. Dedicated to cactus: when the sessions' accounts
-  trust it (cactus setup --remote-trust), no other instance may use it.
+  trust it (cactus setup --remote), no other instance may use it.
   The network is the user's: remote.subnet names a subnet with a way out.
 
 Parameters:
-  CactusRoleName:
-    Type: String
-    Default: CactusAgentRole
-    Description: The cactus role the instances may assume in the sessions' accounts that trust them (the role way).
+  CactusRoleArns:
+    Type: CommaDelimitedList
+    Default: 'arn:aws:iam::*:role/CactusAgentRole'
+    Description: >
+      The cactus roles the instances may assume, in the sessions' accounts
+      that trust them (the role way): arn:<partition>:iam::*:role/<name>,
+      one per role name. cactus setup keeps the list, adding the names it deploys.
 
 Resources:
   InstanceRole:
@@ -34,7 +37,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [sts:AssumeRole, sts:SetSourceIdentity]
-                Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/${CactusRoleName}'
+                Resource: !Ref CactusRoleArns
       Tags:
         - {Key: cactus, Value: remote-host}
 
@@ -47,5 +50,5 @@ Outputs:
   InstanceProfileArn:
     Value: !GetAtt InstanceProfile.Arn
   InstanceRoleArn:
-    Description: What the sessions' accounts trust for the role way (cactus setup --remote-trust).
+    Description: What the sessions' accounts trust for the role way.
     Value: !GetAtt InstanceRole.Arn

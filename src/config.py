@@ -91,7 +91,7 @@ REMOTE_AGENT_PERMISSIONS = ("edits", "all")
 # Where a remote session's AWS credentials come from: `user`, the user's own
 # temporary credentials sent from the computer (they end with their profile's
 # session); `role`, the instances' role, trusted by the cactus role of the
-# sessions' accounts (cactus setup --remote-trust), with no end and no sign-in.
+# sessions' accounts (cactus setup --remote), with no end and no sign-in.
 REMOTE_CREDENTIALS = ("user", "role")
 DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")

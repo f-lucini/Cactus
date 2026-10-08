@@ -46,7 +46,7 @@ Parameters:
     AllowedPattern: '^$|^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+$'
     Description: |
       Remote sessions, the role way (docs/remote.md): the role of the remote
-      instances (cactus setup remote, in the account that runs them), trusted
+      instances (cactus setup --remote, in the account that runs them), trusted
       to assume this role for a session (claude-*, with a source identity)
       with no user sign-in, for as long as this trust stays. Dedicated to
       cactus: any instance with that role could then assume this one. Empty:

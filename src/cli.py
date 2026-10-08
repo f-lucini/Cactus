@@ -138,6 +138,10 @@ examples:
                -o ou-abcd-prod0000=readonly -a org-logging=my-org-trail
   cactus setup examples/setup/teams.yaml
 
+remote sessions, the role way (docs/remote.md):
+  cactus setup -p my-sandbox=poweruser --remote my-ec2     the instances' role first, trusted
+  cactus setup remote --roles-in org-management            roles deployed before, updated to trust it
+
 Running it again applies the changes. Docs: docs/aws-setup.md"""
 
 
@@ -382,8 +386,12 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--org", metavar="NAME",
                        help="write the client settings to ~/.cactus/orgs/NAME.yaml")
     setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
-    setup.add_argument("--remote-trust", metavar="ROLE_ARN",
-                       help="also trust the remote instances' role (cactus setup remote): remote sessions, the role way")
+    setup.add_argument("--remote", metavar="PROFILE|ROLE_ARN",
+                       help="remote sessions, the role way: deploy the instances' role in that profile's account "
+                            "first (or name one deployed before), and have the roles trust it")
+    setup.add_argument("--roles-in", action="append", metavar="PROFILE",
+                       help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
+                            "to trust the instances' role; the remote profile's own are always looked for")
     setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
     _help_option(setup)
     setup.set_defaults(func=cmd_setup)
@@ -635,7 +643,7 @@ def _bool(value: str) -> bool:
 
 # `setup` flags that describe a deployment on their own; a setup file says all of it already.
 SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
-                      ("-t", "trust"), ("--region", "region"), ("-r", "role"))
+                      ("-t", "trust"), ("--region", "region"), ("-r", "role"), ("--remote", "remote"))
 
 
 def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
@@ -678,15 +686,18 @@ def cmd_setup(args: argparse.Namespace) -> int:
             plan, notes = plan_from_flags(
                 boto3.Session, permission=args.permission, management=args.management, ous=args.ou,
                 athena=args.athena, region=args.region, trust=args.trust,
-                role=args.role, org=args.org, remote_trust=args.remote_trust,
+                role=args.role, org=args.org, remote=args.remote,
                 ask=None if args.yes else input,  # a profile with no region is asked about, not given one
             )
     except SetupError as e:
         raise ValueError(str(e)) from e
+    loaded = Config.load(config_path=args.config)
+    if plan.remote and not plan.remote.region and plan.remote.profile == loaded.remote.profile:
+        plan.remote.region = loaded.remote.region  # where remote sessions look for the instances' stack
     for note in notes:
         print(note)
     print(("\n" if notes else "") + "\n".join(describe_plan(plan)))
-    orgs_dir = Config.load(config_path=args.config).orgs_dir
+    orgs_dir = loaded.orgs_dir
     if args.dry_run:
         where = (f"they would be written to {orgs_dir / (plan.client_org + '.yaml')}" if plan.client_org
                  else "pass --org NAME to have them written")
@@ -721,8 +732,13 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def setup_remote(args: argparse.Namespace) -> int:
-    """`cactus setup remote`, optional: a role for the remote instances, dedicated to cactus."""
-    from .remote import RemoteError, setup
+    """
+    `cactus setup remote`, optional: a role for the remote instances, dedicated
+    to cactus, then the cactus roles already deployed (by the remote profile,
+    and by each --roles-in profile) updated to trust it, each one confirmed.
+    """
+    from .deploy import SetupError, find_roles, remote_host_outputs, trust_remote
+    from .remote import RemoteError, aws_session, setup
 
     loaded = Config.load(config_path=args.config, org=selected_org(args))
     remote = loaded.remote
@@ -731,24 +747,69 @@ def setup_remote(args: argparse.Namespace) -> int:
         print("Error: name the profile of the account that runs the instances: remote.profile, or --profile",
               file=sys.stderr)
         return 1
-    region = args.region or remote.region
-    print(f"Deploying a role for the remote instances with profile {profile}{' in ' + region if region else ''}: "
-          f"limited to Session Manager, dedicated to cactus (what --remote-trust names in the sessions' accounts).")
-    if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("Nothing deployed.")
+    if args.remote:
+        print("Error: --remote is for the roles' setup; setup remote deploys the instances' role itself",
+              file=sys.stderr)
         return 1
+    region = args.region or remote.region
     try:
-        outputs = setup(profile, region, args.role or loaded.role_name)
-    except RemoteError as e:
+        session = aws_session(profile, region)
+        sessions = {profile: session}
+        for other in args.roles_in or []:
+            sessions.setdefault(other, aws_session(other, None) if other != profile else session)
+        found = []
+        for name, each in sessions.items():
+            roles, notes = find_roles(each, name)
+            found += roles
+            for note in notes:
+                print(f"Note: {note}")
+        current = remote_host_outputs(session.client("cloudformation")).get("InstanceRoleArn", "")
+    except (RemoteError, SetupError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except (ClientError, BotoCoreError) as e:
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
-    print(f"Ready: {outputs.get('InstanceProfileArn')} (used when remote.instance_profile is empty).\n"
-          f"For the role way, the sessions' accounts trust {outputs.get('InstanceRoleArn')}: "
-          f"cactus setup ... --remote-trust {outputs.get('InstanceRoleArn')}")
-    return 0
+
+    names = sorted({role.role for role in found} | {args.role or loaded.role_name})
+    print(f"Profile {profile} ({session.region_name}): {'update' if current else 'create'} the stack of the remote "
+          f"instances' role, limited to Session Manager, dedicated to cactus, that may assume {', '.join(names)}.")
+    if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing deployed.")
+        return 1
+    try:
+        outputs = setup(profile, region, names)
+    except (RemoteError, SetupError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    arn = outputs.get("InstanceRoleArn", "")
+    print(f"Ready: {outputs.get('InstanceProfileArn')} (used when remote.instance_profile is empty).")
+
+    failed = False
+    pending = [role for role in found if role.remote_trust != arn]
+    for role in found:
+        if role.remote_trust == arn:
+            print(f"{role.describe()}: already trusts it.")
+    if pending:
+        print("\nThe role way: these cactus roles can trust the instances' role, for sessions named claude-* that "
+              "carry a source identity (the computer's user).")
+    for role in pending:
+        replaced = f"; it trusts {role.remote_trust} now, which this replaces" if role.remote_trust else ""
+        question = f"Update {role.describe()}{replaced}? [y/N] "
+        if not args.yes and input(question).strip().lower() not in ("y", "yes"):
+            print(f"{role.name}: left as it is.")
+            continue
+        try:
+            trust_remote(sessions[role.profile], role, arn)
+        except (SetupError, ClientError, BotoCoreError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            failed = True
+    print(f"\nRoles deployed elsewhere: cactus setup remote --roles-in <the profile that deployed them>, or, "
+          f"when deploying them, cactus setup ... --remote {arn}. Then set remote.credentials: role.")
+    return 1 if failed else 0
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
