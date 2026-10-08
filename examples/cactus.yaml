@@ -237,12 +237,15 @@ budget:
 
 # Sessions on an EC2 instance that go on while this computer is off
 # (cactus start --remote --task TEXT <workspace>), in your subnet, which needs
-# a way out (NAT). `cactus setup remote` can deploy a dedicated instance role.
+# a way out (NAT). Reached only with this computer's key, through the VPC's
+# EC2 Instance Connect Endpoint (made at the first start); no Systems Manager.
 # remote:
-#   profile: my-sandbox                     # the account that runs the instances
+#   profile: my-sandbox                     # the account that runs the instances: best, one only you reach
 #   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
-#   instance_profile: SSMInstanceProfile    # any with AmazonSSMManagedInstanceCore
-#   security_group: null                    # made at the first start, no inbound rule
+#   instance_profile: null                  # the role way only (cactus setup remote)
+#   security_group: null                    # made at the first start: SSH from the endpoint only
+#   disk_key: cactus                        # cactus (your own KMS key), account, or a key's ARN or alias
+#   disk_key_admins: none                   # who else may manage it, never use it: none, tagged, account
 #   instance_type: t3.large
 #   spot: true
 #   idle_minutes: 15                        # after the agent's last turn without a reply

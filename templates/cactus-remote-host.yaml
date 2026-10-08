@@ -1,9 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  cactus remote sessions, optional (cactus setup remote): a role for the
-  instances, in the account that runs them, that can do nothing but register
-  with Systems Manager. Dedicated to cactus: when the sessions' accounts
-  trust it (cactus setup --remote), no other instance may use it.
+  cactus remote sessions, the role way (cactus setup remote): a role for the
+  instances, in the account that runs them, that can do nothing but assume
+  the cactus roles of the accounts that trust it. Dedicated to cactus: when
+  the sessions' accounts trust it (cactus setup --remote), no other instance
+  may use it. The other ways give the instances no role at all, and none
+  uses Systems Manager: the computer reaches them by SSH through the VPC's
+  EC2 Instance Connect Endpoint.
   The network is the user's: remote.subnet names a subnet with a way out.
 
 Parameters:
@@ -25,15 +28,13 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Ref RoleName
-      Description: cactus remote host - Session Manager only
+      Description: cactus remote host - the cactus roles that trust it, nothing else
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
             Principal: {Service: ec2.amazonaws.com}
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
       # The role way: the cactus role of an account that trusts this one, and nothing else. Only the
       # instance's host uses it; its containers never reach the metadata service.
       Policies:

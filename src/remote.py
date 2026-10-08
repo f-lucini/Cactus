@@ -10,17 +10,21 @@ proxy and journal are the ones a local session has. The computer decides
 everything before the instance exists (the config, the profiles, the
 policies the user confirms) and sends only what this one session needs.
 
-Where it runs: an account of its own (`remote.profile`), in the subnet the
-user names (`remote.subnet`, with a way out: the instance gets a private
-address only), with an instance profile allowed to use Systems Manager and a
-security group made at the first start with no inbound rule. Nothing has to
-be deployed; `cactus setup remote` can deploy a role dedicated to cactus.
+Where it runs: an account of its own (`remote.profile`), best one only the
+user can reach, in the subnet the user names (`remote.subnet`, with a way
+out: the instance gets a private address only), with a security group and
+the VPC's EC2 Instance Connect Endpoint made at the first start when there
+are none. No instance role, except for the role way. Its disk is encrypted
+with a KMS key only the user may use (`remote.disk_key`, diskkey.py).
 
-How the computer reaches it: SSH through a Session Manager session, with a
-key made for this session and pushed for 60 seconds before each connection
-by EC2 Instance Connect. No port is open, no key stays on the instance, and
-the connection is AWS-authenticated as the profile's identity. ssh refuses
-every forwarding: the instance can never reach back into the computer.
+How the computer reaches it: SSH with a key made on this computer for this
+session, through the VPC's EC2 Instance Connect Endpoint (an IAM-authorized
+tunnel to port 22, which the security group opens to the endpoint only).
+Systems Manager's agent and EC2 Instance Connect's key lookup are removed
+at the first boot, and the computer checks they are gone before it sends
+anything: whoever else may use Session Manager, Instance Connect or the
+endpoint in that account has no way in without that key. ssh refuses every
+forwarding: the instance can never reach back into the computer.
 
 The session's AWS credentials, three ways (`remote.credentials`):
 - `user` (default): the user's own temporary credentials of each session
@@ -86,13 +90,15 @@ from .config import (
 from .companion import b64u
 from .credentials import atomic_write
 
-OS_USER = "ubuntu"
+OS_USER = "admin"  # Debian's cloud images
 REMOTE_HOME = f"/home/{OS_USER}"
 REMOTE_ROOT = f"{REMOTE_HOME}/cactus-remote"
-SECRETS_ROOT = "/run/cactus"  # /run is a tmpfs on Ubuntu: memory only
+SECRETS_ROOT = "/run/cactus"  # /run is a tmpfs (systemd): memory only
 PACKAGE_DIR = "/opt/cactus/lib"
 PYTHON = "/opt/cactus/venv/bin/python"
-AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/current/{arch}/hvm/ebs-gp3/ami-id"
+# Debian's cloud images: no Systems Manager agent preinstalled (Ubuntu's has one, which registers at boot,
+# before the user data could remove it, wherever the account attaches an instance profile by itself).
+AMI_PARAMETER = "/aws/service/debian/release/13/latest/{arch}"
 READY_FILE = "/var/lib/cactus/ready"
 FAILED_FILE = "/var/lib/cactus/failed"
 REMOTE_ID_PATTERN = re.compile(r"^r\d{8}-\d{6}-[0-9a-f]{6}$")
@@ -190,6 +196,7 @@ class RemoteState:
     task: str = ""
     channel: bool = False
     spot_request: Optional[str] = None
+    endpoint: Optional[str] = None  # the VPC's EC2 Instance Connect Endpoint
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
     destroyed_at: Optional[str] = None
@@ -319,56 +326,152 @@ def stack_outputs(session: Any) -> dict[str, str]:
 
 
 SG_TAG = "cactus:remote-sg"
+ENDPOINT_SG_TAG = "cactus:remote-eice-sg"
+ENDPOINT_TIMEOUT = 15 * 60
 
 
 @dataclass
 class Resources:
-    """What an instance is launched with: the config's, the stack's instance profile, a security group made now."""
+    """What an instance is launched with: the subnet, the security group, the VPC's endpoint, the role way's profile."""
 
     subnet: str
     vpc: str
-    instance_profile: dict[str, str]  # {"Name": ...} or {"Arn": ...}
     security_group: str
+    endpoint: str
+    instance_profile: Optional[dict[str, str]] = None  # {"Name": ...} or {"Arn": ...}, the role way only
+
+
+def _tagged_group(ec2: Any, vpc: str, tag: str) -> Optional[str]:
+    found = ec2.describe_security_groups(Filters=[{"Name": "vpc-id", "Values": [vpc]},
+                                                 {"Name": "tag-key", "Values": [tag]}]).get("SecurityGroups", [])
+    return found[0]["GroupId"] if found else None
+
+
+# What EC2 takes in a security group's description.
+GROUP_DESCRIPTION = re.compile(r"^[a-zA-Z0-9. _\-:/()#,@\[\]+=&;{}!$*]{0,255}$")
+
+
+def _new_group(ec2: Any, vpc: str, name: str, description: str, tag: str) -> str:
+    """A security group with no rule at all (its default way out removed)."""
+    group = ec2.create_security_group(
+        GroupName=name, VpcId=vpc, Description=description,
+        TagSpecifications=[{"ResourceType": "security-group", "Tags": [
+            {"Key": tag, "Value": "1"}, {"Key": REMOTE_TAG, "Value": "security-group"},
+            {"Key": "Name", "Value": name}]}],
+    )["GroupId"]
+    ec2.revoke_security_group_egress(GroupId=group, IpPermissions=[
+        {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
+    return group
 
 
 def security_group_for(ec2: Any, vpc: str) -> str:
     """
-    cactus's security group in the VPC, made the first time: no inbound rule,
-    out on HTTPS and HTTP (the package archive) only. Kept for later sessions.
+    cactus's security group for the instances in the VPC, made the first
+    time: out on HTTPS and HTTP (the package archive) only; in, SSH from the
+    VPC's EC2 Instance Connect Endpoint only (`allow_endpoint`). Kept.
     """
-    found = ec2.describe_security_groups(Filters=[{"Name": "vpc-id", "Values": [vpc]},
-                                                 {"Name": "tag-key", "Values": [SG_TAG]}]).get("SecurityGroups", [])
-    if found:
-        check_no_inbound(ec2, found[0]["GroupId"])
-        return found[0]["GroupId"]
-    group = ec2.create_security_group(
-        GroupName=f"cactus-remote-{vpc}", VpcId=vpc,
-        Description="cactus remote host - no inbound rule; out on HTTPS and HTTP (the Ubuntu archive) only",
-        TagSpecifications=[{"ResourceType": "security-group", "Tags": [
-            {"Key": SG_TAG, "Value": "1"}, {"Key": REMOTE_TAG, "Value": "security-group"},
-            {"Key": "Name", "Value": "cactus-remote"}]}],
-    )["GroupId"]
-    ec2.revoke_security_group_egress(GroupId=group, IpPermissions=[
-        {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
+    group = _tagged_group(ec2, vpc, SG_TAG)
+    if group:
+        return group
+    group = _new_group(ec2, vpc, f"cactus-remote-{vpc}", "cactus remote host - in: SSH from the EC2 Instance Connect "
+                       "Endpoint of the VPC only; out: HTTPS and HTTP (the Debian archive)", SG_TAG)
     ec2.authorize_security_group_egress(GroupId=group, IpPermissions=[
         {"IpProtocol": "tcp", "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
         for port in (443, 80)])
     return group
 
 
-def check_no_inbound(ec2: Any, group: str) -> None:
-    """A security group of the user's: refused if anything can come in (the instance is reached through SSM only)."""
+def _ssh_from(groups: list[str]) -> dict[str, Any]:
+    return {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "UserIdGroupPairs": [{"GroupId": g} for g in groups]}
+
+
+def allow_endpoint(ec2: Any, group: str, endpoint_groups: list[str], ours: bool) -> None:
+    """
+    The instances' way in: SSH from the endpoint's security groups, and
+    nothing else. Added to cactus's own group; a group of the user's must
+    have it already (and only it).
+    """
     described = ec2.describe_security_groups(GroupIds=[group])["SecurityGroups"][0]
-    if described.get("IpPermissions"):
-        raise RemoteError(f"{group} has inbound rules: a remote instance takes nothing in (Session Manager "
-                          f"reaches it); leave remote.security_group empty to have cactus make one")
+    rules = described.get("IpPermissions") or []
+    allowed = {pair.get("GroupId") for rule in rules if rule.get("IpProtocol") == "tcp"
+               and rule.get("FromPort") == 22 and rule.get("ToPort") == 22
+               for pair in rule.get("UserIdGroupPairs") or []}
+    other = [rule for rule in rules if not (rule.get("IpProtocol") == "tcp" and rule.get("FromPort") == 22
+                                            and rule.get("ToPort") == 22 and not rule.get("IpRanges")
+                                            and not rule.get("Ipv6Ranges") and not rule.get("PrefixListIds")
+                                            and {p.get("GroupId") for p in rule.get("UserIdGroupPairs") or []}
+                                            <= set(endpoint_groups))]
+    if other:
+        raise RemoteError(f"{group} lets in more than SSH from the VPC's EC2 Instance Connect Endpoint "
+                          f"({', '.join(endpoint_groups)}): a remote instance takes nothing else in; "
+                          f"leave remote.security_group empty to have cactus make one")
+    missing = [g for g in endpoint_groups if g not in allowed]
+    if missing and ours:
+        ec2.authorize_security_group_ingress(GroupId=group, IpPermissions=[_ssh_from(missing)])
+    elif missing:
+        raise RemoteError(f"{group} needs one inbound rule: TCP 22 from {', '.join(missing)} (the VPC's EC2 "
+                          f"Instance Connect Endpoint), and nothing else")
 
 
-def resources(session: Any, config: Config) -> Resources:
+def _allow_out(ec2: Any, endpoint_group: str, instance_group: str) -> None:
+    """The endpoint's group: out to the instances' group on SSH (once)."""
+    from botocore.exceptions import ClientError
+
+    try:
+        ec2.authorize_security_group_egress(GroupId=endpoint_group, IpPermissions=[_ssh_from([instance_group])])
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") != "InvalidPermission.Duplicate":
+            raise
+
+
+def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: str, say: Callable[[str], None],
+                              sleep: Callable[[float], None] = time.sleep) -> tuple[str, list[str]]:
+    """
+    The VPC's EC2 Instance Connect Endpoint (one per VPC, no charge): the one
+    it has, else one made in the session's subnet, kept for later sessions,
+    whose security group lets out only SSH to the instances' group. Returns
+    its id and its security groups.
+    """
+    endpoints = [e for e in ec2.describe_instance_connect_endpoints(
+        Filters=[{"Name": "vpc-id", "Values": [vpc]}]).get("InstanceConnectEndpoints", [])
+        if e.get("State") in ("create-in-progress", "create-complete")]
+    ours = _tagged_group(ec2, vpc, ENDPOINT_SG_TAG)
+    if endpoints:
+        endpoint = endpoints[0]
+        if ours in (endpoint.get("SecurityGroupIds") or []):
+            _allow_out(ec2, ours, instance_group)  # the instances' group may be another of the user's
+    else:
+        group = ours or _new_group(
+            ec2, vpc, f"cactus-remote-eice-{vpc}", "cactus remote host - EC2 Instance Connect Endpoint - out: SSH to "
+            "the cactus instances only", ENDPOINT_SG_TAG)
+        _allow_out(ec2, group, instance_group)
+        say(f"  Making the EC2 Instance Connect Endpoint of {vpc} (once; a few minutes)...")
+        endpoint = ec2.create_instance_connect_endpoint(
+            SubnetId=subnet, SecurityGroupIds=[group], PreserveClientIp=False,
+            TagSpecifications=[{"ResourceType": "instance-connect-endpoint", "Tags": [
+                {"Key": REMOTE_TAG, "Value": "endpoint"}, {"Key": "Name", "Value": "cactus-remote"}]}],
+        )["InstanceConnectEndpoint"]
+    endpoint_id = endpoint["InstanceConnectEndpointId"]
+
+    def ready() -> bool:
+        nonlocal endpoint
+        endpoint = ec2.describe_instance_connect_endpoints(
+            InstanceConnectEndpointIds=[endpoint_id])["InstanceConnectEndpoints"][0]
+        if endpoint.get("State") == "create-failed":
+            raise RemoteError(f"{endpoint_id} could not be made: {endpoint.get('StateMessage', '')}")
+        return endpoint.get("State") == "create-complete"
+
+    wait_for(ready, ENDPOINT_TIMEOUT, f"the EC2 Instance Connect Endpoint {endpoint_id}", sleep, every=15)
+    return endpoint_id, list(endpoint.get("SecurityGroupIds") or [])
+
+
+def resources(session: Any, config: Config, say: Callable[[str], None] = print) -> Resources:
     """
     The subnet (the config's: it must have a way out to the internet), the
-    instance profile (the config's, or the one `cactus setup remote`
-    deployed) and the security group (the config's, else made now), checked.
+    security group (the config's, else made now), the VPC's EC2 Instance
+    Connect Endpoint (made now when it has none), and, the role way only,
+    the instance profile (the config's, or the one `cactus setup remote`
+    deployed): the other ways give the instance no role at all.
     """
     remote = config.remote
     ec2 = session.client("ec2")
@@ -376,25 +479,31 @@ def resources(session: Any, config: Config) -> Resources:
         raise RemoteError("set remote.subnet: a subnet with a way out to the internet (a NAT gateway), where the "
                           "instance gets a private address only")
     vpc = check_private_subnet(ec2, remote.subnet)
-    if remote.instance_profile:
-        name = remote.instance_profile
-        profile = {"Arn": name} if name.startswith("arn:") else {"Name": name}
-    else:
-        outputs = stack_outputs(session)
-        if not outputs.get("InstanceProfileArn"):
-            raise RemoteError("set remote.instance_profile (any instance profile allowed to use Systems Manager, "
-                              "such as one with AmazonSSMManagedInstanceCore), or deploy one with cactus setup remote")
-        profile = {"Arn": outputs["InstanceProfileArn"]}
-    if remote.security_group:
-        group = remote.security_group
-        check_no_inbound(ec2, group)
-    else:
-        group = security_group_for(ec2, vpc)
-    return Resources(subnet=remote.subnet, vpc=vpc, instance_profile=profile, security_group=group)
+    profile = None
+    if remote.credentials == "role":
+        if remote.instance_profile:
+            name = remote.instance_profile
+            profile = {"Arn": name} if name.startswith("arn:") else {"Name": name}
+        else:
+            outputs = stack_outputs(session)
+            if not outputs.get("InstanceProfileArn"):
+                raise RemoteError("the role way needs the instances' role: cactus setup remote (or "
+                                  "remote.instance_profile)")
+            profile = {"Arn": outputs["InstanceProfileArn"]}
+    group = remote.security_group or security_group_for(ec2, vpc)
+    endpoint, endpoint_groups = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
+    allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
+    return Resources(subnet=remote.subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile)
 
 
-def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
-    """The instance's user data: packages, the memory-only directory, the hard time limit (and the voice model)."""
+def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "") -> str:
+    """
+    The instance's user data: first its only way in (this session's key, no
+    Systems Manager agent, no EC2 Instance Connect key lookup), then the
+    packages, the memory-only directory, the hard time limit (and the voice
+    model). It holds a public key only: user data is readable by whoever
+    may describe the instance.
+    """
     from .sshremote import DEVCONTAINER_CLI
     from .transcribe import bootstrap_lines
 
@@ -406,6 +515,42 @@ def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
 set -eu
 # A failure is said at once to the computer, which waits for {READY_FILE}.
 trap 'mkdir -p /var/lib/cactus; touch {FAILED_FILE}' ERR
+# First, the only way in: SSH with this session's key. Debian's image has no Systems Manager agent and no
+# EC2 Instance Connect key lookup; whatever another image (or the account) put there goes, so nobody else
+# in the account can run a command or push a key here. The computer checks it before it sends anything.
+systemctl disable --now snap.amazon-ssm-agent.amazon-ssm-agent.service amazon-ssm-agent.service 2>/dev/null || true
+# snapd (where there is one) seeds itself at the first boot, and apt may be busy then: waited for, not skipped.
+if command -v snap >/dev/null; then
+  snap wait system seed.loaded
+  if snap list amazon-ssm-agent >/dev/null 2>&1; then snap remove --purge amazon-ssm-agent; fi
+fi
+for package in amazon-ssm-agent ec2-instance-connect; do
+  if dpkg -s "$package" >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 purge -y -q "$package"
+  fi
+done
+install -d -o {OS_USER} -g {OS_USER} -m 0700 /home/{OS_USER}/.ssh
+echo {shlex.quote(public_key)} > /home/{OS_USER}/.ssh/authorized_keys
+chown {OS_USER}:{OS_USER} /home/{OS_USER}/.ssh/authorized_keys && chmod 0600 /home/{OS_USER}/.ssh/authorized_keys
+cat > /etc/ssh/sshd_config.d/00-cactus.conf <<'SSHD'
+AuthorizedKeysCommand none
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers {OS_USER}
+AllowAgentForwarding no
+AllowTcpForwarding no
+X11Forwarding no
+PermitTunnel no
+SSHD
+systemctl daemon-reload
+systemctl restart ssh.service 2>/dev/null || systemctl restart ssh.socket 2>/dev/null || true
+# Not one step further while another way in remains (the computer checks again before it sends anything).
+if systemctl cat ssh.service | grep -qi authorizedkeyscommand || pgrep -x amazon-ssm-agen >/dev/null \
+    || {{ command -v snap >/dev/null && snap list amazon-ssm-agent >/dev/null 2>&1; }}; then
+  echo "cactus: another way in is still there" >&2; false
+fi
 # The memory-only directory for the session's secrets, made again at every boot.
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {SECRETS_ROOT}
 echo "d {SECRETS_ROOT} 0700 {OS_USER} {OS_USER} -" > /etc/tmpfiles.d/cactus.conf
@@ -415,7 +560,7 @@ echo $(( $(date +%s) + {max_minutes} * 60 )) > /etc/cactus-deadline
 shutdown -h +{max_minutes} "cactus: the remote session's time limit"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q docker.io git python3-venv nodejs npm ec2-instance-connect
+apt-get install -y -q docker.io git python3-venv nodejs npm
 usermod -aG docker {OS_USER}
 systemctl enable --now docker
 npm install -g --no-fund --no-audit {DEVCONTAINER_CLI}
@@ -461,12 +606,14 @@ def instance_architecture(ec2: Any, instance_type: str) -> str:
 
 
 def launch_instance(session: Any, config: Config, found: Resources, remote_id: str, ws_hash: str,
-                    public_address: bool = False) -> str:
+                    public_key: str, disk_key: Optional[str] = None, public_address: bool = False) -> str:
     """
-    RunInstances: Ubuntu 24.04, a private address only, IMDSv2 out of the
-    containers' reach, an encrypted volume, no key pair. Spot by default, as
-    a persistent request whose interruption stops the instance (it can then be
-    started again, by AWS or by a fetch) instead of terminating it.
+    RunInstances: Debian 13, a private address only, IMDSv2 out of the
+    containers' reach, the volume encrypted (with `disk_key`, the user's own,
+    when there is one), this session's public key in the user data, no
+    instance role except the role way's. Spot by default, as a persistent
+    request whose interruption stops the instance (it can then be started
+    again, by AWS or by a fetch) instead of terminating it.
     `public_address` is for tests only, never set by a user's start.
     """
     remote = config.remote
@@ -480,13 +627,15 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}} if remote.spot else {}
     response = ec2.run_instances(
         ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
-        UserData=bootstrap_script(remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice),
-        IamInstanceProfile=found.instance_profile,
+        UserData=bootstrap_script(remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice,
+                                  public_key=public_key),
+        **({"IamInstanceProfile": found.instance_profile} if found.instance_profile else {}),
         MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
-        BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {"VolumeSize": remote.volume_gb, "VolumeType": "gp3",
-                                                                 "Encrypted": True, "DeleteOnTermination": True}}],
+        BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {
+            "VolumeSize": remote.volume_gb, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True,
+            **({"KmsKeyId": disk_key} if disk_key else {})}}],
         InstanceInitiatedShutdownBehavior="stop",
-        # The way out is the subnet's NAT, the way in Session Manager.
+        # The way out is the subnet's NAT, the way in SSH from the VPC's EC2 Instance Connect Endpoint.
         NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": found.subnet, "Groups": [found.security_group],
                             "AssociatePublicIpAddress": public_address, "Ipv6AddressCount": 0}],
         TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume", "network-interface")],
@@ -538,44 +687,68 @@ def wait_for(check: Callable[[], bool], timeout: float, what: str, sleep: Callab
     raise RemoteError(f"{what}: still not done after {int(timeout // 60)} minutes")
 
 
-def ssm_online(ssm: Any, instance_id: str) -> bool:
-    info = ssm.describe_instance_information(
-        Filters=[{"Key": "InstanceIds", "Values": [instance_id]}]).get("InstanceInformationList", [])
-    return bool(info) and info[0].get("PingStatus") == "Online"
+# --- SSH through the VPC's EC2 Instance Connect Endpoint -----------------------------------
+
+ENDPOINT_ID_PATTERN = re.compile(r"^eice-[0-9a-f]{8,17}$")
+MIN_AWS_CLI = (2, 12)  # `aws ec2-instance-connect open-tunnel`
 
 
-# --- SSH through Session Manager -------------------------------------------------------
-
-
-def check_tools() -> None:
-    missing = [tool for tool in ("ssh", "ssh-keygen", "git", "aws", "session-manager-plugin") if not shutil.which(tool)]
+def check_tools(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+    missing = [tool for tool in ("ssh", "ssh-keygen", "git", "aws") if not shutil.which(tool)]
     if missing:
-        raise RemoteError(f"remote sessions need {', '.join(missing)} on this computer (the Session Manager plugin: "
-                          f"https://docs.aws.amazon.com/systems-manager/latest/userguide/"
-                          f"session-manager-working-with-install-plugin.html)")
+        raise RemoteError(f"remote sessions need {', '.join(missing)} on this computer")
+    version = run(["aws", "--version"], capture_output=True, text=True, check=False)
+    found = re.search(r"aws-cli/(\d+)\.(\d+)", (version.stdout or "") + (version.stderr or ""))
+    if not found or tuple(int(n) for n in found.groups()) < MIN_AWS_CLI:
+        raise RemoteError("remote sessions need the AWS CLI v2, 2.12 or later (its ec2-instance-connect open-tunnel)")
+
+
+def session_key(directory: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str:
+    """This session's SSH key, made on this computer before the instance exists; returns its public half."""
+    folder = directory / "ssh"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    key = folder / "key"
+    if not key.exists():
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "cactus-remote", "-f", str(key)],
+            check=True, capture_output=True)
+    return key.with_suffix(".pub").read_text(encoding="utf-8").strip()
+
+
+def endpoint_of(ec2: Any, instance_id: str) -> str:
+    """The EC2 Instance Connect Endpoint of an instance's VPC (a state saved before it was remembered)."""
+    instance = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
+    found = [e["InstanceConnectEndpointId"] for e in ec2.describe_instance_connect_endpoints(
+        Filters=[{"Name": "vpc-id", "Values": [instance["VpcId"]]}]).get("InstanceConnectEndpoints", [])
+        if e.get("State") == "create-complete"]
+    if not found:
+        raise RemoteError(f"the VPC of {instance_id} has no EC2 Instance Connect Endpoint any more")
+    return found[0]
 
 
 class Connection:
-    """ssh and git to the instance: Session Manager underneath, a key valid for 60 seconds at a time."""
+    """
+    ssh and git to the instance: a tunnel through the VPC's EC2 Instance
+    Connect Endpoint (authorized by IAM, as the profile), then this
+    session's key, which only this computer has.
+    """
 
     def __init__(self, directory: Path, instance_id: str, profile: str, region: str, session: Any,
-                 run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+                 endpoint: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
         if not INSTANCE_ID_PATTERN.match(instance_id) or not PROFILE_PATTERN.match(profile) \
-                or not REGION_PATTERN.match(region):
-            raise RemoteError("invalid instance id, profile or region")
+                or not REGION_PATTERN.match(region) or not ENDPOINT_ID_PATTERN.match(endpoint):
+            raise RemoteError("invalid instance id, profile, region or endpoint")
         self.dir = directory / "ssh"
-        self.instance_id, self.profile, self.region = instance_id, profile, region
+        self.instance_id, self.profile, self.region, self.endpoint = instance_id, profile, region, endpoint
         self._session = session
         self._run = run
         self.key = self.dir / "key"
+        self._seen_running = 0.0
 
     def prepare(self) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.key.exists():
-            self._run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"cactus-{self.instance_id}",
-                       "-f", str(self.key)], check=True, capture_output=True)
-        proxy = (f"aws ssm start-session --target %h --document-name AWS-StartSSHSession "
-                 f"--parameters portNumber=%p --profile {self.profile} --region {self.region}")
+            raise RemoteError(f"this session's SSH key is missing ({self.key}): the instance cannot be reached")
+        proxy = (f"aws ec2-instance-connect open-tunnel --instance-id %h --instance-connect-endpoint-id "
+                 f"{self.endpoint} --remote-port %p --profile {self.profile} --region {self.region}")
         atomic_write(self.config_file, "\n".join([
             f"Host {self.instance_id}",
             f"  User {OS_USER}",
@@ -598,19 +771,21 @@ class Connection:
     def config_file(self) -> Path:
         return self.dir / "config"
 
-    def _push_key(self) -> None:
-        from botocore.exceptions import ClientError
-
-        public = (self.key.with_suffix(".pub")).read_text(encoding="utf-8").strip()
+    def _check_running(self) -> None:
+        """A stopped instance cannot be reached: said at once, rather than after ssh's timeout."""
+        if time.monotonic() - self._seen_running < 60:
+            return
         try:
-            self._session.client("ec2-instance-connect").send_ssh_public_key(
-                InstanceId=self.instance_id, InstanceOSUser=OS_USER, SSHPublicKey=public)
-        except ClientError as e:
-            raise InstanceUnreachable(f"{self.instance_id} cannot be reached ({e.response['Error']['Code']})") from e
+            current = instance_state(self._session.client("ec2"), self.instance_id)
+        except Exception as e:  # botocore's errors: the instance, or the account, cannot be read
+            raise InstanceUnreachable(f"{self.instance_id} cannot be reached ({type(e).__name__})") from e
+        if current != "running":
+            raise InstanceUnreachable(f"{self.instance_id} cannot be reached: it is {current}")
+        self._seen_running = time.monotonic()
 
     def ssh(self, command: str, stdin: Optional[bytes] = None, timeout: float = 600,
             check: bool = True) -> subprocess.CompletedProcess:
-        self._push_key()
+        self._check_running()
         result = self._run(["ssh", "-F", str(self.config_file), self.instance_id, command], input=stdin,
                            capture_output=True, timeout=timeout)
         if check and result.returncode != 0:
@@ -619,7 +794,7 @@ class Connection:
         return result
 
     def git_env(self) -> dict[str, str]:
-        self._push_key()
+        self._check_running()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env["GIT_SSH_COMMAND"] = f"ssh -F {shlex.quote(str(self.config_file))}"
         return env
@@ -1225,6 +1400,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, private "
              f"address only, at most "
              f"{remote.max_hours} h, stops after {remote.idle_minutes} min without new input",
+             "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
+             "Systems Manager agent, no other key; disk: " + {
+                 "cactus": "your own KMS key, which only you may use",
+                 "account": "the account's EBS key (anyone allowed EBS there can read it)"}.get(
+                 remote.disk_key, f"the KMS key {remote.disk_key}"),
              f"Agent: {native.title if native else config.agents[0]} "
              f"({'every tool' if remote.agent_permissions == 'all' else 'file edits'} without asking, inside the "
              f"container)" + (", experimental: its tool calls are not recorded" if native else ""),
@@ -1233,11 +1413,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
                                     "phone": "a sign-in from your phone, in the companion, when the session asks; "
                                              "renewed while it lasts, logged out at the end"}.get(
                                         remote.credentials, "yours, temporary, until your profiles' sessions end"),
-             f"Who can reach it: anyone allowed Session Manager, EC2 Instance Connect or its volume in the account of "
-             f"{remote.profile} can read what it holds while it runs ("
+             "Who else could read it while it runs ("
              + {"phone": "your sign-in, good for every account of your Identity Center",
                 "role": "the sessions of the cactus role"}.get(remote.credentials, "your temporary credentials")
-             + ", your folder, the agent's login): use an account only you can reach"]
+             + f", your folder, the agent's login): only who can change the instance or its key in the account of "
+             f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
@@ -1290,7 +1470,14 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     try:
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
-        found = resources(session, config)
+        found = resources(session, config, say)
+        from .diskkey import DiskKeyError, disk_key
+        try:
+            key = disk_key(session, remote.disk_key, remote.disk_key_admins, say)
+        except DiskKeyError as e:
+            raise RemoteError(str(e)) from e
+        public_key = session_key(layout.remote_dir(remote_id))
+        state.endpoint = found.endpoint
         instance_account = session.client("sts").get_caller_identity()["Account"]
         identities = profile_identities(profiles)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
@@ -1305,21 +1492,26 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.ends_by = bundle.data["ends_by"]
         state.save(layout)
         say(f"Starting the instance ({remote.instance_type}{', spot' if remote.spot else ''})...")
-        state.instance_id = launch_instance(session, config, found, remote_id, ws_hash,
+        state.instance_id = launch_instance(session, config, found, remote_id, ws_hash, public_key, key,
                                             public_address=public_address)
         state.launched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         state.save(layout)
-        say(f"  {state.instance_id}: waiting for it to boot and register with Session Manager...")
-        ec2, ssm = session.client("ec2"), session.client("ssm")
+        say(f"  {state.instance_id}: waiting for it to boot...")
+        ec2 = session.client("ec2")
         state.spot_request = spot_request_of(ec2, state.instance_id) if remote.spot else None
         state.save(layout)
         wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-        wait_for(lambda: ssm_online(ssm, state.instance_id), BOOT_TIMEOUT, "Session Manager registration")
-        connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
+        connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
+                                found.endpoint)
         connection.prepare()
         say("  Installing what the session needs (Docker, git, the Dev Containers CLI)...")
         wait_for(lambda: instance_ready(connection), BOOT_TIMEOUT,
                  "the instance's setup (its /var/log/cloud-init-output.log says why)")
+        open_ways = other_ways_in(connection)
+        if open_ways:
+            raise RemoteError(f"the instance still has another way in ({', '.join(open_ways)}): nothing was sent. "
+                              f"Terminate it: cactus stop --discard {remote_id}")
+        say("  Only this computer's key opens it (no Systems Manager agent, no Instance Connect key lookup).")
         say("  Sending cactus, the session and the folder...")
         upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
         upload(connection, tar_directory(bundle.public), f"{REMOTE_ROOT}/{remote_id}")
@@ -1364,6 +1556,27 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def other_ways_in(connection: Connection) -> list[str]:
+    """
+    What would let someone else in, checked before anything is sent: a
+    Systems Manager agent still running or installed, an AuthorizedKeysCommand
+    (EC2 Instance Connect's key lookup), another authorized key.
+    """
+    # Process names (comm, 15 characters), not command lines: this script's own text names the agent.
+    script = ("ps -eo comm= | grep -Eq '^(amazon-ssm-agen|ssm-agent-worke|ssm-session-wor)' && echo agent-running; "
+              "{ command -v amazon-ssm-agent || ls /snap/amazon-ssm-agent; } >/dev/null 2>&1 && echo agent-installed; "
+              "sudo -n sshd -T 2>/dev/null | grep -i '^authorizedkeyscommand ' | grep -qvi ' none$' "
+              "&& echo authorized-keys-command; "
+              "systemctl cat ssh.service 2>/dev/null | grep -qi authorizedkeyscommand && echo ssh-unit-keys-command; "
+              f"test \"$(wc -l < /home/{OS_USER}/.ssh/authorized_keys)\" = 1 || echo other-keys; "
+              "sudo -n find /root/.ssh -name 'authorized_keys*' -size +0 2>/dev/null | grep -q . && echo root-keys; "
+              "echo checked")
+    out = connection.ssh(script, check=False).stdout.decode("utf-8", errors="replace").split()
+    if "checked" not in out:
+        return ["the check did not run"]
+    return [word for word in out if word != "checked"]
 
 
 def instance_ready(connection: Connection) -> bool:
@@ -1431,7 +1644,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         raise RemoteError(f"remote session {remote_id} has no instance any more")
     check_tools()
     session = aws_session(state.profile, state.region)
-    ec2, ssm = session.client("ec2"), session.client("ssm")
+    ec2 = session.client("ec2")
     current = instance_state(ec2, state.instance_id)
     if current in ("terminated", "shutting-down"):
         cancel_spot_request(ec2, state)
@@ -1443,9 +1656,12 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
         ec2.start_instances(InstanceIds=[state.instance_id])
     wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-    wait_for(lambda: ssm_online(ssm, state.instance_id), BOOT_TIMEOUT, "Session Manager registration")
-    connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
+    state.endpoint = state.endpoint or endpoint_of(ec2, state.instance_id)
+    connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
+                            state.endpoint)
     connection.prepare()
+    wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
+             "SSH to the instance")
     connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
 
     status = remote_status(connection, remote_id)

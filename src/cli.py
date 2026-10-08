@@ -815,7 +815,7 @@ def setup_remote(args: argparse.Namespace) -> int:
 
     names = sorted({role.role for role in found} | {args.role or loaded.role_name})
     print(f"Profile {profile} ({session.region_name}): {'update' if current else 'create'} role {spec.role} for the "
-          f"remote instances, limited to Session Manager, dedicated to cactus, that may assume {', '.join(names)}.")
+          f"remote instances (the role way), dedicated to cactus, that may assume {', '.join(names)} and nothing else.")
     if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
         print("Nothing deployed.")
         return 1

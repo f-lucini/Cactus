@@ -102,6 +102,12 @@ INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
 INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-profile/)?[\w+=,.@/-]{1,128}$")
 SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
+# What encrypts a remote instance's disk (diskkey.py): `cactus`, a KMS key of the user's own that only they
+# may use; `account`, the account's default EBS key (anyone allowed EBS there can read the disk); or a key's
+# ARN or alias. Who may administer cactus's key: the account, principals tagged cactus:key-admin, or nobody else.
+DISK_KEY_PATTERN = re.compile(r"^(cactus|account|arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:(key|alias)/[\w/+=,.@-]+|"
+                              r"alias/[\w/+=,.@-]+)$")
+DISK_KEY_ADMINS = ("account", "tagged", "none")
 
 # `models:` - the model and the reasoning effort each agent starts with, by
 # agent: Claude Code and Codex (their managed settings, and their CLI in a
@@ -422,12 +428,12 @@ class RemoteConfig:
     """
     `remote:` - where and how remote sessions run (remote.py). Nothing needs
     deploying first: `profile` is any profile of the account that runs the
-    instances (normally a sandbox account of its own) allowed to start them,
-    `subnet` a private subnet with a way out (its NAT), `instance_profile`
-    any instance profile allowed to use Systems Manager; the security group
-    is made at the first start when none is named. `cactus setup remote`
-    can deploy all three instead (a VPC included), and its stack then
-    supplies what the config leaves out.
+    instances (normally a sandbox account of the user's own) allowed to start
+    them, `subnet` a private subnet with a way out (its NAT); the security
+    group and the VPC's EC2 Instance Connect Endpoint are made at the first
+    start when there are none. `instance_profile` is only for the role way
+    (`cactus setup remote` deploys one). `disk_key` encrypts the instance's
+    disk, by default with a KMS key only the user may use.
 
     The session ends when the agent has had no new input for `idle_minutes`
     after its last turn, or after `max_hours`; with `end_with_credentials`,
@@ -449,6 +455,8 @@ class RemoteConfig:
     agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
     end_with_credentials: bool = False
     credentials: str = "user"
+    disk_key: str = "cactus"
+    disk_key_admins: str = "none"
 
     @property
     def enabled(self) -> bool:
@@ -2100,7 +2108,7 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials"}
+             "credentials", "disk_key", "disk_key_admins"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2134,6 +2142,11 @@ def parse_remote(value: Any) -> RemoteConfig:
         if value["credentials"] not in REMOTE_CREDENTIALS:
             raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")
         remote.credentials = value["credentials"]
+    remote.disk_key = text("disk_key", DISK_KEY_PATTERN, "cactus, account, or a KMS key's ARN or alias") or "cactus"
+    if value.get("disk_key_admins") is not None:
+        if value["disk_key_admins"] not in DISK_KEY_ADMINS:
+            raise ValueError(f"remote.disk_key_admins must be one of {', '.join(DISK_KEY_ADMINS)}")
+        remote.disk_key_admins = value["disk_key_admins"]
     return remote
 
 

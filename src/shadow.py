@@ -2,7 +2,7 @@
 The shadow repository: how a remote session's files go to the instance and
 come back, for any folder, a git repository or not.
 
-A remote session moves files with git, over SSH through Session Manager
+A remote session moves files with git, over SSH through an EC2 Instance Connect Endpoint
 (remote.py). Rather than turning the user's folder into a repository, or
 using theirs, cactus keeps git's data for the folder elsewhere, under
 ~/.cactus/remote/shadow/<workspace hash>.git, and runs git with that

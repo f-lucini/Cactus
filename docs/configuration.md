@@ -130,8 +130,10 @@ See [Network access](egress.md) and [Git security](git.md).
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
 | `remote.subnet` | none (required) | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only |
-| `remote.instance_profile` | `cactus setup remote`'s | Any instance profile allowed to use Systems Manager |
-| `remote.security_group` | made at the first start | One with no inbound rule |
+| `remote.instance_profile` | `cactus setup remote`'s | The role way only (the other ways give the instance no role) |
+| `remote.security_group` | made at the first start | One that lets in only SSH from the VPC's EC2 Instance Connect Endpoint |
+| `remote.disk_key` | `cactus` | What encrypts the instance's disk: `cactus` (a KMS key of yours that only you may use, made once), `account` (the account's default EBS key), or a KMS key's ARN or alias |
+| `remote.disk_key_admins` | `none` | Who besides you may manage cactus's disk key, never use it: `none`, `tagged` (principals tagged `cactus:key-admin=true`), `account` (its administrators: the key is never lost) |
 | `remote.region` | the profile's | |
 | `remote.instance_type` | `t3.large` | |
 | `remote.spot` | `true` | Spot capacity; an interruption stops the instance |

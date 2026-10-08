@@ -141,6 +141,10 @@ export interface RemoteConfig {
   end_with_credentials: boolean;
   /** user: the user's temporary credentials; phone: a sign-in from the companion; role: the instances' role. */
   credentials: 'user' | 'phone' | 'role';
+  /** cactus (the user's own KMS key), account (the account's EBS key), or a key's ARN or alias. */
+  disk_key: string;
+  /** Who may manage cactus's disk key, never use it. */
+  disk_key_admins: 'account' | 'tagged' | 'none';
 }
 
 /** channel: Telegram on the phone (src/channel.py); off until `type` is set. */

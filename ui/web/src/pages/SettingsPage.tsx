@@ -806,7 +806,7 @@ function ConfigForm({ config, data, org, set }: {
                           { value: 'role', label: "The instances' role" }]} />
             )}
           </Field>
-          <Field label="remote.instance_profile" hint="Any instance profile allowed to use Systems Manager (AmazonSSMManagedInstanceCore).">
+          <Field label="remote.instance_profile" hint="The role way only: the other ways give the instance no role. Empty: cactus setup remote's.">
             {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
           </Field>
           <Field label="remote.idle_minutes" hint="The session ends this long after the agent's last turn without your reply.">
@@ -842,6 +842,17 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
             <Field label="remote.end_with_credentials" hint="End the session when its AWS credentials end. Off: the agent goes on without AWS.">
               {bool(['remote', 'end_with_credentials'], config.remote.end_with_credentials)}
+            </Field>
+            <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use, made once), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias.">
+              {text(['remote', 'disk_key'], config.remote.disk_key, { mono: true })}
+            </Field>
+            <Field label="remote.disk_key_admins" hint="Who besides you may manage your disk key, never use it: nobody, principals tagged cactus:key-admin (a break-glass role), or the account's administrators (it is never lost).">
+              {(id) => (
+                <DefaultSelect id={id} value={String(getPath(data, ['remote', 'disk_key_admins']) ?? '')}
+                  onChange={(v) => set(['remote', 'disk_key_admins'], v || undefined)} configValue="none" defaultTag="default"
+                  options={[{ value: 'none', label: 'Nobody but you' }, { value: 'tagged', label: 'Tagged cactus:key-admin' },
+                            { value: 'account', label: "The account's administrators" }]} />
+              )}
             </Field>
           </div>
         </More>

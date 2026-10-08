@@ -151,7 +151,7 @@ class TestRemoteConfig:
         result = remote_config(config, ["dev-a"], bundle, "r20300101-000000-abcdef")
         assert result.profiles == ["dev-a"] and result.agent_cli and not result.git.clone
         assert result.analysis.auto_minutes == 0 and not result.channel.notify
-        assert str(result.policies.default.inline_file).startswith("/home/ubuntu/cactus-remote/r20300101-000000-abcdef/files/")
+        assert str(result.policies.default.inline_file).startswith("/home/admin/cactus-remote/r20300101-000000-abcdef/files/")
         assert str(result.git.credentials[0].token_file).startswith("/run/cactus/r20300101-000000-abcdef/files/")
         assert (bundle.secret / "files").is_dir() and not list((bundle.public / "files").glob("*token*"))
         assert config.policies.default.inline_file == inline  # the computer's config is left as it was
@@ -164,22 +164,29 @@ class TestRemoteConfig:
 
 class TestInstance:
     def test_bootstrap(self):
-        script = bootstrap_script(480)
+        script = bootstrap_script(480, public_key="ssh-ed25519 AAAAC3Nz cactus-remote")
         assert script.startswith("#!/bin/bash") and "shutdown -h +480" in script
-        assert "DOCKER-USER -d 169.254.169.254 -j DROP" in script and "ec2-instance-connect" in script
+        assert "DOCKER-USER -d 169.254.169.254 -j DROP" in script
+        # The only way in comes first: no Systems Manager agent, no Instance Connect key lookup, this key alone.
+        lockdown = script.index("snap remove --purge amazon-ssm-agent")
+        assert lockdown < script.index("apt-get update")
+        assert "snap wait system seed.loaded" in script and "for package in amazon-ssm-agent ec2-instance-connect" in script
+        assert "DPkg::Lock::Timeout" in script and "another way in is still there" in script  # waited for, then checked
+        assert "echo 'ssh-ed25519 AAAAC3Nz cactus-remote' > /home/admin/.ssh/authorized_keys" in script
+        assert "AuthorizedKeysCommand none" in script and "PasswordAuthentication no" in script
+        assert "install -y -q docker.io git python3-venv nodejs npm\n" in script  # Instance Connect not installed
 
     def test_launch_parameters(self):
         session = boto3.Session(region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
         ec2, ssm = session.client("ec2"), session.client("ssm")
         config = Config._from_dict({"remote": {"profile": "sandbox", "max_hours": 4}})
         found = remote_module.Resources(subnet="subnet-0123abcd", vpc="vpc-0123abcd",
-                                        instance_profile={"Name": "SSMInstanceProfile"},
-                                        security_group="sg-0123456789abcdef0")
+                                        security_group="sg-0123456789abcdef0", endpoint="eice-0123456789abcdef0")
         stub_ec2, stub_ssm = Stubber(ec2), Stubber(ssm)
         stub_ec2.add_response("describe_instance_types", {"InstanceTypes": [
             {"InstanceType": "t3.large", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}}]})
         stub_ssm.add_response("get_parameter", {"Parameter": {"Value": "ami-0123456789abcdef0"}}, {
-            "Name": "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"})
+            "Name": "/aws/service/debian/release/13/latest/amd64"})
         stub_ec2.add_response("describe_images", {"Images": [{"RootDeviceName": "/dev/sda1"}]})
         captured = {}
 
@@ -191,17 +198,20 @@ class TestInstance:
         fake = SimpleNamespace(client=lambda name: clients[name])
         with stub_ec2, stub_ssm:
             ec2.run_instances = run_instances
-            assert launch_instance(fake, config, found, "r1", "abc") == "i-0123456789abcdef0"
+            key = "arn:aws:kms:eu-west-1:123456789012:key/0123abcd-0000-4000-8000-000000000001"
+            assert launch_instance(fake, config, found, "r1", "abc", "ssh-ed25519 AAAA x", key) == "i-0123456789abcdef0"
         assert captured["MetadataOptions"] == {"HttpTokens": "required", "HttpPutResponseHopLimit": 1,
                                                "HttpEndpoint": "enabled"}
         assert captured["BlockDeviceMappings"][0]["Ebs"]["Encrypted"] is True
+        assert captured["BlockDeviceMappings"][0]["Ebs"]["KmsKeyId"].endswith("000000000001")  # the user's own key
         assert captured["InstanceInitiatedShutdownBehavior"] == "stop"
         assert "KeyName" not in captured
         interface = captured["NetworkInterfaces"][0]
         assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["SubnetId"] == "subnet-0123abcd"
         assert interface["AssociatePublicIpAddress"] is False  # never a public address
         assert "shutdown -h +240" in captured["UserData"] and "faster-whisper" not in captured["UserData"]
-        assert captured["IamInstanceProfile"] == {"Name": "SSMInstanceProfile"}
+        assert "IamInstanceProfile" not in captured  # no role, except the role way's
+        assert "ssh-ed25519 AAAA x" in captured["UserData"]
         # Spot by default, persistent so that it stops (and can start again) instead of being terminated.
         assert captured["InstanceMarketOptions"] == {"MarketType": "spot", "SpotOptions": {
             "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}
@@ -225,23 +235,40 @@ class TestInstance:
                     assert remote_module.check_private_subnet(ec2, "subnet-0123abcd") == "vpc-0123abcd"
 
     def test_ssh_config_refuses_every_forwarding(self, tmp_path):
-        calls = []
-
         def run(command, **kwargs):
-            calls.append(command)
             Path(command[-1]).write_text("private")
             Path(command[-1] + ".pub").write_text("ssh-ed25519 AAAA cactus")
             return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
-        connection = Connection(tmp_path, "i-0123456789abcdef0", "sandbox", "eu-west-1", session=None, run=run)
+        connection = Connection(tmp_path, "i-0123456789abcdef0", "sandbox", "eu-west-1", session=None,
+                                endpoint="eice-0123456789abcdef0", run=run)
+        with pytest.raises(RemoteError, match="key is missing"):
+            connection.prepare()  # the key is made before the instance, for its user data
+        assert remote_module.session_key(tmp_path, run=run) == "ssh-ed25519 AAAA cactus"
         connection.prepare()
         text = connection.config_file.read_text()
         for line in ("ForwardAgent no", "ClearAllForwardings yes", "IdentityAgent none", "PermitLocalCommand no",
-                     "AWS-StartSSHSession", "--profile sandbox --region eu-west-1"):
+                     "ec2-instance-connect open-tunnel --instance-id %h --instance-connect-endpoint-id "
+                     "eice-0123456789abcdef0 --remote-port %p", "--profile sandbox --region eu-west-1"):
             assert line in text
         assert connection.config_file.stat().st_mode & 0o777 == 0o600
-        with pytest.raises(RemoteError):
-            Connection(tmp_path, "i-0123; rm -rf /", "sandbox", "eu-west-1", session=None)
+        for instance, endpoint in (("i-0123; rm -rf /", "eice-0123456789abcdef0"), ("i-0123456789abcdef0", "x; y")):
+            with pytest.raises(RemoteError):
+                Connection(tmp_path, instance, "sandbox", "eu-west-1", session=None, endpoint=endpoint)
+
+    def test_nothing_is_sent_while_another_way_in_remains(self):
+        answers = iter([b"agent-installed\nchecked\n", b"checked\n", b""])
+        connection = SimpleNamespace(ssh=lambda script, check=True: SimpleNamespace(stdout=next(answers)))
+        assert remote_module.other_ways_in(connection) == ["agent-installed"]
+        assert remote_module.other_ways_in(connection) == []
+        assert remote_module.other_ways_in(connection) == ["the check did not run"]
+
+    def test_the_aws_cli_must_open_tunnels(self, monkeypatch):
+        monkeypatch.setattr(remote_module.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+        old = lambda *a, **k: SimpleNamespace(stdout="aws-cli/2.11.27 Python/3.11", stderr="")  # noqa: E731
+        with pytest.raises(RemoteError, match="2.12"):
+            remote_module.check_tools(run=old)
+        remote_module.check_tools(run=lambda *a, **k: SimpleNamespace(stdout="aws-cli/2.33.2 Python/3.13", stderr=""))
 
 
 def make_tar(entries):
@@ -337,45 +364,106 @@ class TestResources:
         stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
             {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
 
-    def test_the_security_group_is_made_at_the_first_start(self):
+    def endpoint_made(self, stub, instance_group="sg-0123456789abcdef0"):
+        stub.add_response("describe_instance_connect_endpoints", {"InstanceConnectEndpoints": []})
+        stub.add_response("describe_security_groups", {"SecurityGroups": []})  # no endpoint group of cactus's yet
+        stub.add_response("create_security_group", {"GroupId": "sg-0eee000000000000e"})
+        stub.add_response("revoke_security_group_egress", {"Return": True})
+        stub.add_response("authorize_security_group_egress", {"Return": True}, {
+            "GroupId": "sg-0eee000000000000e", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                                                  "UserIdGroupPairs": [{"GroupId": instance_group}]}]})
+        stub.add_response("create_instance_connect_endpoint", {"InstanceConnectEndpoint": {
+            "InstanceConnectEndpointId": "eice-0123456789abcdef0", "State": "create-in-progress"}})
+        stub.add_response("describe_instance_connect_endpoints", {"InstanceConnectEndpoints": [{
+            "InstanceConnectEndpointId": "eice-0123456789abcdef0", "State": "create-complete",
+            "SecurityGroupIds": ["sg-0eee000000000000e"]}]})
+
+    def test_the_group_and_the_endpoint_are_made_at_the_first_start(self):
         ec2 = self.ec2()
         config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
-                                               "instance_profile": "SSMInstanceProfile"}})
+                                               "instance_profile": "Ignored"}})
         stub = Stubber(ec2)
         self.subnet_answers(stub)
         stub.add_response("describe_security_groups", {"SecurityGroups": []})
         stub.add_response("create_security_group", {"GroupId": "sg-0123456789abcdef0"})
         stub.add_response("revoke_security_group_egress", {"Return": True})
         stub.add_response("authorize_security_group_egress", {"Return": True})
+        self.endpoint_made(stub)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123456789abcdef0"}]})
+        stub.add_response("authorize_security_group_ingress", {"Return": True}, {
+            "GroupId": "sg-0123456789abcdef0", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                                                  "UserIdGroupPairs": [{"GroupId": "sg-0eee000000000000e"}]}]})
         with stub:
-            found = remote_module.resources(self.session(ec2), config)
-        assert (found.subnet, found.instance_profile, found.security_group) == (
-            "subnet-0123abcd", {"Name": "SSMInstanceProfile"}, "sg-0123456789abcdef0")
+            found = remote_module.resources(self.session(ec2), config, say=lambda _: None)
+        stub.assert_no_pending_responses()
+        assert (found.subnet, found.security_group, found.endpoint) == (
+            "subnet-0123abcd", "sg-0123456789abcdef0", "eice-0123456789abcdef0")
+        assert found.instance_profile is None  # the user way: no role at all
 
-    def test_a_security_group_with_inbound_rules_is_refused(self):
+    def test_a_group_of_the_users_lets_in_the_endpoint_only(self):
         ec2 = self.ec2()
         config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
-                                               "instance_profile": "arn:aws:iam::123456789012:instance-profile/p",
                                                "security_group": "sg-0123abcd"}})
-        stub = Stubber(ec2)
-        self.subnet_answers(stub)
-        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123abcd", "IpPermissions": [
-            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]}]})
-        with stub, pytest.raises(RemoteError, match="inbound rules"):
-            remote_module.resources(self.session(ec2), config)
+        existing = {"InstanceConnectEndpoints": [{"InstanceConnectEndpointId": "eice-0123456789abcdef0",
+                                                  "State": "create-complete", "SecurityGroupIds": ["sg-0eee1111"]}]}
+        for rules, outcome in (
+                ([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}],
+                 "lets in more"),
+                ([], "needs one inbound rule"),
+                ([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "UserIdGroupPairs": [{"GroupId": "sg-0eee1111"}]}],
+                 None)):
+            stub = Stubber(ec2)
+            self.subnet_answers(stub)
+            stub.add_response("describe_instance_connect_endpoints", existing)
+            stub.add_response("describe_security_groups", {"SecurityGroups": []})  # the endpoint is not cactus's
+            stub.add_response("describe_instance_connect_endpoints", existing)
+            stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123abcd",
+                                                                               "IpPermissions": rules}]})
+            with stub:
+                if outcome:
+                    with pytest.raises(RemoteError, match=outcome):
+                        remote_module.resources(self.session(ec2), config, say=lambda _: None)
+                else:
+                    assert remote_module.resources(self.session(ec2), config, say=lambda _: None).endpoint == \
+                        "eice-0123456789abcdef0"
 
-    def test_the_stack_supplies_the_instance_profile_only(self):
+    def test_the_groups_descriptions_are_what_ec2_takes(self):
+        made = []
+        ec2 = SimpleNamespace(create_security_group=lambda **kw: made.append(kw["Description"]) or {"GroupId": "sg-1"},
+                              revoke_security_group_egress=lambda **kw: None,
+                              authorize_security_group_egress=lambda **kw: None,
+                              describe_security_groups=lambda **kw: {"SecurityGroups": []},
+                              describe_instance_connect_endpoints=lambda **kw: {"InstanceConnectEndpoints": [{
+                                  "InstanceConnectEndpointId": "eice-0123456789abcdef0", "State": "create-complete",
+                                  "SecurityGroupIds": ["sg-1"]}]},
+                              create_instance_connect_endpoint=lambda **kw: {"InstanceConnectEndpoint": {
+                                  "InstanceConnectEndpointId": "eice-0123456789abcdef0"}})
+        remote_module.security_group_for(ec2, "vpc-0123abcd")
+        ec2.describe_instance_connect_endpoints = (lambda answers: lambda **kw: next(answers))(iter([
+            {"InstanceConnectEndpoints": []}, {"InstanceConnectEndpoints": [{
+                "InstanceConnectEndpointId": "eice-0123456789abcdef0", "State": "create-complete",
+                "SecurityGroupIds": ["sg-1"]}]}]))
+        remote_module.instance_connect_endpoint(ec2, "vpc-0123abcd", "subnet-0123abcd", "sg-1", say=lambda _: None)
+        assert len(made) == 2 and all(remote_module.GROUP_DESCRIPTION.match(d) for d in made), made
+
+    def test_the_role_way_takes_the_stacks_instance_profile(self):
         ec2 = self.ec2()
         outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
                    "InstanceRoleArn": "arn:aws:iam::123456789012:role/cactus"}
-        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd"}})
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd", "credentials": "role"}})
         stub = Stubber(ec2)
         self.subnet_answers(stub)
-        group = {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": []}]}
-        stub.add_response("describe_security_groups", group)  # found by its tag
-        stub.add_response("describe_security_groups", group)  # and checked for inbound rules
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222"}]})  # by its tag
+        existing = {"InstanceConnectEndpoints": [{"InstanceConnectEndpointId": "eice-0123456789abcdef0",
+                                                  "State": "create-complete", "SecurityGroupIds": ["sg-0eee1111"]}]}
+        stub.add_response("describe_instance_connect_endpoints", existing)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0eee1111"}]})  # cactus's
+        stub.add_response("authorize_security_group_egress", {"Return": True})
+        stub.add_response("describe_instance_connect_endpoints", existing)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "UserIdGroupPairs": [{"GroupId": "sg-0eee1111"}]}]}]})
         with stub:
-            found = remote_module.resources(self.session(ec2, outputs), config)
+            found = remote_module.resources(self.session(ec2, outputs), config, say=lambda _: None)
         assert found.instance_profile == {"Arn": outputs["InstanceProfileArn"]} and found.security_group == "sg-0bbb2222"
 
 
@@ -451,7 +539,7 @@ class TestSecurityFixes:
 
     def test_the_bootstrap_makes_the_secrets_directory_and_holds_the_limits_at_every_boot(self):
         script = bootstrap_script(120)
-        assert "install -d -o ubuntu -g ubuntu -m 0700 /run/cactus" in script and "tmpfiles.d" in script
+        assert "install -d -o admin -g admin -m 0700 /run/cactus" in script and "tmpfiles.d" in script
         assert "cactus-boot.service" in script and "systemctl enable cactus-boot.service" in script
         assert "/etc/cactus-deadline" in script
 

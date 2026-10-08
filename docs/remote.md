@@ -8,14 +8,22 @@ In the Web UI's Settings, section *Remote*, or in the config:
 
 ```yaml
 remote:
-  profile: my-sandbox                    # the account that runs the instances
+  profile: my-sandbox                    # the account that runs the instances: best, one only you can reach
   subnet: subnet-0123456789abcdef0       # with a way out to the internet (a NAT gateway)
-  instance_profile: SSMInstanceProfile   # any instance profile with AmazonSSMManagedInstanceCore
 ```
 
-Cactus creates no network: the instance goes in your subnet, with a private address only. It must reach the internet through the subnet's NAT gateway, for the agent's model, the packages and AWS. A subnet whose default route goes to an internet gateway is refused. The security group is made at the first start, with no inbound rule. The instance is a spot `t3.large` by default (`instance_type`, `spot`).
+**Use an account only you can reach**, such as a personal sandbox account: see [who can reach the instance](#who-can-reach-the-instance).
 
-On this computer you need the AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+Cactus creates no network: the instance goes in your subnet, with a private address only. It must reach the internet through the subnet's NAT gateway, for the agent's model, the packages and AWS. A subnet whose default route goes to an internet gateway is refused. The instance is a spot `t3.large` by default (`instance_type`, `spot`).
+
+At the first start, cactus makes what it needs and keeps it for later sessions:
+- the security group: out on HTTPS and HTTP; in, SSH from the endpoint only;
+- the VPC's EC2 Instance Connect Endpoint: one per VPC, no charge, reused if the VPC has one;
+- your disk key: a KMS key only you may use, about 1 USD a month.
+
+The instance gets no role, except with the role way.
+
+On this computer you need the AWS CLI v2, version 2.12 or later. Your profile needs the EC2, KMS and EC2 Instance Connect permissions to make and use these.
 
 ## The session's AWS credentials: three ways
 
@@ -117,7 +125,7 @@ The changes go into your folder when you changed none of the same files since th
 
 ## Security, in short
 
-- **The instance:** no public address, no open port. The computer reaches it over SSH inside Session Manager, with a key valid for 60 seconds.
+- **The instance:** no public address. It lets in only SSH from the VPC's EC2 Instance Connect Endpoint, with a key only your computer has, and has no Systems Manager agent.
 - **Its secrets:** the user way's credentials, the phone way's sign-in, git tokens, API keys and the bot token are in memory; the agent's login is on the encrypted disk. All are deleted at the end.
 - **A profile of the instances' own account** may be used: its session policy then denies Systems Manager's ways to run anything (account-wide), Instance Connect, and every EC2 action on the instance and what belongs to it.
 - **Telegram:** the connection is encrypted, but bot chats are not end-to-end, and Telegram keeps them. If what the agent works on must not leave the company, set `channel.agent_replies: false`.
@@ -125,17 +133,21 @@ The changes go into your folder when you changed none of the same files since th
 
 ### Who can reach the instance
 
-While it runs, the instance holds what the session works with: your temporary credentials, or your sign-in from the phone, which reaches every account of that Identity Center. It also holds your folder and the agent's login. Anyone the account of `remote.profile` allows these things can read them:
-- Session Manager on its instances (a session, a command, an automation);
-- EC2 Instance Connect;
-- a snapshot of its volume.
+While it runs, the instance holds what the session works with: your temporary credentials, or your sign-in from the phone, which reaches every account of that Identity Center. It also holds your folder and the agent's login. Cactus keeps it to you:
 
-The start's plan says so.
+- **Only your computer's key opens it.** The instance is reached by SSH with a key made on your computer for that session, through the VPC's EC2 Instance Connect Endpoint. It runs Debian, whose image has no Systems Manager agent: unlike Ubuntu's, it cannot register even where the account attaches an instance profile to new instances. Its first boot also removes any agent or EC2 Instance Connect key lookup another image would bring. Your computer checks they are gone before it sends anything. Others allowed Session Manager or Instance Connect in the account can open a tunnel to it, but they cannot log in, run a command, or push a key that works.
+- **Only you can use its disk's key.** The volume is encrypted with your own KMS key (`remote.disk_key: cactus`). Its policy lets your role, and within an IAM Identity Center permission set only your own user, use it, plus EC2's Spot service to restart an interrupted instance. Nobody else can attach the disk, read a snapshot of it, or start the stopped instance again (that needs the key), for example with other user data.
+- **Who may manage the key** (`remote.disk_key_admins`):
+  - `none` (default): only you.
+  - `tagged`: you, and principals tagged `cactus:key-admin=true`, such as a break-glass role.
+  - `account`: the account's administrators may change its policy or delete it, but not use it, so the key is never lost. Changing its policy to use it is recorded in CloudTrail.
 
-- **Use an account only you can reach**, such as a personal sandbox account. This matters most with the phone way.
-- **In a shared account**, only its administrators can keep the others out, for example with a service control policy that denies Session Manager, Instance Connect and snapshots on what carries the `cactus:remote` tag to everyone but you. Cactus cannot set that itself: a session policy limits only the session.
-- **The disk** is encrypted with the account's default EBS key, which anyone allowed to use EBS there can use too.
-- **Afterwards**, that account's CloudTrail shows who started a session on the instance, or sent it a command.
+  With `none`, if you lose access to the account, nobody can manage the key, not even the account's root user: the work not brought back is lost, and the key stays (about 1 USD a month) until AWS Support helps the account regain it.
+
+What remains:
+- **Stopping or terminating the instance:** anyone allowed EC2 in the account can do it. Its memory, with the secrets, is cleared, and nothing is read.
+- **Rewriting the key's policy:** an administrator can do it only with `disk_key_admins: account` (or a tagged principal, with `tagged`), and CloudTrail records it.
+- **A personal account** keeps everyone else out of all of this. In a shared account, an administrator can also add a service control policy that denies everyone but you EC2 and Instance Connect actions on what carries the `cactus:remote` tag.
 
 ## Costs
 
