@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from .conftest import HOST_PROFILES, field, open_advanced, open_session_form, option_labels, write_config
+from .conftest import HOST_PROFILES, field, launch_tab, open_advanced, open_session_form, option_labels, write_config
 
 pytestmark = pytest.mark.ui
 
@@ -187,6 +187,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(command).to_contain_text("--ide cursor")
     editor.select_option(label="VS Code (config default)")
     expect(command).not_to_contain_text("--ide")
+    launch_tab(page, "Network")
     expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
 
     # The config names other defaults: the same lists, its choices marked instead.
@@ -211,6 +212,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
 def test_escalation_slider_in_the_form(session_form, expect):
     page = session_form
     command = open_advanced(page)
+    launch_tab(page, "AWS")
     guard = page.get_by_role("group", name="Escalation guard (-g)", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
     expect(slider).to_have_value("0")
@@ -235,6 +237,7 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"
     keep_files(saved)
     command = open_advanced(page)
+    launch_tab(page, "AWS")
     label = "Inline policy file for every profile (--policy-file PATH)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")
@@ -321,3 +324,36 @@ def test_timeline_filters_tools_and_searches(page, server, sign_in, expect, fini
     # The tools filter the chat: without its lane, they are not offered.
     timeline.get_by_role("group", name="Lanes shown").get_by_role("button", name="Chat 5").click()
     expect(chat).to_have_count(0)
+
+
+def test_launch_options_cover_clone_mode_and_config_keys(session_form, expect):
+    page = session_form
+    command = open_advanced(page)
+    expect(page.get_by_text("All from the config")).to_be_visible()
+
+    # Clone mode, with the session's own branches: --git items, counted on the Git tab.
+    launch_tab(page, "Git")
+    page.get_by_text("On a copy (clone mode)").click()
+    branches = page.get_by_label("Branches it may have pushed back (--git push_branches=)", exact=True)
+    branches.fill("fix/*")
+    branches.press("Enter")
+    expect(command).to_contain_text("--git 'clone=true,push_branches=fix/*'")
+    expect(page.get_by_role("tab", name=re.compile(r"^Git")).get_by_label("2 changed")).to_be_visible()
+    # The config's choice is the default: picking it again sends nothing.
+    page.get_by_text("In the workspace").click()
+    expect(command).not_to_contain_text("clone=")
+
+    # Keys of the config with a field of their own go in their option; any other is a -s item.
+    launch_tab(page, "Scans and budget")
+    page.get_by_label("Over budget (-b enforce=)", exact=True).select_option("true")
+    expect(command).to_contain_text("-b enforce=true")
+    launch_tab(page, "More")
+    other = page.get_by_label("Other config keys (-s KEY=VALUE)", exact=True)
+    other.fill("tools+=[jq, ripgrep]")
+    other.press("Enter")
+    expect(command).to_contain_text("-s 'tools+=[jq, ripgrep]'")
+
+    page.get_by_role("button", name="Reset all").click()
+    expect(page.get_by_text("All from the config")).to_be_visible()
+    expect(command).not_to_contain_text("enforce")
+    expect(command).not_to_contain_text("-s ")

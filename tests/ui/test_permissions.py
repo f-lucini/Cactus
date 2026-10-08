@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from .conftest import docker_cleanup, open_advanced, open_session_form, pick_profile, read_json, serve, wait_for
+from .conftest import docker_cleanup, launch_tab, open_advanced, open_session_form, pick_profile, read_json, serve, wait_for
 
 pytestmark = pytest.mark.ui
 
@@ -84,7 +84,9 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
         page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
         pick_profile(page, profile)
         command = open_advanced(page)
+        launch_tab(page, "Container")
         page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()
+        launch_tab(page, "More")
         page.get_by_label("Config file (-c)", exact=True).fill(str(config))
         expect(command).to_contain_text(f"-p {profile}")
         page.get_by_role("button", name="Start session").click()

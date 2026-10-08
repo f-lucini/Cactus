@@ -90,9 +90,22 @@
         background-color: var(--c-surface-raised);
         opacity: 1;
       }
-      .section-link:hover {
+      .section-link:not([aria-current]):hover {
         background-color: var(--c-surface-raised);
         opacity: 1;
+      }
+      /* Settings: the sections' links in a column on the left, a bar above the form in a narrow window. */
+      .settings-layout {
+        display: grid;
+        grid-template-columns: 196px minmax(0, 1fr);
+        gap: 20px;
+      }
+      @media (max-width: 1000px) {
+        .settings-layout { grid-template-columns: minmax(0, 1fr); }
+        .settings-nav {
+          top: 0 !important; flex-direction: row !important; flex-wrap: wrap; padding: 8px 0;
+          border-bottom: 1px solid var(--c-border);
+        }
       }
       .docs-filter:focus-within {
         border-color: var(--c-primary) !important;
@@ -130,6 +143,21 @@
         outline: none;
         box-shadow: 0 0 0 3px var(--c-primary-ring);
         border-color: var(--c-primary) !important;
+      }
+      /* The session form's launch options: tabs on the left, along the top in a narrow window. */
+      .launch-tab:not([aria-selected='true']):hover {
+        background-color: var(--c-surface-raised) !important;
+        filter: none;
+      }
+      @media (max-width: 760px) {
+        .launch-options { flex-direction: column; }
+        .launch-tabs {
+          flex: none !important; flex-direction: row !important; overflow-x: auto;
+          border-right: none !important; border-bottom: 1px solid var(--c-border);
+        }
+        .launch-tab { width: auto !important; flex: none; }
+        .launch-tab-sub { display: none; }
+        .form-essentials { grid-template-columns: minmax(0, 1fr) !important; }
       }
       /* A session card and the like: lifted a little under the pointer. */
       .lift {

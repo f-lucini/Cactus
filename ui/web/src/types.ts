@@ -181,6 +181,10 @@ export interface StartSessionOptions {
   git_credentials?: string[] | null;
   /** false: the configured git.ssh_key is not copied into this session. */
   git_ssh_key?: boolean | null;
+  /** git.clone: the container works on a copy of the repository (null: the config's). */
+  git_clone?: boolean | null;
+  /** git.push_branches: in clone mode, the branches the agent may have pushed back, instead of the config's. */
+  git_push_branches?: string[];
 }
 
 export interface SessionStarted {

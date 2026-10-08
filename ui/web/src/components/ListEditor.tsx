@@ -29,6 +29,7 @@ export function ListEditor({
   pattern,
   hint,
   emptyLabel = 'none',
+  split = true,
   takeBack,
   onTakeBack,
   takeBackTitle = 'adds it to the deny list, which wins over allow',
@@ -59,13 +60,15 @@ export function ListEditor({
   placeholder: string;
   pattern: RegExp;
   hint?: string;
+  /** false: what is typed is one entry, spaces and commas included (a KEY=VALUE whose value is a list). */
+  split?: boolean;
 }) {
   const [draft, setDraft] = useState('');
   const [hovered, setHovered] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const add = () => {
-    const items = draft.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+    const items = (split ? draft.split(/[\s,]+/) : [draft]).map((x) => x.trim()).filter(Boolean);
     if (items.length === 0) return;
     const bad = items.find((x) => !pattern.test(x));
     if (bad) {

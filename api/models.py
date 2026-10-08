@@ -610,6 +610,7 @@ class HealthResponse(BaseModel):
 class UiAddress(BaseModel):
     """Where the Web UI answers this time."""
     url: str
+    pid: int = Field(0, description="The server's process, for a launcher that lost its pid file (cactus-ui)")
 
 
 class LoginExchangeRequest(BaseModel):

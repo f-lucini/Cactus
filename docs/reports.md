@@ -63,7 +63,7 @@ analysis:
   monitor_minutes: 15    # review a running session every N minutes (5 to 240)
 ```
 
-Per session: `--scan after=5,every=15` (`0` turns either off), or the start form's *Advanced → Scans and budget* in the Web UI. The automatic scan logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. A session without AWS credentials is scanned as soon as it ends: there is no CloudTrail delay to wait for. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
+Per session: `--scan after=5,every=15` (`0` turns either off), or the start form's **Launch options → Scans and budget** in the Web UI. The automatic scan logs to `auto-report.log`; if it finds 0 events, raise `auto_minutes`. A session without AWS credentials is scanned as soon as it ends: there is no CloudTrail delay to wait for. With `auto_minutes` set, the [checks on permission requests](permission-requests.md#checks-before-you-answer) run too.
 
 ## Live monitoring
 
@@ -100,7 +100,7 @@ analysis:
   monitor_minutes: 10     # the AWS budget is estimated by live monitoring
 ```
 
-For one session: `-b tokens=500000,aws=5` (`0` sets none), or the start form's *Advanced → Scans and budget*; `-b enforce=true` turns enforcement on. A session's details in the Web UI show what it has used so far.
+For one session: `-b tokens=500000,aws=5` (`0` sets none), or the start form's **Launch options → Scans and budget**; `-b enforce=true` (**Over budget** in the form) turns enforcement on. A session's details in the Web UI show what it has used so far.
 
 **Tokens** are counted on your machine every minute, from the [journal](#the-chat-journal), with no model call: the input, the prompt-cache writes and the output of every model call of the session's agents, subagents included. Cache reads (the conversation read again at each turn, billed at a tenth of the input price) are shown, not counted. The editor's own AI (Cursor's, Kiro's) records no usage, and the analyses' own calls are not counted.
 

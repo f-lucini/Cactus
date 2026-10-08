@@ -156,7 +156,7 @@ function IconBot() {
 
 const styles: Record<string, CSSProperties> = {
   fab: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 36, padding: '6px 10px', borderRadius: 8, border: `1px solid ${colors.borderStrong}`, backgroundColor: colors.surface, color: colors.text, fontFamily: 'inherit', fontSize: 13, fontWeight: 550, textAlign: 'left', cursor: 'pointer' },
-  fabOpen: { backgroundColor: colors.primaryBg, borderColor: colors.primary },
+  fabOpen: { backgroundColor: colors.primaryBg, border: `1px solid ${colors.primary}` },
   // Next to the sidebar (244px wide), at the bottom, over the page.
   panel: { position: 'fixed', left: 256, bottom: 16, width: 400, maxWidth: 'calc(100vw - 272px)', height: 560, maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column', backgroundColor: colors.surfaceRaised, border: `1px solid ${colors.border}`, borderRadius: 12, boxShadow: colors.shadow, zIndex: 90, fontSize: 13, color: colors.text },
   log: { flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 },

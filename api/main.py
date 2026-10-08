@@ -150,7 +150,7 @@ async def health_check(
 @app.get("/api/ui", response_model=UiAddress, tags=["health"])
 async def ui_address(request: Request) -> UiAddress:
     """Where the Web UI is this time: a port chosen at random at every start (security.PORTS)."""
-    return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}")
+    return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}", pid=os.getpid())
 
 
 _stopping = False
