@@ -35,6 +35,15 @@ The user way's source credentials are temporary only: a permission set's, a role
 
 **The disk** is encrypted with a KMS key of the user's own (diskkey.py). Its policy matches the user's role by the ARN's text, so a permission set's role made again still matches, where a principal would keep the old role's id. Within an Identity Center role it matches the user alone (`aws:userid` ends with the session name Identity Center sets). EC2's Spot service may use the key, for restarts after an interruption. Starting an instance with such a volume needs kms:CreateGrant on the key, so another principal can neither start the stopped instance with other user data, nor attach or copy the volume. By default only the user manages the key (`disk_key_admins: none`); a break-glass role tagged `cactus:key-admin`, or the account, can be allowed to manage it, never to use it, so it can be recovered.
 
+**What is left to the account, on purpose.** Stopping and terminating the instance stay with whoever the account allows EC2. A user who is cut off (a login lost, a permission set removed) must not leave an instance billing forever, and neither action reads anything: stopping clears the memory where the secrets are, and the disk stays encrypted with the user's key. Whoever ends it cancels the persistent spot request first, or it starts a new instance; the Spot service is allowed the key for that reason, to restart an interrupted one. A key only its user manages cannot be deleted by anyone else, even the account's root user, until AWS Support helps; that is the price of `disk_key_admins: none`, and `tagged` (a break-glass role) or `account` avoid it.
+
+**The key's policy**, three statements:
+- the owner: every action, for the principal whose ARN matches the user's role (and, in a permission set, whose `aws:userid` ends with the user's session name), in the account;
+- the Spot service's role: the actions EC2 needs to use the key;
+- with `tagged` or `account`, the account (through IAM, only principals tagged `cactus:key-admin=true` with `tagged`): managing actions only, never encrypting, decrypting or granting.
+
+The principal is `*` narrowed by those conditions rather than the role itself, so the policy needs no IAM permission on the user's side and survives the role's re-creation. Policy changes take seconds to reach every KMS server; a key pending deletion costs nothing.
+
 Every forwarding is refused, so the instance cannot reach back into the computer.
 
 The folder moves by git through a shadow repository outside it: any folder works, and a repository is never touched. Secrets and large files are left out and listed. The result comes back as a commit on top of the snapshot. It is applied only where the folder has not changed the same files; otherwise it goes to a new folder. Git runs with no system, global or folder configuration, and no hooks.

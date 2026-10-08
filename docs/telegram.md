@@ -108,7 +108,7 @@ In the chat:
 | The bot's token stolen (it is on every remote instance) | It cannot open the companion's page (another bot), and the reply it could read is sealed | It can write in the chat as cactus: hence the rule above, and your phrase |
 | Someone else's sign-in fed to a session | The session checks the role credentials are the identity your profiles had on your computer; otherwise it logs the token out | Nothing |
 | The page you host is changed | Only you choose where it is hosted (BotFather, your hosting); it loads Telegram's script and talks to AWS only | Whoever can change your hosting or Telegram's script can change the page: host it where only you can |
-| The token on the instance | In memory, out of the container, logged out at the end and on `/revoke` | It reaches every account and role you have in that Identity Center, like the AWS CLI's, for as long as your sign-in lasts. Anyone who can reach the instance while it runs can read it: see [who can reach the instance](remote.md#who-can-reach-the-instance) |
+| The token on the instance | In memory, out of the container, logged out at the end and on `/revoke` | It reaches every account and role you have in that Identity Center, like the AWS CLI's, for as long as your sign-in lasts. Only your computer's key opens the instance, and only your KMS key reads its disk: [who can do what](remote.md#who-can-do-what) |
 | Your phone, unlocked, in someone else's hands | The companion still needs your sign-in to AWS (your password, your MFA) | Everything your phone is signed in to |
 
 ### When something goes wrong
