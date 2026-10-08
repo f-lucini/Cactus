@@ -240,6 +240,11 @@ budget:
 # no session data.
 assistant: true
 
+# Ask GitHub once a day for a newer release (docs/updating.md): a banner in the
+# Web UI and a line at `cactus start`. An anonymous request that sends nothing
+# about you; installing stays yours to do, with `cactus update`.
+update_check: true
+
 # The only tools the agent may call, by the agent's own names or globs; MCP
 # tools are mcp__<server>__<tool>. Not set: every tool. Any other call is
 # refused by the host before it runs (docs/agents-and-editors.md).

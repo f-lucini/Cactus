@@ -462,6 +462,8 @@ export interface ConfigResponse {
   budget: BudgetConfig;
   /** The Web UI's help assistant. */
   assistant: boolean;
+  /** Ask GitHub once a day for the latest release (src/updates.py). */
+  update_check: boolean;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
@@ -592,4 +594,36 @@ export interface SessionTimeline {
   scan_error?: string | null;
   items: TimelineItem[];
   notes: string[];
+}
+
+/** A release newer than the one running (api/routes/updates.py). */
+export interface Release {
+  version: string;
+  tag: string;
+  name: string;
+  date: string;
+  /** The first bullets of its notes, as plain text. */
+  highlights: string[];
+  /** Its notes have a Security section: it fixes a vulnerability. */
+  security: boolean;
+  /** Its page on GitHub, built by the server from the repository and the tag. */
+  url: string;
+}
+
+/** What the last check for a new release found (no network call to read it). */
+export interface UpdateStatus {
+  /** update_check in Settings. */
+  enabled: boolean;
+  /** owner/name on GitHub; empty: no release channel. */
+  repository: string;
+  current: string;
+  latest: string;
+  newer: Release[];
+  security: boolean;
+  checked: string | null;
+  error: string | null;
+  /** The banner was closed for the newest release. */
+  dismissed: boolean;
+  /** Installed from a git checkout, which `cactus update` updates. */
+  checkout: boolean;
 }

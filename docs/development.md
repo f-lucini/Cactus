@@ -10,6 +10,8 @@ For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where
 - [Web UI and extension tests](#web-ui-and-extension-tests)
 - [Platform test runs](#platform-test-runs)
 - [Working on the Web UI and the extension](#working-on-the-web-ui-and-the-extension)
+- [Releases](#releases)
+- [Handling a vulnerability report](#handling-a-vulnerability-report)
 - [Adding an agent, an editor or a platform](#adding-an-agent-an-editor-or-a-platform)
 
 ## Setting up
@@ -162,6 +164,35 @@ python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then h
 The pages and the search come from the same code as the API's (`api/routes/docs.py`), written once as JSON. The search runs in the browser (`ui/web/src/docs-site/search.ts`) and follows the API's: change both together. `tests/test_docs_site.py` checks that the site holds the API's pages and nothing of the host.
 
 To publish: in the GitHub repository, **Settings → Pages → Source: GitHub Actions**. `.github/workflows/docs-site.yml` then builds and deploys the site at every push to `main` that touches the documentation or the Web UI. Run it manually from the Actions tab.
+
+## Releases
+
+A release is a signed tag `vX.Y.Z` on `main` and a GitHub release for it. `cactus update` installs only a tag signed by a key in `.github/release-signers` of the version the user already has, so that file must list the release key before the first signed release goes out.
+
+Once, the release key (an SSH key used only for this, with a passphrase):
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/cactus-release -C cactus-release
+echo "release@cactus namespaces=\"git\" $(cat ~/.ssh/cactus-release.pub)" > .github/release-signers
+git add .github/release-signers && git commit -m "chore(release): the release signing key"
+```
+
+Each release:
+
+1. Set the version in `pyproject.toml` and `src/__init__.py`, update the statuses in `PROMPT.md`, commit.
+2. Tag it, signed: `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/cactus-release" tag -s v0.3.0 -m "Cactus 0.3.0"`, check it with `git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag v0.3.0`, push `main` and the tag.
+3. On GitHub, make a release from the tag. Its notes **start with the main changes as bullets**: the Web UI's banner and Updates page show the first six, as plain text, so each bullet stands alone. A release that fixes a vulnerability has a `## Security` heading, which marks it as a security fix everywhere; say there what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
+
+Never move or delete a published tag: `cactus update` refuses a release tag that changed. A mistake gets a new version. To change the release key, add the new one to `.github/release-signers` in a release signed with the old one, then sign with the new one from the next release; remove the old one later.
+
+## Handling a vulnerability report
+
+Reports arrive privately on the repository's **Security** tab: turn on **Settings → Code security → Private vulnerability reporting** when the repository is published. [SECURITY.md](../SECURITY.md) is what reporters are promised.
+
+1. Acknowledge within 7 days; agree on the severity with the reporter.
+2. Fix it in the advisory's temporary private fork, with its tests. Commit messages and the fix's pull request say what changed, not how to exploit it.
+3. Release it (above) with a `## Security` section in the notes, then publish the advisory the same day, with a CVE from GitHub when the impact warrants one, and the reporter's credit unless they declined.
+4. A vulnerability reported in a public issue: edit the issue down to a pointer to SECURITY.md (or delete it), and carry on privately.
 
 ## Adding an agent, an editor or a platform
 

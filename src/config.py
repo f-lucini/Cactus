@@ -70,6 +70,12 @@ DEFAULT_BUDGET_ENFORCE = False
 # model the question and the documentation, never session data.
 DEFAULT_ASSISTANT = True
 
+# `update_check:`: once a day the Web UI's server (and `cactus start`, in the
+# background) asks GitHub for the latest release (updates.py): an anonymous
+# GET that sends nothing about the user or the sessions. On by default, since
+# a release may fix a security issue; installing it is always the user's step.
+DEFAULT_UPDATE_CHECK = True
+
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py:
@@ -244,7 +250,7 @@ KNOWN_KEYS = {
     "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
-    "assistant", "allowed_tools",
+    "assistant", "allowed_tools", "update_check",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -634,6 +640,8 @@ class Config:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     # The Web UI's help assistant (assistant.py).
     assistant: bool = DEFAULT_ASSISTANT
+    # Ask GitHub for the latest release once a day (updates.py).
+    update_check: bool = DEFAULT_UPDATE_CHECK
     # The organization settings file this config came from (`--org NAME`), and
     # where such files live. Recorded so the UI can show and switch between them.
     org: Optional[str] = None
@@ -955,6 +963,10 @@ class Config:
             if not isinstance(data["assistant"], bool):
                 raise ValueError("assistant must be true or false")
             config.assistant = data["assistant"]
+        if "update_check" in data:
+            if not isinstance(data["update_check"], bool):
+                raise ValueError("update_check must be true or false")
+            config.update_check = data["update_check"]
 
         analysis = data.get("analysis")
         _resolve_analysis_engine(config, explicit=isinstance(analysis, dict) and analysis.get("engine") is not None)
@@ -2045,6 +2057,7 @@ class Layout:
         workspaces/<hash>/active.json          pid of the running session, if any
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
+        update-check.json                      the last check for a new release (updates.py), host only
 
     Credentials are per session, so two sessions on the same project can run
     with different policies; agent state is per workspace, so a project keeps

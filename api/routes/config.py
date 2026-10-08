@@ -30,6 +30,7 @@ from cactus.config import (
     DEFAULT_ANALYSIS_LEVEL,
     DEFAULT_ANALYSIS_NOTIFY,
     DEFAULT_ASSISTANT,
+    DEFAULT_UPDATE_CHECK,
     DEFAULT_BUDGET_ENFORCE,
     DEFAULT_CHECK_ACCESS_NOT_GRANTED,
     DEFAULT_CONFIG_PATH,
@@ -173,6 +174,7 @@ DEFAULTS: dict[str, Any] = {
     "egress_modes": list(EGRESS_MODES),
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE, "pricing_profile": None},
     "assistant": DEFAULT_ASSISTANT,
+    "update_check": DEFAULT_UPDATE_CHECK,
     # What an allowlist session always reaches (egress.py), shown locked next to `allow`.
     "egress_builtin": {"aws": list(AWS_HOSTS), "claude": list(CLAUDE_HOSTS), "editor": list(EDITOR_HOSTS),
                        # By agent (its sign-in, auth: login) and by editor (its server and extensions).
@@ -348,6 +350,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         budget={"agent_tokens": config.budget.agent_tokens, "aws_usd": config.budget.aws_usd,
                 "enforce": config.budget.enforce, "pricing_profile": config.budget.pricing_profile},
         assistant=config.assistant,
+        update_check=config.update_check,
         org=org,
         active_org=read_active_org(),
         orgs_dir=str(config.orgs_dir),

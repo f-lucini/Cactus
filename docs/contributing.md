@@ -5,6 +5,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 **Topics**
 
 - [What is tested where](#what-is-tested-where)
+- [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Issues and pull requests](#issues-and-pull-requests)
 - [Tests for a change](#tests-for-a-change)
 - [Static analysis](#static-analysis)
@@ -14,6 +15,10 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 ## What is tested where
 
 Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
+
+## Reporting a vulnerability
+
+Not in an issue: report it privately, on the repository's **Security** tab (**Report a vulnerability**). [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. A fix for a reported vulnerability is prepared in the advisory's private fork, not in a public pull request.
 
 ## Issues and pull requests
 

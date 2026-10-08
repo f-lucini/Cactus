@@ -29,6 +29,7 @@ import type {
   SessionSummary,
   SessionTimeline,
   StartSessionOptions,
+  UpdateStatus,
 } from './types';
 import { authHeaders } from './auth';
 import type { ThemeMode } from './ui';
@@ -230,6 +231,21 @@ export async function getPreferences(): Promise<{ theme: ThemeMode }> {
 
 export async function savePreferences(preferences: { theme: ThemeMode }): Promise<{ theme: ThemeMode }> {
   return apiFetch('/preferences', { method: 'PUT', body: JSON.stringify(preferences) });
+}
+
+/** The last check for a new release; the server checks again in the background once a day. */
+export async function getUpdates(): Promise<UpdateStatus> {
+  return apiFetch('/updates');
+}
+
+/** Ask GitHub now, even with update_check off. */
+export async function checkUpdates(): Promise<UpdateStatus> {
+  return apiFetch('/updates/check', { method: 'POST' });
+}
+
+/** No banner for this release; a newer one brings it back. */
+export async function dismissUpdate(version: string): Promise<UpdateStatus> {
+  return apiFetch('/updates/dismiss', { method: 'POST', body: JSON.stringify({ version }) });
 }
 
 export async function getNotifications(unreadOnly = false): Promise<NotificationList> {

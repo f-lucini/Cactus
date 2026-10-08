@@ -33,6 +33,18 @@ def no_host_login(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """No test asks GitHub for releases: `cactus start` would, in the background, from a clone of it."""
+    from cactus import updates
+
+    def offline(repo):
+        raise OSError("no network in unit tests")
+
+    monkeypatch.setattr(updates, "fetch", offline)
+    monkeypatch.setattr(updates, "check_in_background", lambda config, layout=None: None)
+
+
+@pytest.fixture(autouse=True)
 def no_host_git_identity(monkeypatch):
     """The developer's own ~/.gitconfig must not reach a test session (gitaccess.host_identity)."""
     from cactus import gitaccess

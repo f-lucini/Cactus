@@ -1,7 +1,8 @@
 /**
  * Main App component for the Cactus Web UI.
  *
- * Four pages behind a hash (#/sessions, #/reports, #/settings, #/docs): no
+ * Pages behind a hash (#/sessions, #/permissions, #/reports, #/settings,
+ * #/docs, and #/updates, reached from its banner and the sidebar's link): no
  * router dependency, and any path the API serves the SPA on lands here.
  * Layout is a fixed sidebar (logo, nav, connection status, theme switch, and
  * at its bottom right the help assistant) plus the page.
@@ -13,7 +14,9 @@ import { PermissionsPage } from './pages/PermissionsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
+import { UpdatesPage } from './pages/UpdatesPage';
 import { NotificationBanner } from './components/NotificationBanner';
+import { UpdateBanner } from './components/UpdateBanner';
 import { AssistantButton } from './components/AssistantPanel';
 import { Logo } from './components/Logo';
 import { useNotifications, useWebSocket } from './hooks';
@@ -22,7 +25,7 @@ import { authHeaders } from './auth';
 import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
-type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs';
+type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs' | 'updates';
 
 // The API revision this build relies on (api/main.py API_REVISION). A server
 // started before an upgrade reports a lower one: the page asks for a restart
@@ -45,7 +48,7 @@ const ACRONYM_LINE2 = 'Temporary User Sessions';
 
 function pageFromHash(): Page {
   const h = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0];
-  return h === 'permissions' || h === 'reports' || h === 'settings' || h === 'docs' ? h : 'sessions';
+  return h === 'permissions' || h === 'reports' || h === 'settings' || h === 'docs' || h === 'updates' ? h : 'sessions';
 }
 
 export function App() {
@@ -203,7 +206,10 @@ export function App() {
             <ThemeSwitch current={theme} onChange={chooseTheme} />
           </div>
           <AssistantButton />
-          <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
+          <div style={styles.footerRow}>
+            <a href="#/updates" style={styles.link}>Updates</a>
+            <a href="/api/openapi.json" target="_blank" rel="noopener" style={styles.link}>API schema</a>
+          </div>
         </div>
       </aside>
 
@@ -217,12 +223,15 @@ export function App() {
         )}
         {/* Shows only when a finished analysis found something dangerous. */}
         <NotificationBanner refreshKey={alertsVersion} onOpenReports={() => { window.location.hash = '#/reports'; }} />
+        {/* Shows only when a newer release is known and not dismissed. */}
+        {page !== 'updates' && <UpdateBanner />}
         <ErrorBoundary key={page}>
           {page === 'sessions' && <SessionsPage />}
           {page === 'permissions' && <PermissionsPage />}
           {page === 'reports' && <ReportsPage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'docs' && <DocsPage />}
+          {page === 'updates' && <UpdatesPage />}
         </ErrorBoundary>
       </main>
     </div>

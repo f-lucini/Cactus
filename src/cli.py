@@ -40,7 +40,7 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 # In the order of the help: the everyday command first, the one-off setup last.
 # `report` is the earlier name of `scan`, still accepted (and still what a
 # session started before the rename runs on its own afterwards).
-COMMANDS = ("start", "stop", "scan", "setup", "report")
+COMMANDS = ("start", "stop", "scan", "setup", "update", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -55,6 +55,7 @@ COMMAND_HELP = {
     "stop": ("<workspace>", "stop the session running on a workspace"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
     "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
+    "update": ("", "install the latest release, once you have seen what changes"),
 }
 
 # The KEY=VALUE options of `start`: flag -> (its dest, the config section any
@@ -351,6 +352,17 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(setup)
     setup.set_defaults(func=cmd_setup)
 
+    update = _command(
+        sub, "update", help=COMMAND_HELP["update"][1], usage="cactus update [--check] [-y]",
+        description="Fetch the releases, check the newest one's signature against the signers of the version\n"
+                    "installed, show what changes and, once you say yes, install it. Nothing runs on its own.",
+    )
+    update.add_argument("--check", action="store_true", help="only say whether a newer release exists")
+    update.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
+    update.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    _help_option(update)
+    update.set_defaults(func=cmd_update)
+
     return parser
 
 
@@ -389,6 +401,10 @@ def cmd_start(args: argparse.Namespace) -> int:
         raise ValueError("--git ssh_key=true: the config sets no git.ssh_key")
     if "git_credentials" in grouped:
         config.keep_git_tokens(grouped["git_credentials"])
+    from . import updates  # a newer release: one line, from the last check; the next one runs in the background
+    if line := updates.notice(config):
+        print(line)
+    updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None,
@@ -572,6 +588,34 @@ def cmd_setup(args: argparse.Namespace) -> int:
         where = (f"{orgs_dir / (plan.client_org + '.yaml')} already exists and was left alone; merge by hand"
                  if plan.client_org else "pass --org NAME, or set client.org in the setup file, to have them written")
         print(f"\nClient settings that match ({where}):\n{text}")
+    return 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import updates
+
+    config = Config.load(config_path=args.config)
+    if args.check:
+        info = updates.check(config, force=True)
+        if not info["repository"]:
+            print("No release channel: this installation is not a clone of a GitHub repository.")
+            return 1
+        if info["error"]:
+            print(f"Error: {info['error']}", file=sys.stderr)
+            return 1
+        for release in info["newer"]:
+            print(f"Cactus {release['version']}{' (security fix)' if release['security'] else ''}: {release['url']}")
+            for line in release["highlights"]:
+                print(f"  - {line}")
+        print(f"You have {info['current']}: " + ("run `cactus update` to install the latest." if info["newer"]
+                                                 else "the latest release."))
+        return 0
+    updates.check(config, force=True)  # the highlights shown before the question
+    try:
+        updates.update(config, assume_yes=args.yes)
+    except updates.UpdateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

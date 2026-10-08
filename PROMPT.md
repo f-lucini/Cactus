@@ -121,6 +121,12 @@ The agent must write its transcript, and whatever it runs can write it too (same
 - **Live monitoring**: a thread in the session's host process triages new activity with a small model; windows without AWS activity, requests or refusals cost nothing; the final report reuses the reviews.
 - **Budget**: counted on the host every minute, tokens from the journal (no model), the AWS spend from the monitor's review of each window (no extra call). Over a limit the user is notified and offered stop/revoke; the tool acts on its own only with `budget.enforce`, set beforehand by the user.
 
+### 4.10 Releases, updates and vulnerability reports
+
+- **Releases** are SSH-signed git tags `vX.Y.Z` with a GitHub release whose notes start with the highlights as bullets and carry a `Security` heading for a security fix.
+- **Knowing** is automatic, **installing** never is: a daily anonymous request to GitHub's API (`update_check`, on by default) fills a cache read by the Web UI's banner, its Updates page and `cactus start`; `cactus update`, run by the user, verifies the newest tag against the signers listed by the version already installed (`.github/release-signers` at HEAD), shows the highlights and the commits, asks, fast-forwards and reinstalls. Refused while a session runs or the checkout has local changes.
+- **Vulnerabilities** are reported privately (GitHub's private vulnerability reporting, SECURITY.md), fixed in the advisory's private fork, released with a `Security` section, and the advisory published the same day; only the latest release is supported.
+
 ## 5. Stories
 
 ### Main ✅
@@ -171,6 +177,8 @@ The agent must write its transcript, and whatever it runs can write it too (same
 - ✅ **E18. Install script** (`install.sh`, WSL, Linux with apt, macOS with Homebrew): checks git, Python with venv, the AWS CLI v2, a running container engine, the editor (`--ide`, VS Code by default) and its attach extension (Kiro: Open Remote - SSH 0.4.0 or later, from its marketplace), installs what is missing after asking (`--yes`, `--check`), installs cactus in a venv and puts its commands on the PATH; what needs root or Windows' side is printed for the user. Tested on WSL (check mode) and in an Ubuntu 24.04 container (full install).
 - ✅ **E19. Session timeline in the Web UI**: a session's chat (from the journal), its CloudTrail calls (from the last scan's `evidence.json`: no AWS call), its permission requests (when answered, and those waiting) and its refusals (egress proxy, `allowed_tools`) on one time axis, one lane each, with a list of the same points below; denials stand out (shape and colour) and can be shown alone. A session not scanned yet says so and offers the scan. Read on the host with the report's readers and caps, shown as text only.
 - ✅ **E20. Documentation site** (GitHub Pages, free for a public repository): the Web UI's Documentation page on its own, no sidebar and no API (`python -m api.docs_site`, `.github/workflows/docs-site.yml`): the pages as the API serves them, written once as JSON by the same code; the search run in the browser by the API's rules; links to repository files opened on GitHub at the built commit; host paths left out. The local Web UI is unchanged. Not published yet: waits for the repository on GitHub.
+- ✅ **E21. Update check and `cactus update`** (`update_check`, on by default; Settings → Advanced): once a day, from the Web UI's server or in the background of `cactus start`, one anonymous request to GitHub's releases API for the repository the checkout was cloned from (`origin` on github.com; a fork checks its own); the answer type-checked, clipped, reduced to plain-text highlights (the notes' first bullets) and a security flag (a `Security` heading), the links built on the host; cached in `~/.cactus/update-check.json`. A banner on every page (red for a security fix, dismissable until the next release), an Updates page (from the banner and the sidebar: versions, highlights, release notes link, Check now, how to install), one line at `cactus start`, `cactus update --check`. `cactus update`: in the git checkout, no session running and no local changes; `git fetch --tags` (a moved tag is refused); the newest release tag must carry an SSH signature by a key in `.github/release-signers` of HEAD, the version installed (trust passes from release to release); highlights, commit count and notes shown, then a question; fast-forward (the branch stays), `pip install -e`, `npm ci && npm run build` when the Web UI was built. Tested with real git repositories and SSH-signed tags (good, other key, unsigned, a new key listed only by the release). Not done: the release key and the first signed release (wait for the repository on GitHub); the VS Code extension shows no banner and is rebuilt by hand.
+- ✅ **E22. Vulnerability reports**: `SECURITY.md` (private reporting on the repository's Security tab, what counts, what to include, 7 days to acknowledge, a fix within 30 days for critical and high, publication within 90, latest release only), linked from the README, Contributing, the update docs and a bug report template that points away from public issues; the maintainers' steps in Development (Releases, Handling a vulnerability report). Not done: turning on private vulnerability reporting, when the repository is published.
 
 ### Low priority (future work, only on explicit request, one item at a time)
 
@@ -201,6 +209,7 @@ The agent must write its transcript, and whatever it runs can write it too (same
 
 - No AWS-hosted runtime components: no Lambda, no CloudWatch pipelines, no IAM Roles Anywhere. (The Athena table of E4 is optional, read-only reporting over logs that already exist.)
 - No proxy that re-signs requests.
+- No automatic update: Cactus says a release exists; the user installs it with `cactus update`.
 - No network listener reachable from the network (the Web UI API binds to 127.0.0.1); the only listener a container can reach is its own session's egress proxy, on the session's internal Docker network.
 - No decision on the user's behalf: checks and reviews advise, the user answers. The one exception is one the user makes beforehand: `budget.enforce`.
 
@@ -216,12 +225,13 @@ api/                   local API for the Web UI and the VS Code extension
 ui/web, ui/vscode-extension
 templates/             CloudFormation: the cactus role, the Athena audit table
 examples/              annotated cactus.yaml, setup files, policies
-docs/                  user guide: getting started, AWS setup, CLI, UI, sign-in, the features (policies, requests, reports with monitoring, budget and the journal, container, network, git), reference (configuration, agents and editors, platforms and engines, troubleshooting); development.md, contributing.md
+docs/                  user guide: getting started, AWS setup, CLI, UI, sign-in, updating, the features (policies, requests, reports with monitoring, budget and the journal, container, network, git), reference (configuration, agents and editors, platforms and engines, troubleshooting); development.md, contributing.md
   design/              architecture and design: how each part works and why (no code details)
 tests/, tests/e2e/     unit tests (AWS stubbed, Docker faked); opt-in end-to-end scenarios by need and platform (WSL, Linux, macOS, Windows)
 tests/ui/              opt-in Web UI tests in a real browser (Playwright); the extension's are in ui/vscode-extension/src/test
 tests/infra/           throwaway AWS Spot machines (Scaleway for macOS) that run every suite on every platform
 AGENTS.md              orientation for coding agents working on this repository
+SECURITY.md            how to report a vulnerability, and what happens next
 ```
 
 ## 8. Definition of done

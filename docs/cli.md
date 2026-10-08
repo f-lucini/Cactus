@@ -18,6 +18,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus stop <workspace>` | Stops that workspace's session from any terminal, or cleans up after one whose process died |
 | `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
 | `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table |
+| `cactus update [--check] [-y]` | Shows a newer release and, once you say yes, installs it after checking its signature ([Updating](updating.md)); `--check` only lists what is new |
 
 One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 

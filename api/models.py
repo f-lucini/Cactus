@@ -515,6 +515,8 @@ class ConfigResponse(BaseModel):
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
     assistant: bool = True
+    # Ask GitHub for the latest release once a day (src/updates.py).
+    update_check: bool = True
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None

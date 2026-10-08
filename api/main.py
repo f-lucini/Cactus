@@ -24,7 +24,7 @@ from cactus.session import clean_up_orphans
 
 from . import auth
 from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse, UiAddress
-from .routes import assistant, config, docs, fs, notifications, preferences, reports, sessions
+from .routes import assistant, config, docs, fs, notifications, preferences, reports, sessions, updates
 from .security import (ALLOWED_HOSTS, PORTS, BrowserPortMiddleware, OriginGuardMiddleware,
                        SecurityHeadersMiddleware)
 from .session_manager import get_session_manager
@@ -118,6 +118,7 @@ app.include_router(docs.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(preferences.router, prefix="/api")
 app.include_router(assistant.router, prefix="/api")
+app.include_router(updates.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

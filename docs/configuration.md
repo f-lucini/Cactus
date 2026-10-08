@@ -117,6 +117,7 @@ See [Network access](egress.md) and [Git security](git.md).
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine; sends no session data |
+| `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](agents-and-editors.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain; for testing only |
 
@@ -139,4 +140,4 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
 | `claude-auth/`, `codex-auth/`, `kiro-auth/` | The shared logins | Copied into each workspace |
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
-| `analyzer-token`, `notifications.jsonl` | Optional analysis token; notifications | Never |
+| `analyzer-token`, `notifications.jsonl`, `update-check.json` | Optional analysis token; notifications; the last check for a new release | Never |

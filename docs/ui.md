@@ -118,13 +118,11 @@ Alerts are VS Code notifications, with **Revoke AWS session** or **Stop session*
 
 ## Updating
 
-After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources:
+A banner says when a new release is out, and the Updates page (at the bottom of the sidebar) shows what changes ([Updating](updating.md)). `cactus update` installs it, reinstalls the Python package and rebuilds the Web UI's page. Then rebuild the extension and restart the server:
 
 ```bash
-venv/bin/pip install -e '.[ui]'
-(cd ui/web && npm install && npm run build)             # then reload the page
-(cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
-cactus-ui --stop && cactus-ui                           # if the page asks for a server restart
+(cd ui/vscode-extension && npm ci && npm run package && code --install-extension cactus-*.vsix --force)
+cactus-ui --stop && cactus-ui                           # then reload the page
 ```
 
 The Web UI and the extension both say when they and the server come from different versions, with what to run; after reinstalling the extension, run **Developer: Reload Window**.

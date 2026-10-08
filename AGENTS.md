@@ -10,7 +10,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 | Area | Files |
 |---|---|
-| CLI (`start`, `stop`, `scan`, `setup`) — package `cactus` = directory `src/` | `src/cli.py` |
+| CLI (`start`, `stop`, `scan`, `setup`, `update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
 | Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
 | Session policies, escalation guard | `policies.py`, `escalation.py` |
@@ -20,6 +20,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | Chat journal: the host's copy of the transcripts, the hooks' records, tamper checks | `journal.py`, `container-bin/cactus-record`; read by `report.py` (`collect_chat`, `journal_findings`), `review.py`, `monitor.py` |
 | Activity report, live monitoring, session timeline | `report.py`, `monitor.py`, `timeline.py`, `analyzer.py` + `sandbox/` (locked-down Claude CLI), `identity.py`, `athena.py`, `bedrock.py`, `notify.py` |
 | Session budget (tokens from the journal, AWS spend from the monitor's review, alerts, `enforce`) | `budget.py`; wired in `session.py`, `monitor.py`, `context.py` |
+| Releases: the daily check for a new one, `cactus update` (signature against the installed version's signers) | `updates.py`, `api/routes/updates.py`, `ui/web/src/components/UpdateBanner.tsx`, `pages/UpdatesPage.tsx`; vulnerability reports: `SECURITY.md` |
 | Help assistant (Web UI): documentation sections picked on the host, the analyses' cheapest model | `assistant.py`, `sandbox/assistant-*`, `api/routes/assistant.py`, `ui/web/src/components/AssistantPanel.tsx` |
 | AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
