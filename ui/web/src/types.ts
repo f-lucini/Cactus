@@ -377,6 +377,8 @@ export interface EgressConfig {
   undeny?: string[];
   /** Also confine the analysis sandbox to the model's API. */
   analysis: boolean;
+  /** The network's own proxy, http://HOST:PORT, that the session's proxy goes through. */
+  upstream?: string | null;
 }
 
 export interface GitCredential {

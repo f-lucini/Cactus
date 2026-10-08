@@ -7,6 +7,7 @@ By default the container reaches the internet like any Docker container. With an
 - [Turning on the allowlist](#turning-on-the-allowlist)
 - [What is reachable](#what-is-reachable)
 - [Adding and removing hosts](#adding-and-removing-hosts)
+- [Behind a company proxy](#behind-a-company-proxy)
 - [Refused connections](#refused-connections)
 - [The analysis sandbox](#the-analysis-sandbox)
 - [Limits](#limits)
@@ -19,7 +20,7 @@ egress:
   mode: allowlist
 ```
 
-For one session: `--egress allowlist` or `--egress open`, or **Advanced → Network** in the Web UI's start form. The agent is told which hosts it can reach, and to report a refused host rather than work around it.
+For one session: `--egress allowlist` or `--egress open`, or **Launch options → Network** in the Web UI's start form. The agent is told which hosts it can reach, and to report a refused host rather than work around it.
 
 ## What is reachable
 
@@ -35,6 +36,8 @@ HTTPS only (port 443), for the session's own agents and editor: a Kiro session w
 | Yours | `egress.allow` |
 
 Plain HTTP, other ports and IP addresses are refused. A built-in name must resolve to a public address, not your network or the instance metadata service. The AWS CLI and SDKs, git, curl, Terraform, pip and Python pick up the proxy on their own. Claude Code's telemetry and Terraform's version check are off.
+
+Names do not resolve in the container, except its own network's (the proxy's): the proxy resolves a name, and only once the allowlist allows it. So a DNS lookup cannot carry data out either. This also holds on Docker Engine releases older than 26.0.0, 25.0.4 and 23.0.11, which let a container on an internal network resolve any name ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)); update Docker anyway.
 
 ## Adding and removing hosts
 
@@ -77,6 +80,24 @@ egress: {mode: allowlist, undeny: ["*.execute-api.*.amazonaws.com"]}
 
 For one session: `cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj`. **Anyone can own such an endpoint, so data can leave through it**: lift only what you need, preferably for one session.
 
+## Behind a company proxy
+
+If your network reaches the internet only through a proxy of its own, name it:
+
+```yaml
+egress:
+  mode: allowlist
+  upstream: http://proxy.corp.example:8080
+```
+
+The session's proxy still checks the allowlist first, then opens the connection through yours, by host name. Your proxy resolves the name (on such networks it is often the only one that can), so the check that a built-in name leads to a public address becomes its job; its own rules apply on top. The analysis sandbox's proxy goes through it too.
+
+For one session: `--egress upstream=http://proxy.corp.example:8080`. In the Web UI: **Settings → Network and git**, under the allowlist hosts.
+
+- **Only `http://HOST:PORT`**, without a user name or password: the setting is written into the session's directory, which is kept after the session for its report. If your proxy asks you to sign in (a password, NTLM, Kerberos), run a local helper that signs in for you, such as [Px](https://github.com/genotrance/px) or [Cntlm](https://cntlm.sourceforge.net/), and point `upstream` at it. For a helper on your own machine use `http://host.docker.internal:PORT`, with the helper listening on Docker's bridge address rather than `127.0.0.1` only.
+- **Open sessions** (`egress: open`) do not use it: the container gets the proxy settings of your Docker client, if you set them (`proxies` in `~/.docker/config.json`).
+- **Docker itself** pulls and builds images with the proxy configured for the Docker engine, not this one: see Docker's documentation.
+
 ## Refused connections
 
 A refused connection gets HTTP `403` and the reason (`example.org is not reachable from this session: not on this session's allowlist`). Every decision is logged in `~/.cactus/sessions/<id>/egress/log/egress.jsonl`. Refusals are a finding in the [activity report](reports.md#what-a-report-contains). Refusals to many hosts (an agent probing for a way out) raise a notification. With [live monitoring](reports.md#live-monitoring), one refusal gets the next window reviewed.
@@ -94,10 +115,9 @@ With `auth: bedrock` the sandbox always runs behind it, whatever `egress.analysi
 
 ## Limits
 
-- **Allowed services are still a way out.** The proxy sees host names, not content (no TLS inspection). Anyone can own an S3 bucket, and a request can name another site on the same CDN. In AWS, add a data perimeter to the session policy, for example a deny on writes whose `aws:ResourceAccount` is not yours.
+- **Allowed services are still a way out.** The proxy sees host names, not content (no TLS inspection). Anyone can own an S3 bucket, and a request can name another site on the same CDN. Against copies made with the session's own credentials (`aws s3 cp` to someone else's bucket, which never passes through the proxy as data), add a data perimeter to the session policy: [Keeping data in your accounts](session-policies.md#keeping-data-in-your-accounts). Nothing here stops a request signed with keys the agent was handed, or a presigned URL: to the proxy they look like any other AWS call.
 - **HTTPS through the proxy only.** A tool that ignores `HTTPS_PROXY` gets no connection.
-- **No corporate upstream proxy** yet. If your network requires one, the allowlist cannot reach the internet.
-- **DNS.** Depending on the Docker version, the container may still resolve names it cannot connect to.
+- **A company proxy that asks for a sign-in** needs a local helper ([above](#behind-a-company-proxy)).
 
 ## How it works
 

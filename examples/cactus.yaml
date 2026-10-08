@@ -158,6 +158,8 @@ egress:
   #   ["*.execute-api.*.amazonaws.com"]  (anyone can own such an endpoint: data can leave through it)
   packages: true            # allowlist: also PyPI, npm and the Terraform registry
   analysis: false           # confine the analysis sandbox to the model's API too
+  # upstream: http://proxy.corp.example:8080   # your network's own proxy, which allowlist
+  #   sessions go through; no password (a local helper signs in: docs/egress.md)
 
 # Git in the container reads only the configuration cactus writes; your host
 # git config and credentials are never used.

@@ -177,6 +177,14 @@ EGRESS_MODES = (EGRESS_OPEN, EGRESS_ALLOWLIST)
 # An allowlist entry: a host name, or *.domain for every name below it.
 EGRESS_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$")
 MAX_EGRESS_HOSTS = 100
+# `egress.upstream`: the network's own proxy (a company's), which the session's
+# proxy then goes through, as `http://host:port`. No credentials: the proxy's
+# allowlist file sits in the session directory, kept after the session for the
+# report, and a password there would outlive it. A proxy that wants a sign-in
+# is reached through a local helper that adds it (Px, Cntlm).
+EGRESS_UPSTREAM_PATTERN = re.compile(
+    r"^http://(?P<host>[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])"
+    r":(?P<port>[0-9]{1,5})/?$")
 # Names under amazonaws.com that resolve to whoever owns the resource: EC2
 # instances, load balancers, API Gateway and AppSync endpoints. Refused even
 # though *.amazonaws.com is allowed, unless `egress.undeny` lifts one (a way
@@ -513,7 +521,8 @@ class EgressConfig:
     hosts of `git.credentials`, and `allow`. `deny` takes any of those back, a
     built-in one included; `packages: false` drops that whole group. `undeny`
     lifts entries of the built-in deny list (AWS_DENY). `analysis` confines
-    the analysis sandbox to the model's API the same way.
+    the analysis sandbox to the model's API the same way. `upstream` is the
+    proxy the network requires, which the session's proxies go through.
     """
 
     mode: str = EGRESS_OPEN
@@ -525,6 +534,8 @@ class EgressConfig:
     undeny: list[str] = field(default_factory=list)
     packages: bool = True
     analysis: bool = False
+    # The network's own proxy, `http://host:port` (EGRESS_UPSTREAM_PATTERN), or None.
+    upstream: Optional[str] = None
 
     @property
     def allowlist(self) -> bool:
@@ -1657,14 +1668,14 @@ def apply_settings(data: dict[str, Any], settings: Sequence[str]) -> None:
 
 
 def parse_egress(value: Any) -> EgressConfig:
-    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny, packages, analysis}."""
+    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny, packages, analysis, upstream}."""
     if value is None:
         return EgressConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis"})
+    unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis", "upstream"})
     if unknown:
         raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
     egress = EgressConfig()
@@ -1695,6 +1706,13 @@ def parse_egress(value: Any) -> EgressConfig:
             if not isinstance(value[key], bool):
                 raise ValueError(f"egress.{key} must be true or false")
             setattr(egress, key, value[key])
+    upstream = value.get("upstream")
+    if upstream is not None:
+        match = EGRESS_UPSTREAM_PATTERN.match(upstream.lower()) if isinstance(upstream, str) else None
+        if not match or not 0 < int(match["port"]) < 65536:
+            raise ValueError("egress.upstream must be http://HOST:PORT, the proxy your network requires "
+                             "(no user name or password: see the docs, Network access)")
+        egress.upstream = upstream.lower().rstrip("/")
     return egress
 
 

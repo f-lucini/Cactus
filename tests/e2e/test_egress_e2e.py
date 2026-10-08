@@ -62,6 +62,13 @@ class TestAllowlist:
         assert status(container, "https://pypi.org/simple/", "--noproxy '*'").startswith("exit")
         assert status(container, "http://169.254.169.254/latest/meta-data/", "--noproxy '*'").startswith("exit")
 
+    def test_names_outside_the_network_do_not_resolve(self, session):
+        """A DNS query is a way out too (data in the name): only the proxy resolves, and only what it lets through."""
+        container = session["container"]
+        assert container.sh("getent hosts example.org", check=False).returncode != 0
+        assert container.sh(f"getent hosts {proxy_name(session['ws_hash'])}", check=False).returncode == 0
+        assert container.inspect()["HostConfig"]["Dns"] == ["192.0.2.1"]
+
     def test_plain_http_is_refused(self, session):
         assert status(session["container"], "http://example.com/") == "403"
 

@@ -30,10 +30,21 @@ registry on the company network); built-in names must resolve to public ones.
 What it does not do: inspect TLS. An allowed service is still a way out -
 anyone can own an S3 bucket - so the allowlist narrows where data can go, it
 does not make exfiltration impossible. Pair it with a data perimeter in the
-session policy (aws:ResourceAccount) when that matters.
+session policy (aws:ResourceAccount; docs/session-policies.md has one) when
+that matters.
 
 `egress.analysis` puts the analysis sandbox behind a proxy of its own that
 allows only the model's API.
+
+`egress.upstream` is for networks that reach the internet only through a
+proxy of their own (a company's): both proxies then open their tunnels
+through it, with the name, and that proxy resolves it. The allowlist is still
+checked here first; the check that a built-in name leads to a public address
+becomes the upstream's, since a network with such a proxy often resolves no
+outside name at all.
+
+The work container's own DNS leads nowhere (devcontainer.NO_DNS): a query is
+a way out too, and only names the proxy lets through are ever resolved.
 """
 
 import fnmatch
@@ -79,6 +90,9 @@ PACKAGE_HOSTS = (
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
     "registry.terraform.io", "releases.hashicorp.com",
 )
+
+# The name of the host machine for a container, as `egress.upstream` may use it.
+HOST_GATEWAY_NAME = "host.docker.internal"
 
 MAX_LOG_ENTRIES = 5000
 MAX_FIELD = 253
@@ -152,6 +166,7 @@ def session_policy(config: Config, approved: Sequence[str] = ()) -> dict[str, An
         # Only what the user named may resolve to a private address.
         "allow_private": user,
         "ports": [443],
+        "upstream": upstream_target(config),
     }
 
 
@@ -179,7 +194,12 @@ def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
                                   else (f"bedrock-runtime.{region}.amazonaws.com", f"bedrock.{region}.amazonaws.com"))
     else:
         hosts = CODEX.login_hosts if config.analysis.codex else CLAUDE_HOSTS
-    return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443]}
+    return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443], "upstream": upstream_target(config)}
+
+
+def upstream_target(config: Config) -> Optional[str]:
+    """`egress.upstream` as the proxy's `host:port`, or None (config.py checked the URL)."""
+    return config.egress.upstream.removeprefix("http://") if config.egress.upstream else None
 
 
 def proxy_name(key: str) -> str:
@@ -251,6 +271,10 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
         ]
         if hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]  # owns the log directory
+        if (policy.get("upstream") or "").startswith(f"{HOST_GATEWAY_NAME}:"):
+            # An upstream on this machine (a sign-in helper): Docker Desktop
+            # knows the name, Docker Engine and podman need it mapped.
+            args += ["--add-host", f"{HOST_GATEWAY_NAME}:host-gateway"]
         return [*args, PROXY_IMAGE]
 
     result = devcontainer._docker(*command())

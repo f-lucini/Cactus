@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "KeepDataInThisAccount",
+      "Effect": "Deny",
+      "Action": [
+        "s3:PutObject",
+        "sqs:SendMessage",
+        "sns:Publish",
+        "lambda:InvokeFunction",
+        "events:PutEvents",
+        "kinesis:PutRecord",
+        "kinesis:PutRecords",
+        "firehose:PutRecord",
+        "firehose:PutRecordBatch",
+        "dynamodb:PutItem",
+        "dynamodb:BatchWriteItem"
+      ],
+      "Resource": "*",
+      "Condition": {"StringNotEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}}
+    }
+  ]
+}

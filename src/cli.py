@@ -275,7 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--ide", choices=sorted(EDITORS), metavar="NAME", default=None,
                        help=f"the editor: {', '.join(EDITORS)}")
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
-                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL")
+                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
                        help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY")
     start.add_argument("--scan", action="append", metavar="KEY=VALUE,...",

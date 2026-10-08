@@ -40,7 +40,7 @@ from typing import Any, Callable, Optional
 from .agents import CLAUDE_CODE, CODEX, Agent, bedrock_env, toml_string
 from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
 from .credentials import atomic_write, profile_credentials, write_credential_file
-from .devcontainer import bind_mount
+from .devcontainer import NO_DNS, bind_mount
 from .host import limits_refused, resource_limits
 from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
 
@@ -459,7 +459,8 @@ def _locked_down_run(name: Optional[str], network: Optional[str], env: Optional[
     if name:
         command += ["--name", name]
     if network:
-        command += ["--network", network]
+        # Only behind the egress proxy, on an internal network: no name outside it resolves.
+        command += ["--network", network, "--dns", NO_DNS]
     for key, value in (env or {}).items():  # proxy settings: not secrets
         command += ["-e", f"{key}={value}"]
     if hasattr(os, "getuid"):

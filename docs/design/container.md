@@ -28,6 +28,8 @@ With `egress: allowlist`, the container sits on an internal network with no rout
 - **Minimal.** Standard-library Python, read-only, unprivileged. It resolves each name itself and connects to the address it checked, refusing built-in names that resolve to private addresses or the metadata service.
 - **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints), since data could leave through them. Only you lift one, with `egress.undeny`.
 - **Hosts approved mid-session** reach the proxy through its allowlist file, which the host rewrites and the proxy reads again when it changes, from a directory mounted read-only. The request travels on the `cactus-perm` channel, so there is no new listener or command, and the agent cannot write the file the proxy reads.
+- **No DNS out.** A lookup can carry data in the name it asks for. The container gets a DNS server that leads nowhere (a documentation-only address, never a loopback one), so only names on its own network resolve: Docker's resolver sends any other name to that server, from the container's network, which has no route out. Without it, engines older than 26.0.0 forwarded such lookups through the host (CVE-2024-29018). Only the proxy resolves, and only names it lets through.
+- **Behind a company proxy** (`egress.upstream`), the proxy checks the allowlist as before, then asks that proxy for a tunnel, by name. Such networks often resolve no outside name, so the address check is the company proxy's. No credentials in the setting: the allowlist file outlives the session for its report, and a password there would too; a local helper (Px, Cntlm) signs in instead, which also covers NTLM and Kerberos without code here.
 
 ## Agents
 
