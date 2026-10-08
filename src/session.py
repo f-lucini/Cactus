@@ -317,6 +317,11 @@ def option_settings(options: dict[str, Any]) -> list[str]:
         items.append(f"git.credentials+={json.dumps(tokens)}")
     if options.get("git_ssh_key") is False:
         items.append("git.ssh_key=")
+    if options.get("git_clone") is not None:
+        items.append(f"git.clone={json.dumps(options['git_clone'])}")
+    if options.get("git_push_branches"):
+        # Instead of the config's: the default (agent/*) is no list to add to.
+        items.append(f"git.push_branches={json.dumps(list(options['git_push_branches']))}")
     return items
 
 

@@ -98,6 +98,7 @@ export interface StartSessionOptions {
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
+  git_clone?: boolean | null; // --git clone=BOOL: work on a copy of the repository
   launch_ide?: boolean;
   create_workspace?: boolean;
   config_path?: string | null;
@@ -139,6 +140,8 @@ export interface ConfigInfo {
     agents?: { value: string; label: string; experimental?: boolean }[];
     ides?: { value: string; label: string; attach?: string; extension?: string; experimental?: boolean }[];
   };
+  /** git.clone: whether sessions work on a copy of the repository (absent from older servers). */
+  git?: { clone?: boolean };
   config_path: string;
   config_exists: boolean;
   /** The organization settings file in use, when one is selected. */

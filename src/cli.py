@@ -66,15 +66,15 @@ GROUPED_OPTIONS: dict[str, tuple[str, Optional[str], dict[str, str]]] = {
     "--egress": ("egress", "egress", {"allow": "egress_allow", "deny": "egress_deny", "undeny": "egress_undeny",
                                       "packages": "egress_packages"}),
     "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",  # an option name  # nosec B105
-                             "host_config": "git_host_config"}),
+                             "host_config": "git_host_config", "clone": "git_clone", "push_branches": "git_push_branches"}),
     "--scan": ("scan", "analysis", {"after": "report_after", "every": "monitor_every"}),
 }
 LIST_OPTIONS = ("tools", "extensions", "egress_allow", "egress_deny", "egress_undeny", "git_credentials",
-                "git_host_config")
+                "git_host_config", "git_push_branches")
 NUMBER_OPTIONS = {"token_budget": int, "aws_budget": float, "report_after": int, "monitor_every": int}
 # Recorded next to start_options' own, under the names the Web UI's form sends.
 RECORDED_OPTIONS = ("egress_allow", "egress_deny", "egress_undeny", "egress_packages", "git_identity",
-                    "git_host_config", "git_ssh_key")
+                    "git_host_config", "git_ssh_key", "git_clone", "git_push_branches")
 ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
 IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
 
@@ -278,7 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
                        help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
-                       help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY")
+                       help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY, "
+                            "clone=BOOL, push_branches=GLOB")
     start.add_argument("--scan", action="append", metavar="KEY=VALUE,...",
                        help="after=MIN (when the session ends), every=MIN (while it runs)")
     start.add_argument("--policy-file", action="append", metavar="[PROFILE=]PATH",
@@ -492,7 +493,7 @@ def _set_option(options: dict[str, Any], settings: list[str], flag: str, key: st
             options[name] = _bool(raw)
         except ValueError:
             settings.append(f"git.ssh_key={raw}")
-    else:  # egress_packages
+    else:  # egress_packages, git_clone
         try:
             options[name] = _bool(raw)
         except ValueError:

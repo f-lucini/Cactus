@@ -876,6 +876,18 @@ class TestOriginAndHost:
         r = client.post("/api/sessions", json={**base, "git_ssh_key": True})
         assert r.status_code == 400 and "sets no git.ssh_key" in r.json()["detail"]
 
+        # Clone mode for one session, with its own branches instead of the config's (agent/*).
+        r = client.post("/api/sessions", json={**base, "git_clone": True, "git_push_branches": ["fix/*", "agent/*"]})
+        assert r.status_code == 202, r.text
+        assert seen["config"].git.clone is True and seen["config"].git.push_branches == ["fix/*", "agent/*"]
+        assert seen["options"]["git_clone"] is True and seen["options"]["git_push_branches"] == ["fix/*", "agent/*"]
+        cfg.write_text("git: {clone: true}\n")
+        r = client.post("/api/sessions", json={**base, "git_clone": False})
+        assert r.status_code == 202 and seen["config"].git.clone is False
+        r = client.post("/api/sessions", json={**base, "git_push_branches": ["../main"]})
+        assert r.status_code == 400 and "git.push_branches must be" in r.json()["detail"]
+        assert client.post("/api/sessions", json={**base, "git_clone": "yes"}).status_code == 422
+
     def test_start_session_takes_settings_undeny_and_tokens_of_its_own(self, client, monkeypatch, tmp_path):
         """--set items, egress_undeny and git_tokens: laid over the file and checked by its parsers."""
         seen = {}

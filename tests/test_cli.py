@@ -448,6 +448,7 @@ class TestCommands:
         main(["start", str(tmp_path), "-c", str(cfg),
               "--egress", "allowlist,allow=b.example.com,packages=false", "--egress", "analysis=false",
               "--git", "identity=Ada Lovelace <ada@example.com>,ssh_key=false,host_config=pull.rebase",
+              "--git", "clone=true,push_branches=fix/*",
               "--scan", "after=5,every=15,level=low", "-b", "enforce=true"])
         config, options = seen[-1]
         assert (config.egress.mode, config.egress.allow, config.egress.packages, config.egress.analysis) == (
@@ -456,11 +457,14 @@ class TestCommands:
             "Ada Lovelace", "ada@example.com", None, ["pull.rebase"])
         assert (config.analysis.auto_minutes, config.analysis.monitor_minutes, config.analysis.level) == (5, 15, "low")
         assert config.budget.enforce is True
+        assert (config.git.clone, config.git.push_branches) == (True, ["fix/*"])
         assert {k: options[k] for k in ("egress", "egress_allow", "egress_packages", "git_identity", "git_ssh_key",
-                                        "git_host_config", "report_after", "monitor_every", "settings")} == {
+                                        "git_host_config", "git_clone", "git_push_branches", "report_after",
+                                        "monitor_every", "settings")} == {
             "egress": "allowlist", "egress_allow": ["b.example.com"], "egress_packages": False,
             "git_identity": {"name": "Ada Lovelace", "email": "ada@example.com"}, "git_ssh_key": False,
-            "git_host_config": ["pull.rebase"], "report_after": 5, "monitor_every": 15,
+            "git_host_config": ["pull.rebase"], "git_clone": True, "git_push_branches": ["fix/*"],
+            "report_after": 5, "monitor_every": 15,
             "settings": ["budget.enforce=true", "egress.analysis=false", "analysis.level=low"],
         }
 
@@ -470,6 +474,7 @@ class TestCommands:
         (["--git", "identity=Ada"], "'Name <email>'"),
         (["-w", "image=x"], "the keys are tool, ext"),
         (["--egress", "packages=maybe"], "expected true or false"),
+        (["--git", "clone=maybe"], "expected true or false"),
         (["--git", "token="], "the value is empty"),
         (["--scan", "every=3"], "analysis.monitor_minutes"),
     ])

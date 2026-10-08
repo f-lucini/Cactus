@@ -7,8 +7,8 @@
  *    config, ReadOnlyAccess, PowerUserAccess, custom names/ARNs), for every
  *    selected profile or one by one.
  * Then "Start" (workspace: the open folder, everything else from the config)
- * or "Customize…" (workspace, -r, --region, -a, --agent (one or both), --ide,
- * --no-ide, --policy-file, -c).
+ * or "Customize…" (workspace, --git clone=, -r, --region, -a, --agent (one or
+ * both), --ide, --no-ide, --policy-file, -c).
  */
 
 import * as vscode from 'vscode';
@@ -202,7 +202,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   const finalPick = await vscode.window.showQuickPick(
     [
       { label: '$(play) Start', description: currentFolder ? `workspace: ${currentFolder}` : 'choose the workspace folder', value: 'start' },
-      { label: '$(settings-gear) Customize…', description: 'workspace, role, region, permission requests, agent, editor, policy file, config file', value: 'custom' },
+      { label: '$(settings-gear) Customize…', description: 'workspace, clone mode, role, region, permission requests, agent, editor, policy file, config file', value: 'custom' },
     ],
     { title: 'Start session', placeHolder: describeOptions(options) }
   );
@@ -233,7 +233,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   for (const ws of recent.filter((w) => w !== currentFolder)) {
     workspaceItems.push({ label: `$(history) ${workspaceName(ws) || ws}`, description: ws });
   }
-  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/7): workspace', placeHolder: 'Workspace directory' });
+  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/8): workspace', placeHolder: 'Workspace directory' });
   if (!wsPick) {
     return undefined;
   }
@@ -252,9 +252,23 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   }
   options.workspace = workspace;
 
+  // Where the agent works: the workspace itself, or a copy (git.clone)
+  const clonePick = await vscode.window.showQuickPick(
+    // The config's choice once, as "(config default)": picking it keeps the config's (null).
+    [
+      { label: 'In the workspace', description: 'the container edits the folder itself', value: false },
+      { label: 'On a copy (clone mode)', description: 'a copy of the repository; its branches come back only when you approve them', value: true },
+    ].map((o) => (o.value === (config?.git?.clone ?? false) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
+    { title: 'Customize (2/8): where the agent works (--git clone=)' }
+  );
+  if (!clonePick) {
+    return undefined;
+  }
+  options.git_clone = clonePick.value;
+
   // Role
   const role = await vscode.window.showInputBox({
-    title: 'Customize (2/7): IAM role (-r)',
+    title: 'Customize (3/8): IAM role (-r)',
     prompt: ROLE_PROMPT(config?.role_name),
     placeHolder: config?.role_name || 'CactusAgentRole',
   });
@@ -265,7 +279,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
 
   // Region
   const region = await vscode.window.showInputBox({
-    title: 'Customize (3/7): region (--region)',
+    title: 'Customize (4/8): region (--region)',
     prompt: "Empty keeps the config's or the profile's own region",
     placeHolder: config?.region || 'from profile',
   });
@@ -281,7 +295,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true },
       { label: 'Off', description: 'neither is mounted', value: false },
     ].map((o) => (o.value === (config?.ask_access ?? true) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
-    { title: 'Customize (4/7): permission requests (-a)' }
+    { title: 'Customize (5/8): permission requests (-a)' }
   );
   if (!askPick) {
     return undefined;
@@ -289,7 +303,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   options.ask_access = askPick.value;
 
   // Agents and editor
-  const choice = await pickAgentAndEditor(config, 'Customize (5/7)', 'Customize (6/7)');
+  const choice = await pickAgentAndEditor(config, 'Customize (6/8)', 'Customize (7/8)');
   if (!choice) {
     return undefined;
   }
@@ -303,7 +317,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: '$(terminal) Do not open the editor (--no-ide)', value: 'no-ide' },
       { label: '$(file) Also pick an inline policy file / config file…', value: 'files' },
     ],
-    { title: 'Customize (7/7): the editor window' }
+    { title: 'Customize (8/8): the editor window' }
   );
   if (!idePick) {
     return undefined;
@@ -426,6 +440,7 @@ export function describeOptions(o: StartSessionOptions): string {
   if (o.create_workspace) parts.push('-y');
   if (agentList(o.agent).length) parts.push('--agent', agentList(o.agent).join(','));
   if (o.ide) parts.push('--ide', o.ide);
+  if (o.git_clone != null) parts.push('--git', `clone=${o.git_clone}`);
   for (const f of o.policy_files || []) parts.push('--policy-file', f);
   if (o.region) parts.push('--region', o.region);
   if (o.launch_ide === false) parts.push('--no-ide');

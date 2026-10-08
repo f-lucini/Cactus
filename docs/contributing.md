@@ -71,7 +71,7 @@ Not every way to sign in is supported yet: Google Vertex AI, Microsoft Foundry, 
 
 You can work on Cactus with an agent in a Cactus session: start one on your checkout, `cactus ~/cactus`. The agent edits, tests and commits there as in any project.
 
-One risk to keep in mind: if that checkout, or the virtual environment inside it, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review the agent's changes (`git status`, `git diff`, its commits, and what git does not track) before you run Cactus again and before `cactus-ui --stop && cactus-ui`, or start it in [clone mode](git.md#clone-mode) (`-s git.clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
+One risk to keep in mind: if that checkout, or the virtual environment inside it, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review the agent's changes (`git status`, `git diff`, its commits, and what git does not track) before you run Cactus again and before `cactus-ui --stop && cactus-ui`, or start it in [clone mode](git.md#clone-mode) (`--git clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
 
 Inside the session:
 

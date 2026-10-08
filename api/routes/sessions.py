@@ -155,12 +155,12 @@ def session_settings(request: StartSessionRequest) -> list[str]:
 def recorded_settings(request: StartSessionRequest) -> dict[str, Any]:
     """The form's fields that were given, as the record for Start again."""
     given: dict[str, Any] = {}
-    for key in ("egress_allow", "egress_deny", "egress_undeny", "git_host_config"):
+    for key in ("egress_allow", "egress_deny", "egress_undeny", "git_host_config", "git_push_branches"):
         if getattr(request, key):
             given[key] = list(getattr(request, key))
     if request.git_tokens:
         given["git_tokens"] = [t.model_dump(exclude_none=True) for t in request.git_tokens]
-    for key in ("egress_packages", "git_identity", "git_credentials", "git_ssh_key"):
+    for key in ("egress_packages", "git_identity", "git_credentials", "git_ssh_key", "git_clone"):
         if getattr(request, key) is not None:
             given[key] = getattr(request, key)
     return given

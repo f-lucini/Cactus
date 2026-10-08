@@ -154,6 +154,14 @@ class StartSessionRequest(BaseModel):
     git_ssh_key: Optional[bool] = Field(
         None, strict=True, description="--git ssh_key=false: the configured git.ssh_key is not copied into this session (default from config)",
     )
+    git_clone: Optional[bool] = Field(
+        None, strict=True, description="--git clone=BOOL (git.clone): the container works on a copy of the repository, "
+                                       "never the workspace (default from config)",
+    )
+    git_push_branches: list[str] = Field(
+        default_factory=list, description="--git push_branches=GLOB (git.push_branches): in clone mode, the branches the "
+                                          "agent may have pushed back, instead of the config's",
+    )
     # Optional: clients send null for "not set" (and the recorded start options
     # leave it out), which must mean false rather than a validation error.
     no_aws: Optional[bool] = Field(
@@ -176,7 +184,7 @@ class StartSessionRequest(BaseModel):
         return validate_workspace_path(v)
 
     @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", "settings", "egress_allow",
-                     "egress_deny", "egress_undeny", "git_host_config", "git_credentials", mode="before")
+                     "egress_deny", "egress_undeny", "git_host_config", "git_credentials", "git_push_branches", mode="before")
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
