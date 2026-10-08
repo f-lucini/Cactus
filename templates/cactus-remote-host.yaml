@@ -1,35 +1,16 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  cactus remote sessions: what an instance that runs a session needs in the
-  account that hosts them (cactus remote setup). An instance role that can do
-  nothing but register with Systems Manager, a security group with no inbound
-  rule, and the network: a private subnet the instance lives in (it never has
-  a public address), either one you name or one made here with its VPC. Nothing
-  here can reach the accounts the sessions work on: the session's credentials
-  come from the user's computer, for the session only.
-
-  The network made here has no NAT gateway of its own: a NAT gateway is billed
-  by the hour whether it is used or not, so cactus creates one when a remote
-  session starts and deletes it when no remote instance is left (remote.py).
+  cactus remote sessions, optional (cactus setup remote): a role for the
+  instances, in the account that runs them, that can do nothing but register
+  with Systems Manager. Dedicated to cactus: when the sessions' accounts
+  trust it (cactus setup --remote-trust), no other instance may use it.
+  The network is the user's: remote.subnet names a subnet with a way out.
 
 Parameters:
-  SubnetId:
+  CactusRoleName:
     Type: String
-    Default: ''
-    Description: >
-      A private subnet of yours with a way out to the internet (a NAT gateway)
-      for the agent's model, the packages and AWS. Empty: a VPC is made here.
-  VpcId:
-    Type: String
-    Default: ''
-    Description: The VPC of SubnetId (filled in by cactus remote setup).
-  VpcCidr:
-    Type: String
-    Default: 10.250.0.0/24
-    Description: The address range of the VPC made here (unused with SubnetId).
-
-Conditions:
-  MakeNetwork: !Equals [!Ref SubnetId, '']
+    Default: CactusAgentRole
+    Description: The cactus role the instances may assume in the sessions' accounts that trust them (the role way).
 
 Resources:
   InstanceRole:
@@ -44,6 +25,16 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      # The role way: the cactus role of an account that trusts this one, and nothing else. Only the
+      # instance's host uses it; its containers never reach the metadata service.
+      Policies:
+        - PolicyName: AssumeTheCactusRole
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [sts:AssumeRole, sts:SetSourceIdentity]
+                Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/${CactusRoleName}'
       Tags:
         - {Key: cactus, Value: remote-host}
 
@@ -52,117 +43,9 @@ Resources:
     Properties:
       Roles: [!Ref InstanceRole]
 
-  Vpc:
-    Type: AWS::EC2::VPC
-    Condition: MakeNetwork
-    Properties:
-      CidrBlock: !Ref VpcCidr
-      EnableDnsSupport: true
-      EnableDnsHostnames: true
-      Tags:
-        - {Key: Name, Value: cactus-remote}
-
-  PrivateSubnet:
-    Type: AWS::EC2::Subnet
-    Condition: MakeNetwork
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 2, 7]]
-      AvailabilityZone: !Select [0, !GetAZs '']
-      MapPublicIpOnLaunch: false
-      Tags:
-        - {Key: Name, Value: cactus-remote-private}
-
-  # Only the NAT gateway lives here: nothing of the sessions has an address in it.
-  PublicSubnet:
-    Type: AWS::EC2::Subnet
-    Condition: MakeNetwork
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 2, 7]]
-      AvailabilityZone: !Select [0, !GetAZs '']
-      MapPublicIpOnLaunch: false
-      Tags:
-        - {Key: Name, Value: cactus-remote-nat}
-
-  InternetGateway:
-    Type: AWS::EC2::InternetGateway
-    Condition: MakeNetwork
-    Properties:
-      Tags:
-        - {Key: Name, Value: cactus-remote}
-
-  GatewayAttachment:
-    Type: AWS::EC2::VPCGatewayAttachment
-    Condition: MakeNetwork
-    Properties:
-      VpcId: !Ref Vpc
-      InternetGatewayId: !Ref InternetGateway
-
-  PublicRouteTable:
-    Type: AWS::EC2::RouteTable
-    Condition: MakeNetwork
-    Properties:
-      VpcId: !Ref Vpc
-      Tags:
-        - {Key: Name, Value: cactus-remote-nat}
-
-  PublicRoute:
-    Type: AWS::EC2::Route
-    Condition: MakeNetwork
-    DependsOn: GatewayAttachment
-    Properties:
-      RouteTableId: !Ref PublicRouteTable
-      DestinationCidrBlock: 0.0.0.0/0
-      GatewayId: !Ref InternetGateway
-
-  PublicRouteAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Condition: MakeNetwork
-    Properties:
-      SubnetId: !Ref PublicSubnet
-      RouteTableId: !Ref PublicRouteTable
-
-  # Its default route, to the NAT gateway, is added and removed by cactus.
-  PrivateRouteTable:
-    Type: AWS::EC2::RouteTable
-    Condition: MakeNetwork
-    Properties:
-      VpcId: !Ref Vpc
-      Tags:
-        - {Key: Name, Value: cactus-remote-private}
-
-  PrivateRouteAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Condition: MakeNetwork
-    Properties:
-      SubnetId: !Ref PrivateSubnet
-      RouteTableId: !Ref PrivateRouteTable
-
-  SecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: cactus remote host - no inbound rule; out on HTTPS and HTTP (the Ubuntu archive) only
-      VpcId: !If [MakeNetwork, !Ref Vpc, !Ref VpcId]
-      SecurityGroupEgress:
-        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS}
-        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: the Ubuntu package archive}
-      Tags:
-        - {Key: cactus, Value: remote-host}
-
 Outputs:
   InstanceProfileArn:
     Value: !GetAtt InstanceProfile.Arn
-  SecurityGroupId:
-    Value: !Ref SecurityGroup
-  SubnetId:
-    Value: !If [MakeNetwork, !Ref PrivateSubnet, !Ref SubnetId]
-  VpcId:
-    Value: !If [MakeNetwork, !Ref Vpc, !Ref VpcId]
-  # Present only for the network made here: where cactus puts its NAT gateway, and the route to it.
-  NatSubnetId:
-    Condition: MakeNetwork
-    Value: !Ref PublicSubnet
-  PrivateRouteTableId:
-    Condition: MakeNetwork
-    Value: !Ref PrivateRouteTable
+  InstanceRoleArn:
+    Description: What the sessions' accounts trust for the role way (cactus setup --remote-trust).
+    Value: !GetAtt InstanceRole.Arn

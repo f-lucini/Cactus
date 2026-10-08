@@ -62,6 +62,16 @@ See [Permission requests](permission-requests.md).
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md); `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image (old name `claude_cli`) |
 
+**`models`**: the model and the reasoning effort each agent starts with, by agent (`claude-code`, `codex`, `kiro`, `cursor`), each optional:
+
+```yaml
+models:
+  claude-code: {model: claude-opus-5-5, effort: high}
+  codex: {effort: medium}
+```
+
+Claude Code and Codex take them in every session, through their managed settings (the user can still change them in a session). Kiro's and Cursor's CLI take them in [remote sessions](remote.md); Cursor picks the effort with the model's variant. Effort: `low`, `medium`, `high`, `xhigh`, `max`, as the model supports.
+
 ## 5. Network and git
 
 See [Network access](egress.md) and [Git security](git.md).
@@ -119,8 +129,8 @@ See [Network access](egress.md) and [Git security](git.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
-| `remote.subnet` | the stack's | A private subnet with a NAT gateway (no public address, ever) |
-| `remote.instance_profile` | the stack's | Any instance profile allowed to use Systems Manager |
+| `remote.subnet` | none (required) | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only |
+| `remote.instance_profile` | `cactus setup remote`'s | Any instance profile allowed to use Systems Manager |
 | `remote.security_group` | made at the first start | One with no inbound rule |
 | `remote.region` | the profile's | |
 | `remote.instance_type` | `t3.large` | |
@@ -130,9 +140,9 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `edits` | `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
 | `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
-| `remote.renew` | `false` | `/renew` from the phone (IAM Identity Center profiles; needs `channel.totp`) |
+| `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote-trust`) |
 
-"The stack's": what `cactus setup remote` deployed, when the config names none.
+Two ways for the session's AWS credentials: [the user way and the role way](remote.md#the-sessions-aws-credentials-two-ways).
 
 ## 8. Phone
 
@@ -143,7 +153,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `channel.type` | none | `telegram` or `slack`. The bot token and the pairing are kept in `~/.cactus/channel/` (Settings, or `cactus channel setup`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answers stay on the computer) |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
-| `channel.totp` | `false` | High-risk requests (and `/renew`) approved only with an authenticator code |
+| `channel.totp` | `false` | High-risk requests approved only with an authenticator code |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 
 ## 9. Advanced

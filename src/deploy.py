@@ -83,7 +83,9 @@ PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client"}
 ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "require_source_identity",
-             "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
+             "bind_source_identity", "ous", "accounts", "profiles", "stack_name", "remote_trust"}
+# The remote instances' role (cactus setup remote): a plain role ARN of one account, no wildcard.
+REMOTE_TRUST_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
 ACCOUNT_ID_PATTERN = re.compile(r"^\d{12}$")
 ATHENA_KEYS = {"profile", "region", "stack_name", "cloudtrail_bucket", "organization_id", "cloudtrail_prefix",
                "kms_key_arn", "database", "table", "workgroup"}
@@ -116,6 +118,8 @@ class RoleSpec:
     policy_document: str = ""
     require_source_identity: bool = False
     bind_source_identity: bool = True
+    # Remote sessions, the role way: the remote instances' role, trusted too (`remote_trust`, --remote-trust).
+    remote_trust: str = ""
     ous: list[str] = field(default_factory=list)
     # Only these accounts of the OUs (a foundation account such as Network in
     # an Infrastructure OU); empty = every account of the OUs.
@@ -135,6 +139,7 @@ class RoleSpec:
             "CeilingPolicyDocument": self.policy_document,
             "RequireSourceIdentity": str(self.require_source_identity).lower(),
             "BindSourceIdentityToCaller": str(self.bind_source_identity).lower(),
+            "RemoteTrustedRoleArn": self.remote_trust,
         }
 
     @property
@@ -340,8 +345,11 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
     if "stack_name" not in data and names.count(name) > 1:
         raise SetupError(f"role {name} is listed more than once: give each entry its own `stack_name:`")
 
+    remote_trust = data.get("remote_trust") or ""
+    if remote_trust and (not isinstance(remote_trust, str) or not REMOTE_TRUST_PATTERN.match(remote_trust)):
+        raise SetupError(f"{where}: remote_trust must be the remote instances' role ARN (cactus setup remote)")
     return RoleSpec(name=name, policy_arn=arn, permission_set=permission_set, stack_name=stack_name,
-                    trusted_arn=trusted_arn, policy_document=document,
+                    trusted_arn=trusted_arn, policy_document=document, remote_trust=remote_trust,
                     ous=list(dict.fromkeys(ous)), accounts=list(dict.fromkeys(accounts)),
                     profiles=list(dict.fromkeys(profiles)), **flags)
 
@@ -462,6 +470,7 @@ def plan_from_flags(
     role: Optional[str] = None,
     org: Optional[str] = None,
     ask: Optional[Callable[[str], str]] = None,
+    remote_trust: Optional[str] = None,
 ) -> tuple[SetupPlan, list[str]]:
     """
     The plan of a `cactus setup` without a setup file:
@@ -536,8 +545,11 @@ def plan_from_flags(
         roles = [_role(role or DEFAULT_ROLE_NAME, _ceiling(permission, "-p"), permission_set)]
     else:
         target, roles = "organization", _ou_roles(ous, permission_set, role)
+    if remote_trust and not REMOTE_TRUST_PATTERN.match(remote_trust):
+        raise SetupError("--remote-trust must be the remote instances' role ARN (cactus setup remote prints it)")
     for spec in roles:
         spec.trusted_arn = trusted_arn
+        spec.remote_trust = remote_trust or ""
     plan = SetupPlan(target=target, profile=profile, region=region, roles=roles, call_as=call_as,
                      athena=_athena_spec(athena, organization, profile), client_org=org_name(org))
     return plan, notes
@@ -767,6 +779,8 @@ def describe_plan(plan: SetupPlan) -> list[str]:
             where += f" (only accounts {', '.join(role.accounts)})"
         lines.append(f"  {role.stack_name}: role {role.name}")
         lines.append(f"      ceiling {role.ceiling}, assumable from {role.trust}, denies sts:AssumeRole*")
+        if role.remote_trust:
+            lines.append(f"      and from the remote instances' role {role.remote_trust} (remote sessions, the role way)")
         lines.append(f"      deployed to {where}")
     if plan.athena:
         a = plan.athena

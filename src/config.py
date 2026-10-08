@@ -88,11 +88,24 @@ MAX_REMOTE_IDLE_MINUTES = 24 * 60
 # where its own settings allow them); `all`, every tool (the container, its
 # session policy, its egress and the host's allowed_tools stay the limits).
 REMOTE_AGENT_PERMISSIONS = ("edits", "all")
+# Where a remote session's AWS credentials come from: `user`, the user's own
+# temporary credentials sent from the computer (they end with their profile's
+# session); `role`, the instances' role, trusted by the cactus role of the
+# sessions' accounts (cactus setup --remote-trust), with no end and no sign-in.
+REMOTE_CREDENTIALS = ("user", "role")
 DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
 INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-profile/)?[\w+=,.@/-]{1,128}$")
 SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
+
+# `models:` - the model and the reasoning effort each agent starts with, by
+# agent: Claude Code and Codex (their managed settings, and their CLI in a
+# remote session), Kiro's and Cursor's CLI (remote sessions). Not set: each
+# one's own default.
+MODEL_AGENTS = ("claude-code", "codex", "kiro", "cursor")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$")
 
 # `channel:` - a messaging app on the user's phone (channel.py): notifications
 # of local sessions, and for remote sessions the agent's replies, new input,
@@ -272,7 +285,7 @@ KNOWN_KEYS = {
     "analysis",
     "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
-    "assistant", "allowed_tools", "remote", "channel",
+    "assistant", "allowed_tools", "remote", "channel", "models",
 }
 # Keys from earlier versions and what replaced them; ignored with a warning.
 LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
@@ -391,6 +404,14 @@ class BudgetConfig:
 
 
 @dataclass
+class ModelChoice:
+    """One agent's `models:` entry: its model and reasoning effort, each optional."""
+
+    model: Optional[str] = None
+    effort: Optional[str] = None
+
+
+@dataclass
 class RemoteConfig:
     """
     `remote:` - where and how remote sessions run (remote.py). Nothing needs
@@ -405,7 +426,8 @@ class RemoteConfig:
     The session ends when the agent has had no new input for `idle_minutes`
     after its last turn, or after `max_hours`; with `end_with_credentials`,
     also when the session's source credentials end (otherwise the agent goes
-    on without AWS). `renew` lets the user renew them from the channel.
+    on without AWS). `credentials` picks where they come from (the user's, or
+    the instances' trusted role).
     """
 
     profile: Optional[str] = None
@@ -420,7 +442,7 @@ class RemoteConfig:
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
     agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
     end_with_credentials: bool = False
-    renew: bool = False
+    credentials: str = "user"
 
     @property
     def enabled(self) -> bool:
@@ -437,7 +459,7 @@ class ChannelConfig:
     sends the agent's last message at the end of each turn, which carries
     what the agent read and wrote to a service outside the company; off, the
     user gets only that the turn ended. `totp`: approving a high-risk request
-    (and /renew) from the phone also needs a code from an authenticator app,
+    from the phone also needs a code from an authenticator app,
     so the channel's account alone cannot approve one. `voice`: a remote
     session takes voice messages, transcribed on its instance and confirmed
     by the user before they reach the agent.
@@ -725,6 +747,8 @@ class Config:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     remote: RemoteConfig = field(default_factory=RemoteConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
+    # The model and effort each agent starts with (`models:`), by agent.
+    models: dict[str, ModelChoice] = field(default_factory=dict)
     # The Web UI's help assistant (assistant.py).
     assistant: bool = DEFAULT_ASSISTANT
     # The organization settings file this config came from (`--org NAME`), and
@@ -1049,6 +1073,9 @@ class Config:
 
         if "channel" in data:
             config.channel = parse_channel(data["channel"])
+
+        if "models" in data:
+            config.models = parse_models(data["models"])
 
         if "assistant" in data:
             if not isinstance(data["assistant"], bool):
@@ -2063,7 +2090,8 @@ def parse_remote(value: Any) -> RemoteConfig:
     if not isinstance(value, dict):
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
-             "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials", "renew"}
+             "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
+             "credentials"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2093,8 +2121,35 @@ def parse_remote(value: Any) -> RemoteConfig:
             raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
         remote.agent_permissions = value["agent_permissions"]
     remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
-    remote.renew = _bool_key(value, "renew", "remote", False)
+    if value.get("credentials") is not None:
+        if value["credentials"] not in REMOTE_CREDENTIALS:
+            raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")
+        remote.credentials = value["credentials"]
     return remote
+
+
+def parse_models(value: Any) -> dict[str, ModelChoice]:
+    """`models:` - {agent: {model, effort}}, each key optional."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("models must be a mapping of agent to {model, effort}")
+    choices: dict[str, ModelChoice] = {}
+    for agent, entry in value.items():
+        if agent not in MODEL_AGENTS:
+            raise ValueError(f"models: {agent!r} is not one of {', '.join(MODEL_AGENTS)}")
+        if entry is None:
+            continue
+        if not isinstance(entry, dict) or set(entry) - {"model", "effort"}:
+            raise ValueError(f"models.{agent} must be a mapping with model and/or effort")
+        model, effort = entry.get("model"), entry.get("effort")
+        if model is not None and (not isinstance(model, str) or not MODEL_PATTERN.match(model)):
+            raise ValueError(f"models.{agent}.model must be a model id")
+        if effort is not None and effort not in EFFORT_LEVELS:
+            raise ValueError(f"models.{agent}.effort must be one of {', '.join(EFFORT_LEVELS)}")
+        if model or effort:
+            choices[agent] = ModelChoice(model=model, effort=effort)
+    return choices
 
 
 def parse_channel(value: Any) -> ChannelConfig:

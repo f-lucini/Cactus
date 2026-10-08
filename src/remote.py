@@ -4,16 +4,17 @@ that goes on while the computer is off (`cactus start --remote`).
 
 The instance is the session's host. It runs the same session code as the
 computer (remotehost.py), with no editor: the agent's CLI takes the task and
-each new input from the channel, and the session's checks, policies, egress
+each new input from the channel (Claude Code, Codex, or with Cursor or Kiro
+and no agent, their own CLI), and the session's checks, policies, egress
 proxy and journal are the ones a local session has. The computer decides
 everything before the instance exists (the config, the profiles, the
 policies the user confirms) and sends only what this one session needs.
 
-Where it runs: an account of its own (`remote.profile`), normally a sandbox
-account and not one the session works on. `cactus setup remote` can deploy
-there an instance role that can only register with Systems Manager and a
-security group with no inbound rule (templates/cactus-remote-host.yaml);
-nothing is deployed in the session's accounts and no account trusts another.
+Where it runs: an account of its own (`remote.profile`), in the subnet the
+user names (`remote.subnet`, with a way out: the instance gets a private
+address only), with an instance profile allowed to use Systems Manager and a
+security group made at the first start with no inbound rule. Nothing has to
+be deployed; `cactus setup remote` can deploy a role dedicated to cactus.
 
 How the computer reaches it: SSH through a Session Manager session, with a
 key made for this session and pushed for 60 seconds before each connection
@@ -21,30 +22,34 @@ by EC2 Instance Connect. No port is open, no key stays on the instance, and
 the connection is AWS-authenticated as the profile's identity. ssh refuses
 every forwarding: the instance can never reach back into the computer.
 
-What it gets:
-- in its home directory (encrypted EBS): the cactus package, the session's
-  config (dataclasses as JSON, with the computer's file paths replaced), the
-  inline policy files, the folder's snapshot (shadow.py);
-- in /run/cactus/<id> (memory only, gone when the instance stops): the
-  source credentials of each session profile, temporary ones only (an IAM
-  user's keys are never sent: a session token of theirs is), the agent's
-  login, the git tokens, the channel's token, pairing and authenticator seed.
-  The SSO login stays on the computer.
+The session's AWS credentials, two ways (`remote.credentials`):
+- `user` (default): the user's own temporary credentials of each session
+  profile (an IAM user's keys are never sent: a session token of theirs is),
+  sent to the instance's memory. They end with their profile's session (an
+  Identity Center permission set: 1 to 12 hours); the agent then goes on
+  without AWS, or the session ends (`remote.end_with_credentials`).
+- `role`: nothing of the user's: the instance's role (cactus setup remote) is
+  trusted by the cactus role of each account (cactus setup --remote-trust),
+  with no end and no sign-in; the computer says each session's account and
+  the user it is for (the source identity).
+The SSO login stays on the computer either way.
 
-The session's source credentials end when their profile says (an IAM
-Identity Center permission set: its session duration, 1 to 12 hours): the
-session ends then, unless the user renews them from the channel
-(`remote.renew`, off by default; remotehost.py).
+What else it gets: in its home directory (encrypted EBS) the cactus package,
+the session's config (dataclasses as JSON, with the computer's file paths
+replaced), the inline policy files and the folder's snapshot (shadow.py); in
+/run/cactus/<id> (memory only) the git tokens, an editor CLI's API key, the
+channel's token, pairing and authenticator seed. The agent's login goes to
+its home on the volume while the session runs.
 
 When it ends (the agent idle for `remote.idle_minutes`, `remote.max_hours`,
-/stop, or its credentials), the instance commits the folder, deletes the
-secrets and stops itself; an OS-level shutdown set at boot stops it at
+/stop), the instance commits the folder, deletes the secrets and stops
+itself; an OS-level shutdown, set again at every boot, stops it at
 `max_hours` whatever the session does. A stopped instance costs only its
-volume. Back at the computer, `cactus stop <workspace>` (or Bring back in the Web UI) starts it again if
-needed, brings the work back (applied to the folder where it changed nothing
-of the user's; otherwise to a new folder) together with the session's
-records (journal, requests, meta.json: `cactus scan` works on them), and
-terminates it.
+volume. Back at the computer, `cactus stop <workspace>` (or Bring back in the
+Web UI) starts it again if needed, brings the work back (applied to the
+folder where it changed nothing of the user's; otherwise to a new folder)
+together with the session's records (journal, requests, meta.json: `cactus
+scan` works on them), and terminates it.
 """
 
 import io
@@ -67,6 +72,7 @@ from typing import Any, Callable, Optional
 
 from .config import (
     DEFAULT_REMOTE_STACK,
+    DEFAULT_ROLE_NAME,
     GIT_IDENTITY_HOST,
     GIT_IDENTITY_SET,
     PROFILE_PATTERN,
@@ -179,7 +185,6 @@ class RemoteState:
     snapshot: str = ""
     task: str = ""
     channel: bool = False
-    stack: str = ""
     spot_request: Optional[str] = None
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
@@ -281,29 +286,27 @@ def check_private_subnet(ec2: Any, subnet: str) -> str:
     if any(str(r.get("GatewayId", "")).startswith("igw-") for r in routes):
         raise RemoteError(f"{subnet} is a public subnet (its default route goes to an internet gateway): the "
                           f"instance never gets a public address, so it needs a private subnet with a NAT gateway. "
-                          f"Leave remote.subnet empty to have cactus make one.")
+                          f"Name a private subnet whose way out is a NAT gateway.")
     if not routes:
         raise RemoteError(f"{subnet} has no way out to the internet (no default route): the agent needs its model, "
-                          f"the packages and AWS. Add a NAT gateway, or leave remote.subnet empty.")
+                          f"the packages and AWS. Give it a NAT gateway, or name another subnet.")
     return vpc
 
 
-def setup(profile: str, region: Optional[str], subnet: Optional[str] = None,
+def setup(profile: str, region: Optional[str], role_name: str = DEFAULT_ROLE_NAME,
           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
     """
     `cactus setup remote`, optional: deploy templates/cactus-remote-host.yaml
-    in the remote profile's account (the instance role, a security group, and
-    a VPC unless `subnet` names a private one). Its outputs then supply what
-    the config leaves out.
+    in the remote profile's account, a role for the instances limited to
+    Systems Manager, dedicated to cactus (what the role way trusts). Its
+    instance profile is then used when the config names none.
     """
     from .deploy import TEMPLATES_DIR, deploy_stack
 
     session = aws_session(profile, region)
-    parameters = {"SubnetId": "", "VpcId": ""}
-    if subnet:
-        parameters = {"SubnetId": subnet, "VpcId": check_private_subnet(session.client("ec2"), subnet)}
     template = (TEMPLATES_DIR / "cactus-remote-host.yaml").read_text(encoding="utf-8")
-    deploy_stack(session.client("cloudformation"), DEFAULT_REMOTE_STACK, template, parameters, sleep)
+    deploy_stack(session.client("cloudformation"), DEFAULT_REMOTE_STACK, template,
+                 {"CactusRoleName": role_name}, sleep)
     return stack_outputs(session)
 
 
@@ -323,14 +326,12 @@ SG_TAG = "cactus:remote-sg"
 
 @dataclass
 class Resources:
-    """What an instance is launched with: from the config, else the stack, else made now (the security group)."""
+    """What an instance is launched with: the config's, the stack's instance profile, a security group made now."""
 
     subnet: str
     vpc: str
     instance_profile: dict[str, str]  # {"Name": ...} or {"Arn": ...}
     security_group: str
-    # The stack's network, whose NAT gateway cactus runs only while an instance exists.
-    stack_network: dict[str, str] = field(default_factory=dict)
 
 
 def security_group_for(ec2: Any, vpc: str) -> str:
@@ -367,39 +368,32 @@ def check_no_inbound(ec2: Any, group: str) -> None:
 
 
 def resources(session: Any, config: Config) -> Resources:
-    """The subnet, the instance profile and the security group, checked, from the config or the stack."""
+    """
+    The subnet (the config's: it must have a way out to the internet), the
+    instance profile (the config's, or the one `cactus setup remote`
+    deployed) and the security group (the config's, else made now), checked.
+    """
     remote = config.remote
     ec2 = session.client("ec2")
-    outputs = stack_outputs(session)
-    stack_network: dict[str, str] = {}
-    if remote.subnet:
-        subnet, vpc = remote.subnet, check_private_subnet(ec2, remote.subnet)
-    elif outputs.get("SubnetId"):
-        subnet, vpc = outputs["SubnetId"], outputs["VpcId"]
-        stack_network = outputs if managed_network(outputs) else {}
-        if not stack_network:
-            check_private_subnet(ec2, subnet)
-    else:
-        raise RemoteError("set remote.subnet (a private subnet with a NAT gateway), or deploy one with "
-                          "cactus setup remote")
+    if not remote.subnet:
+        raise RemoteError("set remote.subnet: a subnet with a way out to the internet (a NAT gateway), where the "
+                          "instance gets a private address only")
+    vpc = check_private_subnet(ec2, remote.subnet)
     if remote.instance_profile:
         name = remote.instance_profile
         profile = {"Arn": name} if name.startswith("arn:") else {"Name": name}
-    elif outputs.get("InstanceProfileArn"):
-        profile = {"Arn": outputs["InstanceProfileArn"]}
     else:
-        raise RemoteError("set remote.instance_profile (any instance profile allowed to use Systems Manager, such "
-                          "as one with AmazonSSMManagedInstanceCore), or deploy one with cactus setup remote")
+        outputs = stack_outputs(session)
+        if not outputs.get("InstanceProfileArn"):
+            raise RemoteError("set remote.instance_profile (any instance profile allowed to use Systems Manager, "
+                              "such as one with AmazonSSMManagedInstanceCore), or deploy one with cactus setup remote")
+        profile = {"Arn": outputs["InstanceProfileArn"]}
     if remote.security_group:
         group = remote.security_group
         check_no_inbound(ec2, group)
-    elif outputs.get("SecurityGroupId") and outputs.get("VpcId") == vpc:
-        group = outputs["SecurityGroupId"]
-        check_no_inbound(ec2, group)
     else:
         group = security_group_for(ec2, vpc)
-    return Resources(subnet=subnet, vpc=vpc, instance_profile=profile, security_group=group,
-                     stack_network=stack_network)
+    return Resources(subnet=remote.subnet, vpc=vpc, instance_profile=profile, security_group=group)
 
 
 def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
@@ -502,79 +496,6 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         **spot,
     )
     return response["Instances"][0]["InstanceId"]
-
-
-# --- the NAT gateway of the network cactus made ------------------------------------------
-#
-# Billed by the hour whether it carries anything or not, so it exists only
-# while a remote instance does: made when a session starts, deleted when the
-# last instance of the VPC is terminated. A subnet of the user's brings its own.
-
-NAT_TAG = "cactus:remote-nat"
-NAT_TIMEOUT = 10 * 60
-
-
-def managed_network(outputs: dict[str, str]) -> bool:
-    return bool(outputs.get("PrivateRouteTableId") and outputs.get("NatSubnetId"))
-
-
-def find_nat(ec2: Any, vpc: str) -> Optional[dict[str, Any]]:
-    gateways = ec2.describe_nat_gateways(Filters=[
-        {"Name": "vpc-id", "Values": [vpc]}, {"Name": "tag-key", "Values": [NAT_TAG]},
-        {"Name": "state", "Values": ["pending", "available"]}]).get("NatGateways", [])
-    return gateways[0] if gateways else None
-
-
-def ensure_nat(ec2: Any, outputs: dict[str, str], sleep: Callable[[float], None] = time.sleep) -> str:
-    """The VPC's NAT gateway, made if there is none, and the private subnet's default route to it."""
-    from botocore.exceptions import ClientError
-
-    tags = [{"Key": NAT_TAG, "Value": "cactus remote sessions"}, {"Key": "Name", "Value": "cactus-remote"}]
-    nat = find_nat(ec2, outputs["VpcId"])
-    if nat is None:
-        allocation = ec2.allocate_address(Domain="vpc", TagSpecifications=[
-            {"ResourceType": "elastic-ip", "Tags": tags}])["AllocationId"]
-        nat = ec2.create_nat_gateway(SubnetId=outputs["NatSubnetId"], AllocationId=allocation, TagSpecifications=[
-            {"ResourceType": "natgateway", "Tags": tags}])["NatGateway"]
-    nat_id = nat["NatGatewayId"]
-    wait_for(lambda: ec2.describe_nat_gateways(NatGatewayIds=[nat_id])["NatGateways"][0]["State"] == "available",
-             NAT_TIMEOUT, "the NAT gateway", sleep, every=10)
-    route = {"RouteTableId": outputs["PrivateRouteTableId"], "DestinationCidrBlock": "0.0.0.0/0",
-             "NatGatewayId": nat_id}
-    try:
-        ec2.replace_route(**route)
-    except ClientError:
-        ec2.create_route(**route)
-    return nat_id
-
-
-def release_nat(ec2: Any, outputs: dict[str, str], sleep: Callable[[float], None] = time.sleep) -> bool:
-    """
-    The NAT gateway and its address deleted when no remote instance is left in
-    the VPC (one shutting down counts as gone). Returns True when it was.
-    """
-    from botocore.exceptions import ClientError
-
-    if not managed_network(outputs):
-        return False
-    left = [i for r in ec2.describe_instances(Filters=[
-        {"Name": "vpc-id", "Values": [outputs["VpcId"]]}, {"Name": "tag-key", "Values": [REMOTE_TAG]},
-        {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"]},
-    ]).get("Reservations", []) for i in r.get("Instances", [])]
-    nat = find_nat(ec2, outputs["VpcId"])
-    if left or nat is None:
-        return False
-    try:
-        ec2.delete_route(RouteTableId=outputs["PrivateRouteTableId"], DestinationCidrBlock="0.0.0.0/0")
-    except ClientError:
-        pass  # already gone
-    ec2.delete_nat_gateway(NatGatewayId=nat["NatGatewayId"])
-    wait_for(lambda: ec2.describe_nat_gateways(NatGatewayIds=[nat["NatGatewayId"]])["NatGateways"][0]["State"]
-             == "deleted", NAT_TIMEOUT, "the NAT gateway's deletion", sleep, every=15)
-    for address in nat.get("NatGatewayAddresses", []):
-        if address.get("AllocationId"):
-            ec2.release_address(AllocationId=address["AllocationId"])
-    return True
 
 
 def spot_request_of(ec2: Any, instance_id: str) -> Optional[str]:
@@ -837,27 +758,21 @@ def export_credentials(profile: str, hours: int, session_factory: Optional[Calla
             "SessionToken": frozen.token, "Expiration": expiry.isoformat()}
 
 
-def profile_accounts(profiles: list[str], session_factory: Optional[Callable[..., Any]] = None) -> dict[str, str]:
-    """The account of each session profile (one GetCallerIdentity each), to tell which share the instance's."""
+def profile_identities(profiles: list[str],
+                       session_factory: Optional[Callable[..., Any]] = None) -> dict[str, tuple[str, str]]:
+    """
+    (account, caller ARN) of each session profile, one GetCallerIdentity each:
+    which share the instance's account, and, the role way, the account each
+    session works in and the user it is for.
+    """
     if session_factory is None:
         import boto3
         session_factory = boto3.Session
-    return {p: session_factory(profile_name=p).client("sts").get_caller_identity()["Account"] for p in profiles}
-
-
-def sso_details(profile: str, full_config: dict[str, Any]) -> Optional[dict[str, str]]:
-    """What /renew needs to sign in again for this profile (no secret): None when it is not an SSO profile."""
-    section = (full_config.get("profiles") or {}).get(profile) or {}
-    account, role = section.get("sso_account_id"), section.get("sso_role_name")
-    if not account or not role:
-        return None
-    start_url, region = section.get("sso_start_url"), section.get("sso_region")
-    if section.get("sso_session"):
-        sso_session = (full_config.get("sso_sessions") or {}).get(section["sso_session"]) or {}
-        start_url, region = sso_session.get("sso_start_url", start_url), sso_session.get("sso_region", region)
-    if not start_url or not region:
-        return None
-    return {"start_url": str(start_url), "region": str(region), "account_id": str(account), "role_name": str(role)}
+    found = {}
+    for profile in profiles:
+        identity = session_factory(profile_name=profile).client("sts").get_caller_identity()
+        found[profile] = (identity["Account"], identity["Arn"])
+    return found
 
 
 @dataclass
@@ -937,10 +852,12 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
 def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str, remote_id: str, task: str,
                    options: dict[str, Any], profiles: list[str], staging: Path,
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
-                   accounts: Optional[dict[str, str]] = None, handoff: Optional["Handoff"] = None) -> Bundle:
+                   identities: Optional[dict[str, tuple[str, str]]] = None,
+                   handoff: Optional["Handoff"] = None) -> Bundle:
     """Everything the instance gets, in two staging directories."""
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelError, ChannelStore, provider
+    from .session import source_identity_for
     from .login import has_login, refresh_shared_login
 
     bundle = Bundle(public=staging / "public", secret=staging / "secret")
@@ -949,7 +866,9 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     remote = config.remote
     secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
 
-    exported = list(profiles)
+    role_way = remote.credentials == "role"
+    # The role way sends none of the session profiles' credentials: the instance's role is trusted instead.
+    exported = [] if role_way else list(profiles)
     if config.auth.bedrock and config.auth.agent_profile:
         exported.append(config.auth.agent_profile)
     aws_dir = bundle.secret / "aws"
@@ -961,18 +880,13 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         credentials = export_credentials(profile, remote.max_hours)
         atomic_write(aws_dir / f"{profile}.json", json.dumps(credentials) + "\n", 0o600)
         expiries.append(datetime.fromisoformat(credentials["Expiration"]))
+    for profile in dict.fromkeys([*profiles, *exported]):
         regions[profile] = boto3.Session(profile_name=profile).region_name or config.region
     bundle.source_expiry = min(expiries) if expiries else None
 
     if full_config is None:
         import botocore.session
         full_config = botocore.session.get_session().full_config
-    renew: dict[str, dict[str, str]] = {}
-    if remote.renew:
-        renew = {p: d for p in exported if (d := sso_details(p, full_config))}
-        if not renew:
-            bundle.notes.append("remote.renew: no profile of this session comes from IAM Identity Center; "
-                                "/renew is not offered")
 
     if config.channel.enabled:
         store = ChannelStore(layout.channel)
@@ -989,10 +903,14 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         target.mkdir(mode=0o700)
         for name, path in files.items():
             shutil.copyfile(path, target / name)
-    if remote.renew and not (config.channel.enabled and config.channel.totp):
-        raise RemoteError("remote.renew needs the channel with an authenticator (channel.type and channel.totp): "
-                          "a renewal from the phone is never confirmed by the channel alone")
 
+    agent_name = remote_agent(config)
+    native = NATIVE_CLIS.get(agent_name)
+    if native:
+        key = layout.base / native.key_file
+        if not key.is_file() or key.is_symlink():
+            raise RemoteError(f"{native.title} needs its API key in {key}")
+        _write_bytes(bundle.secret / "agent-key", key.read_bytes()[:4096].strip())
     logins = bundle.secret / "logins"
     if config.auth.mode == AUTH_LOGIN:
         for agent in config.agent_records:
@@ -1018,7 +936,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     if egress_file.is_file() and not egress_file.is_symlink():
         saved["egress"] = egress_file.read_text(encoding="utf-8")
 
-    guarded = sorted(p for p, account in (accounts or {}).items() if account == instance_account)
+    identities = identities or {}
+    guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
                             f"denies every way into the instance (by its tag {REMOTE_TAG})")
@@ -1031,12 +950,17 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "root": f"{REMOTE_ROOT}/{remote_id}",
         "secrets": secrets_dir,
         "workspace_name": workspace.name,
+        "agent": agent_name,
         "task": task,
         "config": encode(session_config),
         "options": {**options, "remote": remote_id},
-        "profiles": exported,
+        "profiles": list(dict.fromkeys([*profiles, *exported])),
+        "credentials": remote.credentials,
+        # The role way: the account of each session profile and the user it is for (the source identity),
+        # which the instance's role cannot tell.
+        "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
+        "role_identities": {p: source_identity_for(arn) for p, (_a, arn) in identities.items()} if role_way else {},
         "regions": regions,
-        "renew": renew,
         "saved": saved,
         "ends_by": ends_by.isoformat(),
         # The checks on permission requests, as here: analysis.auto_minutes turns them on.
@@ -1157,17 +1081,52 @@ def find_handoff(layout: Layout, ws_hash: str, agent: Any) -> Optional[Handoff]:
 REMOTE_AGENTS = ("claude-code", "codex")
 
 
+@dataclass(frozen=True)
+class NativeCli:
+    """An editor's own AI as a CLI, for a remote session whose editor brings its AI (Cursor, Kiro)."""
+
+    name: str  # the `models:` key and the editor's
+    title: str
+    key_file: str  # in ~/.cactus: the API key, the only way these CLIs sign in with no browser
+    key_env: str
+    install: str  # the vendor's install script, run in the container (its egress proxy applies)
+    hosts: tuple[str, ...]  # added to an egress allowlist: the install, the CLI's service
+
+
+NATIVE_CLIS = {
+    "kiro": NativeCli("kiro", "Kiro CLI", "kiro-api-key", "KIRO_API_KEY", "curl -fsSL https://cli.kiro.dev/install | bash",
+                      ("cli.kiro.dev", "prod.download.cli.kiro.dev", "runtime.*.kiro.dev",
+                       "prod.us-east-1.auth.desktop.kiro.dev")),
+    "cursor": NativeCli("cursor", "Cursor CLI", "cursor-api-key", "CURSOR_API_KEY",
+                        "curl -fsS https://cursor.com/install | bash",
+                        ("cursor.com", "downloads.cursor.com", "*.cursor.sh", "*.cursorapi.com")),
+}
+
+
 def remote_agent(config: Config) -> str:
     """
-    The agent a remote session runs, from its CLI, whatever the editor: the
-    session's own, or with an editor that brings its AI (Cursor, Kiro) the
-    configured `agent:` (Claude Code when none is named). The config is set
-    to it, with no editor.
+    What a remote session runs, from its CLI. The session's agent (Claude
+    Code or Codex) when it has one; with an editor that brings its own AI
+    (Cursor, Kiro) and no agent, that AI's own CLI; otherwise the configured
+    `agent:`. The config is set to it, with no editor.
     """
+    chosen = getattr(config, "remote_native", None)  # already worked out for this start
+    if chosen:
+        return chosen
+    if not config.agents and config.ide in NATIVE_CLIS:
+        native = config.ide
+        config.ide = "vscode"
+        config.remote_native = native  # type: ignore[attr-defined]  (not a setting: this start's choice)
+        if config.allowed_tools is not None:
+            raise RemoteError(f"allowed_tools needs Claude Code or Codex remotely: {NATIVE_CLIS[native].title}'s "
+                              f"tool calls are not seen by the host")
+        if config.egress.mode == "allowlist":
+            config.egress.allow = list(dict.fromkeys(config.egress.allow + list(NATIVE_CLIS[native].hosts)))
+        return native
     agents = config.agents or config.config_agents[:1]
     if len(agents) != 1 or agents[0] not in REMOTE_AGENTS:
-        raise RemoteError("a remote session runs one agent from its CLI, Claude Code or Codex (--agent); the "
-                          "editor does not matter")
+        raise RemoteError("a remote session runs one agent from its CLI: Claude Code or Codex (--agent), or with "
+                          "Cursor or Kiro and no agent, their own CLI")
     config.agents, config.ide = list(agents), "vscode"
     return agents[0]
 
@@ -1184,6 +1143,7 @@ class Plan:
     folder: list[str]
     git: bool
     snapshot: Any = None
+    agent: str = ""
 
 
 def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
@@ -1195,7 +1155,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     remote = config.remote
     if not remote.enabled:
         raise RemoteError("remote sessions need remote.profile: the profile of the account that runs the instances")
-    remote_agent(config)
+    agent = remote_agent(config)
+    native = NATIVE_CLIS.get(agent)
+    if native and not (layout.base / native.key_file).is_file():
+        raise RemoteError(f"{native.title} signs in with an API key in a remote session: put yours in "
+                          f"{layout.base / native.key_file} (0600)")
     profiles: list[str] = []
     if not config.no_aws:
         import boto3
@@ -1213,9 +1177,13 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, private "
              f"address only, at most "
              f"{remote.max_hours} h, stops after {remote.idle_minutes} min without new input",
-             f"Agent: {config.agents[0]} ({'every tool' if remote.agent_permissions == 'all' else 'file edits'} "
-             f"without asking, inside the container)",
-             f"Channel: {config.channel.type or 'none: the agent works alone'}"]
+             f"Agent: {native.title if native else config.agents[0]} "
+             f"({'every tool' if remote.agent_permissions == 'all' else 'file edits'} without asking, inside the "
+             f"container)" + (", experimental: its tool calls are not recorded" if native else ""),
+             f"Channel: {config.channel.type or 'none: the agent works alone'}",
+             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
+                                    if remote.credentials == "role" else
+                                    "yours, temporary, until your profiles' sessions end")]
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
@@ -1227,7 +1195,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     if snapshot.total_bytes > WARN_TOTAL_BYTES:
         folder.append("That is a lot to send; a .gitignore in the folder leaves out what the agent does not need.")
     return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                folder=folder, git=is_git_repository(workspace), snapshot=snapshot)
+                folder=folder, git=is_git_repository(workspace), snapshot=snapshot, agent=agent)
 
 
 def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
@@ -1269,24 +1237,19 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
         found = resources(session, config)
-        state.stack = DEFAULT_REMOTE_STACK if found.stack_network else ""
         instance_account = session.client("sts").get_caller_identity()["Account"]
-        accounts = profile_accounts(profiles)
+        identities = profile_identities(profiles)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
-                                instance_account=instance_account, accounts=accounts, handoff=handoff)
+                                instance_account=instance_account, identities=identities, handoff=handoff)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
             left = bundle.source_expiry - datetime.now(timezone.utc)
             say(f"  The session's credentials last until {bundle.source_expiry.astimezone():%H:%M}"
                 f" ({max(0, int(left.total_seconds() // 60))} min): the session ends then"
-                + (", unless you renew them (/renew)." if config.remote.renew else "."))
+                + ("." if config.remote.end_with_credentials else ", or the agent goes on without AWS."))
         state.ends_by = bundle.data["ends_by"]
         state.save(layout)
-        if found.stack_network:
-            say("Starting the NAT gateway, the instance's way out (billed by the hour; deleted when no remote "
-                "instance is left)...")
-            ensure_nat(session.client("ec2"), found.stack_network)
         say(f"Starting the instance ({remote.instance_type}{', spot' if remote.spot else ''})...")
         state.instance_id = launch_instance(session, config, found, remote_id, ws_hash,
                                             public_address=public_address)
@@ -1421,9 +1384,6 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         state.status = STATUS_DESTROYED
         state.save(layout)
         raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
-    outputs = stack_outputs(session) if state.stack else {}
-    if managed_network(outputs):
-        ensure_nat(ec2, outputs)  # there while the instance is; made again if it was removed by hand
     if current in ("stopping", "stopped"):
         say(f"Starting {state.instance_id} again (it stopped when the session ended)...")
         wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
@@ -1532,7 +1492,7 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
 
 
 def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = print) -> None:
-    """Terminate the instance (its volume goes with it), the NAT gateway with the last one, and the session's key."""
+    """Terminate the instance (its volume goes with it), its spot request, and forget the session's key."""
     state = load_state(layout, remote_id)
     if state.instance_id and state.status != STATUS_DESTROYED:
         from botocore.exceptions import ClientError
@@ -1546,11 +1506,6 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
             if "NotFound" not in str(e):
                 raise
         say(f"{state.instance_id}: terminating (its volume is deleted with it).")
-        outputs = stack_outputs(session) if state.stack else {}
-        if managed_network(outputs) and find_nat(ec2, outputs["VpcId"]):
-            say("Deleting the NAT gateway if no other remote instance needs it...")
-            if release_nat(ec2, outputs):
-                say("NAT gateway and its address deleted.")
     shutil.rmtree(layout.remote_dir(remote_id) / "ssh", ignore_errors=True)
     state.status = STATUS_DESTROYED
     state.destroyed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")

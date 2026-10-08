@@ -382,6 +382,8 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--org", metavar="NAME",
                        help="write the client settings to ~/.cactus/orgs/NAME.yaml")
     setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
+    setup.add_argument("--remote-trust", metavar="ROLE_ARN",
+                       help="also trust the remote instances' role (cactus setup remote): remote sessions, the role way")
     setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
     _help_option(setup)
     setup.set_defaults(func=cmd_setup)
@@ -676,7 +678,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             plan, notes = plan_from_flags(
                 boto3.Session, permission=args.permission, management=args.management, ous=args.ou,
                 athena=args.athena, region=args.region, trust=args.trust,
-                role=args.role, org=args.org,
+                role=args.role, org=args.org, remote_trust=args.remote_trust,
                 ask=None if args.yes else input,  # a profile with no region is asked about, not given one
             )
     except SetupError as e:
@@ -719,32 +721,33 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def setup_remote(args: argparse.Namespace) -> int:
-    """`cactus setup remote`, optional: the instance role, a security group and a VPC for remote sessions."""
+    """`cactus setup remote`, optional: a role for the remote instances, dedicated to cactus."""
     from .remote import RemoteError, setup
 
-    remote = Config.load(config_path=args.config, org=selected_org(args)).remote
+    loaded = Config.load(config_path=args.config, org=selected_org(args))
+    remote = loaded.remote
     profile = args.profile or remote.profile
     if not profile:
         print("Error: name the profile of the account that runs the instances: remote.profile, or --profile",
               file=sys.stderr)
         return 1
     region = args.region or remote.region
-    print(f"Deploying what remote sessions need with profile {profile}{' in ' + region if region else ''}: an "
-          f"instance role limited to Session Manager, a security group with no inbound rule, and "
-          f"{'your subnet ' + remote.subnet if remote.subnet else 'a VPC with a private subnet'}.")
+    print(f"Deploying a role for the remote instances with profile {profile}{' in ' + region if region else ''}: "
+          f"limited to Session Manager, dedicated to cactus (what --remote-trust names in the sessions' accounts).")
     if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
         print("Nothing deployed.")
         return 1
     try:
-        outputs = setup(profile, region, remote.subnet)
+        outputs = setup(profile, region, args.role or loaded.role_name)
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except (ClientError, BotoCoreError) as e:
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
-    print(f"Ready: subnet {outputs.get('SubnetId')}, {outputs.get('InstanceProfileArn')}, "
-          f"{outputs.get('SecurityGroupId')}. Remote sessions use them when the config names none.")
+    print(f"Ready: {outputs.get('InstanceProfileArn')} (used when remote.instance_profile is empty).\n"
+          f"For the role way, the sessions' accounts trust {outputs.get('InstanceRoleArn')}: "
+          f"cactus setup ... --remote-trust {outputs.get('InstanceRoleArn')}")
     return 0
 
 

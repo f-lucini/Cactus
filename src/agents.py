@@ -74,7 +74,7 @@ import fnmatch
 import json
 import re
 from dataclasses import dataclass
-from typing import Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
@@ -245,7 +245,7 @@ class BedrockAccess:
 
 def managed_files(agent: Agent, instructions: Optional[str] = None,
                   bedrock: Optional[BedrockAccess] = None, record: bool = True,
-                  allowed_tools: Optional[list[str]] = None) -> dict[str, str]:
+                  allowed_tools: Optional[list[str]] = None, choice: Any = None) -> dict[str, str]:
     """
     The files of the agent's managed directory for one session, by name.
 
@@ -257,9 +257,11 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
         allowed_tools: config `allowed_tools`. The host refuses other tool
             calls (journal.py); for Claude Code the MCP servers they name
             are also the only ones it starts (mcp_servers_allowed).
+        choice: the agent's `models:` entry (config.ModelChoice): the model
+            and effort it starts with, as defaults the user can still change.
     """
     if agent is CODEX:
-        return _codex_files(instructions, bedrock, record)
+        return _codex_files(instructions, bedrock, record, choice)
     files = {}
     if instructions is not None:
         files[agent.instructions_file] = instructions
@@ -271,6 +273,10 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             "UserPromptSubmit": [{"hooks": [_claude_hook()]}],
             "PreToolUse": [{"matcher": "*", "hooks": [_claude_hook()]}],
         }
+    if choice is not None and choice.model and not bedrock:  # on Bedrock, auth.model names the model
+        settings["model"] = choice.model
+    if choice is not None and choice.effort:
+        settings["effortLevel"] = choice.effort
     servers = mcp_servers_allowed(allowed_tools)
     if servers is not None:
         settings["allowManagedMcpServersOnly"] = True
@@ -336,7 +342,8 @@ def _claude_hook() -> dict:
 CODEX_SYSTEM_CONFIG = "config.toml"
 
 
-def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], record: bool) -> dict[str, str]:
+def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], record: bool,
+                 choice: Any = None) -> dict[str, str]:
     """requirements.toml (enforced), config.toml (defaults) and the readable copy of the instructions."""
     requirements = [
         "# Written by cactus for this session; the administrator's layer, which the",
@@ -366,6 +373,10 @@ def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], 
     config = ['sandbox_mode = "danger-full-access"']
     if bedrock and bedrock.model:
         config.append(f"model = {toml_string(bedrock.model)}")
+    elif choice is not None and choice.model:
+        config.append(f"model = {toml_string(choice.model)}")
+    if choice is not None and choice.effort:
+        config.append(f"model_reasoning_effort = {toml_string(choice.effort)}")
 
     files = {CODEX.managed_settings_file: "\n".join(requirements) + "\n",
              CODEX_SYSTEM_CONFIG: "\n".join(config) + "\n"}

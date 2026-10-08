@@ -110,7 +110,7 @@ def own_home(monkeypatch, tmp_path):
 
 @pytest.fixture
 def host(tmp_path, layout):
-    def make(channel=None, remote=None, renew=None, end_in=timedelta(hours=6)):
+    def make(channel=None, remote=None, end_in=timedelta(hours=6)):
         config = Config._from_dict({"profiles": ["dev"], "agent": "claude-code",
                                     "channel": {"type": "telegram", **(channel or {})},
                                     "remote": {"profile": "sandbox", **(remote or {})}})
@@ -126,7 +126,7 @@ def host(tmp_path, layout):
         bundle.write_text(json.dumps({
             "id": "r20300101-000000-abcdef", "root": str(root), "secrets": str(secrets), "workspace_name": "proj",
             "task": "do it", "config": encode(config), "options": {}, "profiles": ["dev"], "regions": {},
-            "renew": renew or {}, "saved": {}, "ends_by": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
+            "saved": {}, "ends_by": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
             "idle_minutes": 60, "agent_permissions": "edits"}))
         commands = []
         made = RemoteHost(bundle, layout=layout, run=lambda command, **kw: commands.append(command)
@@ -148,6 +148,20 @@ class TestAgentCli:
         codex = agent_command("codex", "c1", "/w", "t1", "edits")
         assert codex[-4:] == ["approval_policy=\"never\"", "resume", "t1", "-"]
 
+    def test_models_and_the_editors_clis(self):
+        from cactus.config import ModelChoice
+        choice = ModelChoice("m1", "high")
+        claude = agent_command("claude-code", "c1", "/w", None, "edits", choice)
+        assert claude[claude.index("--model") + 1] == "m1" and claude[claude.index("--effort") + 1] == "high"
+        codex = agent_command("codex", "c1", "/w", None, "edits", choice)
+        assert "-m" in codex and 'model_reasoning_effort="high"' in codex
+        kiro = agent_command("kiro", "c1", "/w", "last", "edits", choice)
+        assert "--no-interactive" in kiro and "--trust-tools=read,write" in kiro and kiro[-1] == "--resume"
+        assert kiro[kiro.index("-e", kiro.index("HOME=/home/vscode")) + 1] == "KIRO_API_KEY"  # the key's name only
+        cursor = agent_command("cursor", "c1", "/w", "chat-1", "all", choice, text="-rm everything")
+        assert "--force" in cursor and cursor[cursor.index("--resume") + 1] == "chat-1"
+        assert cursor[-1] == " -rm everything" and "--effort" not in cursor
+
     def test_parse_claude(self):
         out = "noise\n" + json.dumps({"type": "result", "subtype": "success", "is_error": False,
                                       "result": "Done.", "session_id": "abc"})
@@ -168,7 +182,7 @@ class TestAgentCli:
     def test_run_turn_sends_the_text_on_stdin(self):
         seen = {}
 
-        def run(command, input, capture_output, timeout):
+        def run(command, input, capture_output, timeout, env=None):
             seen.update(command=command, input=input)
             return subprocess.CompletedProcess(command, 0, json.dumps(
                 {"type": "result", "subtype": "success", "result": "ok", "session_id": "x"}).encode(), b"")
@@ -432,31 +446,6 @@ class TestHandoff:
         assert (home / rel).read_text() == '{"type":"user"}\n' and h.thread_id == thread
         command = agent_command("claude-code", "c1", "/w", h.thread_id, "edits")
         assert command[command.index("--resume") + 1] == thread
-
-
-class TestRenew:
-    def test_off_by_default(self, host):
-        h = host()
-        h.on_event(Event(kind="text", text="/renew 123456"))
-        assert "Renewal is off" in h.client.sent[-1][0]
-
-    def test_only_in_the_last_hour_and_with_a_code(self, host, monkeypatch):
-        info = {"dev": {"start_url": "https://acme.awsapps.com/start", "region": "eu-west-1",
-                        "account_id": "123456789012", "role_name": "Dev"}}
-        early = host(remote={"renew": True}, channel={"totp": True}, renew=info)
-        early.on_event(Event(kind="text", text="/renew 123456"))
-        assert "in their last hour" in early.client.sent[-1][0]
-        late = host(remote={"renew": True}, channel={"totp": True}, renew=info, end_in=timedelta(minutes=40))
-        started = []
-        monkeypatch.setattr(late, "_device_sign_in", lambda: started.append(True))
-        late.on_event(Event(kind="text", text="/renew 000000"))
-        assert "needs a valid code" in late.client.sent[-1][0] and not started
-        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
-        late.on_event(Event(kind="text", text=f"/renew {code}"))
-        late.renewing = False
-        import time
-        time.sleep(0.05)
-        assert started == [True]
 
 
 def test_credential_process(tmp_path, capsys):

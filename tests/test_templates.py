@@ -34,9 +34,21 @@ def load(path):
     return yaml.load(path.read_text(encoding="utf-8"), Loader=CfnLoader)
 
 
-def statements(template):
+def statements(template, remote=False):
+    """
+    The trust policy's statements; an optional one (`!If [Condition, statement,
+    !Ref AWS::NoValue]`, the remote instances' role) as the statement it is
+    when its condition holds. `remote=False` leaves those out.
+    """
     role = template["Resources"]["CactusAgentRole"]["Properties"]
-    return role["AssumeRolePolicyDocument"]["Statement"]
+    found = []
+    for item in role["AssumeRolePolicyDocument"]["Statement"]:
+        if isinstance(item, dict) and "Fn::If" in item:
+            if remote:
+                found.append(item["Fn::If"][1])
+        else:
+            found.append(item)
+    return found
 
 
 def actions_of(statement):
@@ -226,3 +238,32 @@ class TestAthenaAuditTemplate:
         bucket = load(ATHENA_AUDIT)["Resources"]["ResultsBucket"]["Properties"]
         [rule] = bucket["LifecycleConfiguration"]["Rules"]
         assert rule["Status"] == "Enabled"
+
+
+class TestRemoteTrust:
+    """The role way of remote sessions: optional statements for the remote instances' role (docs/remote.md)."""
+
+    def test_absent_unless_a_role_is_given(self, agent_role):
+        raw = agent_role["Resources"]["CactusAgentRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+        optional = [item for item in raw if isinstance(item, dict) and "Fn::If" in item]
+        assert len(optional) == 2
+        assert all(item["Fn::If"][0] == "TrustsRemoteRole" and item["Fn::If"][2] == {"Ref": "AWS::NoValue"}
+                   for item in optional)
+        assert agent_role["Parameters"]["RemoteTrustedRoleArn"]["Default"] == ""
+
+    def test_a_session_only_with_a_source_identity(self, agent_role):
+        remote = [st for st in statements(agent_role, remote=True) if st.get("Sid", "").endswith("RemoteInstances")]
+        assume = next(st for st in remote if st["Action"] == "sts:AssumeRole")
+        assert assume["Principal"] == {"AWS": {"Ref": "RemoteTrustedRoleArn"}}
+        assert assume["Condition"]["StringLike"] == {"sts:RoleSessionName": "claude-*"}
+        assert assume["Condition"]["Null"] == {"sts:SourceIdentity": "false"}
+        identity = next(st for st in remote if st["Action"] == "sts:SetSourceIdentity")
+        assert "Condition" not in identity  # never on RoleSessionName (see the test above)
+
+    def test_the_instance_role_may_assume_only_the_cactus_role(self):
+        host = load(AGENT_ROLE.parent / "cactus-remote-host.yaml")
+        role = host["Resources"]["InstanceRole"]["Properties"]
+        statement = role["Policies"][0]["PolicyDocument"]["Statement"][0]
+        assert statement["Action"] == ["sts:AssumeRole", "sts:SetSourceIdentity"]
+        assert statement["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:iam::*:role/${CactusRoleName}"}
+        assert "Vpc" not in host["Resources"] and "SecurityGroup" not in host["Resources"]

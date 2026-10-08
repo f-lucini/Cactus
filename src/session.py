@@ -694,9 +694,15 @@ class Session:
         self.request_checks: Optional[bool] = None
         # Lines added to the agent's managed instructions (a remote session's: where its replies go).
         self.extra_context: list[str] = []
+        # The instructions as last written: what a remote session gives an editor's own CLI first.
+        self.instructions_text: Optional[str] = None
         # Deny statements for the profiles of one account, by account id: a remote session's
         # instance, when the session works in the account that runs it (remote.py).
         self.extra_deny: dict[str, list[dict[str, Any]]] = {}
+        # Remote sessions, the role way (remotehost.py): the profiles' credentials are the
+        # instance's role, so each profile's account and the user's identity come from the computer.
+        self.profile_accounts: dict[str, str] = {}
+        self.profile_identities: dict[str, Optional[str]] = {}
 
         # Snapshot of everything git would execute on the host, diffed at stop.
         self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
@@ -1156,7 +1162,7 @@ class Session:
             print(f"[{profile}] caller: {identity['Arn']}, assuming {role_arn} ({which}; no cactus "
                   f"role: the session policy is the only limit within that role's own permissions)")
         else:
-            account_id = identity["Account"]
+            account_id = self.profile_accounts.get(profile) or identity["Account"]
             role_arn = build_role_arn(account_id, self.config.role_for(profile))
             print(f"[{profile}] caller: {identity['Arn']}")
         host_role = own_role if own_role and not own_role.switched else None
@@ -1179,7 +1185,8 @@ class Session:
             session_name=session_role_name(self.session_id),
             policy_arns=policy.managed_arns,
             inline_policy=policy.inline_document or None,
-            source_identity=source_identity_for(identity["Arn"]),
+            source_identity=(self.profile_identities[profile] if profile in self.profile_identities
+                             else source_identity_for(identity["Arn"])),
             external_id=external_id,
         )
         if params.source_identity is None:
@@ -1559,6 +1566,7 @@ class Session:
             instructions = render_budget_context(self.session_id, budget)
         if self.extra_context:
             instructions = "\n".join([instructions or f"# Session {self.session_id}", *self.extra_context])
+        self.instructions_text = instructions
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
@@ -1567,8 +1575,8 @@ class Session:
         # One directory for every agent, mounted as each one's managed directory:
         # their files have different names (agents.py).
         for agent in self.agents:
-            for name, content in managed_files(agent, instructions, bedrock,
-                                               allowed_tools=self.config.allowed_tools).items():
+            for name, content in managed_files(agent, instructions, bedrock, allowed_tools=self.config.allowed_tools,
+                                               choice=self.config.models.get(agent.name)).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
         # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it.

@@ -578,6 +578,31 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
           </div>
         </More>
+        <More title="Model and effort, by agent">
+          <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
+            What each one starts with; empty: its own default. Claude Code and Codex take them in every session; Kiro's
+            and Cursor's in remote sessions (Cursor picks the effort with the model's variant).
+          </div>
+          <div style={GRID}>
+            {d.model_agents.map((agent) => (
+              <Field key={agent} label={`models.${agent}`} hint="Model id, then effort.">
+                {(id) => (
+                  <div style={{ ...s.row, gap: 6 }}>
+                    <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default"
+                      value={String(getPath(data, ['models', agent, 'model']) ?? '')}
+                      onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
+                    <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }}
+                      value={String(getPath(data, ['models', agent, 'effort']) ?? '')}
+                      onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>
+                      <option value="">default</option>
+                      {d.effort_levels.map((level) => <option key={level} value={level}>{level}</option>)}
+                    </select>
+                  </div>
+                )}
+              </Field>
+            ))}
+          </div>
+        </More>
       </Section>
 
       <Section n={5}>
@@ -762,15 +787,23 @@ function ConfigForm({ config, data, org, set }: {
 
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Sessions on an EC2 instance that go on while this computer is off. Nothing to deploy first: a profile,
-          a private subnet and an instance profile with Systems Manager are enough.
+          Sessions on an EC2 instance that go on while this computer is off. A profile, a subnet with a way out
+          and an instance profile with Systems Manager are enough. With Cursor or Kiro and no agent, their own
+          CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
         </div>
         <div style={GRID}>
           <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
             {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}
           </Field>
-          <Field label="remote.subnet" hint="A private subnet with a NAT gateway: the instance never gets a public address.">
+          <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
+          </Field>
+          <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote-trust), no end, no sign-in.">
+            {(id) => (
+              <DefaultSelect id={id} value={String(getPath(data, ['remote', 'credentials']) ?? '')}
+                onChange={(v) => set(['remote', 'credentials'], v || undefined)} configValue="user" defaultTag="default"
+                options={[{ value: 'user', label: 'Yours' }, { value: 'role', label: "The instances' role" }]} />
+            )}
           </Field>
           <Field label="remote.instance_profile" hint="Any instance profile allowed to use Systems Manager (AmazonSSMManagedInstanceCore).">
             {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
@@ -808,9 +841,6 @@ function ConfigForm({ config, data, org, set }: {
             </Field>
             <Field label="remote.end_with_credentials" hint="End the session when its AWS credentials end. Off: the agent goes on without AWS.">
               {bool(['remote', 'end_with_credentials'], config.remote.end_with_credentials)}
-            </Field>
-            <Field label="remote.renew" hint="/renew from the phone: sign in to IAM Identity Center again. Needs the authenticator.">
-              {bool(['remote', 'renew'], config.remote.renew)}
             </Field>
           </div>
         </More>

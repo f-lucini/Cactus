@@ -31,7 +31,6 @@ from cactus.remote import (
     pending_notices,
     publish_notices,
     remote_config,
-    sso_details,
 )
 
 EXPIRY = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -41,14 +40,14 @@ class TestSettings:
     def test_off_by_default(self):
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
-        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.renew) == (8, 15, False)
+        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.credentials) == (8, 15, "user")
         assert config.remote.agent_permissions == "edits" and config.remote.spot is True
         assert config.remote.end_with_credentials is False
 
     def test_parsed(self):
         config = Config._from_dict({
             "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
-                       "idle_minutes": 30, "agent_permissions": "all", "renew": True, "subnet": "subnet-0123abcd",
+                       "idle_minutes": 30, "agent_permissions": "all", "credentials": "role", "subnet": "subnet-0123abcd",
                        "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
                        "end_with_credentials": True},
             "channel": {"type": "slack", "agent_replies": False, "totp": True, "voice": True},
@@ -56,7 +55,7 @@ class TestSettings:
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
                                              subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
-                                             agent_permissions="all", end_with_credentials=True, renew=True)
+                                             agent_permissions="all", end_with_credentials=True, credentials="role")
         assert config.channel == ChannelConfig(type="slack", notify=True, agent_replies=False, totp=True, voice=True)
 
     @pytest.mark.parametrize("value, message", [
@@ -65,7 +64,8 @@ class TestSettings:
         ({"max_hours": 37}, "remote.max_hours"),
         ({"idle_minutes": True}, "remote.idle_minutes"),
         ({"agent_permissions": "root"}, "remote.agent_permissions"),
-        ({"renew": "yes"}, "remote.renew"),
+        ({"credentials": "both"}, "remote.credentials"),
+        ({"renew": True}, "unknown keys"),
         ({"subnet": "vpc-1"}, "remote.subnet"),
         ({"instance_type": "large"}, "remote.instance_type"),
         ({"token": "x"}, "unknown keys"),
@@ -130,18 +130,6 @@ class TestCredentials:
         with stub:
             exported = export_credentials("iam-user", 8, lambda profile_name: FakeSession(token=None, sts=sts))
         assert exported["AccessKeyId"] == "ASIATEMPEXAMPLE00" and exported["SessionToken"] == "t"
-
-    def test_sso_details(self):
-        full = {"profiles": {"legacy": {"sso_start_url": "https://acme.awsapps.com/start", "sso_region": "eu-west-1",
-                                        "sso_account_id": "123456789012", "sso_role_name": "Dev"},
-                             "modern": {"sso_session": "acme", "sso_account_id": "123456789012",
-                                        "sso_role_name": "Dev"},
-                             "keys": {"aws_access_key_id": "x"}},
-                "sso_sessions": {"acme": {"sso_start_url": "https://acme.awsapps.com/start", "sso_region": "eu-west-1"}}}
-        expected = {"start_url": "https://acme.awsapps.com/start", "region": "eu-west-1",
-                    "account_id": "123456789012", "role_name": "Dev"}
-        assert sso_details("legacy", full) == expected == sso_details("modern", full)
-        assert sso_details("keys", full) is None and sso_details("missing", full) is None
 
 
 class TestRemoteConfig:
@@ -233,37 +221,6 @@ class TestInstance:
                         remote_module.check_private_subnet(ec2, "subnet-0123abcd")
                 else:
                     assert remote_module.check_private_subnet(ec2, "subnet-0123abcd") == "vpc-0123abcd"
-
-    def test_nat_made_on_demand_and_released_with_the_last_instance(self):
-        ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
-        outputs = {"VpcId": "vpc-0123abcd", "NatSubnetId": "subnet-0aaa1111", "PrivateRouteTableId": "rtb-0bbb2222"}
-        nat = {"NatGatewayId": "nat-0123456789abcdef0", "State": "available",
-               "NatGatewayAddresses": [{"AllocationId": "eipalloc-0123abcd"}]}
-        stub = Stubber(ec2)
-        stub.add_response("describe_nat_gateways", {"NatGateways": []})
-        stub.add_response("allocate_address", {"AllocationId": "eipalloc-0123abcd"})
-        stub.add_response("create_nat_gateway", {"NatGateway": {**nat, "State": "pending"}})
-        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
-        stub.add_client_error("replace_route", "InvalidParameterValue")
-        stub.add_response("create_route", {"Return": True}, {"RouteTableId": "rtb-0bbb2222",
-                          "DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"})
-        with stub:
-            assert remote_module.ensure_nat(ec2, outputs, sleep=lambda s: None) == "nat-0123456789abcdef0"
-        stub = Stubber(ec2)
-        stub.add_response("describe_instances", {"Reservations": [{"Instances": [{"InstanceId": "i-0123456789abcdef0"}]}]})
-        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
-        with stub:
-            assert remote_module.release_nat(ec2, outputs, sleep=lambda s: None) is False  # another one is left
-        stub = Stubber(ec2)
-        stub.add_response("describe_instances", {"Reservations": []})
-        stub.add_response("describe_nat_gateways", {"NatGateways": [nat]})
-        stub.add_response("delete_route", {})
-        stub.add_response("delete_nat_gateway", {"NatGatewayId": "nat-0123456789abcdef0"})
-        stub.add_response("describe_nat_gateways", {"NatGateways": [{**nat, "State": "deleted"}]})
-        stub.add_response("release_address", {}, {"AllocationId": "eipalloc-0123abcd"})
-        with stub:
-            assert remote_module.release_nat(ec2, outputs, sleep=lambda s: None) is True
-        assert remote_module.release_nat(ec2, {"VpcId": "vpc-1"}) is False  # a subnet of the user's: nothing ours
 
     def test_ssh_config_refuses_every_forwarding(self, tmp_path):
         calls = []
@@ -368,19 +325,22 @@ class TestResources:
     def ec2(self):
         return boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
 
-    def test_nothing_deployed_needs_subnet_and_instance_profile(self):
+    def test_a_subnet_is_always_needed(self):
         config = Config._from_dict({"remote": {"profile": "sandbox"}})
         with pytest.raises(RemoteError, match="remote.subnet"):
             remote_module.resources(self.session(self.ec2()), config)
+
+    def subnet_answers(self, stub):
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
+            {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
 
     def test_the_security_group_is_made_at_the_first_start(self):
         ec2 = self.ec2()
         config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
                                                "instance_profile": "SSMInstanceProfile"}})
         stub = Stubber(ec2)
-        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
-        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
-            {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
+        self.subnet_answers(stub)
         stub.add_response("describe_security_groups", {"SecurityGroups": []})
         stub.add_response("create_security_group", {"GroupId": "sg-0123456789abcdef0"})
         stub.add_response("revoke_security_group_egress", {"Return": True})
@@ -389,7 +349,6 @@ class TestResources:
             found = remote_module.resources(self.session(ec2), config)
         assert (found.subnet, found.instance_profile, found.security_group) == (
             "subnet-0123abcd", {"Name": "SSMInstanceProfile"}, "sg-0123456789abcdef0")
-        assert found.stack_network == {}
 
     def test_a_security_group_with_inbound_rules_is_refused(self):
         ec2 = self.ec2()
@@ -397,26 +356,25 @@ class TestResources:
                                                "instance_profile": "arn:aws:iam::123456789012:instance-profile/p",
                                                "security_group": "sg-0123abcd"}})
         stub = Stubber(ec2)
-        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
-        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
-            {"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-0123456789abcdef0"}]}]})
+        self.subnet_answers(stub)
         stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123abcd", "IpPermissions": [
             {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]}]})
         with stub, pytest.raises(RemoteError, match="inbound rules"):
             remote_module.resources(self.session(ec2), config)
 
-    def test_the_stack_supplies_what_the_config_leaves_out(self):
+    def test_the_stack_supplies_the_instance_profile_only(self):
         ec2 = self.ec2()
-        outputs = {"SubnetId": "subnet-0aaa1111", "VpcId": "vpc-0123abcd", "SecurityGroupId": "sg-0bbb2222",
-                   "InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
-                   "NatSubnetId": "subnet-0ccc3333", "PrivateRouteTableId": "rtb-0ddd4444"}
-        config = Config._from_dict({"remote": {"profile": "sandbox"}})
+        outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
+                   "InstanceRoleArn": "arn:aws:iam::123456789012:role/cactus"}
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd"}})
         stub = Stubber(ec2)
-        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": []}]})
+        self.subnet_answers(stub)
+        group = {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": []}]}
+        stub.add_response("describe_security_groups", group)  # found by its tag
+        stub.add_response("describe_security_groups", group)  # and checked for inbound rules
         with stub:
             found = remote_module.resources(self.session(ec2, outputs), config)
-        assert found.subnet == "subnet-0aaa1111" and found.security_group == "sg-0bbb2222"
-        assert found.stack_network == outputs  # its NAT gateway is cactus's to run
+        assert found.instance_profile == {"Arn": outputs["InstanceProfileArn"]} and found.security_group == "sg-0bbb2222"
 
 
 def test_destroy_cancels_the_spot_request_first(layout):
@@ -435,12 +393,19 @@ def test_destroy_cancels_the_spot_request_first(layout):
 
 
 class TestAgentWhateverTheEditor:
-    def test_an_editor_with_its_own_ai_runs_the_configured_agent(self):
-        config = Config._from_dict({"ide": "cursor"})
-        assert config.agents == [] and remote_module.remote_agent(config) == "claude-code"
-        assert (config.agents, config.ide) == (["claude-code"], "vscode")
+    def test_an_editor_with_its_own_ai_runs_its_own_cli(self):
+        config = Config._from_dict({"ide": "cursor", "egress": {"mode": "allowlist"}})
+        assert config.agents == [] and remote_module.remote_agent(config) == "cursor"
+        assert config.ide == "vscode" and "downloads.cursor.com" in config.egress.allow
+        assert remote_module.remote_agent(config) == "cursor"  # the same choice, asked again
+        assert remote_module.remote_agent(Config._from_dict({"ide": "kiro"})) == "kiro"
         codex = Config._from_dict({"ide": "kiro", "agent": "codex"})
-        assert remote_module.remote_agent(codex) == "codex"
+        assert remote_module.remote_agent(codex) == "codex" and codex.agents == ["codex"]
+        assert remote_module.remote_agent(Config._from_dict({})) == "claude-code"
+
+    def test_the_editors_cli_cannot_honour_allowed_tools(self):
+        with pytest.raises(RemoteError, match="allowed_tools"):
+            remote_module.remote_agent(Config._from_dict({"ide": "kiro", "allowed_tools": ["Read"]}))
 
     def test_two_agents_are_refused(self):
         with pytest.raises(RemoteError, match="one agent"):
@@ -498,3 +463,51 @@ def test_tokens_never_follow_a_redirect():
     request = urllib.request.Request("https://files.slack.com/x", headers={"Authorization": "Bearer xoxb-secret"})
     with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
         _NoRedirect().redirect_request(request, None, 302, "Found", {}, "https://attacker.example/")
+
+
+class TestModels:
+    def test_parsed(self):
+        from cactus.config import ModelChoice, parse_models
+        assert parse_models({"claude-code": {"model": "claude-opus-5-5", "effort": "high"}, "cursor": {"model": "gpt-5"}}) == {
+            "claude-code": ModelChoice("claude-opus-5-5", "high"), "cursor": ModelChoice("gpt-5", None)}
+        for bad in ({"vim": {"model": "x"}}, {"codex": {"effort": "huge"}}, {"codex": {"model": "a b"}},
+                    {"codex": {"temperature": 1}}):
+            with pytest.raises(ValueError, match="models"):
+                parse_models(bad)
+
+    def test_managed_settings_carry_them(self):
+        import tomllib
+
+        from cactus.agents import CLAUDE_CODE, CODEX, managed_files
+        from cactus.config import ModelChoice
+        claude = json.loads(managed_files(CLAUDE_CODE, record=False, choice=ModelChoice("claude-opus-5-5", "xhigh"))[
+            CLAUDE_CODE.managed_settings_file])
+        assert (claude["model"], claude["effortLevel"]) == ("claude-opus-5-5", "xhigh")
+        codex = tomllib.loads(managed_files(CODEX, record=False, choice=ModelChoice("gpt-5-codex", "high"))["config.toml"])
+        assert (codex["model"], codex["model_reasoning_effort"]) == ("gpt-5-codex", "high")
+
+
+class TestRoleWay:
+    """remote.credentials: role: nothing of the user's leaves; the instance's role is trusted instead."""
+
+    def test_the_bundle_carries_accounts_and_identities_not_credentials(self, layout, tmp_path, monkeypatch):
+        import boto3 as boto3_module
+
+        from cactus.agents import CLAUDE_CODE
+        auth = layout.agent_auth(CLAUDE_CODE)
+        auth.mkdir(parents=True, exist_ok=True)
+        (auth / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": "x", "refreshToken": "y", "expiresAt": 4102444800000}}))
+        monkeypatch.setattr(remote_module, "export_credentials", lambda *a, **k: pytest.fail("credentials exported"))
+        monkeypatch.setattr(boto3_module, "Session", lambda profile_name=None, **k: SimpleNamespace(region_name="eu-west-1"))
+        config = Config._from_dict({"profiles": ["dev"], "remote": {"profile": "sandbox", "credentials": "role"}})
+        identities = {"dev": ("111111111111", "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Dev_x/jane.doe")}
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        bundle = remote_module.prepare_bundle(config, layout, workspace, "h", "r20300101-000000-abcdef", "task", {},
+                                              ["dev"], tmp_path / "staging", full_config={},
+                                              instance_account="222222222222", identities=identities)
+        data = bundle.data
+        assert data["credentials"] == "role" and data["role_accounts"] == {"dev": "111111111111"}
+        assert data["role_identities"] == {"dev": "jane.doe"}
+        assert not list((bundle.secret / "aws").iterdir())

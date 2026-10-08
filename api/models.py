@@ -530,6 +530,8 @@ class ConfigResponse(BaseModel):
     # `paired` and `authenticator` (whether `cactus channel setup` was run, never its secrets).
     remote: dict[str, Any] = {}
     channel: dict[str, Any] = {}
+    # models: {agent: {model, effort}}, the model and effort each agent starts with.
+    models: dict[str, Any] = {}
     assistant: bool = True
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.

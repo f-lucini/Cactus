@@ -40,6 +40,18 @@ Parameters:
       sessions. Only principals of this account match, whatever the ARN says
       (the trust names the account itself). Empty: the permission set.
 
+  RemoteTrustedRoleArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+$'
+    Description: |
+      Remote sessions, the role way (docs/remote.md): the role of the remote
+      instances (cactus setup remote, in the account that runs them), trusted
+      to assume this role for a session (claude-*, with a source identity)
+      with no user sign-in, for as long as this trust stays. Dedicated to
+      cactus: any instance with that role could then assume this one. Empty:
+      remote sessions use the user's own temporary credentials.
+
   CeilingPolicyDocument:
     Type: String
     Default: ''
@@ -108,6 +120,7 @@ Conditions:
   SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
   SourceIdentityBound: !Equals [!Ref BindSourceIdentityToCaller, 'true']
   TrustsPrincipalArn: !Not [!Equals [!Ref TrustedPrincipalArn, '']]
+  TrustsRemoteRole: !Not [!Equals [!Ref RemoteTrustedRoleArn, '']]
   CustomCeiling: !Not [!Equals [!Ref CeilingPolicyDocument, '']]
 
 Resources:
@@ -178,6 +191,29 @@ Resources:
                   aws:userid: '*:${sts:SourceIdentity}'
               - ArnLike:
                   aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
+
+          # Remote sessions, the role way: the remote instances' role, from the
+          # account that runs them. A session only (claude-*), never without a
+          # source identity; SetSourceIdentity in its own statement, for the
+          # reason above. The identity is the one the user's computer wrote
+          # when it started the session: CloudTrail shows the instance too.
+          - !If
+            - TrustsRemoteRole
+            - Sid: AllowAssumeFromRemoteInstances
+              Effect: Allow
+              Principal: {AWS: !Ref RemoteTrustedRoleArn}
+              Action: sts:AssumeRole
+              Condition:
+                StringLike: {sts:RoleSessionName: 'claude-*'}
+                'Null': {sts:SourceIdentity: 'false'}
+            - !Ref AWS::NoValue
+          - !If
+            - TrustsRemoteRole
+            - Sid: AllowSourceIdentityFromRemoteInstances
+              Effect: Allow
+              Principal: {AWS: !Ref RemoteTrustedRoleArn}
+              Action: sts:SetSourceIdentity
+            - !Ref AWS::NoValue
 
       ManagedPolicyArns:
         - !If [CustomCeiling, !Ref CeilingPolicy, !Ref RolePolicyArn]

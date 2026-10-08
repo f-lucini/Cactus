@@ -42,7 +42,7 @@ class TestSetupFile:
         assert role.parameters() == {
             "RoleName": "CactusDev", "PermissionSetName": "Developers", "TrustedPrincipalArn": "",
             "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess", "CeilingPolicyDocument": "",
-            "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true",
+            "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true", "RemoteTrustedRoleArn": "",
         }
 
     def test_trust_and_a_policy_file_relative_to_the_setup_file(self, tmp_path):
@@ -196,7 +196,8 @@ class TestFlags:
         assert role.parameters() == {"RoleName": "CactusAgentRole", "PermissionSetName": "Developers",
                                      "TrustedPrincipalArn": "", "CeilingPolicyDocument": "",
                                      "RolePolicyArn": "arn:aws:iam::aws:policy/PowerUserAccess",
-                                     "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true"}
+                                     "RequireSourceIdentity": "false", "BindSourceIdentityToCaller": "true",
+                                     "RemoteTrustedRoleArn": ""}
         # The two lookups the user has to be able to check before confirming.
         assert "Permission set Developers" in notes[0] and "-t" in notes[0]
         assert "Region eu-west-1, from profile my-sandbox." in notes
@@ -545,3 +546,18 @@ class TestCli:
         monkeypatch.setattr(deploy, "deploy", lambda *a, **k: pytest.fail("declined"))
         monkeypatch.setattr("builtins.input", lambda _: "n")
         assert cli.main(["setup", str(EXAMPLES / "developer.yaml")]) == 1
+
+
+def test_the_remote_trust_is_a_role_arn_of_one_account(tmp_path):
+    from cactus.deploy import SetupError, load_setup
+
+    base = {"target": "account", "profile": "dev", "region": "eu-west-1", "roles": [{"name": "CactusDev", "policy": "PowerUserAccess",
+                                                              "permission_set": "Developers"}]}
+    good = tmp_path / "good.yaml"
+    good.write_text(yaml.safe_dump({**base, "roles": [{**base["roles"][0],
+                                   "remote_trust": "arn:aws:iam::123456789012:role/cactus-remote-InstanceRole-X"}]}))
+    assert load_setup(good).roles[0].parameters()["RemoteTrustedRoleArn"].endswith("InstanceRole-X")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(yaml.safe_dump({**base, "roles": [{**base["roles"][0], "remote_trust": "arn:aws:iam::*:role/*"}]}))
+    with pytest.raises(SetupError, match="remote_trust"):
+        load_setup(bad)

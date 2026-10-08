@@ -139,7 +139,8 @@ export interface RemoteConfig {
   idle_minutes: number;
   agent_permissions: 'edits' | 'all';
   end_with_credentials: boolean;
-  renew: boolean;
+  /** user: the user's temporary credentials; role: the instances' role, trusted by the cactus roles. */
+  credentials: 'user' | 'role';
 }
 
 /** channel: the messaging app on the phone (src/channel.py); off until `type` is set. */
@@ -498,6 +499,8 @@ export interface ConfigResponse {
   budget: BudgetConfig;
   /** Remote sessions (none until remote.profile is set). */
   remote: RemoteConfig;
+  /** The model and effort each agent starts with (models:). */
+  models: Record<string, { model: string | null; effort: string | null }>;
   /** The phone's messaging channel (none until channel.type is set). */
   channel: ChannelConfig;
   /** The Web UI's help assistant. */
@@ -550,6 +553,9 @@ export interface ConfigResponse {
     common_policies: PolicyOption[];
     remote: RemoteConfig;
     remote_agent_permissions: string[];
+    remote_credentials: string[];
+    model_agents: string[];
+    effort_levels: string[];
     channel: ChannelConfig;
     /** The messaging services, by `channel.type`, with their names. */
     channel_types: { value: string; label: string }[];

@@ -245,3 +245,7 @@ See [Configuration](configuration.md).
 ## How it works
 
 Why it is built this way: [AWS access](design/overview.md#aws-access), in [Architecture and design](design/overview.md).
+
+## Remote sessions, the role way
+
+[Remote sessions](remote.md) can use the instances' own role instead of your credentials. `cactus setup remote` deploys that role in the instances' account; `--remote-trust <its ARN>` (or `remote_trust:` for a role of a setup file) makes the cactus role of the accounts you deploy also trust it, for sessions named `claude-*` that carry a source identity. Leave it out and remote sessions use your own temporary credentials.

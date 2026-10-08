@@ -22,18 +22,11 @@ instance, as a systemd unit, from start to shutdown:
    never without the code. Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
 5. the session ends at /stop, after `remote.idle_minutes` with no new input,
-   at `remote.max_hours`, or when the source credentials end (unless renewed
-   with /renew, `remote.renew`, off by default); then the folder is committed
-   on top of its snapshot, the secrets are deleted, the channel told, and the
+   or at `remote.max_hours` (also when its credentials end, with
+   `remote.end_with_credentials`); then the folder is committed on top of
+   its snapshot, the secrets are deleted, the channel told, and the
    instance shuts down (it stops: `cactus stop <workspace>` brings the work back).
 
-/renew: in the last hour of the source credentials, `/renew <code>` starts an
-IAM Identity Center device sign-in here, sends its link to the channel and
-waits for the user to sign in on the phone. The SSO token it gets is used once
-here (GetRoleCredentials for the session's permission sets), signed out and
-dropped: only the permission sets' credentials stay, in memory. The link
-comes only as the answer to the user's own /renew with a valid code; a link
-offered any other way is not cactus's.
 """
 
 import hashlib
@@ -70,7 +63,7 @@ DEVICE_SIGN_IN_SECONDS = 300
 REQUEST_ID = re.compile(r"^req-\d{1,20}$")
 VOICE_CONFIRM_SECONDS = 15 * 60
 # A command named in the host's own text (the agent's never has one: untrusted() makes its slashes inert).
-HOST_COMMAND = re.compile(r"(^|[\s(])/(status|stop|revoke|approve|deny|renew|y|help)\b")
+HOST_COMMAND = re.compile(r"(^|[\s(])/(status|stop|revoke|approve|deny|y|help)\b")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 HELP = ("Reply with text to give the agent its next instruction.\n"
@@ -78,7 +71,6 @@ HELP = ("Reply with text to give the agent its next instruction.\n"
         "/stop: end the session (its work waits on the instance until you bring it back)\n"
         "/revoke: take the session's AWS credentials away\n"
         "/approve <request> [code], /deny <request>: answer a permission request\n"
-        "/renew <code>: sign in again for the session's AWS credentials (when remote.renew is on)\n"
         "A voice message (with channel.voice): its text comes back, and /y sends it to the agent")
 
 
@@ -104,25 +96,50 @@ class Turn:
     seconds: float = 0.0
 
 
-def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[str], permissions: str) -> list[str]:
+def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[str], permissions: str,
+                  choice: Any = None, text: str = "") -> list[str]:
     """
-    `docker exec` of the agent's CLI as the container's user. The text goes
-    on stdin, never in the command line. Claude Code: file edits without
-    asking (`edits`, plus cactus-perm), or every tool (`all`); Codex runs with full access in
-    the container as in a local session (its requirements, agents.py), and
-    never asks.
+    `docker exec` of the agent's CLI as the container's user, with the
+    model and effort of `models:` (`choice`). The text goes on stdin, except
+    for Cursor's CLI, which takes it as its last argument.
+
+    - Claude Code: file edits without asking (`edits`, plus cactus-perm), or
+      every tool (`all`).
+    - Codex: full access in the container, as in a local session (its
+      requirements, agents.py); it never asks.
+    - Kiro's CLI: read and write tools trusted (`edits`), or every tool;
+      resumes the last conversation of the folder.
+    - Cursor's CLI: proposes changes (`edits`), or applies them and runs
+      commands (`all`, its --force); effort comes with the model's variant.
+    An API key (Kiro's, Cursor's) reaches the CLI from the environment of
+    `docker exec` (`-e NAME` with no value), never its command line.
     """
-    command = ["docker", "exec", "-i", "-u", CONTAINER_USER, "-w", workdir, "-e", f"HOME=/home/{CONTAINER_USER}",
-               container]
+    model = getattr(choice, "model", None)
+    effort = getattr(choice, "effort", None)
+    command = ["docker", "exec", "-i", "-u", CONTAINER_USER, "-w", workdir, "-e", f"HOME=/home/{CONTAINER_USER}"]
+    if agent == "kiro":
+        command += ["-e", "KIRO_API_KEY", container, f"/home/{CONTAINER_USER}/.local/bin/kiro-cli", "chat",
+                    "--no-interactive", "--trust-all-tools" if permissions == "all" else "--trust-tools=read,write"]
+        command += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+        return command + (["--resume"] if thread_id else [])
+    if agent == "cursor":
+        command += ["-e", "CURSOR_API_KEY", container, f"/home/{CONTAINER_USER}/.local/bin/agent", "-p",
+                    "--output-format", "json", "--trust", "--workspace", workdir]
+        command += (["--force"] if permissions == "all" else []) + (["--model", model] if model else [])
+        command += ["--resume", thread_id] if thread_id else []
+        return command + [(" " + text) if text.startswith("-") else text]  # never read as an option
+    command.append(container)
     if agent == "claude-code":
         command += ["claude", "-p", "--output-format", "json",
                     "--permission-mode", "bypassPermissions" if permissions == "all" else "acceptEdits"]
         if permissions != "all":
             command += ["--allowedTools", f"Bash({PERM_COMMAND}:*)"]  # asking for access needs no prompt
+        command += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
         if thread_id:
             command += ["--resume", thread_id]
         return command
     command += ["codex", "exec", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"']
+    command += (["-m", model] if model else []) + (["-c", f'model_reasoning_effort="{effort}"'] if effort else [])
     if thread_id:
         command += ["resume", thread_id]
     return command + ["-"]
@@ -167,17 +184,25 @@ def parse_codex(stdout: str) -> Turn:
 
 
 def run_turn(agent: str, command: list[str], text: str, timeout: float,
-             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> Turn:
+             run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+             env: Optional[dict[str, str]] = None) -> Turn:
     started = time.monotonic()
     try:
-        result = run(command, input=text.encode("utf-8"), capture_output=True, timeout=max(60.0, timeout))
+        result = run(command, input=b"" if agent == "cursor" else text.encode("utf-8"), capture_output=True,
+                     timeout=max(60.0, timeout), env=env)
     except subprocess.TimeoutExpired:
         return Turn(ok=False, detail="the turn did not finish before the session's end",
                     seconds=time.monotonic() - started)
     except OSError as e:
         return Turn(ok=False, detail=str(e), seconds=time.monotonic() - started)
     stdout = result.stdout.decode("utf-8", errors="replace")
-    turn = parse_claude(stdout) if agent == "claude-code" else parse_codex(stdout)
+    if agent in ("claude-code", "cursor"):  # Cursor's CLI prints the same result object
+        turn = parse_claude(stdout)
+    elif agent == "kiro":  # plain text, and the folder's last conversation to resume
+        turn = Turn(ok=result.returncode == 0, reply=stdout.strip()[-MAX_REPLY_CHARS:], thread_id="last",
+                    detail="" if result.returncode == 0 else f"exit {result.returncode}")
+    else:
+        turn = parse_codex(stdout)
     if not turn.ok and not turn.reply and result.returncode != 0:
         turn.detail = (turn.detail + ": " if turn.detail else "") + \
             result.stderr.decode("utf-8", errors="replace").strip()[-500:]
@@ -225,8 +250,9 @@ class RemoteHost:
         self.ends_by = datetime.fromisoformat(data["ends_by"])
         self.idle = timedelta(minutes=int(data["idle_minutes"]))
         self.permissions = str(data.get("agent_permissions", "edits"))
-        self.renew_info: dict[str, dict[str, str]] = data.get("renew") or {}
-        self.agent = self.config.agents[0]
+        # Claude Code or Codex, or the editor's own AI as its CLI (Kiro's, Cursor's): remote.py chose.
+        self.agent: str = data.get("agent") or (self.config.agents[0] if self.config.agents else "claude-code")
+        self.native = self.agent in ("kiro", "cursor")
         self.layout = layout or Layout()
         self._run = run
         self.session: Any = None
@@ -244,7 +270,6 @@ class RemoteHost:
         self._stop_polling = threading.Event()
         self.warned_end = False
         self.said_ended = False
-        self.renewing = False
         self.finished = False
         self.last_reply = ""
         self._last_sync = 0.0
@@ -310,9 +335,11 @@ class RemoteHost:
         for profile in self.data["profiles"]:
             if not PROFILE_NAME.match(profile):
                 continue
-            lines += [f"[profile {profile}]",
-                      f"credential_process = /usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost "
-                      f"credentials --dir {self.secrets / 'aws'} {profile}"]
+            lines.append(f"[profile {profile}]")
+            if (self.secrets / "aws" / f"{profile}.json").is_file():
+                lines.append(f"credential_process = /usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m "
+                             f"cactus.remotehost credentials --dir {self.secrets / 'aws'} {profile}")
+            # Otherwise (the role way) the instance's own role, from its metadata service, renewed by botocore.
             region = (self.data.get("regions") or {}).get(profile)
             if region:
                 lines.append(f"region = {region}")
@@ -444,12 +471,17 @@ class RemoteHost:
         self.build_image()
         session.request_checks = bool(self.data.get("checks"))
         session.extra_context = self.reply_context()
+        if self.data.get("credentials") == "role":
+            session.profile_accounts = dict(self.data.get("role_accounts") or {})
+            session.profile_identities = dict(self.data.get("role_identities") or {})
         if self.data.get("instance_account"):
             from .remote import instance_deny_statements
             session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
         self.session = session
         session.start()
         self.container = start_container(Path(session.folder))
+        if self.native:
+            self.install_native_cli()
         self.write_state("running")
         end = self.source_end()
         ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
@@ -507,8 +539,6 @@ class RemoteHost:
         elif command in ("/approve", "/deny") and args:
             self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
                         message_id=event.message_id)
-        elif command == "/renew":
-            self.renew(args[0] if args else None, event.message_id)
         else:
             self.send(f"Unknown command.\n\n{HELP}")
 
@@ -605,14 +635,61 @@ class RemoteHost:
 
     def start_turn(self, text: str) -> None:
         self.busy, self.idle_since = True, None
+        if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
+            # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
+            text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
         workdir = f"/workspaces/{self.workspace.name}"
-        command = agent_command(self.agent, self.container or "", workdir, self.thread_id, self.permissions)
+        command = agent_command(self.agent, self.container or "", workdir, self.thread_id, self.permissions,
+                                self.config.models.get(self.agent), text)
         timeout = (self.ends_by - _now()).total_seconds()
+        env = None
+        key = self.secrets / "agent-key"
+        if self.native and key.is_file():
+            name = "KIRO_API_KEY" if self.agent == "kiro" else "CURSOR_API_KEY"
+            env = {**os.environ, name: key.read_text(encoding="utf-8").strip()}
 
         def work() -> None:
-            turn = run_turn(self.agent, command, text, timeout, self._run)
+            turn = run_turn(self.agent, command, text, timeout, self._run, env)
+            self.record_turn(text, turn)
             self.events.put(("turn", turn))
         threading.Thread(target=work, name="cactus-agent-turn", daemon=True).start()
+
+    def record_turn(self, text: str, turn: Turn) -> None:
+        """
+        Each turn's instruction and reply in the session's records: for the
+        editor's own CLI, whose transcript and tool calls cactus does not see,
+        the only account of what it was asked and said.
+        """
+        if self.session is None:
+            return
+        record = {"time": _now().isoformat(timespec="seconds"), "agent": self.agent, "ok": turn.ok,
+                  "seconds": int(turn.seconds), "instruction": text[-20000:], "reply": turn.reply[-20000:]}
+        try:
+            with open(self.session.session_dir / "remote-turns.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+        except OSError as e:
+            print(f"turns: {e}", flush=True)
+
+    def install_native_cli(self, attempts: int = 3) -> None:
+        """The editor's own CLI in the container, from its vendor's install script, as the container's user."""
+        from .remote import NATIVE_CLIS
+
+        native = NATIVE_CLIS[self.agent]
+        command = ["docker", "exec", "-u", CONTAINER_USER, "-e", f"HOME=/home/{CONTAINER_USER}", self.container or "",
+                   "bash", "-lc", native.install]
+        for attempt in range(1, attempts + 1):
+            result = self._run(command, capture_output=True, timeout=600)
+            if result.returncode == 0:
+                print(f"{native.title}: installed.", flush=True)
+                if self.agent == "kiro":  # it must not replace itself while the session runs
+                    self._run(["docker", "exec", "-u", CONTAINER_USER, self.container or "",
+                               f"/home/{CONTAINER_USER}/.local/bin/kiro-cli", "settings", "app.disableAutoupdates",
+                               "true"], capture_output=True, timeout=60)
+                return
+            print(f"{native.title}: install failed ({attempt} of {attempts}): "
+                  f"{(result.stderr or b'').decode('utf-8', errors='replace')[-300:]}", flush=True)
+            time.sleep(15)
+        raise RuntimeError(f"{native.title} could not be installed in the container")
 
     def on_turn(self, turn: Turn) -> None:
         self.busy = False
@@ -766,91 +843,6 @@ class RemoteHost:
             self.send(message(f"Alert ({alert.severity}): {untrusted(alert.title, 300)[2:]}",
                               untrusted(reasons, 1200) if reasons else ""), buttons)
 
-    # --- renewal -------------------------------------------------------------------
-
-    def renew(self, code: Optional[str], message_id: Optional[str]) -> None:
-        if not self.config.remote.renew or not self.renew_info:
-            self.send("Renewal is off for this session (remote.renew, IAM Identity Center profiles only).")
-            return
-        if self.renewing:
-            self.send("A renewal is already waiting for your sign-in.")
-            return
-        end = self.source_end()
-        if end and end - _now() > RENEW_WINDOW:
-            self.send(f"The AWS credentials last until {_hhmm(end)}: renew them in their last hour.")
-            return
-        if not self.check_code(code, message_id):
-            self.send("Renewal needs a valid code from your authenticator app: /renew <code>.")
-            return
-        self.renewing = True
-        self.log_decision(action="renew-started", channel_user=self.channel_user)
-        threading.Thread(target=self._device_sign_in, name="cactus-renew", daemon=True).start()
-
-    def _device_sign_in(self) -> None:
-        import boto3
-        from botocore import UNSIGNED
-        from botocore.config import Config as BotoConfig
-
-        unsigned = BotoConfig(signature_version=UNSIGNED)
-        groups: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}
-        for profile, info in self.renew_info.items():
-            groups.setdefault((info["start_url"], info["region"]), []).append((profile, info))
-        renewed: list[str] = []
-        try:
-            for (start_url, region), members in groups.items():
-                oidc = boto3.client("sso-oidc", region_name=region, config=unsigned)
-                client = oidc.register_client(clientName=f"cactus-{self.id}", clientType="public")
-                device = oidc.start_device_authorization(clientId=client["clientId"],
-                                                         clientSecret=client["clientSecret"], startUrl=start_url)
-                self.send(message(
-                    "The renewal you asked for with /renew. Sign in to IAM Identity Center with this link and "
-                    f"check that the page shows the code {device['userCode']}. If you did not just send /renew, "
-                    "do not open it.",
-                    device["verificationUriComplete"]))
-                token = self._wait_for_token(oidc, client, device)
-                sso = boto3.client("sso", region_name=region, config=unsigned)
-                try:
-                    for profile, info in members:
-                        role = sso.get_role_credentials(roleName=info["role_name"], accountId=info["account_id"],
-                                                        accessToken=token)["roleCredentials"]
-                        expiration = datetime.fromtimestamp(role["expiration"] / 1000, tz=timezone.utc)
-                        atomic_write(self.secrets / "aws" / f"{profile}.json", json.dumps({
-                            "Version": 1, "AccessKeyId": role["accessKeyId"],
-                            "SecretAccessKey": role["secretAccessKey"], "SessionToken": role["sessionToken"],
-                            "Expiration": expiration.isoformat()}) + "\n", 0o600)
-                        renewed.append(profile)
-                finally:
-                    try:
-                        sso.logout(accessToken=token)  # the token is not kept, here or anywhere
-                    except Exception as e:  # signed out at expiry anyway
-                        print(f"renew: sign-out failed ({type(e).__name__})", flush=True)
-                    token = ""  # nosec B105: dropping the token, not a password
-            end = self.source_end()
-            self.warned_end = self.said_ended = False
-            self.log_decision(action="renewed", profiles=renewed)
-            self.send(f"Renewed: {', '.join(renewed)}" + (f", until {_hhmm(end)}." if end else "."))
-        except Exception as e:
-            self.log_decision(action="renew-failed", error=str(e)[:300])
-            self.send(f"The renewal did not complete ({type(e).__name__}); the credentials are unchanged.")
-        finally:
-            self.renewing = False
-
-    @staticmethod
-    def _wait_for_token(oidc: Any, client: dict[str, Any], device: dict[str, Any]) -> str:
-        interval = max(int(device.get("interval", 5)), 1)
-        deadline = time.monotonic() + min(int(device.get("expiresIn", 600)), DEVICE_SIGN_IN_SECONDS)
-        while time.monotonic() < deadline:
-            time.sleep(interval)
-            try:
-                return oidc.create_token(clientId=client["clientId"], clientSecret=client["clientSecret"],
-                                         grantType="urn:ietf:params:oauth:grant-type:device_code",
-                                         deviceCode=device["deviceCode"])["accessToken"]
-            except oidc.exceptions.AuthorizationPendingException:
-                continue
-            except oidc.exceptions.SlowDownException:
-                interval += 5
-        raise TimeoutError("no sign-in in time")
-
     # --- the loop and the end ----------------------------------------------------------
 
     def check_limits(self) -> None:
@@ -867,11 +859,9 @@ class RemoteHost:
                       f"until the session ends.")
         elif end and now >= end - WARN_BEFORE_END and not self.warned_end:
             self.warned_end = True
-            renew = (" Renew them with /renew <code> from your authenticator app." if self.config.remote.renew
-                     and self.renew_info else "")
             after = ("and the session with them" if self.config.remote.end_with_credentials
                      else "and the agent goes on without AWS access")
-            self.send(f"The session's AWS credentials end at {_hhmm(end)}, {after}.{renew}")
+            self.send(f"The session's AWS credentials end at {_hhmm(end)}, {after}.")
         elif not self.busy and self.idle_since and now - self.idle_since >= self.idle:
             self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
 

@@ -141,6 +141,12 @@ tools: []
 # extensions do not need it. Formerly claude_cli.
 agent_cli: false
 
+# The model and reasoning effort each agent starts with (Claude Code and Codex
+# everywhere; Kiro's and Cursor's CLI in remote sessions). Not set: their own.
+# models:
+#   claude-code: {model: claude-opus-5-5, effort: high}
+#   codex: {effort: medium}
+
 # ============================================================================
 # 5. Network and git                                   docs/egress.md, docs/git.md
 # ============================================================================
@@ -230,11 +236,11 @@ budget:
 # ============================================================================
 
 # Sessions on an EC2 instance that go on while this computer is off
-# (cactus start --remote --task TEXT <workspace>). Nothing to deploy first;
-# `cactus setup remote` can make the subnet, instance profile and group instead.
+# (cactus start --remote --task TEXT <workspace>), in your subnet, which needs
+# a way out (NAT). `cactus setup remote` can deploy a dedicated instance role.
 # remote:
 #   profile: my-sandbox                     # the account that runs the instances
-#   subnet: subnet-0123456789abcdef0        # private, with a NAT gateway
+#   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
 #   instance_profile: SSMInstanceProfile    # any with AmazonSSMManagedInstanceCore
 #   security_group: null                    # made at the first start, no inbound rule
 #   instance_type: t3.large
@@ -243,7 +249,7 @@ budget:
 #   max_hours: 8
 #   agent_permissions: edits                # edits (file edits, cactus-perm) or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
-#   renew: false                            # /renew from the phone (needs channel.totp)
+#   credentials: user                       # user (yours) or role (cactus setup --remote-trust)
 
 # ============================================================================
 # 8. Phone                                            docs/remote.md#your-phone
