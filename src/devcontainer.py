@@ -440,6 +440,11 @@ def write_devcontainer_json(
 # --- Docker -----------------------------------------------------------------
 
 
+def image_exists(image: str) -> bool:
+    """True when the engine has the image (a build that failed leaves none)."""
+    return _docker("image", "inspect", "--format", "{{.Id}}", image).returncode == 0
+
+
 def ensure_devcontainer_image(
     image: str, agent_cli: bool = False, tools: Optional[list[str]] = None,
     agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE,

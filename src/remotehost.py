@@ -400,6 +400,26 @@ class RemoteHost:
             return []
         return phone_reply_lines(self.messenger.title)
 
+    def build_image(self, attempts: int = 3, pause: float = 20) -> None:
+        """
+        The tools image, built before the session with a few tries: on a new
+        instance every download is a first one, and a reset connection must
+        not end the session (the session itself would only warn).
+        """
+        from .devcontainer import devcontainer_image, ensure_devcontainer_image, image_exists
+
+        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.config.agent_records)
+        for attempt in range(1, attempts + 1):
+            _built, note = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools,
+                                                     self.config.agent_records)
+            print(note, flush=True)
+            if image_exists(image):
+                return
+            if attempt < attempts:
+                print(f"Building the tools image again ({attempt + 1} of {attempts})...", flush=True)
+                time.sleep(pause)
+        raise RuntimeError(f"the tools image {image} could not be built (host.log says why)")
+
     def connect_channel(self) -> None:
         if not self.config.channel.enabled or not self.store.dir.is_dir():
             return
@@ -421,6 +441,7 @@ class RemoteHost:
         self.connect_channel()
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
+        self.build_image()
         session.request_checks = bool(self.data.get("checks"))
         session.extra_context = self.reply_context()
         if self.data.get("instance_account"):
@@ -596,6 +617,8 @@ class RemoteHost:
     def on_turn(self, turn: Turn) -> None:
         self.busy = False
         self.turns += 1
+        print(f"Turn {self.turns}: {'done' if turn.ok else 'ended with a problem'} after {int(turn.seconds)} s"
+              + (f" ({turn.detail[:300]})" if turn.detail else ""), flush=True)
         if turn.thread_id:
             self.thread_id = turn.thread_id
         self.last_reply = turn.reply

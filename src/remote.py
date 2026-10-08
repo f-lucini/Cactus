@@ -84,6 +84,7 @@ PACKAGE_DIR = "/opt/cactus/lib"
 PYTHON = "/opt/cactus/venv/bin/python"
 AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/current/{arch}/hvm/ebs-gp3/ami-id"
 READY_FILE = "/var/lib/cactus/ready"
+FAILED_FILE = "/var/lib/cactus/failed"
 REMOTE_ID_PATTERN = re.compile(r"^r\d{8}-\d{6}-[0-9a-f]{6}$")
 INSTANCE_ID_PATTERN = re.compile(r"^i-[0-9a-f]{8,17}$")
 SNAPSHOT_BRANCH = "snapshot"
@@ -110,6 +111,10 @@ OPEN_STATUSES = (STATUS_LAUNCHING, STATUS_LAUNCHED)
 
 class RemoteError(Exception):
     """A remote session cannot be started, reached or brought back; the message says what to do."""
+
+
+class InstanceUnreachable(RemoteError):
+    """The instance cannot be connected to: stopped, or stopping."""
 
 
 # --- the config as JSON ------------------------------------------------------------
@@ -408,6 +413,8 @@ def bootstrap_script(max_minutes: int, voice: bool = False) -> str:
     return f"""#!/bin/bash
 # cactus remote host (remote.py): what the session needs, once, at the first boot.
 set -eu
+# A failure is said at once to the computer, which waits for {READY_FILE}.
+trap 'mkdir -p /var/lib/cactus; touch {FAILED_FILE}' ERR
 # The memory-only directory for the session's secrets, made again at every boot.
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {SECRETS_ROOT}
 echo "d {SECRETS_ROOT} 0700 {OS_USER} {OS_USER} -" > /etc/tmpfiles.d/cactus.conf
@@ -674,9 +681,14 @@ class Connection:
         return self.dir / "config"
 
     def _push_key(self) -> None:
+        from botocore.exceptions import ClientError
+
         public = (self.key.with_suffix(".pub")).read_text(encoding="utf-8").strip()
-        self._session.client("ec2-instance-connect").send_ssh_public_key(
-            InstanceId=self.instance_id, InstanceOSUser=OS_USER, SSHPublicKey=public)
+        try:
+            self._session.client("ec2-instance-connect").send_ssh_public_key(
+                InstanceId=self.instance_id, InstanceOSUser=OS_USER, SSHPublicKey=public)
+        except ClientError as e:
+            raise InstanceUnreachable(f"{self.instance_id} cannot be reached ({e.response['Error']['Code']})") from e
 
     def ssh(self, command: str, stdin: Optional[bytes] = None, timeout: float = 600,
             check: bool = True) -> subprocess.CompletedProcess:
@@ -929,7 +941,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     """Everything the instance gets, in two staging directories."""
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelError, ChannelStore, provider
-    from .login import has_login
+    from .login import has_login, refresh_shared_login
 
     bundle = Bundle(public=staging / "public", secret=staging / "secret")
     for directory in (bundle.public, bundle.secret):
@@ -985,6 +997,13 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     if config.auth.mode == AUTH_LOGIN:
         for agent in config.agent_records:
             source = layout.agent_auth(agent) / agent.login_file
+            # The newest login there is (a workspace's copy, the agent's own on this computer), as a
+            # local session adopts it: the shared copy may be one whose token was refreshed elsewhere.
+            layout.ensure_dirs(layout.agent_auth(agent))
+            try:
+                refresh_shared_login(source, layout.workspaces, agent)
+            except OSError as e:
+                bundle.notes.append(f"{agent.title}'s login could not be brought up to date ({e})")
             if not has_login(source, agent):
                 raise RemoteError(f"{agent.title} has no login on this computer yet: sign in once in a local session")
             (logins / agent.auth_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1282,7 +1301,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session)
         connection.prepare()
         say("  Installing what the session needs (Docker, git, the Dev Containers CLI)...")
-        wait_for(lambda: connection.ssh(f"test -f {READY_FILE}", check=False).returncode == 0, BOOT_TIMEOUT,
+        wait_for(lambda: instance_ready(connection), BOOT_TIMEOUT,
                  "the instance's setup (its /var/log/cloud-init-output.log says why)")
         say("  Sending cactus, the session and the folder...")
         upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
@@ -1302,7 +1321,12 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.status = STATUS_LAUNCHED
         state.save(layout)
         say("  The session is starting on the instance (the first time, it builds the tools image).")
-        status = wait_remote_status(connection, remote_id, ("running", "ended", "failed"), START_TIMEOUT)
+        try:
+            status = wait_remote_status(connection, remote_id, ("running", "ended", "failed"), START_TIMEOUT)
+        except InstanceUnreachable:
+            # It failed and stopped itself between two looks: what it said is on its disk.
+            status = {"status": "failed", "error": f"the instance stopped; bring the session back to read why "
+                                                    f"(cactus stop {workspace})"}
         if status.get("status") == "failed":
             raise RemoteError(f"the session did not start on the instance: {status.get('error', 'see host.log')}")
         say(f"Remote session {remote_id} is running. You can close this computer"
@@ -1323,6 +1347,16 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def instance_ready(connection: Connection) -> bool:
+    """The first boot's setup done; a RemoteError with the end of its log when it failed."""
+    result = connection.ssh(f"test -f {READY_FILE} && echo ready || (test -f {FAILED_FILE} && "
+                            f"sudo -n tail -n 15 /var/log/cloud-init-output.log && echo failed)", check=False)
+    out = result.stdout.decode("utf-8", errors="replace").strip()
+    if out.endswith("failed"):
+        raise RemoteError("the instance's setup failed:\n" + out[:-len("failed")].rstrip()[-1500:])
+    return out.endswith("ready")
 
 
 def remote_status(connection: Connection, remote_id: str) -> dict[str, Any]:
