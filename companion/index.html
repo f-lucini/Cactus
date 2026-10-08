@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src https://*.amazonaws.com; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>cactus companion</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg: #ffffff; --fg: #15171a; --muted: #5f6b76; --line: #d8dde2; --ok: #1a7f37; --bad: #b42318;
+          --accent: #2481cc; --accent-fg: #ffffff; --card: #f4f6f8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17191c; --fg: #e8eaed; --muted: #9aa5b1; --line: #33383e; --card: #212428; }
+  }
+  body { margin: 0; padding: 14px 16px 32px; background: var(--tg-theme-bg-color, var(--bg));
+         color: var(--tg-theme-text-color, var(--fg)); font: 15px/1.45 system-ui, -apple-system, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  p { margin: 8px 0; }
+  .hint { color: var(--tg-theme-hint-color, var(--muted)); font-size: 13px; }
+  .card { background: var(--tg-theme-secondary-bg-color, var(--card)); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+  .phrase { font-size: 17px; font-weight: 600; }
+  .mono { font-family: ui-monospace, Menlo, monospace; letter-spacing: 1px; }
+  .error { color: var(--bad); }
+  .ok { color: var(--ok); }
+  button { width: 100%; margin: 6px 0; padding: 11px; font: inherit; font-weight: 600; border: 0; border-radius: 10px;
+           background: var(--tg-theme-button-color, var(--accent)); color: var(--tg-theme-button-text-color, var(--accent-fg)); }
+  button.secondary { background: transparent; color: var(--tg-theme-link-color, var(--accent)); border: 1px solid var(--line); }
+  input, textarea { width: 100%; box-sizing: border-box; margin: 6px 0; padding: 9px; font: 14px ui-monospace, monospace;
+                    border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>cactus companion</h1>
+
+<section id="outside" hidden>
+  <p>Open this page from Telegram: it is the companion of your cactus bot.</p>
+</section>
+
+<section id="home" hidden>
+  <div id="paired" class="card" hidden>
+    <div class="hint">Your phrase</div>
+    <div class="phrase" id="home-phrase"></div>
+    <div class="hint" id="home-detail"></div>
+  </div>
+  <p id="not-paired" hidden>Not paired yet. On your computer, run <span class="mono">cactus channel companion</span>
+     (or Settings › Phone › Pair the companion), then scan its code.</p>
+  <button id="scan">Pair: scan the code on your computer</button>
+  <p class="hint">A sign-in request comes as a link in your cactus chat. You can also paste it here:</p>
+  <input id="request-text" placeholder="https://t.me/…?startapp=…" autocomplete="off">
+  <button class="secondary" id="request-open">Open this request</button>
+</section>
+
+<section id="pair" hidden>
+  <p>Check that your computer shows the same four groups:</p>
+  <p class="mono phrase" id="pair-fingerprint"></p>
+  <p class="hint" id="pair-detail"></p>
+  <p>Your phrase: the companion shows it with every request, so a look-alike is told apart. Not a password; something you recognise.</p>
+  <input id="pair-phrase" maxlength="60" autocomplete="off" placeholder="e.g. green kettle on the balcony">
+  <button id="pair-save">Pair with this computer</button>
+  <button class="secondary" id="pair-cancel">Cancel</button>
+</section>
+
+<section id="request" hidden>
+  <div class="card">
+    <div class="hint">Your phrase</div>
+    <div class="phrase" id="request-phrase"></div>
+  </div>
+  <p>A remote session asks for your AWS sign-in.</p>
+  <p class="hint" id="request-detail"></p>
+  <button id="signin">Sign in to AWS</button>
+  <button class="secondary" id="request-cancel">Not now</button>
+</section>
+
+<section id="redirect" hidden>
+  <p>Sign in on the page that opened. It ends on a page that cannot load (its address starts with
+     <span class="mono">http://127.0.0.1</span>): copy that address, come back here and paste it.</p>
+  <textarea id="redirect-text" rows="3" placeholder="http://127.0.0.1/oauth/callback?code=…&state=…"></textarea>
+  <button id="redirect-continue">Continue</button>
+  <button class="secondary" id="redirect-again">Open the sign-in again</button>
+</section>
+
+<section id="reply" hidden>
+  <p class="ok">Signed in. Send this to your cactus chat: only that session can read it.</p>
+  <textarea id="reply-text" rows="5" readonly></textarea>
+  <button id="reply-copy">Copy</button>
+  <button class="secondary" id="reply-chat">Open the chat</button>
+  <p class="hint">Then this companion can be closed; it kept nothing of the sign-in.</p>
+</section>
+
+<p id="error" class="error" hidden></p>
+<script src="companion.js"></script>
+</body>
+</html>

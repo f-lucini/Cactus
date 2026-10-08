@@ -527,7 +527,8 @@ class ConfigResponse(BaseModel):
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
     # remote: sessions on an EC2 instance (remote.py); channel: the phone (channel.py), with
-    # `paired` and `authenticator` (whether `cactus channel setup` was run, never its secrets).
+    # `paired`, `authenticator` and `companion_paired` (whether `cactus channel setup` and `companion`
+    # were run, never their secrets).
     remote: dict[str, Any] = {}
     channel: dict[str, Any] = {}
     # models: {agent: {model, effort}}, the model and effort each agent starts with.

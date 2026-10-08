@@ -1,8 +1,10 @@
 /**
- * Pairing the phone and setting up the authenticator app, from Settings: what
- * `cactus channel setup [--totp]` does on a terminal. The service's secret is
- * sent once and never shown again; the authenticator's key is shown once and
- * kept only when a code from the app matches it.
+ * Pairing Telegram, setting up the authenticator app and pairing the companion,
+ * from Settings: what `cactus channel setup [--totp]` and `cactus channel
+ * companion` do on a terminal. The bot's token is sent once and never shown
+ * again; the authenticator's key is shown once and kept only when a code from
+ * the app matches it; the companion's code holds the key that makes a sign-in
+ * request valid, so it is shown on this screen only, to be scanned.
  */
 
 import { useState } from 'react';
@@ -10,21 +12,21 @@ import { useState } from 'react';
 import * as api from '../api';
 import { Button, colors, s } from '../ui';
 
-export function ChannelSetup({ type, services, paired, authenticator }: {
-  /** channel.type as it stands (unsaved changes included), or null: the service is chosen here then. */
-  type: string | null;
-  services: { value: string; label: string }[];
+export function ChannelSetup({ paired, authenticator, companion, companionPaired }: {
   paired: boolean;
   authenticator: boolean;
+  /** channel.companion as it stands (unsaved changes included): the Mini App link. */
+  companion: string | null;
+  companionPaired: boolean;
 }) {
-  const [chosen, setChosen] = useState(services[0]?.value || 'telegram');
-  const service = type || chosen;
   const [isPaired, setPaired] = useState(paired);
   const [hasAuthenticator, setAuthenticator] = useState(authenticator);
+  const [hasCompanion, setCompanion] = useState(companionPaired);
   const [secret, setSecret] = useState('');
   const [pairing, setPairing] = useState<api.PairingStarted | null>(null);
   const [seed, setSeed] = useState<api.AuthenticatorStarted | null>(null);
   const [code, setCode] = useState('');
+  const [companionCode, setCompanionCode] = useState<api.CompanionPairing | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,36 +45,33 @@ export function ChannelSetup({ type, services, paired, authenticator }: {
   };
 
   const pair = () => run(async () => {
-    const started = await api.startPairing(secret, service);
+    const started = await api.startPairing(secret);
     setSecret('');
     setPairing(started);
-    const done = await api.waitForPairing(service);
+    const done = await api.waitForPairing();
     setPairing(null);
     setPaired(true);
-    setNote(`Paired with ${done.username} on ${done.title}.${type ? '' : ` Choose ${done.title} in channel.type, and save.`}`);
+    setNote(`Paired with ${done.username}. Choose Telegram in channel.type, and save.`);
+  });
+
+  const showCompanion = (newKey: boolean) => run(async () => {
+    setCompanionCode(await api.pairCompanion(newKey));
+    setCompanion(true);
   });
 
   return (
     <div style={{ ...s.card, padding: '12px 14px', marginBottom: 12 }}>
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Phone</div>
-      {!type && (
-        <div style={{ ...s.row, marginBottom: 6 }}>
-          <span style={{ fontSize: 13 }}>Service:</span>
-          <select aria-label="Messaging service" style={{ ...s.input, maxWidth: 180 }} value={chosen} onChange={(e) => setChosen(e.target.value)}>
-            {services.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </div>
-      )}
+      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Telegram</div>
       <div style={{ ...s.row, flexWrap: 'wrap', marginBottom: 6 }}>
         <span style={{ fontSize: 13 }}>{isPaired ? 'Paired.' : 'Not paired yet.'}</span>
         {!pairing && (
           <>
             <input type="password" aria-label="Bot token" autoComplete="off" style={{ ...s.input, maxWidth: 320 }}
-              placeholder={isPaired ? 'Bot token (empty: the one kept)' : service === 'slack' ? 'Bot token (xoxb-…)' : 'Bot token, from @BotFather'}
+              placeholder={isPaired ? 'Bot token (empty: the one kept)' : 'Bot token, from @BotFather'}
               value={secret} onChange={(e) => setSecret(e.target.value)} />
             <Button kind="outline" small disabled={busy} onClick={pair}>{isPaired ? 'Pair again' : 'Pair'}</Button>
             {isPaired && <Button kind="link" small disabled={busy}
-              onClick={() => run(async () => { const r = await api.sendTestMessage(service); setNote(`Test message sent on ${r.sent}.`); })}>
+              onClick={() => run(async () => { await api.sendTestMessage(); setNote('Test message sent.'); })}>
               Send a test message</Button>}
           </>
         )}
@@ -114,6 +113,35 @@ export function ChannelSetup({ type, services, paired, authenticator }: {
               })}>Check and save</Button>
             <Button kind="link" small disabled={busy} onClick={() => setSeed(null)}>Cancel</Button>
           </div>
+        </div>
+      )}
+      <div style={{ ...s.row, flexWrap: 'wrap', marginTop: 8 }}>
+        <span style={{ fontSize: 13 }}>
+          {hasCompanion ? 'Companion paired.' : 'No companion yet'}{companion ? '' : ' (set channel.companion first)'}
+        </span>
+        {!companionCode && isPaired && companion && (
+          <>
+            <Button kind="outline" small disabled={busy} onClick={() => showCompanion(false)}>
+              {hasCompanion ? 'Show its code' : 'Pair the companion'}
+            </Button>
+            {hasCompanion && <Button kind="link" small disabled={busy} onClick={() => showCompanion(true)}>New key</Button>}
+          </>
+        )}
+      </div>
+      {companionCode && (
+        <div style={{ marginTop: 8 }}>
+          <div style={s.hint}>
+            In Telegram, open the companion ({companion}), tap <b>Pair</b> and scan this code. It then shows
+            {' '}<b>{companionCode.fingerprint}</b>: the same as here.
+            {companionCode.created ? ' A new key: a companion paired before has to scan it again.' : ''}
+            {' '}Keep it to yourself: it makes a sign-in request valid.
+          </div>
+          <img alt="QR code that pairs the companion" style={{ width: 240, height: 240, background: '#fff', padding: 6, marginTop: 6 }}
+            src={`data:image/svg+xml;utf8,${encodeURIComponent(companionCode.qr_svg)}`} />
+          <div style={s.hint}>
+            Portals: {companionCode.portals.join(', ')}. Replies go to @{companionCode.bot}.
+          </div>
+          <Button kind="link" small onClick={() => setCompanionCode(null)}>Hide it</Button>
         </div>
       )}
       {note && <div style={{ ...s.hint, color: colors.success }}>{note}</div>}

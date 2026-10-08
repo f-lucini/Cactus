@@ -50,13 +50,15 @@ class TestSettings:
                        "idle_minutes": 30, "agent_permissions": "all", "credentials": "role", "subnet": "subnet-0123abcd",
                        "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
                        "end_with_credentials": True},
-            "channel": {"type": "slack", "agent_replies": False, "totp": True, "voice": True},
+            "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True,
+                        "companion": "https://t.me/acme_companion_bot/signin"},
         })
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
                                              subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
                                              agent_permissions="all", end_with_credentials=True, credentials="role")
-        assert config.channel == ChannelConfig(type="slack", notify=True, agent_replies=False, totp=True, voice=True)
+        assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True,
+                                                voice=True, companion="https://t.me/acme_companion_bot/signin")
 
     @pytest.mark.parametrize("value, message", [
         ({"profile": "bad profile"}, "remote.profile"),
@@ -460,7 +462,7 @@ def test_tokens_never_follow_a_redirect():
 
     from cactus.channel import _NoRedirect
 
-    request = urllib.request.Request("https://files.slack.com/x", headers={"Authorization": "Bearer xoxb-secret"})
+    request = urllib.request.Request("https://api.telegram.org/file/bot1:x/y", headers={"Authorization": "Bearer x"})
     with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
         _NoRedirect().redirect_request(request, None, 302, "Found", {}, "https://attacker.example/")
 
@@ -511,3 +513,76 @@ class TestRoleWay:
         assert data["credentials"] == "role" and data["role_accounts"] == {"dev": "111111111111"}
         assert data["role_identities"] == {"dev": "jane.doe"}
         assert not list((bundle.secret / "aws").iterdir())
+
+
+class TestPhoneWay:
+    """remote.credentials: phone: nothing of the user's leaves; the instance asks the paired companion."""
+
+    START = "https://d-1234567890.awsapps.com/start"
+    ARN = "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Dev_x/jane.doe"
+    FULL = {"profiles": {"dev": {"sso_start_url": START, "sso_region": "eu-west-1", "sso_account_id": "111111111111",
+                                 "sso_role_name": "Dev"},
+                         "keys": {"aws_access_key_id": "AKIA"}}}
+
+    def bundle(self, layout, tmp_path, monkeypatch, profiles=("dev",), full=None, companion_link=True, name="staging"):
+        import boto3 as boto3_module
+
+        from cactus.agents import CLAUDE_CODE
+        auth = layout.agent_auth(CLAUDE_CODE)
+        auth.mkdir(parents=True, exist_ok=True)
+        (auth / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": "x", "refreshToken": "y", "expiresAt": 4102444800000}}))
+        monkeypatch.setattr(remote_module, "export_credentials", lambda *a, **k: pytest.fail("credentials exported"))
+        monkeypatch.setattr(boto3_module, "Session", lambda profile_name=None, **k: SimpleNamespace(region_name="eu-west-1"))
+        channel = {"companion": "https://t.me/acme_companion_bot/signin"} if companion_link else {}
+        config = Config._from_dict({"profiles": list(profiles), "channel": channel,
+                                    "remote": {"profile": "sandbox", "credentials": "phone"}})
+        workspace = tmp_path / "ws"
+        workspace.mkdir(exist_ok=True)
+        return remote_module.prepare_bundle(config, layout, workspace, "h", "r20300101-000000-abcdef", "task", {},
+                                            list(profiles), tmp_path / name, full_config=full or self.FULL,
+                                            instance_account="222222222222",
+                                            identities={p: ("111111111111", self.ARN) for p in profiles})
+
+    def test_the_bundle_carries_a_request_and_the_sessions_key(self, layout, tmp_path, monkeypatch):
+        from cactus.companion import Pairing, b64u, session_key, unb64u
+        pairing = Pairing.create(layout.channel, [(self.START, "eu-west-1")], "acme_bot")
+        bundle = self.bundle(layout, tmp_path, monkeypatch)
+        signin = bundle.data["signin"]
+        assert bundle.data["credentials"] == "phone" and not list((bundle.secret / "aws").iterdir())
+        assert signin["link"].startswith("https://t.me/acme_companion_bot/signin?startapp=")
+        assert len(signin["link"].split("startapp=")[1]) <= 64
+        assert signin["profiles"] == {"dev": {"account": "111111111111", "role": "Dev"}}
+        assert signin["identities"] == {"dev": self.ARN}
+        key = (bundle.secret / "signin-key").read_text()
+        assert key == b64u(session_key(pairing.key, unb64u(signin["nonce"])))
+        assert b64u(pairing.key) not in json.dumps(bundle.data) + key  # the shared key stays on the computer
+
+    def test_what_it_refuses(self, layout, tmp_path, monkeypatch):
+        with pytest.raises(remote_module.RemoteError, match="pair it"):
+            self.bundle(layout, tmp_path, monkeypatch, name="s1")
+        from cactus.companion import Pairing
+        Pairing.create(layout.channel, [("https://acme.awsapps.com/start", "eu-west-1")], "acme_bot")
+        with pytest.raises(remote_module.RemoteError, match="pair it again"):
+            self.bundle(layout, tmp_path, monkeypatch, name="s2")
+        with pytest.raises(remote_module.RemoteError, match="does not sign in with IAM Identity Center"):
+            self.bundle(layout, tmp_path, monkeypatch, profiles=("dev", "keys"), name="s3")
+        two = {"profiles": {**self.FULL["profiles"], "other": {
+            "sso_start_url": "https://acme.awsapps.com/start", "sso_region": "eu-west-1",
+            "sso_account_id": "333333333333", "sso_role_name": "Dev"}}}
+        with pytest.raises(remote_module.RemoteError, match="one IAM Identity Center"):
+            self.bundle(layout, tmp_path, monkeypatch, profiles=("dev", "other"), full=two, name="s4")
+        with pytest.raises(remote_module.RemoteError, match="pair it"):
+            self.bundle(layout, tmp_path, monkeypatch, companion_link=False, name="s5")
+
+
+def test_the_phone_ways_settings():
+    config = Config._from_dict({"remote": {"profile": "sandbox", "credentials": "phone"},
+                                "channel": {"type": "telegram", "companion": "https://t.me/acme_companion_bot/signin"}})
+    assert config.remote.credentials == "phone" and config.channel.companion.endswith("/signin")
+    for bad in ("https://t.me/acme_bot", "http://t.me/acme_bot/app", "https://t.me.example/acme_bot/app",
+                "https://t.me/acme_bot/app?startapp=x"):
+        with pytest.raises(ValueError, match="channel.companion"):
+            Config._from_dict({"channel": {"companion": bad}})
+    with pytest.raises(ValueError, match="channel.type"):
+        Config._from_dict({"channel": {"type": "slack"}})

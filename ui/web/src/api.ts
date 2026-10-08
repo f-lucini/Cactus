@@ -284,7 +284,7 @@ export async function askAssistant(question: string, history: AssistantTurn[]): 
   return apiFetch<AssistantAnswer>('/assistant/ask', { method: 'POST', body: JSON.stringify({ question, history }) });
 }
 
-// The phone channel (api/routes/channel.py): pairing a messaging service and the authenticator app.
+// The phone channel (api/routes/channel.py): pairing Telegram, the authenticator app, the companion.
 
 export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string; instructions: string }
 export interface AuthenticatorStarted { key: string; uri: string; qr_svg: string | null }
@@ -307,6 +307,12 @@ export async function startAuthenticator(): Promise<AuthenticatorStarted> {
 
 export async function verifyAuthenticator(code: string): Promise<{ saved: boolean }> {
   return apiFetch('/channel/authenticator/verify', { method: 'POST', body: JSON.stringify({ code }) });
+}
+
+export interface CompanionPairing { qr_svg: string; fingerprint: string; portals: string[]; bot: string; created: boolean }
+
+export async function pairCompanion(newKey: boolean): Promise<CompanionPairing> {
+  return apiFetch('/channel/companion', { method: 'POST', body: JSON.stringify({ new_key: newKey }) });
 }
 
 // Remote sessions (api/routes/remote.py).

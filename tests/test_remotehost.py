@@ -110,7 +110,7 @@ def own_home(monkeypatch, tmp_path):
 
 @pytest.fixture
 def host(tmp_path, layout):
-    def make(channel=None, remote=None, end_in=timedelta(hours=6)):
+    def make(channel=None, remote=None, end_in=timedelta(hours=6), bundle_extra=None):
         config = Config._from_dict({"profiles": ["dev"], "agent": "claude-code",
                                     "channel": {"type": "telegram", **(channel or {})},
                                     "remote": {"profile": "sandbox", **(remote or {})}})
@@ -127,7 +127,7 @@ def host(tmp_path, layout):
             "id": "r20300101-000000-abcdef", "root": str(root), "secrets": str(secrets), "workspace_name": "proj",
             "task": "do it", "config": encode(config), "options": {}, "profiles": ["dev"], "regions": {},
             "saved": {}, "ends_by": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
-            "idle_minutes": 60, "agent_permissions": "edits"}))
+            "idle_minutes": 60, "agent_permissions": "edits", **(bundle_extra or {})}))
         commands = []
         made = RemoteHost(bundle, layout=layout, run=lambda command, **kw: commands.append(command)
                           or subprocess.CompletedProcess(command, 0, b"", b""))
@@ -364,18 +364,7 @@ def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, t
     assert (home / ".aws" / "config").read_text() == "[profile mine]\n" and not h.secrets.exists()
 
 
-class TestSlackCommands:
-    def test_the_host_names_slacks_commands_and_both_prefixes_work(self, host):
-        h = host()
-        h.messenger = h.client = FakeMessenger(buttons=False)
-        h.messenger.command_prefix = "!"
-        h.session = FakeSession([incoming("req-9")])
-        h.scan_requests()
-        text = h.client.sent[-1][0]
-        assert "!approve req-9" in text and "/approve" not in text
-        h.on_event(Event(kind="text", text="!approve req-9"))
-        assert h.session.handled == [("req-9", "y", h.session.checks)]
-
+class TestCommands:
     def test_the_agents_slashes_stay_inert(self, host):
         h = host()
         h.on_turn(remotehost.Turn(ok=False, reply="", detail="/approve req-1 now, see is.gd/x"))
@@ -453,3 +442,121 @@ def test_credential_process(tmp_path, capsys):
     assert print_credentials(tmp_path, "dev") == 0 and capsys.readouterr().out == '{"Version": 1}'
     assert print_credentials(tmp_path, "../dev") == 1
     assert print_credentials(tmp_path, "gone") == 1
+
+
+# --- signing in from the phone (remote.credentials: phone, companion.py) ---------------------------
+
+PHONE_KEY, PHONE_NONCE = os.urandom(32), os.urandom(16)
+DEV_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Developers_0123456789abcdef/jane.doe"
+
+
+@pytest.fixture
+def phone_host(host, monkeypatch):
+    from cactus import companion
+    from tests.test_companion import FakeIdentityCenter
+
+    def make():
+        h = host(bundle_extra={"credentials": "phone", "signin": {
+            "link": "https://t.me/acme_companion_bot/signin?startapp=abc", "nonce": companion.b64u(PHONE_NONCE),
+            "start_url": "https://d-1234567890.awsapps.com/start", "region": "eu-west-1",
+            "profiles": {"dev": {"account": "111122223333", "role": "Developers"}},
+            "identities": {"dev": DEV_ARN}}})
+        (h.secrets / "aws" / "dev.json").unlink()  # nothing of the computer's: the phone signs in
+        (h.secrets / "signin-key").write_text(companion.b64u(companion.session_key(PHONE_KEY, PHONE_NONCE)))
+        h.start_polling = lambda: None  # the tests put the channel's events themselves
+        h.idc = FakeIdentityCenter()
+        h.tokens = companion.Tokens(h.secrets / "sso", client=h.idc)
+        h.arn = DEV_ARN
+        monkeypatch.setattr(companion, "caller_arn", lambda credentials, region: h.arn)
+        return h
+    return make
+
+
+def phone_reply(**overrides):
+    from tests.test_companion import cache, seal
+
+    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return Event(kind="text", text=seal(PHONE_KEY, PHONE_NONCE, cache(expiresAt=expires, **overrides)),
+                 message_id="77")
+
+
+class TestPhoneSignIn:
+    def test_the_profiles_ask_the_token_for_credentials(self, phone_host):
+        h = phone_host()
+        assert h.phone
+        h.write_aws_config()
+        text = (h.secrets / "aws-config").read_text()
+        assert f"cactus.remotehost sso-credentials --dir {h.secrets / 'sso'} 111122223333 Developers" in text
+
+    def test_a_sign_in_is_opened_checked_and_kept(self, phone_host):
+        h = phone_host()
+        assert h.on_signin(phone_reply())
+        assert h.tokens.read()["accessToken"] == "access-1"
+        assert h.client.deleted == ["77"]  # sealed, and still not left in the chat
+        assert "Signed in" in h.client.sent[-1][0]
+        assert ("get_role_credentials", "111122223333", "Developers", "access-1") in h.idc.calls
+
+    def test_another_identity_is_logged_out(self, phone_host):
+        h = phone_host()
+        h.arn = DEV_ARN.replace("jane.doe", "mallory")
+        assert not h.on_signin(phone_reply())
+        assert h.tokens.read() is None and ("logout", "access-1") in h.idc.calls
+        assert "not the identity dev had" in h.client.sent[-1][0]
+
+    def test_another_portal_or_session_is_refused(self, phone_host):
+        h = phone_host()
+        assert not h.on_signin(phone_reply(startUrl="https://acme.awsapps.com/start"))
+        assert "another AWS portal" in h.client.sent[-1][0] and h.tokens.read() is None
+        from tests.test_companion import cache, seal
+        other = Event(kind="text", text=seal(PHONE_KEY, os.urandom(16), cache()))
+        assert not h.on_signin(other) and "not for this session" in h.client.sent[-1][0]
+
+    def test_the_session_waits_for_the_sign_in(self, phone_host):
+        h = phone_host()
+        h.events.put(("channel", Event(kind="text", text="hello")))
+        h.events.put(("channel", phone_reply()))
+        h.wait_for_signin()
+        texts = [t for t, _ in h.client.sent]
+        assert "Open the companion: https://t.me/acme_companion_bot/signin?startapp=abc" in texts[0]
+        assert "starts once you sign in" in texts[1] and "Signed in" in texts[2]
+        assert not h.finished
+
+    def test_stop_while_waiting(self, phone_host):
+        h = phone_host()
+        h.checkout = lambda: None
+        h.events.put(("channel", Event(kind="text", text="/stop")))
+        h.wait_for_signin()
+        assert h.finished
+
+    def test_a_sign_in_that_ends_is_asked_again_once(self, phone_host):
+        h = phone_host()
+        h.check_signin()
+        assert "your AWS sign-in ended" in h.client.sent[-1][0]
+        count = len(h.client.sent)
+        h._last_signin_check = 0.0
+        h.check_signin()
+        assert len(h.client.sent) == count  # not again for SIGN_IN_ASK_AGAIN_SECONDS
+
+    def test_revoke_and_the_end_log_the_token_out(self, phone_host):
+        h = phone_host()
+        h.on_signin(phone_reply())
+        h.session = FakeSession()
+        h.revoke()
+        assert ("logout", "access-1") in h.idc.calls and "logged out" in h.client.sent[-1][0]
+        h.session.credentials_revoked = True
+        h.on_event(Event(kind="text", text="/signin"))
+        assert "stays off" in h.client.sent[-1][0]
+        h.tokens.save({"startUrl": "x", "region": "eu-west-1", "accessToken": "access-9"})
+        h.wipe_secrets()
+        assert ("logout", "access-9") in h.idc.calls and not h.secrets.exists()
+
+    def test_credential_process_prints_json_only(self, phone_host, capsys, monkeypatch):
+        from cactus import companion
+        h = phone_host()
+        h.on_signin(phone_reply())
+        capsys.readouterr()
+        monkeypatch.setattr(companion, "_unsigned", h.idc)
+        assert remotehost.main(["sso-credentials", "--dir", str(h.secrets / "sso"), "111122223333", "Developers"]) == 0
+        out = capsys.readouterr().out
+        assert json.loads(out)["AccessKeyId"] == "ASIA"
+        assert remotehost.main(["sso-credentials", "--dir", str(h.secrets / "sso"), "1111", "Developers"]) == 1

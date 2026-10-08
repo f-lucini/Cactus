@@ -92,9 +92,11 @@ MAX_REMOTE_IDLE_MINUTES = 24 * 60
 REMOTE_AGENT_PERMISSIONS = ("edits", "all")
 # Where a remote session's AWS credentials come from: `user`, the user's own
 # temporary credentials sent from the computer (they end with their profile's
-# session); `role`, the instances' role, trusted by the cactus role of the
-# sessions' accounts (cactus setup --remote), with no end and no sign-in.
-REMOTE_CREDENTIALS = ("user", "role")
+# session); `phone`, an IAM Identity Center sign-in the user makes from the
+# phone (the Telegram companion, companion.py), renewed while it lasts;
+# `role`, the instances' role, trusted by the cactus role of the sessions'
+# accounts (cactus setup --remote), with no end and no sign-in.
+REMOTE_CREDENTIALS = ("user", "phone", "role")
 DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
@@ -109,17 +111,19 @@ MODEL_AGENTS = ("claude-code", "codex", "kiro", "cursor")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$")
 
-# `channel:` - a messaging app on the user's phone (channel.py): notifications
-# of local sessions, and for remote sessions the agent's replies, new input,
+# `channel:` - Telegram on the user's phone (channel.py): notifications of
+# local sessions, and for remote sessions the agent's replies, new input,
 # answers to permission requests and the session's commands. Off until
-# `channel.type` names one; its token and pairing live in ~/.cactus/channel/,
+# `channel.type` names it; its token and pairing live in ~/.cactus/channel/,
 # never in the config file.
 CHANNEL_TELEGRAM = "telegram"
-# The services channel.py has a provider for (channel_telegram.py, ...); a test
-# keeps the two lists equal, so the config never accepts one there is no code for.
-CHANNEL_SLACK = "slack"
-CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram", CHANNEL_SLACK: "Slack"}
+# The services channel.py has a provider for; a test keeps the two lists equal,
+# so the config never accepts one there is no code for.
+CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram"}
 CHANNEL_TYPES = tuple(CHANNEL_TITLES)
+# `channel.companion`: the Mini App link of the companion (companion.py), as
+# BotFather gives it (https://t.me/<bot>/<app>).
+COMPANION_LINK_PATTERN = re.compile(r"^https://t\.me/[A-Za-z][A-Za-z0-9_]{3,31}/[A-Za-z0-9_]{3,64}$")
 
 # Privilege-escalation guard (Optional O2): the deny set added to every session's
 # inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
@@ -428,8 +432,8 @@ class RemoteConfig:
     The session ends when the agent has had no new input for `idle_minutes`
     after its last turn, or after `max_hours`; with `end_with_credentials`,
     also when the session's source credentials end (otherwise the agent goes
-    on without AWS). `credentials` picks where they come from (the user's, or
-    the instances' trusted role).
+    on without AWS). `credentials` picks where they come from (the user's,
+    a sign-in from the phone, or the instances' trusted role).
     """
 
     profile: Optional[str] = None
@@ -464,7 +468,9 @@ class ChannelConfig:
     from the phone also needs a code from an authenticator app,
     so the channel's account alone cannot approve one. `voice`: a remote
     session takes voice messages, transcribed on its instance and confirmed
-    by the user before they reach the agent.
+    by the user before they reach the agent. `companion`: the link of the
+    Telegram Mini App a remote session asks for an AWS sign-in on
+    (`remote.credentials: phone`).
     """
 
     type: Optional[str] = None
@@ -474,6 +480,7 @@ class ChannelConfig:
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
     # and sent to the agent once the user confirms the text.
     voice: bool = False
+    companion: Optional[str] = None
 
     @property
     def enabled(self) -> bool:
@@ -2160,7 +2167,7 @@ def parse_channel(value: Any) -> ChannelConfig:
         return ChannelConfig()
     if not isinstance(value, dict):
         raise ValueError("channel must be a mapping")
-    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice"})
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "companion"})
     if unknown:
         raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
                          f"in ~/.cactus/channel/: Settings, or cactus channel setup)")
@@ -2173,6 +2180,11 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False)
     channel.voice = _bool_key(value, "voice", "channel", False)
+    companion = value.get("companion")
+    if companion is not None and (not isinstance(companion, str) or not COMPANION_LINK_PATTERN.match(companion)):
+        raise ValueError("channel.companion must be the companion's Mini App link, https://t.me/<bot>/<app> "
+                         "(BotFather, /newapp)")
+    channel.companion = companion or None
     return channel
 
 

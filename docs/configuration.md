@@ -140,21 +140,22 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `edits` | `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
 | `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
-| `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote`, or `cactus setup remote` for roles deployed before) |
+| `remote.credentials` | `user` | `user`: your temporary credentials; `phone`: a sign-in from your phone, in the companion; `role`: the instances' role, trusted by the cactus role of each account (`cactus setup --remote`, or `cactus setup remote` for roles deployed before) |
 
-Two ways for the session's AWS credentials: [the user way and the role way](remote.md#the-sessions-aws-credentials-two-ways).
+Three ways for the session's AWS credentials: [the user, phone and role ways](remote.md#the-sessions-aws-credentials-three-ways).
 
 ## 8. Phone
 
-[Your phone](remote.md#your-phone). Off until `channel.type` is set.
+[Telegram](telegram.md). Off until `channel.type` is set.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `channel.type` | none | `telegram` or `slack`. The bot token and the pairing are kept in `~/.cactus/channel/` (Settings, or `cactus channel setup`) |
+| `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/` (Settings, or `cactus channel setup`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answers stay on the computer) |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | `false` | High-risk requests approved only with an authenticator code |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.credentials: phone`) |
 
 ## 9. Advanced
 

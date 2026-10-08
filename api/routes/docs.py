@@ -41,6 +41,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "egress": ("Features", "Network access", DOCS_DIR / "egress.md"),
     "git": ("Features", "Git security", DOCS_DIR / "git.md"),
     "remote": ("Features", "Remote sessions", DOCS_DIR / "remote.md"),
+    "telegram": ("Features", "Telegram", DOCS_DIR / "telegram.md"),
     "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
     "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
     "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),

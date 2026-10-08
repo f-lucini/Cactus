@@ -1,13 +1,15 @@
 """
-The phone channel from the Web UI: pairing a messaging service and setting up
-the authenticator app, what `cactus channel setup [--totp]` does on a terminal
-(channel.py, totp.py).
+The phone channel from the Web UI: pairing Telegram, setting up the
+authenticator app and showing the companion's pairing code, what `cactus
+channel setup [--totp]` and `cactus channel companion` do on a terminal
+(channel.py, totp.py, companion.py).
 
 Secrets go one way. The service's secret (a bot's token) is sent here once
 and kept in ~/.cactus/channel/, never returned. The authenticator's seed is
 shown once, to be typed or scanned into the app, and kept only after a code
 from the app matches it: a seed the app never got would make every high-risk
-approval impossible.
+approval impossible. The companion's pairing code holds the key that makes a
+sign-in request valid: returned to the Web UI's own page only, as a picture.
 """
 
 import shutil
@@ -65,6 +67,18 @@ class CodeRequest(BaseModel):
     code: str
 
 
+class CompanionRequest(BaseModel):
+    new_key: bool = False
+
+
+class CompanionPairing(BaseModel):
+    qr_svg: str
+    fingerprint: str
+    portals: list[str]
+    bot: str
+    created: bool  # a new key: a companion paired before has to scan again
+
+
 def _store() -> ChannelStore:
     return ChannelStore(Layout().channel)
 
@@ -113,13 +127,17 @@ def send_test(request: PairingRequest) -> dict[str, str]:
     return {"sent": service.title}
 
 
-def _qr_svg(uri: str) -> Optional[str]:
-    """A QR code of the otpauth link, by qrencode when it is installed (cactus brings no QR library)."""
+def _qr_svg(text: str) -> Optional[str]:
+    """
+    A QR code, by qrencode when it is installed (cactus brings no QR
+    library); the text on its stdin, never in the process list.
+    """
     tool = shutil.which("qrencode")
     if not tool:
         return None
     try:
-        result = subprocess.run([tool, "-t", "SVG", "-o", "-", uri], capture_output=True, timeout=QR_TIMEOUT)
+        result = subprocess.run([tool, "-t", "SVG", "-o", "-"], input=text.encode(), capture_output=True,
+                                timeout=QR_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     svg = result.stdout.decode("utf-8", errors="replace")
@@ -155,3 +173,31 @@ def verify_authenticator(request: CodeRequest) -> dict[str, bool]:
     with _lock:
         _pending_seed.pop("seed", None)
     return {"saved": True}
+
+
+@router.post("/companion", response_model=CompanionPairing, summary="The code the companion scans to pair")
+def companion_pairing(request: CompanionRequest) -> CompanionPairing:
+    import botocore.session
+
+    from cactus.companion import Pairing, portals
+
+    service = _service(None)
+    try:
+        pairing = _store().pairing(service)
+    except ChannelError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    if pairing is None or not pairing.bot:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="pair Telegram first")
+    found = portals(botocore.session.get_session().full_config)
+    if not found:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="no profile of your AWS config signs in with IAM Identity Center")
+    if not shutil.which("qrencode"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="install qrencode: the pairing is a QR code for this screen only")
+    companion, created = Pairing.ensure(_store().dir, found, pairing.bot, request.new_key)
+    svg = _qr_svg(companion.text())
+    if svg is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="qrencode failed")
+    return CompanionPairing(qr_svg=svg, fingerprint=companion.fingerprint(),
+                            portals=[url for url, _region in companion.portals], bot=companion.bot, created=created)

@@ -13,7 +13,7 @@ The computer decides before the instance exists: it loads the config, expands th
 The instances run in the account of `remote.profile`, normally a sandbox account, in the subnet the user names: cactus creates no network. The subnet needs a way out (its NAT gateway); the user also names an instance profile with Systems Manager, and cactus makes its security group (no inbound rule; out on 443 and 80) at the first start. `cactus setup remote` can deploy a role for the instances, dedicated to cactus.
 
 - **No public address, ever:** a user's subnet whose default route goes to an internet gateway is refused, as is a security group with an inbound rule.
-- **The credentials, two ways.** The user way: no role of the session's accounts trusts the instance; it gets the user's temporary *source* credentials from the computer, and they end with the user's session. The role way: the cactus role of each account trusts the instances' role (a separate statement of its trust policy, `claude-*` sessions with a source identity only, SetSourceIdentity apart), so the instance's host assumes it with its own credentials, renewed by the metadata service, and nothing of the user's leaves. The source identity is what the computer stated at the start: anything on the instance's host could state another, which is why that role must be cactus's alone. The trust is set up by whoever deploys the cactus role: in the same plan, the instances' role first (IAM refuses a trust in a role that does not exist), or later, by updating only that parameter of the stacks and StackSets found by their parameters, each one confirmed; a StackSet's own stack in a member account is never updated, since the StackSet would undo it. The instances' role has a name the user gives (`PROFILE=ROLE`) and keeps it, since the trusts name it; it keeps the list of cactus role names it may assume, so separate setups add to it instead of replacing it.
+- **The credentials, three ways.** The user way: no role of the session's accounts trusts the instance; it gets the user's temporary *source* credentials from the computer, and they end with the user's session. The phone way: the user signs in to IAM Identity Center on the phone when the session asks, and the instance gets a token of its own (see *Signing in from the phone*). The role way: the cactus role of each account trusts the instances' role (a separate statement of its trust policy, `claude-*` sessions with a source identity only, SetSourceIdentity apart), so the instance's host assumes it with its own credentials, renewed by the metadata service, and nothing of the user's leaves. The source identity is what the computer stated at the start: anything on the instance's host could state another, which is why that role must be cactus's alone. The trust is set up by whoever deploys the cactus role: in the same plan, the instances' role first (IAM refuses a trust in a role that does not exist), or later, by updating only that parameter of the stacks and StackSets found by their parameters, each one confirmed; a StackSet's own stack in a member account is never updated, since the StackSet would undo it. The instances' role has a name the user gives (`PROFILE=ROLE`) and keeps it, since the trusts name it; it keeps the list of cactus role names it may assume, so separate setups add to it instead of replacing it.
 - **Spot by default:** a persistent request that stops the instance when interrupted, so its disk and work stay. The request is cancelled on every way out (before termination, or when the instance is found gone), or it would start a new one. The time limit and the metadata block are set again at every boot; a session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
 - **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule: the containers never reach the instance role (which can only use Systems Manager anyway).
 
@@ -24,7 +24,7 @@ When the session itself uses a profile of the instances' account, its credential
 | Where | What |
 |---|---|
 | Its home (encrypted EBS) | The cactus package, the session's config, the folder's snapshot, the session's records |
-| `/run/cactus/<id>` (memory) | The user way's source credentials and the AWS config that reads them, git tokens, an editor CLI's API key, the bot token, pairing and authenticator seed |
+| `/run/cactus/<id>` (memory) | The user way's source credentials and the AWS config that reads them; the phone way's sealing key, then its token and the role credentials it gave; git tokens, an editor CLI's API key, the bot token, pairing and authenticator seed |
 | The agent's home (EBS) | The agent's login, copied where the agent reads it, deleted at the end |
 
 The user way's source credentials are temporary only: a permission set's, a role's, or an IAM user's session token. The SSO login stays on the computer. The instance's profiles read them through `credential_process`. When they end, the agent goes on without AWS, unless `end_with_credentials`. Everything secret is deleted when the session ends, and the instance stops (clearing memory).
@@ -39,10 +39,7 @@ To carry a local session on, the computer stops it and sends its newest transcri
 
 ## The phone channel
 
-Any service is a module with a pairing (two steps, shared by the terminal and the Web UI) and five operations: send, receive, acknowledge a button, clear buttons, delete. The connections are always opened by the host, so there is no listener and no webhook:
-
-- **Telegram:** long polling.
-- **Slack:** polling the direct conversation, with the Web API only. No Socket Mode, so no buttons: every message names its text commands, with `!` since Slack keeps `/` for its own. Slack's markup characters are always escaped.
+Telegram, through a module with a pairing (two steps, shared by the terminal and the Web UI) and five operations: send, receive, acknowledge a button, clear buttons, delete. The host always opens the connection (long polling), so there is no listener and no webhook, on the computer or on the instance. Slack was tried and dropped: one service is enough for the user to follow a session, and Slack without Socket Mode had no buttons.
 
 The channel is a transport, not an authority:
 
@@ -54,9 +51,25 @@ The channel is a transport, not an authority:
 **Voice messages** (`channel.voice`) are fetched only from the paired account, and only from the service's own host. They are transcribed on the instance by faster-whisper, whose model is installed at boot, so the audio goes to no other service. The text reaches the agent only after `/y`.
 
 
-## Signing in again from the phone: not done
+## Signing in from the phone
 
-A renewal by device sign-in, started by the instance and approved on the phone, was tried and dropped: the instance has to send the user a sign-in link with a code, which is exactly what device-code phishing sends, so the user cannot tell the real request from a forged one. The role way removes the need. A sign-in started from the phone with the authorization-code flow would avoid the code, but IAM Identity Center presents such clients as applications running on the device that signs in (the AWS CLI's loopback redirect), and does not document a web backend as one; the documented way for a backend is an application an administrator configures in Identity Center, with a public endpoint: a service to run, outside this design.
+A remote session that has no credentials of the user's (`remote.credentials: phone`) asks for an IAM Identity Center sign-in on the phone. The user signs in in the *companion*, a Telegram Mini App the user hosts (`companion/`), which does what `aws sso login` does on a computer and hands the instance the CLI's token cache.
+
+**The phishing problem it avoids.** A renewal by device sign-in, started by the instance and approved on the phone, was tried and dropped. The instance would send the user a sign-in link with a code, which is exactly what device-code phishing sends: the user could not tell the real request from a forged one, and approving it is enough to give the token to whoever started it. Identity Center's device authorization is also not reachable from a web page (no CORS). The companion instead never acts on a link it cannot authenticate, opens only the portal it was paired with, and the sign-in it makes starts on the phone.
+
+**The flow:**
+
+1. **Pairing**, once: the computer shows a QR code and the companion scans it with Telegram's own scanner. It holds a 32-byte key shared with this computer, the portals of the AWS config (start URL, region) and the session chat's bot. It never goes through a chat. The companion keeps it in Telegram's SecureStorage (the device's keychain), with the phrase the user chose.
+2. **The request:** at launch the computer draws a nonce for the session and makes a request for its end and its portal. A Mini App link carries 64 characters at most, so the request is authenticated with an HMAC of the shared key rather than a signature. The computer derives the session's sealing key from the shared key and the nonce (HKDF), and sends the instance only that key.
+3. **The sign-in, on the phone:** the companion registers a public OAuth client and signs in with the authorization code and PKCE (the verifier never leaves the page). Identity Center allows such clients a loopback redirect only, so the browser ends on `http://127.0.0.1/...` and the user pastes that address back. Then the companion takes the token.
+4. **The reply:** the token cache, compressed and sealed (AES-256-GCM, the nonce as associated data). The user sends it to the session's chat, and the instance reads it over its own connection: nothing comes in.
+5. **The instance:** it opens the reply and checks its portal. Then it checks that the role credentials it gives are the identities the profiles had on the computer (GetCallerIdentity); otherwise the token is logged out. From then on it behaves as the CLI: `credential_process` asks GetRoleCredentials and refreshes the token near its end, under a file lock. When the sign-in can no longer be renewed, the chat is asked for a new one. `/revoke` and the session's end log it out (Logout), which ends its refresh token too.
+
+**Why the token goes to the instance:** Identity Center's portal API (GetRoleCredentials) refuses origins other than its own portal, so a page cannot turn the token into role credentials. The token is the CLI's (`sso:account:access`, every account and role the user has in that Identity Center). It stays on the instance's host, in memory, out of the container. The role way avoids it.
+
+**Two bots:** the session chat's bot token is on every instance, and a bot's token can make the bot open any page as its Mini App, where SecureStorage (per bot) would be readable. The companion is the Mini App of a second bot whose token nobody uses, so only the user, from BotFather, chooses its page.
+
+**What it rests on:** the hosted page, whoever can change it can change what it does with the sign-in; and Telegram's apps, which hold the pairing.
 
 ## Not done, on purpose
 

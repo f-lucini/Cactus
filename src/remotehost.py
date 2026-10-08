@@ -7,7 +7,10 @@ instance, as a systemd unit, from start to shutdown:
 1. the session's profiles as AWS profiles of the instance's host whose
    credential_process reads the source credentials sent to /run/cactus (the
    memory-only copy, the AWS config file with them: never mounted in the
-   container, and nothing written in the home directory), the folder checked out from its snapshot, the saved grants
+   container, and nothing written in the home directory), or, signed in from
+   the phone (`remote.credentials: phone`), asks the token the companion sent
+   for them (companion.py): the session waits for that sign-in before it
+   starts. Then the folder checked out from its snapshot, the saved grants
    and hosts of the workspace, the agent's login;
 2. the same `Session` a computer runs, with no editor: its policies, checks,
    egress proxy, journal, rotation and monitoring; the container started
@@ -48,6 +51,7 @@ from typing import Any, Callable, Optional
 
 from . import totp
 from .channel import Buttons, ChannelError, ChannelStore, Event, Messenger, connect, message, untrusted
+from .companion import REPLY_PREFIX
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
@@ -55,21 +59,25 @@ from .remote import END_MARGIN, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRA
 
 CONTAINER_USER = "vscode"
 WARN_BEFORE_END = timedelta(minutes=30)
-RENEW_WINDOW = timedelta(hours=1)
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
-DEVICE_SIGN_IN_SECONDS = 300
+# Signing in from the phone: how long a session waits for the first sign-in, how often it checks
+# the sign-in still works, and how often it asks again when it does not.
+SIGN_IN_WAIT_SECONDS = 30 * 60
+SIGN_IN_CHECK_SECONDS = 60
+SIGN_IN_ASK_AGAIN_SECONDS = 30 * 60
 REQUEST_ID = re.compile(r"^req-\d{1,20}$")
 VOICE_CONFIRM_SECONDS = 15 * 60
-# A command named in the host's own text (the agent's never has one: untrusted() makes its slashes inert).
-HOST_COMMAND = re.compile(r"(^|[\s(])/(status|stop|revoke|approve|deny|y|help)\b")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+ACCOUNT_ID = re.compile(r"^\d{12}$")
+ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 
 HELP = ("Reply with text to give the agent its next instruction.\n"
         "/status: the session now\n"
         "/stop: end the session (its work waits on the instance until you bring it back)\n"
-        "/revoke: take the session's AWS credentials away\n"
+        "/revoke: take the session's AWS credentials away for good (and log out the phone's sign-in)\n"
+        "/signin: the companion's link, to sign in to AWS again (signed in from the phone)\n"
         "/approve <request> [code], /deny <request>: answer a permission request\n"
         "A voice message (with channel.voice): its text comes back, and /y sends it to the agent")
 
@@ -275,6 +283,15 @@ class RemoteHost:
         self._last_sync = 0.0
         # A voice message's text waiting for /y, and until when.
         self.heard: Optional[tuple[str, float]] = None
+        # Signed in from the phone (companion.py): the token's store, and when a sign-in was last asked for.
+        self.phone = data.get("credentials") == "phone" and bool(data.get("signin"))
+        self.tokens: Any = None
+        if self.phone:
+            from .companion import Tokens
+            self.tokens = Tokens(self.secrets / "sso")
+        self.signin_asked: Optional[float] = None
+        self._last_signin_check = 0.0
+        self._polling = False
 
     # --- records ------------------------------------------------------------------
 
@@ -293,9 +310,6 @@ class RemoteHost:
         """To the phone; buttons only where the service has them (every message also names its text commands)."""
         if self.messenger is None:
             return None
-        if self.messenger.command_prefix != "/":
-            # The service's own command prefix (Slack's "!"): the host's text names the commands it can send.
-            text = HOST_COMMAND.sub(lambda m: m.group(1) + self.messenger.command_prefix + m.group(2), text)
         try:
             return self.messenger.send(text, buttons if self.messenger.supports_buttons else None)
         except ChannelError as e:
@@ -336,7 +350,12 @@ class RemoteHost:
             if not PROFILE_NAME.match(profile):
                 continue
             lines.append(f"[profile {profile}]")
-            if (self.secrets / "aws" / f"{profile}.json").is_file():
+            sso = (self.data.get("signin") or {}).get("profiles", {}).get(profile) if self.phone else None
+            if sso and ACCOUNT_ID.match(str(sso.get("account"))) and ROLE_NAME.match(str(sso.get("role"))):
+                lines.append(f"credential_process = /usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m "
+                             f"cactus.remotehost sso-credentials --dir {self.secrets / 'sso'} "
+                             f"{sso['account']} {sso['role']}")
+            elif (self.secrets / "aws" / f"{profile}.json").is_file():
                 lines.append(f"credential_process = /usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m "
                              f"cactus.remotehost credentials --dir {self.secrets / 'aws'} {profile}")
             # Otherwise (the role way) the instance's own role, from its metadata service, renewed by botocore.
@@ -466,6 +485,10 @@ class RemoteHost:
         self.install_logins()
         self.install_handoff()
         self.connect_channel()
+        if self.phone:
+            self.wait_for_signin()
+            if self.finished:
+                return
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
         self.build_image()
@@ -499,8 +522,9 @@ class RemoteHost:
 
     def start_polling(self) -> None:
         messenger = self.messenger
-        if messenger is None:
+        if messenger is None or self._polling:
             return
+        self._polling = True
 
         def poll() -> None:
             while not self._stop_polling.is_set():
@@ -520,7 +544,10 @@ class RemoteHost:
             self.on_voice(event)
             return
         text = event.text
-        if not text.startswith(("/", "!")):
+        if self.phone and text.lstrip().startswith(REPLY_PREFIX):
+            self.on_signin(event)
+            return
+        if not text.startswith("/"):
             self.heard = None  # a typed message replaces a voice one not confirmed
             self.give_input(text)
             return
@@ -536,6 +563,11 @@ class RemoteHost:
             self.finish("stopped from the channel")
         elif command == "/revoke":
             self.revoke()
+        elif command == "/signin" and self.phone:
+            if self.session is not None and self.session.credentials_revoked:
+                self.send("This session's AWS access was revoked: it stays off until the session ends.")
+            else:
+                self.ask_signin("sign in to AWS again from the companion")
         elif command in ("/approve", "/deny") and args:
             self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
                         message_id=event.message_id)
@@ -599,6 +631,108 @@ class RemoteHost:
         elif action == "revoke":
             self.revoke()
 
+    # --- signing in from the phone --------------------------------------------------
+
+    def ask_signin(self, why: str) -> None:
+        """The companion's link for this session (it carries no secret: only the shared key makes it valid)."""
+        self.signin_asked = time.monotonic()
+        link = self.data["signin"]["link"]
+        self.send(message(f"cactus · remote session {self.id} on {self.workspace.name}: {why}.",
+                          f"Open the companion: {link}",
+                          "It shows the phrase you chose when you paired it: if it does not, close it. Sign in "
+                          "there, then send here the text it gives you (it starts with cactus-signin:)."))
+
+    def wait_for_signin(self) -> None:
+        """Before the session starts: its profiles have no credentials until the user signs in from the phone."""
+        if self.tokens.renewable():
+            return
+        if self.messenger is None:
+            raise RuntimeError("signing in from the phone needs the channel, which could not be reached")
+        self.write_state("waiting for sign-in")
+        self.start_polling()
+        self.ask_signin("it needs your AWS sign-in to start")
+        deadline = time.monotonic() + SIGN_IN_WAIT_SECONDS
+        while not self.finished and time.monotonic() < deadline:
+            try:
+                kind, event = self.events.get(timeout=TICK_SECONDS)
+            except queue.Empty:
+                if (self.root / "stop").exists():
+                    self.finish("stopped from your computer")
+                continue
+            if kind != "channel":
+                continue
+            text = event.text if event.kind == "text" else ""
+            command = text.split()[0].split("@", 1)[0].lower() if text.startswith("/") else ""
+            if text.lstrip().startswith(REPLY_PREFIX):
+                if self.on_signin(event):
+                    return
+            elif command == "/stop":
+                self.finish("stopped from the channel before it started")
+            elif command == "/signin":
+                self.ask_signin("the sign-in link again")
+            elif command == "/status":
+                self.send(f"Remote session {self.id} is waiting for your AWS sign-in (/signin for its link).")
+            else:
+                self.send("The session starts once you sign in from the companion (/signin for its link; "
+                          "/stop ends it).")
+        if not self.finished:
+            self.finish(f"no AWS sign-in from the phone within {SIGN_IN_WAIT_SECONDS // 60} minutes")
+
+    def on_signin(self, event: Event) -> bool:
+        """
+        A sealed sign-in from the companion: opened with this session's key, its
+        portal checked, and its role credentials checked to be the identities
+        the profiles had on the computer before it is kept. True when it was.
+        """
+        from .companion import CompanionError, caller_arn, open_reply, unb64u
+
+        signin = self.data["signin"]
+        if event.message_id and self.messenger is not None:
+            messenger, message_id = self.messenger, event.message_id
+            self._quietly(lambda: messenger.delete(message_id))  # sealed, but not left in the chat
+        try:
+            key = unb64u((self.secrets / "signin-key").read_text(encoding="utf-8").strip())
+            cache = open_reply(key, unb64u(signin["nonce"]), event.text)
+        except (OSError, CompanionError) as e:
+            self.send(f"That sign-in could not be used: {e}.")
+            return False
+        if (cache["startUrl"].rstrip("/#"), cache["region"]) != (signin["start_url"].rstrip("/#"), signin["region"]):
+            self.send("That sign-in is for another AWS portal than this session's: it was not used.")
+            return False
+        self.tokens.save(cache)
+        try:
+            for profile, sso in (signin.get("profiles") or {}).items():
+                arn = caller_arn(self.tokens.role_credentials(sso["account"], sso["role"]),
+                                 (self.data.get("regions") or {}).get(profile) or signin["region"])
+                expected = (signin.get("identities") or {}).get(profile)
+                if expected and arn != expected:
+                    self.tokens.logout()
+                    self.log_decision(action="signin-refused", profile=profile, channel_user=self.channel_user)
+                    self.send(f"That sign-in is not the identity {profile} had on your computer: it was logged out "
+                              f"and not used.")
+                    return False
+        except Exception as e:  # the portal, STS: said, and the sign-in is not kept
+            self.tokens.logout()
+            self.send(f"That sign-in did not give the session's credentials ({type(e).__name__}): it was logged "
+                      f"out. Try again with /signin.")
+            return False
+        self.signin_asked = None
+        self.log_decision(action="signin", channel_user=self.channel_user)
+        self.send("Signed in: the session has its AWS access, renewed by itself while your sign-in lasts.")
+        return True
+
+    def check_signin(self) -> None:
+        """Once a minute: when the sign-in can no longer be renewed, the phone is asked for a new one."""
+        if not self.phone or time.monotonic() - self._last_signin_check < SIGN_IN_CHECK_SECONDS:
+            return
+        self._last_signin_check = time.monotonic()
+        if self.session is not None and self.session.credentials_revoked:
+            return  # taken away on purpose, for the rest of the session
+        if self.tokens.renewable():
+            return
+        if self.signin_asked is None or time.monotonic() - self.signin_asked > SIGN_IN_ASK_AGAIN_SECONDS:
+            self.ask_signin("your AWS sign-in ended; the agent goes on without AWS until you sign in again")
+
     def status_text(self) -> str:
         end = self.source_end()
         waiting = ", ".join(sorted(self.sent)) or "none"
@@ -606,9 +740,13 @@ class RemoteHost:
         idle = ""
         if not self.busy and self.idle_since:
             idle = f" (ends at {_hhmm(self.idle_since + self.idle)} without one)"
+        aws = ""
+        if self.phone:
+            aws = "; AWS: signed in from the phone" if self.tokens.renewable() else "; AWS: waiting for a sign-in"
         return message(f"Remote session {self.id} on {self.workspace.name}: {state}{idle}.",
                        f"Turns: {self.turns}. Requests waiting: {waiting}.",
                        f"Ends by {_hhmm(self.ends_by)}" + (f"; AWS credentials until {_hhmm(end)}" if end else "")
+                       + aws
                        + (". AWS credentials revoked." if self.session and self.session.credentials_revoked else "."))
 
     def revoke(self) -> None:
@@ -617,6 +755,9 @@ class RemoteHost:
         except Exception as e:  # reported, never fatal: the session can still be stopped
             self.send(f"Revoking failed: {e}")
             return
+        if self.phone:
+            notes.append("The phone's sign-in is logged out." if self.tokens.logout()
+                         else "The phone's sign-in is forgotten.")
         self.log_decision(action="revoke")
         self.send(message("The session's AWS credentials are revoked.", "\n".join(notes[:5])))
 
@@ -882,6 +1023,7 @@ class RemoteHost:
                 pass
             self.scan_requests()
             self.forward_alerts()
+            self.check_signin()
             if time.monotonic() - self._last_sync > 30:
                 self._last_sync = time.monotonic()
                 self.session._sync_login()
@@ -903,6 +1045,8 @@ class RemoteHost:
 
     def wipe_secrets(self) -> None:
         self.remove_logins()
+        if self.tokens is not None:
+            self.tokens.logout()  # the phone's sign-in ends with the session
         shutil.rmtree(self.secrets, ignore_errors=True)
 
     def finish(self, reason: str) -> None:
@@ -987,14 +1131,31 @@ def print_credentials(directory: Path, profile: str) -> int:
     return 0
 
 
+def print_sso_credentials(directory: Path, account: str, role: str) -> int:
+    """credential_process, signed in from the phone: the role's credentials from the companion's token."""
+    from .companion import CompanionError, Tokens
+
+    if not ACCOUNT_ID.match(account) or not ROLE_NAME.match(role):
+        return 1
+    try:
+        sys.stdout.write(json.dumps(Tokens(directory).role_credentials(account, role)))
+    except CompanionError as e:
+        print(f"cactus: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) == 4 and args[0] == "credentials" and args[1] == "--dir":
         return print_credentials(Path(args[2]), args[3])
+    if len(args) == 5 and args[0] == "sso-credentials" and args[1] == "--dir":
+        return print_sso_credentials(Path(args[2]), args[3], args[4])
     if len(args) == 2 and args[0] == "finalize":
         return finalize(Path(args[1]))
     if len(args) != 2 or args[0] != "run":
-        print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE",
+        print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE | "
+              "sso-credentials --dir DIR ACCOUNT ROLE",
               file=sys.stderr)
         return 2
     host = RemoteHost(Path(args[1]))

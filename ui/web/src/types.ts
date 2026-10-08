@@ -139,22 +139,26 @@ export interface RemoteConfig {
   idle_minutes: number;
   agent_permissions: 'edits' | 'all';
   end_with_credentials: boolean;
-  /** user: the user's temporary credentials; role: the instances' role, trusted by the cactus roles. */
-  credentials: 'user' | 'role';
+  /** user: the user's temporary credentials; phone: a sign-in from the companion; role: the instances' role. */
+  credentials: 'user' | 'phone' | 'role';
 }
 
-/** channel: the messaging app on the phone (src/channel.py); off until `type` is set. */
+/** channel: Telegram on the phone (src/channel.py); off until `type` is set. */
 export interface ChannelConfig {
-  /** A messaging service (`channel_types` in the defaults), or null for none. */
+  /** `telegram` (`channel_types` in the defaults), or null for none. */
   type: string | null;
   notify: boolean;
   agent_replies: boolean;
   totp: boolean;
   voice: boolean;
+  /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.credentials: phone. */
+  companion: string | null;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
   /** An authenticator app was set up (`cactus channel setup --totp`). */
   authenticator?: boolean;
+  /** The companion was paired with this computer (`cactus channel companion`). */
+  companion_paired?: boolean;
 }
 
 /** budget: in the config file (null: no limit). */

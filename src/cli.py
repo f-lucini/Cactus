@@ -342,18 +342,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     channel = _command(
         sub, "channel", help=COMMAND_HELP["channel"][1],
-        usage="cactus channel <setup|test> [options]",
-        description="The messaging app on your phone (channel:): local sessions' notifications, and for remote\n"
-                    "sessions the agent's replies, your next instruction, permission requests and commands.\n"
-                    "  setup  the service's bot (Telegram: its token), then pair this computer with your chat\n"
-                    "         (--totp: an authenticator app for the high-risk answers)\n"
-                    "  test   send a test message",
-        epilog="Docs: docs/remote.md",
+        usage="cactus channel <setup|test|companion> [options]",
+        description="Telegram on your phone (channel:): local sessions' notifications, and for remote sessions\n"
+                    "the agent's replies, your next instruction, permission requests and commands.\n"
+                    "  setup      your bot's token, then pair this computer with your chat\n"
+                    "             (--totp: an authenticator app for the high-risk answers)\n"
+                    "  test       send a test message\n"
+                    "  companion  the QR code the companion scans, to sign in to AWS from the phone\n"
+                    "             (remote.credentials: phone; --new-key: replace its key)",
+        epilog="Docs: docs/telegram.md",
     )
-    channel.add_argument("action", choices=("setup", "test"), metavar="action")
+    channel.add_argument("action", choices=("setup", "test", "companion"), metavar="action")
     channel.add_argument("--totp", action="store_true", help="setup: also an authenticator app (a new seed)")
     channel.add_argument("--new-token", action="store_true", help="setup: ask for the bot's token again")
-    channel.add_argument("--type", metavar="SERVICE", help="the messaging service (default channel.type, else telegram)")
+    channel.add_argument("--new-key", action="store_true", help="companion: a new key (pair the companion again)")
     channel.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
     _help_option(channel)
     channel.set_defaults(func=cmd_channel)
@@ -533,8 +535,9 @@ def cmd_channel(args: argparse.Namespace) -> int:
 
     store = ChannelStore(Layout().channel)
     try:
-        kind = args.type or Config.load(config_path=args.config).channel.type or "telegram"
-        service = provider(kind)
+        service = provider(Config.load(config_path=args.config).channel.type or "telegram")
+        if args.action == "companion":
+            return companion_pairing(store, service, args.new_key)
         if args.action == "test":
             messenger = connect(service.type, store)
             messenger.send("cactus: a test message from your computer.")
@@ -552,8 +555,8 @@ def cmd_channel(args: argparse.Namespace) -> int:
             seed = totp.new_seed()
             uri = totp.provisioning_uri(seed, pairing.bot or service.type)
             print("\nAdd this to your authenticator app (scan it, or type the key):")
-            if shutil.which("qrencode"):
-                subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
+            if shutil.which("qrencode"):  # on stdin: the seed stays out of the process list
+                subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=uri.encode(), check=False)
             print(f"  key: {seed}\n  link: {uri}")
             code = input("Then the code it shows, to check: ").strip()
             if totp.verify(seed, code) is None:
@@ -567,6 +570,42 @@ def cmd_channel(args: argparse.Namespace) -> int:
     except ChannelError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
+
+
+def companion_pairing(store: Any, service: Any, new_key: bool) -> int:
+    """
+    `cactus channel companion`: the QR code the companion scans, with a key
+    shared with this computer and the Identity Center portals of the AWS
+    config. Shown on this screen only: it never goes through a chat.
+    """
+    import shutil
+    import subprocess
+
+    import botocore.session
+
+    from .companion import Pairing, portals
+
+    pairing = store.pairing(service)
+    if pairing is None or not pairing.bot:
+        print("Error: pair Telegram first: cactus channel setup", file=sys.stderr)
+        return 1
+    found = portals(botocore.session.get_session().full_config)
+    if not found:
+        print("Error: no profile of your AWS config signs in with IAM Identity Center (sso_start_url)",
+              file=sys.stderr)
+        return 1
+    if not shutil.which("qrencode"):
+        print("Error: the pairing is a QR code for this screen only: install qrencode (apt install qrencode, "
+              "brew install qrencode)", file=sys.stderr)
+        return 1
+    companion, created = Pairing.ensure(store.dir, found, pairing.bot, new_key)
+    print("In Telegram, open the companion (channel.companion), tap Pair, and scan this code."
+          + (" A new key: a companion paired before has to scan it again." if created else ""))
+    subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=companion.text().encode(), check=False)
+    print(f"The companion then shows {companion.fingerprint()}: the same four groups as here.\n"
+          f"Portals: {', '.join(url for url, _region in companion.portals)}; replies go to @{companion.bot}.\n"
+          f"Keep this code to yourself: it is the key that makes a sign-in request valid.")
+    return 0
 
 
 def grouped_options(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:

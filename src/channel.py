@@ -1,24 +1,22 @@
 """
-The messaging channel: the user's phone, through a messaging service.
+The messaging channel: the user's phone, through Telegram.
 
 What it carries:
 
 - local sessions: their notifications, sent only (`channel.notify`);
 - remote sessions (remotehost.py): the agent's replies at the end of each turn,
   new input in reply, permission requests with their answers, the session's
-  commands (/status, /stop, /revoke, /renew).
+  commands (/status, /stop, /revoke, /signin), and the sealed AWS sign-in
+  the companion makes on the phone (companion.py).
 
-Everything here is the same for every service. A service is a `Provider`:
-how to pair it (`cactus channel setup`), and a `Messenger` for one paired
-conversation, with five operations (send, receive, acknowledge a button,
-clear a message's buttons, delete a message). Telegram is the first
-(channel_telegram.py); a service with no buttons still works, by the text
-commands every message names.
+Nothing here is Telegram's own: a service is a `Provider` (how to pair it,
+`cactus channel setup`) and a `Messenger` for one paired conversation, with
+five operations (send, receive, acknowledge a button, clear a message's
+buttons, delete a message); channel_telegram.py is the one there is.
 
 The channel is a transport, not an authority. The host reaches the service
-over connections it opens itself (Telegram's long polling; Slack's Socket
-Mode would be the same): no listener, no webhook, on the computer or on the
-instance. Who wrote a message is what the service says, and only the account
+over connections it opens itself (Telegram's long polling): no listener, no
+webhook, on the computer or on the instance. Who wrote a message is what the service says, and only the account
 paired with `cactus channel setup`, in its private conversation with the bot,
 is listened to; everything else is dropped. Whoever holds that account, the
 bot's token or the service itself can still write as the user, so the answers
@@ -194,8 +192,6 @@ class Messenger(ABC):
     title = "the channel"
     # Without buttons every action is a text command, which every message names.
     supports_buttons = True
-    # What a command starts with: Slack keeps "/" for its own slash commands.
-    command_prefix = "/"
 
     def __init__(self, pairing: Pairing):
         self.pairing = pairing
@@ -260,8 +256,8 @@ class Provider:
 
 def providers() -> dict[str, Provider]:
     """The services, by `channel.type`. Each lives in a module of its own, imported when used."""
-    from . import channel_slack, channel_telegram
-    return {p.type: p for p in (channel_telegram.PROVIDER, channel_slack.PROVIDER)}
+    from . import channel_telegram
+    return {p.type: p for p in (channel_telegram.PROVIDER,)}
 
 
 def provider(kind: Optional[str]) -> Provider:

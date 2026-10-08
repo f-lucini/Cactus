@@ -1,6 +1,6 @@
 # Remote sessions
 
-A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it from your phone (Telegram or Slack): its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
+A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it from your phone, on Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
 
 ## Setting it up
 
@@ -17,16 +17,20 @@ Cactus creates no network: the instance goes in your subnet, with a private addr
 
 On this computer you need the AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
 
-## The session's AWS credentials: two ways
+## The session's AWS credentials: three ways
 
-| | `remote.credentials: user` (default) | `remote.credentials: role` |
-|---|---|---|
-| What the instance uses | Your temporary credentials of each session profile, sent to its memory | Its own role, which the cactus role of each account trusts |
-| How long | Until your profiles' session ends (a permission set: 1 to 12 hours); then the agent goes on without AWS, or the session ends (`end_with_credentials`) | As long as the session: the role renews itself |
-| Setup in the accounts | None | Once per account, by whoever deploys the cactus role |
-| Who the session is for | Your identity, as in a local session | The identity your computer states at the start (CloudTrail also shows the instance) |
+| | `user` (default) | `phone` | `role` |
+|---|---|---|---|
+| What the instance uses | Your temporary credentials of each session profile, sent to its memory | An IAM Identity Center sign-in you make on your phone when the session asks | Its own role, which the cactus role of each account trusts |
+| How long | Until your profiles' session ends (a permission set: 1 to 12 hours); then the agent goes on without AWS, or the session ends (`end_with_credentials`) | Renewed by itself while your Identity Center sign-in lasts; then it asks you again | As long as the session: the role renews itself |
+| Setup | None | Once: the companion, on Telegram | Once per account, by whoever deploys the cactus role |
+| Who the session is for | Your identity, as in a local session | Your identity, checked against your computer's | The identity your computer states at the start (CloudTrail also shows the instance) |
+
+Set it with `remote.credentials` (Settings › Remote).
 
 **The user way** needs nothing more. Your SSO login never leaves your computer, and an IAM user's keys become a session token.
+
+**The phone way** needs the companion, a Telegram Mini App you host and pair once with your computer: [Telegram › the companion](telegram.md#the-companion-signing-in-to-aws-from-the-phone). Your session profiles must sign in with IAM Identity Center, one portal per session. The session starts once you have signed in. Like the AWS CLI's, the sign-in reaches every account and role you have in that Identity Center. It stays in the instance's memory, out of the container, and is logged out at the end and on `/revoke`.
 
 **The role way** is set up once, from whoever deploys the cactus role. Two roads:
 
@@ -50,17 +54,7 @@ The trust admits only sessions named `claude-*` that carry a source identity; th
 
 ## Your phone
 
-In Settings, section *Phone*:
-
-1. **Pair.** Choose the service and paste your bot's token:
-   - Telegram: a bot from @BotFather (`/newbot`).
-   - Slack: an app of your workspace whose bot has the scopes `chat:write`, `im:read`, `im:history` (and `files:read` for voice messages).
-
-   Then do what it says on your phone (open the bot's link, or send it the code). From then on, only you, in that conversation, are read.
-2. **Authenticator** (recommended): *Set it up* shows a key for your authenticator app, kept once the app's code matches; then turn on `channel.totp`.
-3. Set `channel.type`, and save.
-
-On a terminal: `cactus channel setup [--type slack] [--totp]`, `cactus channel test`. Without remote sessions, the phone gets your local sessions' notifications (`channel.notify`).
+Pair your Telegram bot in Settings, section *Phone*, or with `cactus channel setup`, and set an authenticator app for high-risk answers: [Telegram](telegram.md).
 
 ## Starting one
 
@@ -98,10 +92,9 @@ At the end of each turn the agent's reply comes to the chat, as text: links defa
 |---|---|
 | `/status` | What the session is doing |
 | `/stop` | End the session |
-| `/revoke` | Take its AWS credentials away |
+| `/revoke` | Take its AWS credentials away, for good (signed in from the phone: and log that sign-in out) |
+| `/signin` | Signed in from the phone: the companion's link again |
 | `/approve <request> [code]`, `/deny <request>` | Answer a permission request |
-
-On Slack, commands start with `!`.
 
 How a permission request is approved depends on its risk:
 
@@ -125,9 +118,9 @@ The changes go into your folder when you changed none of the same files since th
 ## Security, in short
 
 - **The instance:** no public address, no open port. The computer reaches it over SSH inside Session Manager, with a key valid for 60 seconds.
-- **Its secrets:** the user way's credentials, git tokens, API keys and the bot token are in memory; the agent's login is on the encrypted disk. All are deleted at the end.
+- **Its secrets:** the user way's credentials, the phone way's sign-in, git tokens, API keys and the bot token are in memory; the agent's login is on the encrypted disk. All are deleted at the end.
 - **A profile of the instances' own account** may be used: its session policy then denies Systems Manager's ways to run anything (account-wide), Instance Connect, and every EC2 action on the instance and what belongs to it.
-- **The messaging service:** the connection is encrypted, but bot chats are not end-to-end, and the service keeps them. If what the agent works on must not leave the company, set `channel.agent_replies: false`.
+- **Telegram:** the connection is encrypted, but bot chats are not end-to-end, and Telegram keeps them. If what the agent works on must not leave the company, set `channel.agent_replies: false`.
 
 ## Costs
 

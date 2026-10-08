@@ -22,17 +22,22 @@ by EC2 Instance Connect. No port is open, no key stays on the instance, and
 the connection is AWS-authenticated as the profile's identity. ssh refuses
 every forwarding: the instance can never reach back into the computer.
 
-The session's AWS credentials, two ways (`remote.credentials`):
+The session's AWS credentials, three ways (`remote.credentials`):
 - `user` (default): the user's own temporary credentials of each session
   profile (an IAM user's keys are never sent: a session token of theirs is),
   sent to the instance's memory. They end with their profile's session (an
   Identity Center permission set: 1 to 12 hours); the agent then goes on
   without AWS, or the session ends (`remote.end_with_credentials`).
+- `phone`: an IAM Identity Center sign-in the user makes on the phone, in the
+  Telegram companion, when the session asks (companion.py): the session gets
+  a token of its own, renewed while the user's sign-in lasts, logged out at
+  its end. The computer sends a request only the paired companion accepts,
+  and the key its reply is sealed with.
 - `role`: nothing of the user's: the instance's role (cactus setup remote) is
   trusted by the cactus role of each account (cactus setup --remote),
   with no end and no sign-in; the computer says each session's account and
   the user it is for (the source identity).
-The SSO login stays on the computer either way.
+The computer's own SSO login never leaves it.
 
 What else it gets: in its home directory (encrypted EBS) the cactus package,
 the session's config (dataclasses as JSON, with the computer's file paths
@@ -78,6 +83,7 @@ from .config import (
     Config,
     Layout,
 )
+from .companion import b64u
 from .credentials import atomic_write
 
 OS_USER = "ubuntu"
@@ -414,7 +420,7 @@ usermod -aG docker {OS_USER}
 systemctl enable --now docker
 npm install -g --no-fund --no-audit {DEVCONTAINER_CLI}
 python3 -m venv /opt/cactus/venv
-/opt/cactus/venv/bin/pip install -q 'boto3>=1.28.0' 'pyyaml>=6.0'
+/opt/cactus/venv/bin/pip install -q 'boto3>=1.28.0' 'pyyaml>=6.0' 'cryptography>=42'
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
 # At every boot: the containers never reach the instance's metadata service, and the time limit holds.
 cat > /usr/local/sbin/cactus-boot <<'BOOT'
@@ -859,7 +865,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
 
     role_way = remote.credentials == "role"
     # The role way sends none of the session profiles' credentials: the instance's role is trusted instead.
-    exported = [] if role_way else list(profiles)
+    phone_way = remote.credentials == "phone"
+    exported = [] if role_way or phone_way else list(profiles)
     if config.auth.bedrock and config.auth.agent_profile:
         exported.append(config.auth.agent_profile)
     aws_dir = bundle.secret / "aws"
@@ -928,13 +935,17 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         saved["egress"] = egress_file.read_text(encoding="utf-8")
 
     identities = identities or {}
+    started = datetime.now(timezone.utc)
+    ends_by = started + timedelta(hours=remote.max_hours)
+    signin = None
+    if phone_way and profiles:
+        signin, key = phone_signin(config, layout, profiles, full_config, identities, ends_by)
+        _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
                             f"denies every way into the instance (by its tag {REMOTE_TAG})")
     session_config = remote_config(config, profiles, bundle, remote_id)
-    started = datetime.now(timezone.utc)
-    ends_by = started + timedelta(hours=remote.max_hours)
     bundle.data = {
         "version": 1,
         "id": remote_id,
@@ -951,6 +962,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         # which the instance's role cannot tell.
         "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
         "role_identities": {p: source_identity_for(arn) for p, (_a, arn) in identities.items()} if role_way else {},
+        # Signed in from the phone: the companion's link for this session, and what the sign-in must give.
+        "signin": signin,
         "regions": regions,
         "saved": saved,
         "ends_by": ends_by.isoformat(),
@@ -971,6 +984,45 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
             _write_bytes(target, content)
     atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
     return bundle
+
+
+def phone_signin(config: Config, layout: Layout, profiles: list[str], full_config: dict[str, Any],
+                 identities: dict[str, tuple[str, str]], ends_by: datetime) -> tuple[dict[str, Any], bytes]:
+    """
+    `remote.credentials: phone`: the session's request to the companion (a
+    link only the paired companion accepts, until the session's end) and the
+    key its reply is sealed with, which only this instance gets. Every
+    profile signs in with the same IAM Identity Center, one the companion was
+    paired for.
+    """
+    from .companion import Pairing, request_link, request_payload, session_key, sso_of
+
+    pairing = Pairing.load(layout.channel)
+    if pairing is None or not config.channel.companion:
+        raise RemoteError("remote.credentials: phone needs the companion: set channel.companion and pair it "
+                          "(cactus channel companion, or Settings › Phone)")
+    signs_in: dict[str, dict[str, str]] = {}
+    for profile in profiles:
+        found = sso_of(full_config, profile)
+        if found is None:
+            raise RemoteError(f"profile {profile} does not sign in with IAM Identity Center: a sign-in from the "
+                              f"phone cannot give it credentials (remote.credentials: user or role)")
+        signs_in[profile] = found
+    used = {(s["start_url"], s["region"]) for s in signs_in.values()}
+    if len(used) != 1:
+        raise RemoteError("a remote session signed in from the phone uses one IAM Identity Center; these profiles "
+                          f"use {len(used)}")
+    portal = used.pop()
+    if portal not in pairing.portals:
+        raise RemoteError(f"the companion was paired before {portal[0]} was in your AWS config: pair it again "
+                          f"(cactus channel companion)")
+    nonce = secrets.token_bytes(16)
+    payload = request_payload(pairing.key, nonce, ends_by, pairing.portals.index(portal))
+    data = {"link": request_link(config.channel.companion, payload), "nonce": b64u(nonce),
+            "start_url": portal[0], "region": portal[1],
+            "profiles": {p: {"account": s["account"], "role": s["role"]} for p, s in signs_in.items()},
+            "identities": {p: arn for p, (_a, arn) in identities.items() if p in signs_in}}
+    return data, session_key(pairing.key, nonce)
 
 
 # --- start, fetch, destroy -------------------------------------------------------------
@@ -1158,6 +1210,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
             profiles = expand_profiles(config.profiles, list(boto3.session.Session().available_profiles))
         except PolicyError as e:
             raise RemoteError(str(e)) from e
+    if remote.credentials == "phone" and not config.no_aws:
+        from .companion import Pairing
+        if not config.channel.enabled or not config.channel.companion or Pairing.load(layout.channel) is None:
+            raise RemoteError("remote.credentials: phone signs in from the Telegram companion: set channel.type, "
+                              "channel.companion, and pair it (cactus channel companion, or Settings › Phone)")
     if config.channel.enabled:
         busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
         if busy:
@@ -1172,9 +1229,10 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
              f"({'every tool' if remote.agent_permissions == 'all' else 'file edits'} without asking, inside the "
              f"container)" + (", experimental: its tool calls are not recorded" if native else ""),
              f"Channel: {config.channel.type or 'none: the agent works alone'}",
-             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
-                                    if remote.credentials == "role" else
-                                    "yours, temporary, until your profiles' sessions end")]
+             "AWS credentials: " + {"role": "the instances' role, trusted by the cactus role of each account (no end)",
+                                    "phone": "a sign-in from your phone, in the companion, when the session asks; "
+                                             "renewed while it lasts, logged out at the end"}.get(
+                                        remote.credentials, "yours, temporary, until your profiles' sessions end")]
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""

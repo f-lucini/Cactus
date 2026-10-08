@@ -249,13 +249,13 @@ budget:
 #   max_hours: 8
 #   agent_permissions: edits                # edits (file edits, cactus-perm) or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
-#   credentials: user                       # user (yours) or role (cactus setup --remote)
+#   credentials: user                       # user (yours), phone (the companion) or role (cactus setup --remote)
 
 # ============================================================================
-# 8. Phone                                            docs/remote.md#your-phone
+# 8. Phone                                                    docs/telegram.md
 # ============================================================================
 
-# Telegram or Slack. The bot token and the pairing are kept in ~/.cactus/channel/
+# Telegram. The bot token and the pairing are kept in ~/.cactus/channel/
 # (Settings, or cactus channel setup), never in this file.
 # channel:
 #   type: telegram
@@ -263,6 +263,7 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
+#   companion: https://t.me/acme_cactus_companion_bot/signin   # remote.credentials: phone (docs/telegram.md)
 
 # ============================================================================
 # 9. Advanced
