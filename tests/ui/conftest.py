@@ -311,11 +311,13 @@ def open_session_form(page, expect) -> None:
 
 
 def open_advanced(page):
-    """Unfold the form's advanced options (once) and return the equivalent command."""
-    folded = page.get_by_role("button", name=re.compile(r"^▸ Advanced$"))
-    if folded.count():
-        folded.click()
+    """The form's equivalent command, always shown at its bottom."""
     return page.get_by_role("group", name="Equivalent command", exact=True).locator("pre")
+
+
+def launch_tab(page, name: str) -> None:
+    """Show one tab of the form's launch options: AWS, Container, Network, Git, Scans and budget, More."""
+    page.get_by_role("tablist", name="Launch options").get_by_role("tab", name=re.compile(rf"^{re.escape(name)}")).click()
 
 
 def pick_profile(page, name: str) -> None:

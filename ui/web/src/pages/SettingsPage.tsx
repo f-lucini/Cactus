@@ -123,6 +123,8 @@ export function SettingsPage() {
   const [newName, setNewName] = useState('');
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [data, setData] = useState<Data>({});
+  // The file's mapping as loaded or last saved: what the sections' unsaved marks compare with.
+  const [original, setOriginal] = useState<Data>({});
   const [raw, setRaw] = useState('');
   const [tab, setTab] = useState<'form' | 'raw'>('form');
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +147,7 @@ export function SettingsPage() {
       const [cfg, file] = await Promise.all([api.getConfig(name), api.getConfigFile(name)]);
       setConfig(cfg);
       setData(cfg.file_data);
+      setOriginal(cfg.file_data);
       setRaw(file.exists ? file.content : name ? ORG_TEMPLATE : MAIN_TEMPLATE);
       setDirty(false);
       setError(null);
@@ -177,6 +180,7 @@ export function SettingsPage() {
         const cfg = await api.saveConfig(data, org);
         setConfig(cfg);
         setData(cfg.file_data);
+        setOriginal(cfg.file_data);
         setRaw((await api.getConfigFile(org)).content);
       } else {
         const file = await api.saveConfigFile(raw, org);
@@ -184,6 +188,7 @@ export function SettingsPage() {
         const cfg = await api.getConfig(org);
         setConfig(cfg);
         setData(cfg.file_data);
+        setOriginal(cfg.file_data);
       }
       setDirty(false);
       setSaved(`Saved to ${config?.config_path}`);
@@ -231,6 +236,9 @@ export function SettingsPage() {
 
   const active = orgs?.active ?? null;
   const inUse = selected === MAIN ? active === null : selected === active;
+  // The form's sections with a change not saved yet (the raw tab's text has no sections).
+  const changed = SECTIONS.map((_, i) => tab === 'form' && SECTION_KEYS[i].some((k) => JSON.stringify(data[k]) !== JSON.stringify(original[k])));
+  const changedTitles = SECTIONS.filter((_, i) => changed[i]).map(([, title]) => title);
 
   return (
     <div>
@@ -243,7 +251,6 @@ export function SettingsPage() {
               <button type="button" aria-pressed={tab === 'raw'} onClick={() => setTab('raw')} style={{ ...styles.segment, ...(tab === 'raw' ? styles.segmentOn : {}) }}>Raw YAML</button>
             </div>
             <Button onClick={() => void load(org)} disabled={saving}>Reload</Button>
-            <Button kind="primary" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
           </>
         )}
       </PageHeader>
@@ -306,17 +313,35 @@ export function SettingsPage() {
           <div style={s.hint}>Validated like the file is on load before it is written. Known keys: {config.defaults.known_keys.join(', ')}.</div>
         </div>
       ) : (
-        <ConfigForm config={config} data={data} org={org} set={set} />
+        <ConfigForm config={config} data={data} org={org} set={set} changed={changed} />
+      )}
+
+      {/* Save and Discard stay in reach at the bottom of the window, with what is not saved yet. */}
+      {selected !== NEW_ORG && config && (
+        <div style={styles.saveBar} role="region" aria-label="Save the configuration">
+          <span style={{ ...s.row, gap: 8, fontSize: 13, color: dirty ? colors.text : colors.muted, minWidth: 0 }}>
+            {dirty && <span aria-hidden style={styles.dirtyDot} />}
+            {dirty
+              ? `Unsaved changes${changedTitles.length ? ` in ${changedTitles.join(', ')}` : ''}`
+              : 'No unsaved changes'}
+          </span>
+          <div style={s.row}>
+            <Button onClick={() => void load(org)} disabled={saving || !dirty}>Discard</Button>
+            <Button kind="primary" onClick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save'}</Button>
+          </div>
+        </div>
       )}
     </div>
   );
 }
 
-function ConfigForm({ config, data, org, set }: {
+function ConfigForm({ config, data, org, set, changed }: {
   config: ConfigResponse;
   data: Data;
   org: string | null;
   set: (path: string[], value: unknown) => void;
+  /** Per section: a change not saved yet. */
+  changed: boolean[];
 }) {
   const d = config.defaults;
   const la = config.logging_account;
@@ -395,41 +420,60 @@ function ConfigForm({ config, data, org, set }: {
   const credentials = String(getPath(data, ['remote', 'credentials']) ?? config.remote.credentials ?? 'user');
   const companionReady = !!(config.channel.type && (getPath(data, ['channel', 'companion']) ?? config.channel.companion)
     && config.channel.companion_paired);
+  // The section in view, marked in the links (the first one whose top is in the upper part of the window).
+  const [current, setCurrent] = useState(SECTIONS[0][0]);
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((seen) => {
+      const top = seen.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+      if (top) setCurrent(top.target.id);
+    }, { rootMargin: '-10% 0px -75% 0px' });
+    for (const [id] of SECTIONS) {
+      const el = document.getElementById(id);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, []);
+
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
 
   return (
-    <>
-      {/* The sections' links stay at the top of the window while the form scrolls under them. */}
-      <nav aria-label="Sections" style={styles.sectionNav}>
+    <div className="settings-layout">
+      {/* The sections' links stay in view while the form scrolls: a column on the left, a bar on top in a narrow window. */}
+      <nav aria-label="Sections" className="settings-nav" style={styles.sectionNav}>
         {SECTIONS.map(([id, title, , label], i) => (
-          <a key={id} href={`#/settings`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}
-            className="section-link" style={styles.sectionLink} title={title}>
-            <span style={{ color: colors.faint }}>{i + 1}.</span> {label}
+          <a key={id} href={`#/settings`} onClick={(e) => { e.preventDefault(); setCurrent(id); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}
+            className="section-link" aria-current={current === id ? 'location' : undefined}
+            style={{ ...styles.sectionLink, ...(current === id ? styles.sectionLinkOn : {}) }} title={title}>
+            <span style={{ color: colors.faint, minWidth: 16 }}>{i + 1}</span>
+            <span style={{ flex: 1 }}>{label}</span>
+            {changed[i] && <span style={styles.dirtyDot} aria-label="unsaved changes" />}
           </a>
         ))}
       </nav>
+      <div style={{ minWidth: 0 }}>
 
       <Section n={1}>
         <div style={GRID}>
-          <Field label="profiles" hint="Host profiles (names or globs), one per line. An empty list in the file means no AWS.">
+          <KeyField label="profiles" hint="Host profiles (names or globs), one per line. An empty list in the file means no AWS.">
             {(id) => <textarea id={id} style={{ ...s.input, ...s.mono, minHeight: 80 }} value={asList(data.profiles).join('\n')} placeholder={config.profiles.join('\n')} onChange={(e) => set(['profiles'], parseList(e.target.value))} />}
-          </Field>
-          <Field label="role_name" hint="The role assumed in every account: the ceiling of every session.">{text(['role_name'], config.role_name)}</Field>
+          </KeyField>
+          <KeyField label="role_name" hint="The role assumed in every account: the ceiling of every session.">{text(['role_name'], config.role_name)}</KeyField>
         </div>
         <More>
           <div style={GRID}>
-            <Field label="default_profile" hint="Also the container's [default].">
+            <KeyField label="default_profile" hint="Also the container's [default].">
               {text(['default_profile'], config.default_profile || 'none')}
-            </Field>
-            <Field label="region" hint="For the STS calls; empty = each profile's.">{text(['region'], config.region || 'from profile')}</Field>
+            </KeyField>
+            <KeyField label="region" hint="For the STS calls; empty = each profile's.">{text(['region'], config.region || 'from profile')}</KeyField>
           </div>
-          <Field label="roles" hint="Profile glob → role name, first match wins, for accounts whose role has another name.">
+          <KeyField label="roles" hint="Profile glob → role name, first match wins, for accounts whose role has another name.">
             <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
               valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
-          </Field>
-          <Field label="no_role" hint="Profiles that assume a role of their own account with the session policy, instead of the cactus role: the one they switch to (role_arn, from their source_profile), or the role named here, assumed from the source profile named here (an SSO profile then stands for its account). First match wins. No ceiling but that role's own policy: not recommended (docs: Using the terminal, Without the cactus role).">
+          </KeyField>
+          <KeyField label="no_role" hint="Profiles that assume a role of their own account with the session policy, instead of the cactus role: the one they switch to (role_arn, from their source_profile), or the role named here, assumed from the source profile named here (an SSO profile then stands for its account). First match wins. No ceiling but that role's own policy: not recommended (docs: Using the terminal, Without the cactus role).">
             {(id) => (
               <>
                 <label style={{ ...s.checkbox, marginBottom: 8 }}>
@@ -441,12 +485,12 @@ function ConfigForm({ config, data, org, set }: {
                 )}
               </>
             )}
-          </Field>
+          </KeyField>
         </More>
       </Section>
 
       <Section n={2}>
-        <Field label="policies.default" hint="For a profile no rule matches. Without one such a profile gets no credentials.">
+        <KeyField label="policies.default" hint="For a profile no rule matches. Without one such a profile gets no credentials.">
           <label style={{ ...s.checkbox, marginBottom: 8 }}>
             <input type="checkbox" checked={defaultSpec !== null} onChange={(e) => setPolicies({ default: e.target.checked ? { managed: d.policies.default.managed } : null })} />
             Provide a default policy
@@ -454,8 +498,8 @@ function ConfigForm({ config, data, org, set }: {
           {defaultSpec !== null && (
             <SpecEditor value={defaultSpec} placeholderManaged={d.policies.default.managed.join('\n')} onChange={(v) => setPolicies({ default: { managed: v.managed, ...(v.inline ? { inline: v.inline } : {}) } })} />
           )}
-        </Field>
-        <Field label="policies.rules" hint="First match wins. Managed policies: readonly, poweruser, a name or an ARN; inline: a JSON file.">
+        </KeyField>
+        <KeyField label="policies.rules" hint="First match wins. Managed policies: readonly, poweruser, a name or an ARN; inline: a JSON file.">
           {rules.map((rule, i) => (
             <div key={i} style={{ border: `1px solid ${colors.border}`, borderRadius: 6, padding: 10, marginBottom: 8 }}>
               <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 6 }}>
@@ -468,8 +512,8 @@ function ConfigForm({ config, data, org, set }: {
             </div>
           ))}
           <Button small onClick={() => setRules([...rules, { match: [], managed: [], inline: null }])}>+ Add rule</Button>
-        </Field>
-        <Field label="escalation_guard" hint="Denies added to every session policy; a session can pick another level. Raised to medium on its own for a profile that can escalate through IAM.">
+        </KeyField>
+        <KeyField label="escalation_guard" hint="Denies added to every session policy; a session can pick another level. Raised to medium on its own for a profile that can escalate through IAM.">
           <EscalationSlider
             value={sessionLevel(data.escalation_guard)}
             onChange={(v: EscalationLevel | null) => set(['escalation_guard'], v ?? '')}
@@ -478,17 +522,17 @@ function ConfigForm({ config, data, org, set }: {
             costs={d.escalation_costs}
             maxChars={d.inline_policy_max_chars}
           />
-        </Field>
+        </KeyField>
       </Section>
 
       <Section n={3}>
         <div style={GRID}>
-          <Field label="ask_access" hint="cactus-perm in the container, and the session's instructions to the agent.">
+          <KeyField label="ask_access" hint="cactus-perm in the container, and the session's instructions to the agent.">
             {bool(['ask_access'], config.ask_access)}
-          </Field>
-          <Field label="editor" hint="Opens to edit a request from the terminal.">
+          </KeyField>
+          <KeyField label="editor" hint="Opens to edit a request from the terminal.">
             {text(['editor'], config.editor || '$VISUAL / $EDITOR / nano / vi')}
-          </Field>
+          </KeyField>
         </div>
         <More title="IAM Access Analyzer checks">
           <div style={{ ...s.hint, marginBottom: 8 }}>
@@ -496,17 +540,17 @@ function ConfigForm({ config, data, org, set }: {
             {!config.analysis.auto_minutes && <strong> Currently off.</strong>}
           </div>
           <div style={GRID}>
-            <Field label="policy_validation.validate" hint="ValidatePolicy (free).">
+            <KeyField label="policy_validation.validate" hint="ValidatePolicy (free).">
               {bool(['policy_validation', 'validate'], config.policy_validation.validate)}
-            </Field>
-            <Field label="policy_validation.auto_fix" hint="Offer the corrected policy.">
+            </KeyField>
+            <KeyField label="policy_validation.auto_fix" hint="Offer the corrected policy.">
               {bool(['policy_validation', 'auto_fix'], config.policy_validation.auto_fix)}
-            </Field>
-            <Field label="policy_validation.check_access_not_granted" hint="Check the critical actions (billed).">
+            </KeyField>
+            <KeyField label="policy_validation.check_access_not_granted" hint="Check the critical actions (billed).">
               {bool(['policy_validation', 'check_access_not_granted'], config.policy_validation.check_access_not_granted)}
-            </Field>
+            </KeyField>
           </div>
-          <Field label="policy_validation.critical_actions" hint="service:Action, no wildcards, at most 100.">
+          <KeyField label="policy_validation.critical_actions" hint="service:Action, no wildcards, at most 100.">
             {(id) => <ListEditor
               id={id}
               fixed={[]}
@@ -517,13 +561,13 @@ function ConfigForm({ config, data, org, set }: {
               pattern={IAM_ACTION}
               hint="service:Action"
             />}
-          </Field>
+          </KeyField>
         </More>
       </Section>
 
       <Section n={4}>
         <div style={GRID}>
-          <Field label="agent" hint={`${fileAgents.length || fileNone ? '' : `Not set: ${ownAi ? `none, ${ide}'s own AI` : 'Claude Code'}. `}None ticked: the editor's own AI (Cursor, Kiro). The first ticked is the primary one.`}>
+          <KeyField label="agent" hint={`${fileAgents.length || fileNone ? '' : `Not set: ${ownAi ? `none, ${ide}'s own AI` : 'Claude Code'}. `}None ticked: the editor's own AI (Cursor, Kiro). The first ticked is the primary one.`}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, paddingTop: 6 }}>
               {(d.agents || []).map((a) => (
                 <label key={a.value} style={{ ...s.checkbox, fontSize: 13 }}>
@@ -532,54 +576,54 @@ function ConfigForm({ config, data, org, set }: {
                 </label>
               ))}
             </div>
-          </Field>
-          <Field label="ide" hint="Its command (code, cursor, kiro) must be on the PATH.">
+          </KeyField>
+          <KeyField label="ide" hint="Its command (code, cursor, kiro) must be on the PATH.">
             {(id) => (
               <DefaultSelect id={id} value={String(data.ide ?? '')} onChange={(v) => set(['ide'], v || undefined)} configValue={d.ide} defaultTag="default"
                 options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
             )}
-          </Field>
-          <Field label="auth.mode" hint="login: the agent's own sign-in. bedrock: Amazon Bedrock through a profile you prepared.">
+          </KeyField>
+          <KeyField label="auth.mode" hint="login: the agent's own sign-in. bedrock: Amazon Bedrock through a profile you prepared.">
             {(id) => (
               <select id={id} style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
                 onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
                 {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
               </select>
             )}
-          </Field>
+          </KeyField>
         </div>
         {bedrockMode && (
           <div style={GRID}>
-            <Field label="auth.agent_profile" hint="Host profile for the agent; its temporary credentials reach the container.">
+            <KeyField label="auth.agent_profile" hint="Host profile for the agent; its temporary credentials reach the container.">
               {/* A file that still says claude_profile keeps its key. */}
               {text(['auth', auth.claude_profile !== undefined && auth.agent_profile === undefined ? 'claude_profile' : 'agent_profile'],
                 config.auth.agent_profile || 'required', { mono: true })}
-            </Field>
-            <Field label="auth.region" hint="Empty = the profile's.">
+            </KeyField>
+            <KeyField label="auth.region" hint="Empty = the profile's.">
               {text(['auth', 'region'], config.auth.region || 'from profile')}
-            </Field>
-            <Field label="auth.model" hint="Optional model or inference profile id.">
+            </KeyField>
+            <KeyField label="auth.model" hint="Optional model or inference profile id.">
               {text(['auth', 'model'], config.auth.model || "the agent's default", { mono: true })}
-            </Field>
+            </KeyField>
           </div>
         )}
         <div style={GRID}>
-          <Field label="extensions" hint="Installed in every container (publisher.name). Hover Live Preview and click ✕ to leave it out.">
+          <KeyField label="extensions" hint="Installed in every container (publisher.name). Hover Live Preview and click ✕ to leave it out.">
             {(id) => <BuiltInList id={id} fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor above"
               removable={d.removable_extensions || []} list={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
               placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />}
-          </Field>
-          <Field label="tools" hint="Ubuntu packages in the tools image; a new set builds a new image once. Hover aws-cli or terraform and click ✕ to leave it out.">
+          </KeyField>
+          <KeyField label="tools" hint="Ubuntu packages in the tools image; a new set builds a new image once. Hover aws-cli or terraform and click ✕ to leave it out.">
             {(id) => <BuiltInList id={id} fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
               list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
               placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
-          </Field>
+          </KeyField>
         </div>
         <More>
           <div style={GRID}>
-            <Field label="agent_cli" hint="Also install the agents' CLI in the image (the extensions need none).">
+            <KeyField label="agent_cli" hint="Also install the agents' CLI in the image (the extensions need none).">
               {bool([data.claude_cli !== undefined && data.agent_cli === undefined ? 'claude_cli' : 'agent_cli'], config.agent_cli)}
-            </Field>
+            </KeyField>
           </div>
         </More>
         <More title="Model and effort, by agent">
@@ -612,42 +656,46 @@ function ConfigForm({ config, data, org, set }: {
       <Section n={5}>
         <Sub title="Network">
           <div style={GRID}>
-            <Field label="egress.mode" hint="open: anything is reachable. allowlist: HTTPS to the hosts below only, through the session's proxy.">
+            <KeyField label="egress.mode" hint="open: anything is reachable. allowlist: HTTPS to the hosts below only, through the session's proxy.">
               {(id) => (
                 <select id={id} style={s.input} value={egressMode} onChange={(e) => setEgress('mode', e.target.value)}>
                   {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
                 </select>
               )}
-            </Field>
-            <Field label="egress.packages" hint="PyPI, npm and the Terraform registry.">
+            </KeyField>
+            <KeyField label="egress.packages" hint="PyPI, npm and the Terraform registry.">
               {bool(['egress', 'packages'], config.egress.packages)}
-            </Field>
-            <Field label="egress.analysis" hint="Confine the analysis sandbox to the model's API (always on with auth: bedrock).">
+            </KeyField>
+            <KeyField label="egress.analysis" hint="Confine the analysis sandbox to the model's API (always on with auth: bedrock).">
               {bool(['egress', 'analysis'], config.egress.analysis)}
-            </Field>
+            </KeyField>
           </div>
           <More title={egressMode === 'allowlist' ? 'Allowlist hosts' : 'Allowlist hosts (for sessions started with allowlist)'} open={egressMode === 'allowlist'}>
-            <Field label="egress.allow" hint="Extra hosts: example.com or *.example.com; only these may resolve to private addresses. Hover a built-in host and click ✕ to deny it.">
+            <KeyField label="egress.allow" hint="Extra hosts: example.com or *.example.com; only these may resolve to private addresses. Hover a built-in host and click ✕ to deny it.">
               {(id) => <ListEditor id={id} fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor above"
                 takeBack={egressBuiltin} struck={(h) => deniedBy(h, egressDeny)}
                 onTakeBack={(h) => setEgress('deny', [...egressDeny, h])}
                 restorable={() => true} onRestore={(h) => setEgress('deny', egressDeny.filter((x) => !deniedBy(h, [x])))}
                 value={asList(getPath(data, ['egress', 'allow']))} onChange={(v) => setEgress('allow', v)}
                 placeholder="registry.example.com or *.example.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />}
-            </Field>
-            <Field label="egress.deny" hint="Checked first, so it wins over allow. Built in: endpoints anyone can own under amazonaws.com (the AWS APIs stay reachable); ✕ lifts one (egress.undeny).">
+            </KeyField>
+            <KeyField label="egress.deny" hint="Checked first, so it wins over allow. Built in: endpoints anyone can own under amazonaws.com (the AWS APIs stay reachable); ✕ lifts one (egress.undeny).">
               {(id) => <ListEditor id={id} fixed={d.egress_builtin.denied} fixedTitle={BUILTIN_DENY_TITLE} value={egressDeny.filter(shownInDeny)}
                 onChange={(v) => setEgress('deny', [...new Set([...egressDeny.filter((h) => !shownInDeny(h)), ...v])])}
                 takeBack={d.egress_builtin.denied} takeBackTitle={LIFT_TITLE} struckTitle={LIFTED_TITLE}
                 struck={(e) => egressUndeny.includes(e)} onTakeBack={(e) => setEgress('undeny', [...egressUndeny, e])}
                 restorable={() => true} onRestore={(e) => setEgress('undeny', egressUndeny.filter((x) => x !== e))}
                 placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />}
-            </Field>
+            </KeyField>
+            <KeyField label="egress.upstream" hint="Only when your network reaches the internet through a proxy of its own: http://HOST:PORT. The allowlist is checked first, then that proxy opens the connection. No password: a proxy that asks for one needs a local helper (docs: Network access).">
+              {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={String(getPath(data, ['egress', 'upstream']) ?? '')}
+                placeholder={config.egress.upstream || 'none: direct'} onChange={(e) => setEgress('upstream', e.target.value || undefined)} />}
+            </KeyField>
           </More>
         </Sub>
         <Sub title="Git">
           <div style={GRID}>
-            <Field label="git.identity" hint="host: user.name and user.email from your git config.">
+            <KeyField label="git.identity" hint="host: user.name and user.email from your git config.">
               {(id) => (
                 <select id={id} style={s.input} value={gitIdentity(data.git, config.git.identity)}
                   onChange={(e) => set(['git', 'identity'], e.target.value === 'set'
@@ -657,36 +705,36 @@ function ConfigForm({ config, data, org, set }: {
                   <option value="set">set</option>
                 </select>
               )}
-            </Field>
+            </KeyField>
             {gitIdentity(data.git, config.git.identity) === 'set' && <>
-              <Field label="git.identity.name">{text(['git', 'identity', 'name'], config.git.name || '')}</Field>
-              <Field label="git.identity.email">{text(['git', 'identity', 'email'], config.git.email || '', { mono: true })}</Field>
+              <KeyField label="git.identity.name">{text(['git', 'identity', 'name'], config.git.name || '')}</KeyField>
+              <KeyField label="git.identity.email">{text(['git', 'identity', 'email'], config.git.email || '', { mono: true })}</KeyField>
             </>}
           </div>
-          <Field label="git.credentials" hint="A token file (mode 0600) per host and the owner/repo globs it is for; empty = every repository. The container can read it: use a fine-grained token.">
+          <KeyField label="git.credentials" hint="A token file (mode 0600) per host and the owner/repo globs it is for; empty = every repository. The container can read it: use a fine-grained token.">
             <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
               onChange={(v) => set(['git', 'credentials'], v)} />
-          </Field>
+          </KeyField>
           <div style={GRID}>
-            <Field label="git.clone" hint="The container gets a copy of the repository, never the workspace; the agent asks for a branch to be pushed back, and you see its diff first.">
+            <KeyField label="git.clone" hint="The container gets a copy of the repository, never the workspace; the agent asks for a branch to be pushed back, and you see its diff first.">
               {bool(['git', 'clone'], !!config.git.clone)}
-            </Field>
-            <Field label="git.push_branches" hint="The branches the agent may have pushed back (globs); a branch is created or fast-forwarded, never the one checked out.">
+            </KeyField>
+            <KeyField label="git.push_branches" hint="The branches the agent may have pushed back (globs); a branch is created or fast-forwarded, never the one checked out.">
               {(id) => <ListEditor id={id} fixed={[]} value={asList(getPath(data, ['git', 'push_branches']))}
                 onChange={(v) => set(['git', 'push_branches'], v.length ? v : undefined)}
                 placeholder="agent/*" emptyLabel={`not set here: ${(config.git.push_branches || []).join(', ')}`}
                 pattern={BRANCH_GLOB} hint="a branch name or glob" />}
-            </Field>
+            </KeyField>
           </div>
           <More>
-            <Field label="git.host_config" hint="Keys of your global git config to carry over. Keys that run a command or hand out credentials are refused.">
+            <KeyField label="git.host_config" hint="Keys of your global git config to carry over. Keys that run a command or hand out credentials are refused.">
               {(id) => <ListEditor id={id} fixed={['user.name', 'user.email']} fixedTitle="Always copied with identity: host"
                 value={asList(getPath(data, ['git', 'host_config']))} onChange={(v) => set(['git', 'host_config'], v)}
                 placeholder="pull.rebase" pattern={GIT_CONFIG_KEY} hint="a git config key, section.name" />}
-            </Field>
-            <Field label="git.ssh_key" hint="A deploy key for SSH-only remotes, readable in the container; tokens are preferred.">
+            </KeyField>
+            <KeyField label="git.ssh_key" hint="A deploy key for SSH-only remotes, readable in the container; tokens are preferred.">
               {text(['git', 'ssh_key'], config.git.ssh_key || 'none', { mono: true })}
-            </Field>
+            </KeyField>
           </More>
         </Sub>
       </Section>
@@ -697,22 +745,22 @@ function ConfigForm({ config, data, org, set }: {
         </div>
         <Sub title="When">
           <div style={GRID}>
-            <Field label="analysis.auto_minutes" hint="Scan that many minutes after a session ends (cactus scan); also turns on the checks on requests. 0 = off.">
+            <KeyField label="analysis.auto_minutes" hint="Scan that many minutes after a session ends (cactus scan); also turns on the checks on requests. 0 = off.">
               {text(['analysis', 'auto_minutes'], config.analysis.auto_minutes || '0 (off)', { type: 'number' })}
-            </Field>
-            <Field label="analysis.monitor_minutes" hint="Live review every N minutes (5-240), alerting only on anomalies. 0 = off.">
+            </KeyField>
+            <KeyField label="analysis.monitor_minutes" hint="Live review every N minutes (5-240), alerting only on anomalies. 0 = off.">
               {text(['analysis', 'monitor_minutes'], config.analysis.monitor_minutes || '0 (off)', { type: 'number' })}
-            </Field>
-            <Field label="analysis.level" hint="low also reads read events: slower, costlier.">
+            </KeyField>
+            <KeyField label="analysis.level" hint="low also reads read events: slower, costlier.">
               {(id) => (
                 <select id={id} style={s.input} value={String(getPath(data, ['analysis', 'level']) ?? config.analysis.level)} onChange={(e) => set(['analysis', 'level'], e.target.value)}>
                   {d.analysis_levels.map((l: ReportLevel) => <option key={l} value={l}>{l}</option>)}
                 </select>
               )}
-            </Field>
-            <Field label="analysis.notify" hint="Notify when a finding is dangerous.">
+            </KeyField>
+            <KeyField label="analysis.notify" hint="Notify when a finding is dangerous.">
               {bool(['analysis', 'notify'], config.analysis.notify)}
-            </Field>
+            </KeyField>
           </div>
         </Sub>
         <Sub title="Budget">
@@ -723,42 +771,42 @@ function ConfigForm({ config, data, org, set }: {
           </div>
           {aws && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>}
           <div style={GRID}>
-            <Field label="budget.agent_tokens" hint="The agents' tokens per session (input, cache writes, output). Empty = none.">
+            <KeyField label="budget.agent_tokens" hint="The agents' tokens per session (input, cache writes, output). Empty = none.">
               {text(['budget', 'agent_tokens'], config.budget.agent_tokens ?? 'none', { type: 'number' })}
-            </Field>
-            <Field label="budget.aws_usd" hint="Approximate AWS spend per session, in US dollars, estimated by live monitoring (needs analysis.monitor_minutes). Empty = none.">
+            </KeyField>
+            <KeyField label="budget.aws_usd" hint="Approximate AWS spend per session, in US dollars, estimated by live monitoring (needs analysis.monitor_minutes). Empty = none.">
               {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
-            </Field>
-            <Field label="budget.pricing_profile" hint="Host profile allowed pricing:GetProducts, for exact resource prices. Empty = the session's own profiles; without the permission, EC2 comes from the public pricing data and the model estimates the rest.">
+            </KeyField>
+            <KeyField label="budget.pricing_profile" hint="Host profile allowed pricing:GetProducts, for exact resource prices. Empty = the session's own profiles; without the permission, EC2 comes from the public pricing data and the model estimates the rest.">
               {text(['budget', 'pricing_profile'], config.budget.pricing_profile || "the session's profiles", { mono: true })}
-            </Field>
-            <Field label="budget.enforce" hint="Over the budget: stop the session (tokens), revoke its AWS credentials (AWS). Off: you are alerted and decide.">
+            </KeyField>
+            <KeyField label="budget.enforce" hint="Over the budget: stop the session (tokens), revoke its AWS credentials (AWS). Off: you are alerted and decide.">
               {bool(['budget', 'enforce'], config.budget.enforce)}
-            </Field>
+            </KeyField>
           </div>
         </Sub>
         <Sub title="Model">
           <div style={GRID}>
-            <Field label="analysis.engine" hint={ENGINE_HINT}>
+            <KeyField label="analysis.engine" hint={ENGINE_HINT}>
               {(id) => (
                 <DefaultSelect id={id} value={String(getPath(data, ['analysis', 'engine']) ?? '')} onChange={(v) => set(['analysis', 'engine'], v || undefined)}
                   configValue={null} configLabel={engineDefault} defaultTag="default"
                   options={d.analysis_engines.map((m: AnalysisEngine) => ({ value: m, label: ENGINE_LABELS[m] }))} />
               )}
-            </Field>
+            </KeyField>
             {analysisEngine === 'bedrock' && <>
-              <Field label="analysis.profile" hint="Host profile with bedrock:InvokeModel; never reaches a container.">
+              <KeyField label="analysis.profile" hint="Host profile with bedrock:InvokeModel; never reaches a container.">
                 {text(['analysis', 'profile'], config.analysis.profile || 'required', { mono: true })}
-              </Field>
-              <Field label="analysis.region" hint="Empty = region, then the profile's.">
+              </KeyField>
+              <KeyField label="analysis.region" hint="Empty = region, then the profile's.">
                 {text(['analysis', 'region'], config.analysis.region || 'from profile')}
-              </Field>
+              </KeyField>
             </>}
           </div>
         </Sub>
         <Sub title="CloudTrail events">
           <div style={GRID}>
-            <Field label="Source" hint="For every engine. Athena queries the organization trail in the log archive account once, instead of LookupEvents in each account. Usually set in an organization's file; cactus setup writes it.">
+            <KeyField label="Source" hint="For every engine. Athena queries the organization trail in the log archive account once, instead of LookupEvents in each account. Usually set in an organization's file; cactus setup writes it.">
               {(id) => (
                 <select id={id} style={s.input} value={athenaOn ? 'athena' : 'lookup'}
                   onChange={(e) => set(['logging_account', 'athena', 'enabled'], e.target.value === 'athena' ? true : (la.athena.enabled ? false : undefined))}>
@@ -766,23 +814,23 @@ function ConfigForm({ config, data, org, set }: {
                   <option value="athena">Athena on the organization trail</option>
                 </select>
               )}
-            </Field>
+            </KeyField>
             {athenaOn && <>
-              <Field label="logging_account.profile" hint="Host profile of the log archive account.">{text(['logging_account', 'profile'], la.profile || 'required', { mono: true })}</Field>
-              <Field label="logging_account.region">{text(['logging_account', 'region'], la.region || 'from profile')}</Field>
+              <KeyField label="logging_account.profile" hint="Host profile of the log archive account.">{text(['logging_account', 'profile'], la.profile || 'required', { mono: true })}</KeyField>
+              <KeyField label="logging_account.region">{text(['logging_account', 'region'], la.region || 'from profile')}</KeyField>
             </>}
           </div>
           {athenaOn && (
             <More title="Athena table and workgroup (written by cactus setup)">
               <div style={GRID}>
-                <Field label="athena.database">{text(['logging_account', 'athena', 'database'], la.athena.database, { mono: true })}</Field>
-                <Field label="athena.table">{text(['logging_account', 'athena', 'table'], la.athena.table, { mono: true })}</Field>
-                <Field label="athena.workgroup">{text(['logging_account', 'athena', 'workgroup'], la.athena.workgroup, { mono: true })}</Field>
-                <Field label="athena.output_location" hint="s3:// URI; empty = the workgroup's.">{text(['logging_account', 'athena', 'output_location'], la.athena.output_location || "the workgroup's", { mono: true })}</Field>
-                <Field label="athena.timeout_seconds">{text(['logging_account', 'athena', 'timeout_seconds'], la.athena.timeout_seconds, { type: 'number' })}</Field>
-                <Field label="athena.organization_id" hint="For cactus setup.">{text(['logging_account', 'athena', 'organization_id'], la.athena.organization_id || 'o-…', { mono: true })}</Field>
-                <Field label="athena.cloudtrail_bucket" hint="For cactus setup.">{text(['logging_account', 'athena', 'cloudtrail_bucket'], la.athena.cloudtrail_bucket || '', { mono: true })}</Field>
-                <Field label="athena.cloudtrail_prefix">{text(['logging_account', 'athena', 'cloudtrail_prefix'], la.athena.cloudtrail_prefix || 'none', { mono: true })}</Field>
+                <KeyField label="athena.database">{text(['logging_account', 'athena', 'database'], la.athena.database, { mono: true })}</KeyField>
+                <KeyField label="athena.table">{text(['logging_account', 'athena', 'table'], la.athena.table, { mono: true })}</KeyField>
+                <KeyField label="athena.workgroup">{text(['logging_account', 'athena', 'workgroup'], la.athena.workgroup, { mono: true })}</KeyField>
+                <KeyField label="athena.output_location" hint="s3:// URI; empty = the workgroup's.">{text(['logging_account', 'athena', 'output_location'], la.athena.output_location || "the workgroup's", { mono: true })}</KeyField>
+                <KeyField label="athena.timeout_seconds">{text(['logging_account', 'athena', 'timeout_seconds'], la.athena.timeout_seconds, { type: 'number' })}</KeyField>
+                <KeyField label="athena.organization_id" hint="For cactus setup.">{text(['logging_account', 'athena', 'organization_id'], la.athena.organization_id || 'o-…', { mono: true })}</KeyField>
+                <KeyField label="athena.cloudtrail_bucket" hint="For cactus setup.">{text(['logging_account', 'athena', 'cloudtrail_bucket'], la.athena.cloudtrail_bucket || '', { mono: true })}</KeyField>
+                <KeyField label="athena.cloudtrail_prefix">{text(['logging_account', 'athena', 'cloudtrail_prefix'], la.athena.cloudtrail_prefix || 'none', { mono: true })}</KeyField>
               </div>
             </More>
           )}
@@ -897,18 +945,21 @@ function ConfigForm({ config, data, org, set }: {
       <Section n={9}>
         <div style={GRID}>
           {!org && (
-            <Field label="orgs_dir" hint="Where the organization files live; a shared folder shares them with a team.">
+            <KeyField label="orgs_dir" hint="Where the organization files live; a shared folder shares them with a team.">
               {text(['orgs_dir'], config.orgs_dir || d.orgs_dir, { mono: true })}
-            </Field>
+            </KeyField>
           )}
-          <Field label="assistant" hint="The help assistant at the bottom of the sidebar: questions about Cactus, answered from the documentation on the analyses' cheapest model. It sends no session data.">
+          <KeyField label="assistant" hint="The help assistant at the bottom of the sidebar: questions about Cactus, answered from the documentation on the analyses' cheapest model. It sends no session data.">
             {bool(['assistant'], config.assistant)}
-          </Field>
-          <Field label="debug_renewal_seconds" hint="Testing only: renew when fewer seconds than this remain.">
+          </KeyField>
+          <KeyField label="update_check" hint="Once a day, ask GitHub for the latest release (nothing about you or your sessions is sent). A new one shows a banner; updating stays yours to do, with cactus update.">
+            {bool(['update_check'], config.update_check)}
+          </KeyField>
+          <KeyField label="debug_renewal_seconds" hint="Testing only: renew when fewer seconds than this remain.">
             {text(['debug_renewal_seconds'], config.debug_renewal_seconds ?? 'default (1200)', { type: 'number' })}
-          </Field>
+          </KeyField>
         </div>
-        <Field label="allowed_tools" hint="Off: the agent may call any tool. On: only these, by the agent's own names or globs (MCP tools are mcp__<server>__<tool>, e.g. mcp__github__*); the host refuses any other call before it runs.">
+        <KeyField label="allowed_tools" hint="Off: the agent may call any tool. On: only these, by the agent's own names or globs (MCP tools are mcp__<server>__<tool>, e.g. mcp__github__*); the host refuses any other call before it runs.">
           {(id) => (
             <div>
               <label style={{ ...s.checkbox, fontSize: 13, marginBottom: 6 }}>
@@ -931,10 +982,45 @@ function ConfigForm({ config, data, org, set }: {
               )}
             </div>
           )}
-        </Field>
+        </KeyField>
       </Section>
-    </>
+      </div>
+    </div>
   );
+}
+
+// What each key is, in plain English, before the key itself (which stays the field's label).
+const KEY_TITLES: Record<string, string> = {
+  profiles: 'AWS profiles', role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
+  roles: 'Role per profile', no_role: "Profiles that assume their own role",
+  'policies.default': 'Default session policy', 'policies.rules': 'Policy rules', escalation_guard: 'Escalation guard',
+  ask_access: 'Permission requests', editor: 'Editor for requests',
+  'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
+  'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
+  agent: 'Coding agents', ide: 'Editor', 'auth.mode': "Agent's sign-in", 'auth.agent_profile': 'Bedrock profile',
+  'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
+  agent_cli: 'Agent CLI in the terminal',
+  'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
+  'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy',
+  'git.identity': 'Identity', 'git.identity.name': 'Name', 'git.identity.email': 'Email', 'git.credentials': 'HTTPS tokens',
+  'git.clone': 'Clone mode', 'git.push_branches': 'Branches it may push back', 'git.host_config': 'Config carried over',
+  'git.ssh_key': 'SSH key',
+  'analysis.auto_minutes': 'Scan after the session', 'analysis.monitor_minutes': 'Live monitoring', 'analysis.level': 'Level',
+  'analysis.notify': 'Notify on danger', 'budget.agent_tokens': 'Token budget', 'budget.aws_usd': 'AWS budget (USD)',
+  'budget.pricing_profile': 'Pricing profile', 'budget.enforce': 'Over budget', 'analysis.engine': 'Model for the analyses',
+  'analysis.profile': 'Nova profile', 'analysis.region': 'Nova region',
+  'logging_account.profile': 'Log archive profile', 'logging_account.region': 'Log archive region',
+  'athena.database': 'Database', 'athena.table': 'Table', 'athena.workgroup': 'Workgroup', 'athena.output_location': 'Results location',
+  'athena.timeout_seconds': 'Timeout (seconds)', 'athena.organization_id': 'Organization id',
+  'athena.cloudtrail_bucket': 'CloudTrail bucket', 'athena.cloudtrail_prefix': 'CloudTrail prefix',
+  orgs_dir: 'Organizations folder', assistant: 'Help assistant', update_check: 'Check for updates',
+  debug_renewal_seconds: 'Renewal threshold (testing)',
+  allowed_tools: "Agent's allowed tools",
+};
+
+/** A settings field: its plain-English title, then the key it edits as the label. */
+function KeyField(props: Parameters<typeof Field>[0]) {
+  return <Field title={KEY_TITLES[props.label]} {...props} />;
 }
 
 const ENGINE_LABELS: Record<AnalysisEngine, string> = {
@@ -961,6 +1047,17 @@ const SECTIONS: [string, string, string, string][] = [
   ['settings-remote', 'Remote', 'remote', 'Remote'],
   ['settings-notify', 'Mobile', 'telegram', 'Mobile'],
   ['settings-advanced', 'Advanced', 'configuration#9-advanced', 'Advanced'],
+];
+
+// The file's top-level keys under each section, in SECTIONS' order: a section shows unsaved changes to them.
+const SECTION_KEYS: string[][] = [
+  ['profiles', 'role_name', 'default_profile', 'region', 'roles', 'no_role'],
+  ['policies', 'escalation_guard'],
+  ['ask_access', 'editor', 'policy_validation'],
+  ['agent', 'ide', 'auth', 'extensions', 'tools', 'agent_cli'],
+  ['egress', 'git'],
+  ['analysis', 'budget', 'logging_account'],
+  ['orgs_dir', 'assistant', 'update_check', 'debug_renewal_seconds', 'allowed_tools'],
 ];
 
 // Fields side by side while there is room, one per row in a narrow window.
@@ -1136,6 +1233,13 @@ const styles: Record<string, CSSProperties> = {
   segmented: { display: 'inline-flex', padding: 3, gap: 2, borderRadius: 10, backgroundColor: colors.surfaceRaised },
   segment: { minHeight: 30, padding: '0 14px', border: 'none', borderRadius: 7, backgroundColor: 'transparent', color: colors.muted, fontFamily: 'inherit', fontSize: 13, fontWeight: 550, cursor: 'pointer' },
   segmentOn: { backgroundColor: colors.surface, color: colors.text, fontWeight: 650, boxShadow: colors.shadow },
-  sectionNav: { position: 'sticky', top: 0, zIndex: 2, display: 'flex', flexWrap: 'wrap', gap: 4, padding: '10px 0', marginBottom: 12, backgroundColor: colors.bg, borderBottom: `1px solid ${colors.border}` },
-  sectionLink: { display: 'inline-flex', alignItems: 'center', gap: 2, minHeight: 30, padding: '0 11px', borderRadius: 8, textDecoration: 'none', color: colors.text, fontSize: 12.5, fontWeight: 550 },
+  sectionNav: { position: 'sticky', top: 16, zIndex: 2, display: 'flex', flexDirection: 'column', gap: 2, alignSelf: 'start', backgroundColor: colors.bg },
+  sectionLink: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 36, padding: '0 10px', borderRadius: 8, border: '1px solid transparent', textDecoration: 'none', color: colors.muted, fontSize: 13, fontWeight: 550 },
+  sectionLinkOn: { color: colors.text, backgroundColor: colors.primaryBg, border: `1px solid ${colors.primaryRing}` },
+  dirtyDot: { width: 8, height: 8, flexShrink: 0, borderRadius: 999, backgroundColor: colors.warning },
+  saveBar: {
+    position: 'sticky', bottom: 12, zIndex: 5, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+    gap: 12, marginTop: 12, padding: '10px 16px', borderRadius: 12, border: `1px solid ${colors.borderStrong}`,
+    backgroundColor: colors.surfaceRaised, boxShadow: colors.shadowRaised,
+  },
 };

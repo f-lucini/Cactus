@@ -32,8 +32,9 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 - [Reports and monitoring](docs/reports.md): what a session did, live alerts and the budget.
 - [Remote sessions](docs/remote.md): the agent on an EC2 instance while your computer is off, followed and answered from your mobile device on [Telegram](docs/telegram.md).
 - [Configuration](docs/configuration.md): every setting, then [Platforms](docs/platforms.md) and [Troubleshooting](docs/troubleshooting.md).
+- [Updating](docs/updating.md): how you learn of a release, and `cactus update`, which checks its signature and asks first.
 
-In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md).
+In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Is it vibe coded?
 

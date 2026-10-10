@@ -5,6 +5,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 **Topics**
 
 - [What is tested where](#what-is-tested-where)
+- [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Issues and pull requests](#issues-and-pull-requests)
 - [Tests for a change](#tests-for-a-change)
 - [Static analysis](#static-analysis)
@@ -14,6 +15,10 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 ## What is tested where
 
 Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
+
+## Reporting a vulnerability
+
+Not in an issue: report it privately, on the repository's **Security** tab (**Report a vulnerability**). [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. A fix for a reported vulnerability is prepared in the advisory's private fork, not in a public pull request.
 
 ## Issues and pull requests
 
@@ -66,7 +71,7 @@ Not every way to sign in is supported yet: Google Vertex AI, Microsoft Foundry, 
 
 You can work on Cactus with an agent in a Cactus session: start one on your checkout, `cactus ~/cactus`. The agent edits, tests and commits there as in any project.
 
-One risk to keep in mind: if that checkout, or the virtual environment inside it, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review the agent's changes (`git status`, `git diff`, its commits, and what git does not track) before you run Cactus again and before `cactus-ui --stop && cactus-ui`, or start it in [clone mode](git.md#clone-mode) (`-s git.clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
+One risk to keep in mind: if that checkout, or the virtual environment inside it, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review the agent's changes (`git status`, `git diff`, its commits, and what git does not track) before you run Cactus again and before `cactus-ui --stop && cactus-ui`, or start it in [clone mode](git.md#clone-mode) (`--git clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
 
 Inside the session:
 

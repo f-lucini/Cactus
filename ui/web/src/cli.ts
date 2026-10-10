@@ -23,21 +23,25 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.no_role) parts.push('-n');
   if (options.ask_access != null) parts.push('-a', String(options.ask_access));
   if (options.escalation_guard) parts.push('-g', options.escalation_guard);
-  group('-b', [item('tokens', options.token_budget), item('aws', options.aws_budget)]);
+  // A -s item of a section with an option of its own is shown as that option's item, as src/cli.py reads it.
+  const settings = settingItems(options);
+  const inSection = (flag: string) => settings.flatMap((s) => (sectionItem(s)?.[0] === flag ? [sectionItem(s)![1]] : []));
+  group('-b', [item('tokens', options.token_budget), item('aws', options.aws_budget), ...inSection('-b')]);
   group('-w', [...prefixed('tool', options.tools), ...prefixed('ext', options.extensions)]);
-  for (const s of settingItems(options)) parts.push('-s', shellQuote(s));
+  for (const s of settings.filter((x) => !sectionItem(x))) parts.push('-s', shellQuote(s));
   if (options.config_path) parts.push('-c', shellQuote(options.config_path));
   if (createWorkspace) parts.push('-y');
   const agents = agentList(options.agent);
   if (agents.length) parts.push('--agent', agents.join(','));
   if (options.ide) parts.push('--ide', options.ide);
   group('--egress', [options.egress || '', ...prefixed('allow', options.egress_allow), ...prefixed('deny', options.egress_deny),
-                     ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages)]);
-  group('--git', gitItems(options));
-  group('--scan', [item('after', options.report_after), item('every', options.monitor_every)]);
+                     ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages), ...inSection('--egress')]);
+  group('--git', [...gitItems(options), ...inSection('--git')]);
+  group('--scan', [item('after', options.report_after), item('every', options.monitor_every), ...inSection('--scan')]);
   for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
   if (options.region) parts.push('--region', options.region);
-  if (options.org) parts.push('--org', shellQuote(options.org));
+  // '' is the main config alone, which `--org ''` asks for even when Settings selects an organization.
+  if (options.org != null) parts.push('--org', shellQuote(options.org));
   if (options.remote) {
     parts.push('--remote', '--task', options.task ? shellQuote(options.task) : "'<task>'");
   } else if (options.launch_ide === false) {
@@ -80,7 +84,17 @@ function settingItems(options: Partial<StartSessionOptions>): string[] {
   return items;
 }
 
-/** `--git` items: the tokens chosen (the session's own always kept, as the backend does), identity, SSH key, host config. */
+// The config sections whose other keys an option of `cactus start` takes as KEY=VALUE items (src/cli.py GROUPED_OPTIONS).
+const SECTION_OPTIONS: Record<string, string> = { budget: '-b', egress: '--egress', git: '--git', analysis: '--scan' };
+
+/** A `-s section.key=value` item as [the section's option, its `key=value` item]; null for any other (or one with a comma, which would split). */
+function sectionItem(setting: string): [string, string] | null {
+  const m = /^([a-z_]+)\.([a-z_]+)(\+?=)(.*)$/s.exec(setting.trim());
+  if (!m || !SECTION_OPTIONS[m[1]] || m[4].includes(',')) return null;
+  return [SECTION_OPTIONS[m[1]], `${m[2]}${m[3]}${m[4]}`];
+}
+
+/** `--git` items: the tokens chosen (the session's own always kept, as the backend does), identity, SSH key, host config, clone mode. */
 function gitItems(options: Partial<StartSessionOptions>): string[] {
   const items: string[] = [];
   if (options.git_credentials) {
@@ -91,5 +105,7 @@ function gitItems(options: Partial<StartSessionOptions>): string[] {
   if (identity) items.push(`identity=${typeof identity === 'string' ? identity : `${identity.name} <${identity.email}>`}`);
   if (options.git_ssh_key === false) items.push('ssh_key=false');
   items.push(...prefixed('host_config', options.git_host_config));
+  if (options.git_clone != null) items.push(`clone=${options.git_clone}`);
+  items.push(...prefixed('push_branches', options.git_push_branches));
   return items;
 }

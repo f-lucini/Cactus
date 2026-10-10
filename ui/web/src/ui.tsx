@@ -84,6 +84,12 @@ export const s: Record<string, React.CSSProperties> = {
   h4: { fontSize: 14, fontWeight: 600, margin: '16px 0 8px 0', color: colors.text },
   label: { display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6, color: colors.muted },
   hint: { fontSize: 12.5, lineHeight: 1.45, color: colors.muted, marginTop: 5 },
+  // A field's title and its key on one line, the control below (Field's `title`).
+  fieldTitle: { fontSize: 13, fontWeight: 600, color: colors.text, marginRight: 8 },
+  keyLabel: {
+    display: 'inline-block', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5,
+    color: colors.faint, marginBottom: 6,
+  },
   input: {
     width: '100%',
     padding: '8px 11px',
@@ -210,8 +216,14 @@ export function Button({
  * anything else (several controls, an editor of a list), the children are a
  * group the label names, and each control inside names itself.
  */
-export function Field({ label, hint, children }: {
+export function Field({ label, title, hint, children }: {
   label: string;
+  /**
+   * A plain-English name shown before the label, which then reads as a key
+   * (Settings: "Clone mode" before `git.clone`). The label still names the
+   * control, so tests and screen readers find it by the key.
+   */
+  title?: string;
   hint?: string;
   children: React.ReactNode | ((id: string) => React.ReactNode);
 }) {
@@ -220,7 +232,8 @@ export function Field({ label, hint, children }: {
   const single = typeof children === 'function';
   return (
     <div style={s.field}>
-      <label id={labelId} htmlFor={single ? id : undefined} style={s.label}>{label}</label>
+      {title && <span style={s.fieldTitle}>{title}</span>}
+      <label id={labelId} htmlFor={single ? id : undefined} style={title ? s.keyLabel : s.label}>{label}</label>
       {single ? children(id) : <div role="group" aria-labelledby={labelId}>{children}</div>}
       {hint && <div style={s.hint}>{hint}</div>}
     </div>
@@ -353,10 +366,10 @@ export function IconGear() {
   );
 }
 
-/** A small uppercase label above a group: Active, Recent, In the pages. */
+/** A small uppercase label above a group: Active, Recent, In the pages. A heading, so the page's outline has it. */
 export function GroupLabel({ children, hint }: { children: React.ReactNode; hint?: React.ReactNode }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '4px 2px 10px' }}>
+    <div role="heading" aria-level={3} style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '4px 2px 10px' }}>
       <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.9, textTransform: 'uppercase', color: colors.faint }}>{children}</span>
       {hint && <span style={{ fontSize: 12.5, color: colors.faint }}>{hint}</span>}
     </div>

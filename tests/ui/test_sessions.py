@@ -11,11 +11,23 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from .conftest import HOST_PROFILES, field, open_advanced, open_session_form, option_labels, write_config
+from .conftest import (HOST_PROFILES, field, launch_tab, open_advanced, open_session_form, option_labels, pick_profile,
+                       write_config)
 
 pytestmark = pytest.mark.ui
 
 POLICY_TITLE = "Session policy (-p PROFILE=POLICY)"
+
+
+def setting_values(items: list[str]) -> list[tuple]:
+    """`--set` items as the config reads them (KEY, op, YAML value): the same whatever the JSON's spacing."""
+    import yaml
+
+    parsed = []
+    for item in items:
+        key, op, value = re.match(r"^([^+=]+)(\+?=)(.*)$", item, re.S).groups()
+        parsed.append((key, op, json.dumps(yaml.safe_load(value), sort_keys=True)))
+    return sorted(parsed)
 
 
 def profile_item(page, name: str):
@@ -187,6 +199,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(command).to_contain_text("--ide cursor")
     editor.select_option(label="VS Code (config default)")
     expect(command).not_to_contain_text("--ide")
+    launch_tab(page, "Network")
     expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
 
     # The config names other defaults: the same lists, its choices marked instead.
@@ -211,6 +224,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
 def test_escalation_slider_in_the_form(session_form, expect):
     page = session_form
     command = open_advanced(page)
+    launch_tab(page, "AWS")
     guard = page.get_by_role("group", name="Escalation guard (-g)", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
     expect(slider).to_have_value("0")
@@ -235,6 +249,7 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"
     keep_files(saved)
     command = open_advanced(page)
+    launch_tab(page, "AWS")
     label = "Inline policy file for every profile (--policy-file PATH)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")
@@ -321,3 +336,262 @@ def test_timeline_filters_tools_and_searches(page, server, sign_in, expect, fini
     # The tools filter the chat: without its lane, they are not offered.
     timeline.get_by_role("group", name="Lanes shown").get_by_role("button", name="Chat 5").click()
     expect(chat).to_have_count(0)
+
+
+def test_launch_options_cover_clone_mode_and_config_keys(session_form, expect):
+    page = session_form
+    command = open_advanced(page)
+    expect(page.get_by_text("All from the config")).to_be_visible()
+
+    # Clone mode, with the session's own branches: --git items, counted on the Git tab.
+    launch_tab(page, "Git")
+    page.get_by_text("On a copy (clone mode)").click()
+    branches = page.get_by_label("Branches it may have pushed back (--git push_branches=)", exact=True)
+    branches.fill("fix/*")
+    branches.press("Enter")
+    expect(command).to_contain_text("--git 'clone=true,push_branches=fix/*'")
+    expect(page.get_by_role("tab", name=re.compile(r"^Git")).get_by_label("2 changed")).to_be_visible()
+    # The config's choice is the default: picking it again sends nothing.
+    page.get_by_text("In the workspace").click()
+    expect(command).not_to_contain_text("clone=")
+
+    # Keys of the config with a field of their own go in their option; any other is a -s item.
+    launch_tab(page, "Scans and budget")
+    page.get_by_label("Over budget (-b enforce=)", exact=True).select_option("true")
+    expect(command).to_contain_text("-b enforce=true")
+    launch_tab(page, "More")
+    other = page.get_by_label("Other config keys (-s KEY=VALUE)", exact=True)
+    other.fill("tools+=[jq, ripgrep]")
+    other.press("Enter")
+    expect(command).to_contain_text("-s 'tools+=[jq, ripgrep]'")
+
+    page.get_by_role("button", name="Reset all").click()
+    expect(page.get_by_text("All from the config")).to_be_visible()
+    expect(command).not_to_contain_text("enforce")
+    expect(command).not_to_contain_text("-s ")
+
+
+def test_form_sends_what_its_command_says(session_form, server, expect, watch, tmp_path):
+    """
+    The form's Start posts JSON, and its equivalent command is what a user
+    copies into a terminal: both must start the same session. The command is
+    parsed here by the CLI's own parser and compared, option by option, with
+    the body the page posted (caught before it reaches the server, so nothing
+    starts), and the body must pass the server's model. One choice in every
+    launch tab, the kinds most likely to drift: lists, booleans, the git
+    identity, budgets and `-s` items.
+    """
+    import shlex
+
+    from api.models import StartSessionRequest
+    from cactus.cli import agent_args, build_parser, grouped_options, RECORDED_OPTIONS
+    from cactus.session import option_settings
+
+    page = session_form
+    posted: list[dict] = []
+
+    def catch(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        posted.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "caught by the test: not started"})
+
+    page.route(re.compile(r"/api/sessions$"), catch)
+    watch.allow(r"409.*/api/sessions")  # the answer this test gives the page
+
+    workspace = tmp_path / "ui-form-body"
+    workspace.mkdir()
+    page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+    pick_profile(page, "ui-dev")
+    page.get_by_role("checkbox", name=re.compile(r"^Codex")).check()
+    command = open_advanced(page)
+
+    launch_tab(page, "AWS")
+    page.get_by_label("IAM role, every profile (-r)", exact=True).fill("UiTestRole")
+    page.get_by_label("Region (--region)", exact=True).fill("eu-central-1")
+    launch_tab(page, "Container")
+    page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()
+    launch_tab(page, "Network")
+    page.get_by_label("Network (--egress)", exact=True).select_option("allowlist")
+    for label, host in (("Allowed hosts (--egress allow=)", "api.example.com"),
+                        ("Denied hosts (--egress deny=)", "bad.example.com")):
+        box = page.get_by_label(label, exact=True)
+        box.fill(host)
+        box.press("Enter")
+    page.get_by_label("Package registries (--egress packages=)", exact=True).select_option("false")
+    launch_tab(page, "Git")
+    page.get_by_text("On a copy (clone mode)").click()
+    branches = page.get_by_label("Branches it may have pushed back (--git push_branches=)", exact=True)
+    branches.fill("fix/*")
+    branches.press("Enter")
+    page.get_by_label("Identity (--git identity=)", exact=True).select_option("set")
+    page.get_by_label("Git user name", exact=True).fill("Jane Doe")
+    page.get_by_label("Git user email", exact=True).fill("jane.doe@example.com")
+    launch_tab(page, "Scans and budget")
+    page.get_by_label("Token budget (-b tokens=)", exact=True).fill("50000")
+    page.get_by_label("Over budget (-b enforce=)", exact=True).select_option("true")
+    launch_tab(page, "More")
+    other = page.get_by_label("Other config keys (-s KEY=VALUE)", exact=True)
+    other.fill("tools+=[jq]")
+    other.press("Enter")
+    expect(command).to_contain_text("--egress")
+
+    shown = command.inner_text()
+    page.get_by_role("button", name="Start session").click()
+    expect(page.get_by_text("caught by the test: not started")).to_be_visible()
+    assert len(posted) == 1, posted
+    body = posted[0]
+    StartSessionRequest.model_validate(body)  # the server's own model takes it
+
+    words = shlex.split(shown)
+    assert words[:2] == ["cactus", "start"], shown
+    args = build_parser().parse_args(words[1:])
+    grouped, group_settings = grouped_options(args)
+    recorded = {key: grouped[key] for key in RECORDED_OPTIONS if key in grouped}
+
+    assert args.workspace == body["workspace"] == str(workspace)
+    assert args.permission == body["permissions"] == ["ui-dev"]
+    assert args.role == body["roles"] == ["UiTestRole"]
+    assert args.region == body["region"] == "eu-central-1"
+    assert agent_args(args.agent) == body["agent"] == ["claude-code", "codex"]
+    assert args.no_ide is True and body["launch_ide"] is False
+    assert grouped.get("egress") == body["egress"] == "allowlist"
+    assert grouped.get("egress_allow") == body["egress_allow"] == ["api.example.com"]
+    assert grouped.get("egress_deny") == body["egress_deny"] == ["bad.example.com"]
+    assert grouped.get("egress_packages") is body["egress_packages"] is False
+    assert grouped.get("git_clone") is body["git_clone"] is True
+    assert grouped.get("git_push_branches") == body["git_push_branches"] == ["fix/*"]
+    assert grouped.get("git_identity") == body["git_identity"] == {"name": "Jane Doe", "email": "jane.doe@example.com"}
+    assert grouped.get("token_budget") == body["token_budget"] == 50000
+    # Everything else reaches the config as `--set` items: the same ones either way.
+    from_command = option_settings({**recorded, "settings": [*(args.settings or []), *group_settings]})
+    assert setting_values(from_command) == setting_values(option_settings(body)), (shown, body)
+    assert "budget.enforce=true" in from_command and "tools+=[jq]" in from_command
+
+
+def test_start_again_keeps_the_recorded_options(page, server, sign_in, expect, watch, finished_session, tmp_path):
+    """
+    "Start again" and its gear ("Modify options and start") start from what
+    the session recorded at its start. A workspace that is gone is created only
+    after a confirmation; the gear opens the form filled with the record, and
+    starting from it posts the same options (caught here: nothing starts).
+    """
+    from cactus.session import load_metadata, save_metadata, start_options
+
+    workspace = tmp_path / "ui-start-again"
+    session_id = finished_session(workspace=str(workspace), profiles=("ui-dev",))
+    session_dir = server.layout.session_dir(session_id)
+    meta = load_metadata(session_dir)
+    meta.start_options = {
+        **start_options(str(workspace), permissions=["ui-dev"], egress="allowlist", agent=["claude-code", "codex"],
+                        launch_ide=False, settings=["budget.enforce=true"], token_budget=50000),
+        "egress_allow": ["api.example.com"], "git_clone": True, "git_push_branches": ["fix/*"],
+    }
+    save_metadata(meta, session_dir)
+
+    posted: list[dict] = []
+
+    def catch(route):
+        posted.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "caught by the test: not started"})
+
+    page.route(re.compile(r"/api/sessions$"), lambda route: catch(route) if route.request.method == "POST"
+               else route.continue_())
+    watch.allow(r"409.*/api/sessions", r"40\d.*/restart")  # caught here; and "the workspace does not exist"
+    sign_in(page)
+    card = page.get_by_test_id("session-card").filter(has_text=session_id)
+
+    # The workspace is gone: asked first, and Cancel creates nothing.
+    card.get_by_role("button", name="Start again").click()
+    confirm = page.get_by_role("dialog", name="Create the workspace directory?")
+    expect(confirm).to_be_visible()
+    expect(confirm.get_by_text(str(workspace), exact=True)).to_be_visible()
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(confirm).to_have_count(0)
+    assert not workspace.exists()
+    assert [s["session_id"] for s in server.api("GET", "/sessions")[1]] == [session_id]
+
+    # The gear: the form, filled with the record.
+    workspace.mkdir()
+    card.get_by_role("button", name="Modify options and start").click()
+    dialog = page.get_by_role("dialog", name="Modify session options")
+    expect(dialog).to_be_visible()
+    command = open_advanced(dialog)
+    for part in ("-p ui-dev", "--agent claude-code,codex", "--no-ide", "allowlist", "allow=api.example.com",
+                 "clone=true", "push_branches=fix/*", "enforce=true", "tokens=50000"):
+        expect(command).to_contain_text(part)
+    dialog.get_by_role("button", name="Start with these options").click()
+    expect(dialog.get_by_text("caught by the test: not started")).to_be_visible()
+    body = posted[-1]
+    assert body["workspace"] == str(workspace) and body["permissions"] == ["ui-dev"]
+    assert body["agent"] == ["claude-code", "codex"] and body["launch_ide"] is False
+    assert body["egress"] == "allowlist" and body["egress_allow"] == ["api.example.com"]
+    assert body["git_clone"] is True and body["git_push_branches"] == ["fix/*"]
+    assert body["token_budget"] == 50000 and "budget.enforce=true" in body["settings"]
+
+
+def test_git_access_sent_is_what_was_ticked(session_form, server, expect, watch, keep_files, tmp_path):
+    """
+    Git credentials reach the container: the Git tab's ticks decide which of
+    the config's tokens and whether its SSH key go, and a token added for the
+    session goes with its repositories. What the page posts, and the command
+    it shows, must carry exactly that (caught: nothing starts).
+    """
+    import shlex
+
+    from cactus.cli import RECORDED_OPTIONS, build_parser, grouped_options
+    from cactus.session import option_settings
+
+    page = session_form
+    keep_files(server.config_file)
+    write_config(server, {"git": {
+        "credentials": [{"host": "github.com", "token_file": "~/.cactus/git/github.token"},
+                        {"host": "gitlab.example.com", "token_file": "~/.cactus/git/gitlab.token"}],
+        "ssh_key": "~/.ssh/id_ui_test"}})
+    page.reload()
+    open_session_form(page, expect)
+
+    posted: list[dict] = []
+
+    def catch(route):
+        posted.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "caught by the test: not started"})
+
+    page.route(re.compile(r"/api/sessions$"), lambda route: catch(route) if route.request.method == "POST"
+               else route.continue_())
+    watch.allow(r"409.*/api/sessions")
+    workspace = tmp_path / "ui-git-access"
+    workspace.mkdir()
+    page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+    page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
+    command = open_advanced(page)
+
+    launch_tab(page, "Git")
+    page.get_by_role("checkbox", name="HTTPS token for gitlab.example.com").uncheck()
+    page.get_by_role("checkbox", name=re.compile(r"^SSH key ")).uncheck()
+    session_token = tmp_path / "session.token"
+    page.get_by_label("New token: host", exact=True).fill("git.example.org")
+    page.get_by_label("New token: token file", exact=True).fill(str(session_token))
+    page.get_by_label("New token: repositories (owner/repo globs)", exact=True).fill("acme/*")
+    page.get_by_role("group", name=re.compile(r"^Tokens for this session")).get_by_role("button", name="Add").click()
+    expect(page.get_by_label("Token 1: host", exact=True)).to_have_value("git.example.org")
+    expect(command).to_contain_text("token=github.com")
+    expect(command).not_to_contain_text("gitlab.example.com")
+
+    shown = command.inner_text()
+    page.get_by_role("button", name="Start session").click()
+    expect(page.get_by_text("caught by the test: not started")).to_be_visible()
+    body = posted[-1]
+    assert body["git_credentials"] == ["github.com"], body
+    assert body["git_ssh_key"] is False
+    assert body["git_tokens"] == [{"host": "git.example.org", "token_file": str(session_token), "remotes": ["acme/*"]}]
+
+    args = build_parser().parse_args(shlex.split(shown)[1:])
+    grouped, group_settings = grouped_options(args)
+    # The command names the session's own token too: the CLI keeps only the hosts --git token= lists.
+    assert grouped.get("git_credentials") == ["github.com", "git.example.org"], shown
+    assert grouped.get("git_ssh_key") is False, shown
+    recorded = {key: grouped[key] for key in RECORDED_OPTIONS if key in grouped}
+    assert setting_values(option_settings({**recorded, "settings": [*(args.settings or []), *group_settings]})) \
+        == setting_values(option_settings(body)), (shown, body)

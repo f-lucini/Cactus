@@ -89,6 +89,33 @@ def get_running_pid() -> Optional[int]:
     return None
 
 
+def adopt_running_server(port: int) -> Optional[int]:
+    """
+    The pid of the Cactus server on `port` when the pid file has lost it, written
+    back; None when what answers there is not this user's Cactus.
+
+    A server can outlive its pid file: started slowly (the first start after
+    WSL boots), it may answer only after an earlier launcher gave up on it.
+    Without this, every later start would take it for another program on the port.
+    """
+    token = verified_token(port)
+    ui = _api(port, "GET", "/ui", token) if token else None
+    pid = ui.get("pid") if isinstance(ui, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not _is_our_server(pid):
+        return None
+    try:
+        PID_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        PID_FILE.write_text(str(pid))
+    except OSError:
+        pass
+    return pid
+
+
+def running_pid(port: int) -> Optional[int]:
+    """The running server's pid: from the pid file, or from the server on `port` itself."""
+    return get_running_pid() or (adopt_running_server(port) if is_port_in_use(port) else None)
+
+
 def open_browser(url: str) -> bool:
     """
     Open `url` in the user's browser.
@@ -259,6 +286,9 @@ def start_server_background(port: int, ui_port: int = 0) -> int:
     return pid
 
 
+# How long a starting server gets before the launcher stops waiting for it.
+START_TIMEOUT = 60.0
+
 # How long a stopping server gets before it is ended by force: its open
 # connections (main.CONNECTIONS_GRACE, 10 s), then the sessions it runs, which
 # stop in parallel (session_manager.STOP_ALL_TIMEOUT, 45 s; each removes a
@@ -274,7 +304,7 @@ def stop_server(port: int = DEFAULT_PORT) -> bool:
     SIGTERM, and stops the sessions it runs on its way out. Only a server
     still running after STOP_TIMEOUT is ended by force.
     """
-    pid = get_running_pid()
+    pid = running_pid(port)
     if pid is None:
         return False
 
@@ -770,7 +800,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     
     # Handle commands
     if args.status:
-        pid = get_running_pid()
+        pid = running_pid(args.port)
         if pid and is_port_in_use(args.port):
             print(f"Server running (PID {pid}) on http://127.0.0.1:{args.port}")
             return 0
@@ -814,7 +844,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     
     # Check if already running
     if is_port_in_use(args.port):
-        existing_pid = get_running_pid()
+        existing_pid = running_pid(args.port)
         if existing_pid:
             print(f"Server already running (PID {existing_pid})")
             if not args.no_browser:
@@ -843,8 +873,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Starting Cactus UI (API on 127.0.0.1:{args.port})")
     pid = start_server_background(args.port, args.ui_port)
 
-    # Wait for server to be ready
-    if not wait_for_server(args.port, timeout=15.0, pid=pid):
+    # Wait for server to be ready. Generous: the wait ends at once if the
+    # process dies, and the first start after WSL boots can take a while.
+    if not wait_for_server(args.port, timeout=START_TIMEOUT, pid=pid):
+        if _is_our_server(pid):
+            # Still starting: its pid file stays, so the next start finds it.
+            print(f"The server (PID {pid}) is still starting: open the shortcut again in a moment.",
+                  file=sys.stderr)
+            return 1
         print(f"The server did not start. End of {PID_FILE.parent / 'api.log'}:\n{log_tail()}", file=sys.stderr)
         if "No module named 'cactus'" in log_tail():
             print("\nThe package is not installed in this Python (or was installed from an older layout): "

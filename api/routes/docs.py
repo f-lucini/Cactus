@@ -45,6 +45,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
     "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
     "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),
+    "updating": ("Use", "Updating", DOCS_DIR / "updating.md"),
     "configuration": ("Reference", "Configuration", DOCS_DIR / "configuration.md"),
     "agents-and-editors": ("Reference", "Agents and editors", DOCS_DIR / "agents-and-editors.md"),
     "platforms": ("Reference", "Platforms and container engines", DOCS_DIR / "platforms.md"),

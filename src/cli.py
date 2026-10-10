@@ -40,7 +40,7 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 # In the order of the help: the everyday command first, the one-off setup last.
 # `report` is the earlier name of `scan`, still accepted (and still what a
 # session started before the rename runs on its own afterwards).
-COMMANDS = ("start", "stop", "scan", "channel", "setup", "report")
+COMMANDS = ("start", "stop", "scan", "channel", "setup", "update", "report")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -56,6 +56,7 @@ COMMAND_HELP = {
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
     "channel": ("<action>", "Telegram on your mobile device: setup, test, companion"),
     "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
+    "update": ("", "install the latest release, once you have seen what changes"),
 }
 
 # The KEY=VALUE options of `start`: flag -> (its dest, the config section any
@@ -66,15 +67,15 @@ GROUPED_OPTIONS: dict[str, tuple[str, Optional[str], dict[str, str]]] = {
     "--egress": ("egress", "egress", {"allow": "egress_allow", "deny": "egress_deny", "undeny": "egress_undeny",
                                       "packages": "egress_packages"}),
     "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",  # an option name  # nosec B105
-                             "host_config": "git_host_config"}),
+                             "host_config": "git_host_config", "clone": "git_clone", "push_branches": "git_push_branches"}),
     "--scan": ("scan", "analysis", {"after": "report_after", "every": "monitor_every"}),
 }
 LIST_OPTIONS = ("tools", "extensions", "egress_allow", "egress_deny", "egress_undeny", "git_credentials",
-                "git_host_config")
+                "git_host_config", "git_push_branches")
 NUMBER_OPTIONS = {"token_budget": int, "aws_budget": float, "report_after": int, "monitor_every": int}
 # Recorded next to start_options' own, under the names the Web UI's form sends.
 RECORDED_OPTIONS = ("egress_allow", "egress_deny", "egress_undeny", "egress_packages", "git_identity",
-                    "git_host_config", "git_ssh_key")
+                    "git_host_config", "git_ssh_key", "git_clone", "git_push_branches")
 ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
 IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
 
@@ -284,15 +285,17 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--ide", choices=sorted(EDITORS), metavar="NAME", default=None,
                        help=f"the editor: {', '.join(EDITORS)}")
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
-                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL")
+                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
-                       help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY")
+                       help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY, "
+                            "clone=BOOL, push_branches=GLOB")
     start.add_argument("--scan", action="append", metavar="KEY=VALUE,...",
                        help="after=MIN (when the session ends), every=MIN (while it runs)")
     start.add_argument("--policy-file", action="append", metavar="[PROFILE=]PATH",
                        help="inline JSON policy, for the matching profiles or all")
     start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
-    start.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
+    start.add_argument("--org", metavar="NAME",
+                       help="organization settings (default: the Web UI's choice; '' for the main config alone)")
     start.add_argument("--no-ide", action="store_true", help="do not open the editor")
     start.add_argument("--remote", action="store_true",
                        help="run on an EC2 instance (remote:), the agent working alone on --task")
@@ -404,6 +407,17 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(setup)
     setup.set_defaults(func=cmd_setup)
 
+    update = _command(
+        sub, "update", help=COMMAND_HELP["update"][1], usage="cactus update [--check] [-y]",
+        description="Fetch the releases, check the newest one's signature against the signers of the version\n"
+                    "installed, show what changes and, once you say yes, install it. Nothing runs on its own.",
+    )
+    update.add_argument("--check", action="store_true", help="only say whether a newer release exists")
+    update.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
+    update.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    _help_option(update)
+    update.set_defaults(func=cmd_update)
+
     return parser
 
 
@@ -442,12 +456,17 @@ def cmd_start(args: argparse.Namespace) -> int:
         raise ValueError("--git ssh_key=true: the config sets no git.ssh_key")
     if "git_credentials" in grouped:
         config.keep_git_tokens(grouped["git_credentials"])
+    from . import updates  # a newer release: one line, from the last check; the next one runs in the background
+    if line := updates.notice(config):
+        print(line)
+    updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
-        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None, org=org,
+        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None,
+        org=org if org or args.org is None else "",  # "" recorded, so Start again keeps "no organization"
         report_after=grouped.get("report_after"), monitor_every=grouped.get("monitor_every"),
         token_budget=grouped.get("token_budget"), aws_budget=grouped.get("aws_budget"),
         agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
@@ -678,7 +697,7 @@ def _set_option(options: dict[str, Any], settings: list[str], flag: str, key: st
             options[name] = _bool(raw)
         except ValueError:
             settings.append(f"git.ssh_key={raw}")
-    else:  # egress_packages
+    else:  # egress_packages, git_clone
         try:
             options[name] = _bool(raw)
         except ValueError:
@@ -898,6 +917,34 @@ def setup_companion(profile: str, region: Optional[str], remove: bool, assume_ye
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import updates
+
+    config = Config.load(config_path=args.config)
+    if args.check:
+        info = updates.check(config, force=True)
+        if not info["repository"]:
+            print("No release channel: this installation is not a clone of a GitHub repository.")
+            return 1
+        if info["error"]:
+            print(f"Error: {info['error']}", file=sys.stderr)
+            return 1
+        for release in info["newer"]:
+            print(f"Cactus {release['version']}{' (security fix)' if release['security'] else ''}: {release['url']}")
+            for line in release["highlights"]:
+                print(f"  - {line}")
+        print(f"You have {info['current']}: " + ("run `cactus update` to install the latest." if info["newer"]
+                                                 else "the latest release."))
+        return 0
+    updates.check(config, force=True)  # the highlights shown before the question
+    try:
+        updates.update(config, assume_yes=args.yes)
+    except updates.UpdateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     from .remote import OPEN_STATUSES, REMOTE_ID_PATTERN, RemoteError, destroy, fetch, list_states
 
@@ -966,9 +1013,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
 def selected_org(args: argparse.Namespace) -> Optional[str]:
     """
     `--org NAME`, else the organization selected in the UI's Settings
-    (~/.cactus/active-org). None means the base config alone.
+    (~/.cactus/active-org). None means the base config alone, which `--org ''`
+    asks for whatever Settings selects (the Web UI's "Main config only").
     """
-    return getattr(args, "org", None) or read_active_org()
+    org = getattr(args, "org", None)
+    return read_active_org() if org is None else (org or None)
 
 
 def wants_no_aws(permissions: list[str], flag: bool = False) -> bool:

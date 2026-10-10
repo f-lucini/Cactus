@@ -85,6 +85,17 @@ CLAUDE_CODE_EXTENSION = AGENT.vscode_extension
 DOCKER_TIMEOUT = 30
 IMAGE_BUILD_TIMEOUT = 20 * 60
 
+# The DNS server of a container on an internal network (egress: allowlist),
+# which needs none: the proxy resolves the names it lets through. Docker
+# answers the names of the containers on the network itself and forwards the
+# others; engines before 26.0.0, 25.0.4 and 23.0.11 forwarded them even from
+# an internal network, through the host (CVE-2024-29018), and a query is a
+# way out (data in the name). A server of our own makes Docker forward from
+# the container's network, which has no route out, and this one (TEST-NET-1,
+# RFC 5737) leads nowhere from any network: never a loopback address, which
+# the engines that leak would query on the host itself.
+NO_DNS = "192.0.2.1"
+
 # The image carries the digest of the build context it was built from (the
 # Dockerfile and the files it copies), so a tool upgrade that changes either
 # rebuilds it instead of silently reusing an image that is missing the new layers.
@@ -301,6 +312,9 @@ def generate_devcontainer_json(
         # Own network namespace, so sessions cannot reach each other's IDE
         # websocket or any other container on the default bridge.
         run_args.append(f"--network={network}")
+    if proxy_env:
+        # On the internal network no name outside it resolves (see NO_DNS).
+        run_args.append(f"--dns={NO_DNS}")
 
     container_env = {
         "AWS_SDK_LOAD_CONFIG": "1",

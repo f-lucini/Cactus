@@ -1,6 +1,7 @@
 """The UI backend: launcher, browser-side guards, and the session manager over a real Session."""
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -253,12 +254,47 @@ class TestLauncher:
     def test_port_held_by_another_program_is_an_error(self, monkeypatch, capsys):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
         monkeypatch.setattr(launcher, "get_running_pid", lambda: None)
+        monkeypatch.setattr(launcher, "verified_token", lambda port: None)  # not this user's Cactus
         monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
         opened = []
         monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
         assert launcher.main(["--port", "8420"]) == 1
         assert "in use by another program" in capsys.readouterr().err
         assert opened == []
+
+    def test_a_server_that_lost_its_pid_file_is_found_again(self, monkeypatch, tmp_path):
+        """Started slowly, it answered after the launcher had given up on it: later starts open it."""
+        pid_file = tmp_path / "api.pid"
+        monkeypatch.setattr(launcher, "PID_FILE", pid_file)
+        monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
+        monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
+        monkeypatch.setattr(launcher, "_is_our_server", lambda pid: pid == 77)
+        monkeypatch.setattr(launcher, "verified_token", lambda port: auth.load_token())
+        monkeypatch.setattr(launcher, "_api",
+                            lambda port, method, path, token: {"url": "http://127.0.0.1:50123", "pid": 77})
+        opened = []
+        monkeypatch.setattr(launcher, "open_browser", lambda url: opened.append(url))
+        assert launcher.main(["--port", "8420"]) == 0
+        assert pid_file.read_text() == "77"
+        assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:50123/#/?login=")
+
+        # A pid that is not a Cactus server is never adopted (nor signalled by --stop).
+        pid_file.unlink()
+        monkeypatch.setattr(launcher, "_api", lambda port, method, path, token: {"url": "x", "pid": 1})
+        assert launcher.running_pid(8420) is None and not pid_file.exists()
+
+    def test_a_slow_start_keeps_its_pid_file(self, monkeypatch, tmp_path, capsys):
+        pid_file = tmp_path / "api.pid"
+        monkeypatch.setattr(launcher, "PID_FILE", pid_file)
+        monkeypatch.setattr(launcher, "is_port_in_use", lambda port: False)
+        monkeypatch.setattr(launcher, "ensure_shortcut", lambda port: None)
+        monkeypatch.setattr(launcher, "start_server_background",
+                            lambda port, ui_port: pid_file.write_text("55") and 55)
+        monkeypatch.setattr(launcher, "wait_for_server", lambda port, timeout, pid=None: False)
+        monkeypatch.setattr(launcher, "_is_our_server", lambda pid: True)  # alive, still starting
+        assert launcher.main(["--port", "8420", "--no-browser"]) == 1
+        assert "still starting" in capsys.readouterr().err
+        assert pid_file.read_text() == "55"
 
     def test_running_server_just_opens_the_browser(self, monkeypatch):
         monkeypatch.setattr(launcher, "is_port_in_use", lambda port: True)
@@ -370,7 +406,7 @@ class TestToken:
         from api import security
         monkeypatch.setitem(security.PORTS, "ui", 50123)
         assert anonymous.get("/api/ui").status_code == 401
-        assert client.get("/api/ui").json() == {"url": "http://127.0.0.1:50123"}
+        assert client.get("/api/ui").json() == {"url": "http://127.0.0.1:50123", "pid": os.getpid()}
 
     def test_the_api_port_turns_browsers_away(self, client, monkeypatch):
         """The Web UI is on the port of this start; a browser on the fixed one gets a page without script."""
@@ -875,6 +911,18 @@ class TestOriginAndHost:
         cfg.write_text("git: {identity: host}\n")
         r = client.post("/api/sessions", json={**base, "git_ssh_key": True})
         assert r.status_code == 400 and "sets no git.ssh_key" in r.json()["detail"]
+
+        # Clone mode for one session, with its own branches instead of the config's (agent/*).
+        r = client.post("/api/sessions", json={**base, "git_clone": True, "git_push_branches": ["fix/*", "agent/*"]})
+        assert r.status_code == 202, r.text
+        assert seen["config"].git.clone is True and seen["config"].git.push_branches == ["fix/*", "agent/*"]
+        assert seen["options"]["git_clone"] is True and seen["options"]["git_push_branches"] == ["fix/*", "agent/*"]
+        cfg.write_text("git: {clone: true}\n")
+        r = client.post("/api/sessions", json={**base, "git_clone": False})
+        assert r.status_code == 202 and seen["config"].git.clone is False
+        r = client.post("/api/sessions", json={**base, "git_push_branches": ["../main"]})
+        assert r.status_code == 400 and "git.push_branches must be" in r.json()["detail"]
+        assert client.post("/api/sessions", json={**base, "git_clone": "yes"}).status_code == 422
 
     def test_start_session_takes_settings_undeny_and_tokens_of_its_own(self, client, monkeypatch, tmp_path):
         """--set items, egress_undeny and git_tokens: laid over the file and checked by its parsers."""

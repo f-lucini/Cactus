@@ -39,8 +39,18 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { runTests } from '@vscode/test-electron';
+import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 import { apiUrl, cactusBase, host, hostJoin, readHostFile, serverRunning, startServer, stopServer } from './host';
+
+/**
+ * The VS Code to test in, downloaded into .vscode-test/. On macOS, VS Code 1.141 renamed the app's
+ * executable from Electron to Code, a name @vscode/test-electron 2.5 does not know yet.
+ */
+async function downloadedVSCode(): Promise<string> {
+  const executable = await downloadAndUnzipVSCode(process.env.CACTUS_EXT_VSCODE || 'stable');
+  const renamed = path.join(path.dirname(executable), 'Code');
+  return !fs.existsSync(executable) && fs.existsSync(renamed) ? renamed : executable;
+}
 
 async function main(): Promise<number> {
   if (process.env.CACTUS_EXT_TESTS !== '1') {
@@ -80,7 +90,7 @@ async function main(): Promise<number> {
   fs.rmSync(result, { force: true });
   try {
     await runTests({
-      ...(editor ? { vscodeExecutablePath: editor } : { version: process.env.CACTUS_EXT_VSCODE || 'stable' }),
+      vscodeExecutablePath: editor || await downloadedVSCode(),
       extensionDevelopmentPath: extensionRoot,
       extensionTestsPath: path.join(__dirname, 'suite', 'index'),
       launchArgs: [

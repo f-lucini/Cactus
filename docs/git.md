@@ -59,7 +59,7 @@ Git uses the token over HTTPS, for the listed repositories only (SSH remotes on 
 
 ### Tokens for one session
 
-- Web UI start form, **Advanced → Git**: tick the config's tokens this session gets. **Tokens for this session** adds more (host, token file, owner/repo globs); the form sends the file's path, never the token.
+- Web UI start form, **Launch options → Git**: tick the config's tokens this session gets. **Tokens for this session** adds more (host, token file, owner/repo globs); the form sends the file's path, never the token.
 - `--git token=HOST` (repeatable, or `token=a.com,token=b.com`) keeps only those of the config's tokens; `--git token=none`, none.
 - `--set 'git.credentials+={host: gitlab.example.com, token_file: ~/.cactus/git/gitlab.token}'` adds one; `--git ssh_key=false` leaves the SSH key out ([Command line](cli.md#options)).
 
@@ -125,7 +125,7 @@ git:
   push_branches: ["agent/*"]   # default
 ```
 
-For one session: `-s git.clone=true`, or **Settings → Network and git** in the Web UI.
+For one session: `--git clone=true` (and `push_branches=GLOB`), or in the Web UI **Launch options → Git → On a copy** when you start it. For every session: **Settings → Network and git**.
 
 1. **At start**, Cactus copies the repository's last commit, with its history, to `~/cactus-clones/<id>/<name>`, and the editor opens that copy. Uncommitted changes and untracked files (`.env`, `node_modules`, build output) stay behind; the start says so. The copy has no remote.
 2. **The agent commits on a branch** such as `agent/fix-login` and asks for it with `cactus-perm` (the agent is told how).

@@ -72,6 +72,8 @@ export function useWebSocket({ onEvent, enabled = true }: UseWebSocketOptions = 
       };
 
       ws.onerror = (error) => {
+        // Also what closing a socket that was still connecting reports.
+        if (wsRef.current !== ws) return;
         console.error('[WebSocket] Error', error);
       };
 

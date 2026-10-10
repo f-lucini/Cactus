@@ -164,6 +164,8 @@ egress:
   #   ["*.execute-api.*.amazonaws.com"]  (anyone can own such an endpoint: data can leave through it)
   packages: true            # allowlist: also PyPI, npm and the Terraform registry
   analysis: false           # confine the analysis sandbox to the model's API too
+  # upstream: http://proxy.corp.example:8080   # your network's own proxy, which allowlist
+  #   sessions go through; no password (a local helper signs in: docs/egress.md)
 
 # Git in the container reads only the configuration cactus writes; your host
 # git config and credentials are never used.
@@ -171,7 +173,8 @@ egress:
 #   credentials: a dedicated HTTPS token per host (a file, mode 0600), handed
 #     out only for `remotes` (owner/repo globs). The container can read it:
 #     use a fine-grained, repository-scoped token.
-# CLI: --git token=HOST|none,identity=host|none|'Name <email>',ssh_key=false,host_config=KEY
+# CLI: --git token=HOST|none,identity=host|none|'Name <email>',ssh_key=false,host_config=KEY,
+#      clone=BOOL,push_branches=GLOB
 git:
   identity: host
   host_config: []           # other keys of your git config to carry over, by name:
@@ -280,6 +283,11 @@ budget:
 # from the documentation on the analyses' engine and cheapest model. It sends
 # no session data.
 assistant: true
+
+# Ask GitHub once a day for a newer release (docs/updating.md): a banner in the
+# Web UI and a line at `cactus start`. An anonymous request that sends nothing
+# about you; installing stays yours to do, with `cactus update`.
+update_check: true
 
 # The only tools the agent may call, by the agent's own names or globs; MCP
 # tools are mcp__<server>__<tool>. Not set: every tool. Any other call is

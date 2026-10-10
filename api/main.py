@@ -25,7 +25,7 @@ from cactus.session import clean_up_orphans
 
 from . import auth
 from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse, UiAddress
-from .routes import assistant, channel, config, docs, fs, notifications, preferences, remote, reports, sessions
+from .routes import assistant, channel, config, docs, fs, notifications, preferences, remote, reports, sessions, updates
 from .security import (ALLOWED_HOSTS, PORTS, BrowserPortMiddleware, OriginGuardMiddleware,
                        SecurityHeadersMiddleware)
 from .session_manager import get_session_manager
@@ -125,6 +125,7 @@ app.include_router(preferences.router, prefix="/api")
 app.include_router(assistant.router, prefix="/api")
 app.include_router(channel.router, prefix="/api")
 app.include_router(remote.router, prefix="/api")
+app.include_router(updates.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])
@@ -156,7 +157,7 @@ async def health_check(
 @app.get("/api/ui", response_model=UiAddress, tags=["health"])
 async def ui_address(request: Request) -> UiAddress:
     """Where the Web UI is this time: a port chosen at random at every start (security.PORTS)."""
-    return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}")
+    return UiAddress(url=f"http://127.0.0.1:{PORTS['ui'] or request.url.port}", pid=os.getpid())
 
 
 _stopping = False

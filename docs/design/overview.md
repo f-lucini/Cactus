@@ -81,6 +81,15 @@ The Web UI and the VS Code extension are front ends to `cactus-ui`, which runs s
 
 Not covered: programs running as you can read the token, as they can your SSO cache. On a shared Linux machine another user can glimpse the one-time code on a browser's command line: mount `/proc` with `hidepid=2`, or do not run the Web UI there.
 
+## Updates
+
+Knowing that a release exists and installing it are kept apart, so that the first can run on its own and the second never does.
+
+- **The check** is one anonymous request to GitHub's API a day, from the Web UI's server or in the background of `cactus start`: no version or identifier is sent, and nothing waits for the answer. The answer is untrusted: reduced to plain text, its links rebuilt from the repository and the tag. It is cached in `~/.cactus`, so the terminal and the page read it without a network call. Turned off with `update_check: false`.
+- **The update** is `cactus update`, run by you. A release is a git tag signed with an SSH key, and the keys that may sign are listed in the repository, in `.github/release-signers`. The list that counts is the one of the version you already have, read from your checkout before anything changes: whoever could alter the repository or its tags could alter that list in the new version too. So trust goes from release to release, starting with the clone you reviewed. A key change is announced by a release signed with the old key.
+- **Nothing is replaced under a running session** (the package is installed in editable mode, so the files are the code), and a checkout with local changes is left alone. The update moves your branch forward to the tag, never rewrites it, and the Web UI's dependencies are installed from the lock file (`npm ci`).
+- **Security fixes** are releases like the others, marked by a `Security` section in their notes, which the banner and the terminal show as such; vulnerabilities are reported privately first ([SECURITY.md](../../SECURITY.md)).
+
 ## The help assistant
 
 The Web UI's assistant answers on the analyses' engine and their cheapest model, with no tools. What it knows of the documentation is what the host puts in its prompt: the pages' index and the few sections a keyword search finds for the question, a few thousand tokens instead of the whole guide. It is sent the question and the last turns, never session data; the question and the documentation are wrapped as data, and the host keeps only the sources and links that exist.

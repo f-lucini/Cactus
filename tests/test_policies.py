@@ -329,6 +329,19 @@ class TestResolvePolicy:
         assert [s["Sid"] for s in json.loads(widened.inline_document)["Statement"]] == ["Custom", "Grant1", "Grant2", ASSUME_ROLE_DENY_SID]
         assert resolved.grants == [grant]  # the original is untouched
 
+    def test_the_data_perimeter_example_fits_next_to_a_managed_policy(self):
+        """examples/policies/data-perimeter.json, from Session policies: a deny alone, with room left for grants."""
+        from pathlib import Path
+
+        from cactus.escalation import inline_deny_statements
+
+        example = Path(__file__).resolve().parent.parent / "examples" / "policies" / "data-perimeter.json"
+        resolved = resolve_policy(PolicySpec(managed=[RO], inline_file=example), ACCOUNT, None,
+                                  deny_statements=inline_deny_statements("high", True))
+        [perimeter] = [st for st in json.loads(resolved.inline_document)["Statement"] if st.get("Sid") == "KeepDataInThisAccount"]
+        assert perimeter["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}}
+        assert len(resolved.inline_document) < 1800  # the highest guard level included
+
     def test_grants_alone_count_as_an_allow(self):
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["*"]}
         resolved = resolve_policy(PolicySpec(managed=["arn:aws:iam::aws:policy/X"]), ACCOUNT, None, [grant])

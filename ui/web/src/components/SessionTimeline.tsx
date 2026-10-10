@@ -369,7 +369,7 @@ function timeLabel(value: string, multiDay: boolean): string {
 const styles: Record<string, React.CSSProperties> = {
   notice: { gap: 10, padding: '8px 12px', marginBottom: 10, borderRadius: 8, fontSize: 13, border: `1px solid ${colors.border}`, backgroundColor: colors.primaryBg },
   chip: { fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit', padding: '4px 10px', borderRadius: 14, cursor: 'pointer', border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.muted },
-  chipOn: { borderColor: colors.primary, backgroundColor: colors.primaryBg, color: colors.text },
+  chipOn: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg, color: colors.text },
   link: { fontSize: 12.5, fontFamily: 'inherit', padding: '4px 2px', border: 'none', background: 'none', cursor: 'pointer', color: colors.primary },
   searchBox: { display: 'flex', alignItems: 'center', gap: 8, width: 240, maxWidth: '100%', height: 32, padding: '0 10px', border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface },
   searchInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '6px 0', fontFamily: 'inherit' },

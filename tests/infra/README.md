@@ -194,7 +194,7 @@ Some refresh tokens are single-use. A machine that refreshes one, for example Ki
 
 ## macOS on Scaleway
 
-Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac mini M2 (16 GB) costs 0.17 €/h, about 4 € for those 24 hours, against about 17 $ for an EC2 Mac host (Scaleway's prices, October 2026: check [scaleway.com/en/pricing/apple-silicon](https://www.scaleway.com/en/pricing/apple-silicon/)). The M1 is cheaper, but its 8 GB are too few for colima, the containers and the editors.
+Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac mini M2 (16 GB) costs 0.17 €/h, about 4 € for those 24 hours, against about 17 $ for an EC2 Mac host (Scaleway's prices, October 2026: check [scaleway.com/en/pricing/apple-silicon](https://www.scaleway.com/en/pricing/apple-silicon/)). The M1 is cheaper, but its 8 GB leave colima 4 GB (it gets half the Mac's memory) and little for the editors. Mac minis are often out of stock, every type at once at times: the API's server types say so (`no_stock`), and an order then fails.
 
 `scripts/scaleway-mac.sh` orders the Mac through Scaleway's API and **flags it for deletion as soon as its 24 hours end**: a forgotten Mac costs one day, not a month. Within those 24 hours, `full-run.sh --platforms scaleway` reuses it. The code and the results go through the AWS run's bucket, so `terraform apply` must have run, even with no AWS instance enabled.
 
@@ -205,7 +205,7 @@ In the [Scaleway console](https://console.scaleway.com):
 1. **Account and billing.** Create the account, add a payment method, and agree to the Bare Metal and macOS licence conditions.
 2. **Project.** Create a project `cactus-tests`. Note its ID (*Project settings*).
 3. **IAM application**, a robot identity that is not you. Under *IAM > Applications*, create `cactus-tests-runner`.
-4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else.
+4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else. Check that the policy's **principal** is the application: a policy without one gives the key nothing, and ordering fails with `403 permissions_denied`.
 5. **API key.** Under the application's *API keys*, generate a key with an **expiry**, for example 90 days. Scaleway shows the secret key once: keep the page open for the next step.
 6. **Save the keys** on the machine you run the tests from (Linux, macOS or WSL: the same everywhere):
 
@@ -213,8 +213,9 @@ In the [Scaleway console](https://console.scaleway.com):
    tests/infra/scripts/scaleway-mac.sh keys
    ```
 
-   It asks for the access key, the secret key (not shown while you type), the project ID and the zone. The zone is `fr-par-1` for M2 and M4, `fr-par-3` for M1. It also creates an SSH key for these tests if there is none, and prints its public half.
-7. **SSH key in the console.** Paste that public half under *Project cactus-tests > SSH keys*. The Mac mini accepts the project's SSH keys.
+   It asks for the access key (optional: the API takes the secret key alone), the secret key (not shown while you type), the project ID and the zone. The zone is `fr-par-1` for M2 and M4, `fr-par-3` for M1. It also creates an SSH key for these tests if there is none.
+
+Nothing to add in the console for SSH: a new Mac mini accepts only its user's password, so `setup` logs in once with the password Scaleway's API gives (through `SSH_ASKPASS`, never on a command line) and installs the public key, which every later connection uses.
 
 ### Where the keys are
 
@@ -265,7 +266,7 @@ By hand, `scaleway-mac.sh` takes these commands:
 | `info` | Shows the address, the user and when the Mac can be deleted (`deletable_at`) |
 | `delete` | Deletes the Mac after its 24 hours. Otherwise Scaleway deletes it itself at `deletable_at` |
 
-`full-run.sh` does not delete the Mac: it stays for reruns until Scaleway deletes it. The Scaleway part has not been through a real run yet. Its first run should be watched (`info`, the console), and the API field names checked against Scaleway's API reference if a call is refused.
+`full-run.sh` does not delete the Mac: it stays for reruns until Scaleway deletes it (`out/scaleway-mac.id` and `out/scaleway-mac.setup` record it and its setup; a rerun skips both). `create` flags it for deletion once it is ready (Scaleway refuses the flag while the Mac is starting); `info` shows `deletion_scheduled`. Scaleway's macOS images have no Homebrew: `mac-install.sh` installs it.
 
 ## Step by step
 

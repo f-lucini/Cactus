@@ -257,6 +257,7 @@ class TestDockerCommand:
         network = command[command.index("--network") + 1]
         assert network in fake_docker.internal or ["network", "rm", network] in fake_docker.calls
         assert any(a.startswith("HTTPS_PROXY=http://cactus-egress-analysis-") for a in command)
+        assert command[command.index("--dns") + 1] == "192.0.2.1"  # no DNS out of the internal network
         assert command[command.index("--model") + 1] == "haiku"
         assert ["network", "rm", network] in fake_docker.calls  # removed after the run
         assert not (tmp_path / "analysis-egress").exists()

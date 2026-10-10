@@ -3,6 +3,7 @@
 # GET URL for it (4 hours at most: it also ends with the profile's temporary credentials, which
 # sign it). The URL carries those credentials: never print it in logs.
 source "$(dirname "$0")/env.sh"
+REPO=$(git -C "$INFRA" rev-parse --show-toplevel)
 out=$(mktemp --suffix .tgz)
 git -C "$REPO" ls-files -z --cached --others --exclude-standard | (cd "$REPO" && tar --null -T - -czf "$out")
 aws s3 cp "$out" "s3://$BUCKET/cactus.tgz" --quiet

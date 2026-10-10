@@ -226,6 +226,10 @@ export interface StartSessionOptions {
   git_credentials?: string[] | null;
   /** false: the configured git.ssh_key is not copied into this session. */
   git_ssh_key?: boolean | null;
+  /** git.clone: the container works on a copy of the repository (null: the config's). */
+  git_clone?: boolean | null;
+  /** git.push_branches: in clone mode, the branches the agent may have pushed back, instead of the config's. */
+  git_push_branches?: string[];
 }
 
 export interface SessionStarted {
@@ -424,6 +428,8 @@ export interface EgressConfig {
   undeny?: string[];
   /** Also confine the analysis sandbox to the model's API. */
   analysis: boolean;
+  /** The network's own proxy, http://HOST:PORT, that the session's proxy goes through. */
+  upstream?: string | null;
 }
 
 export interface GitCredential {
@@ -513,6 +519,8 @@ export interface ConfigResponse {
   channel: ChannelConfig;
   /** The Web UI's help assistant. */
   assistant: boolean;
+  /** Ask GitHub once a day for the latest release (src/updates.py). */
+  update_check: boolean;
   /** The organization whose file this is (null: the main config). */
   org: string | null;
   /** The organization sessions use when none is named (null: the main config alone). */
@@ -682,4 +690,36 @@ export interface RemoteRow {
   error?: string | null;
   session_id?: string | null;
   job: RemoteJob | null;
+}
+
+/** A release newer than the one running (api/routes/updates.py). */
+export interface Release {
+  version: string;
+  tag: string;
+  name: string;
+  date: string;
+  /** The first bullets of its notes, as plain text. */
+  highlights: string[];
+  /** Its notes have a Security section: it fixes a vulnerability. */
+  security: boolean;
+  /** Its page on GitHub, built by the server from the repository and the tag. */
+  url: string;
+}
+
+/** What the last check for a new release found (no network call to read it). */
+export interface UpdateStatus {
+  /** update_check in Settings. */
+  enabled: boolean;
+  /** owner/name on GitHub; empty: no release channel. */
+  repository: string;
+  current: string;
+  latest: string;
+  newer: Release[];
+  security: boolean;
+  checked: string | null;
+  error: string | null;
+  /** The banner was closed for the newest release. */
+  dismissed: boolean;
+  /** Installed from a git checkout, which `cactus update` updates. */
+  checkout: boolean;
 }

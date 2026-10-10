@@ -49,12 +49,12 @@ The sidebar has five pages, and the [help assistant](#the-help-assistant) at its
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form, with the **Equivalent command** below it:
+**Start a session** is `cactus start` as a form, with the **Equivalent command** at its bottom (**Copy** puts it on the clipboard), next to **Start session**; both stay in view while you scroll:
 
-- **Workspace**, **coding agents** (none ticked keeps the configuration's) and **editor**.
+- **Workspace** (the recent ones a click away), **coding agents** (none ticked keeps the configuration's) and **editor**.
 - **Organization**: the [organization file](cli.md#settings-per-organization) laid over your configuration for this session (`--org`); empty for your configuration alone.
-- **AWS profiles**, each with a [session policy](session-policies.md). Under *Advanced*, each profile's IAM role, and **The profile's own role** (`/n`), with **Assumed from** (`/n@SOURCE`) and the IAM role field naming another role of its account ([from a management profile](cli.md#from-a-management-profile)); next to the role of every profile, **Each profile's own role** (`-n`): [without the cactus role](cli.md#without-the-cactus-role), not recommended. **Settings** has the same as `no_role`.
-- *Advanced*: every other option of `cactus start`. Network, git, extension and tool changes apply to this session only. On a built-in entry, ✕ removes it and ↺ restores it, as in **Settings**.
+- **AWS profiles**, each with a [session policy](session-policies.md). With **Role and inline policy per profile** ticked, each profile's IAM role and inline policy file, and **The profile's own role** (`/n`), with **Assumed from** (`/n@SOURCE`) and the IAM role field naming another role of its account ([from a management profile](cli.md#from-a-management-profile)); next to the role of every profile, **Each profile's own role** (`-n`): [without the cactus role](cli.md#without-the-cactus-role), not recommended. **Settings** has the same as `no_role`.
+- **Launch options**: every other option of `cactus start`, one tab each for **AWS** (role, region, permission requests, escalation guard, inline policy for every profile), **Container** (extensions, tools, the agent's CLI, not opening the editor), **Network**, **Git** ([clone mode](git.md#clone-mode) and the branches it may push back, identity, tokens), **Scans and budget** and **More** (the config file, and any other key of the configuration as `KEY=VALUE`). A field left empty keeps the configuration's value; each tab counts what it changes, and **Reset all** goes back to the configuration. These changes apply to this session only. On a built-in entry, ✕ removes it and ↺ restores it, as in **Settings**.
 
 Below the form: the running sessions, then the latest run of each workspace. A session's details show its access, credential expiry, [budget](reports.md#session-budget) use and git review, with *Stop* and *Start again*.
 
@@ -77,7 +77,7 @@ A request raises a notification and a badge, with its reason, statements, warnin
 
 ### Settings
 
-The selector at the top picks the file: your configuration, or an organization's laid over it. The form covers every key of the [Configuration reference](configuration.md); an empty field shows the value that applies. *Raw YAML* edits the text. The file is checked before it is saved.
+The selector at the top picks the file: your configuration, or an organization's laid over it. The form covers every key of the [Configuration reference](configuration.md), each named in plain words next to its key; an empty field shows the value that applies. The sections are listed on the left, the one you are reading marked, and a dot marks those with changes not saved yet. **Save** and **Discard** stay at the bottom of the window. *Raw YAML* edits the text. The file is checked before it is saved.
 
 ### Documentation
 
@@ -110,7 +110,7 @@ It calls the API at the `cactus.apiUrl` user setting (default `http://127.0.0.1:
 
 | View | What it does |
 |---|---|
-| Sessions | Start a session in the open folder (or *Customize…* for the other options), stop it, show its details |
+| Sessions | Start a session in the open folder (or *Customize…* for the other options, [clone mode](git.md#clone-mode) included), stop it, show its details |
 | Permission Requests | Approve, always, edit or deny, from the list or the notification |
 | Reports | Scan a session (**Scan Session…**) and open its report |
 
@@ -118,13 +118,11 @@ Alerts are VS Code notifications, with **Revoke AWS session** or **Stop session*
 
 ## Updating
 
-After you update Cactus (`git pull`, or a new package), rebuild what is built from its sources:
+A banner says when a new release is out, and the Updates page (at the bottom of the sidebar) shows what changes ([Updating](updating.md)). `cactus update` installs it, reinstalls the Python package and rebuilds the Web UI's page. Then rebuild the extension and restart the server:
 
 ```bash
-venv/bin/pip install -e '.[ui]'
-(cd ui/web && npm install && npm run build)             # then reload the page
-(cd ui/vscode-extension && npm install && npm run package && code --install-extension cactus-*.vsix --force)
-cactus-ui --stop && cactus-ui                           # if the page asks for a server restart
+(cd ui/vscode-extension && npm ci && npm run package && code --install-extension cactus-*.vsix --force)
+cactus-ui --stop && cactus-ui                           # then reload the page
 ```
 
 The Web UI and the extension both say when they and the server come from different versions, with what to run; after reinstalling the extension, run **Developer: Reload Window**.

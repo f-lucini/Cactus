@@ -84,11 +84,12 @@ See [Network access](egress.md) and [Git security](git.md).
 | `egress.undeny` | `[]` | [Built-in deny entries](egress.md#aws-names-refused-by-default) to lift, written as listed there; anything else is an error. Read the warning there first. CLI: `--egress undeny=` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
+| `egress.upstream` | none | Your network's own proxy, `http://HOST:PORT`, which allowlist sessions go through ([Behind a company proxy](egress.md#behind-a-company-proxy)). CLI: `--egress upstream=` |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
 | `git.ssh_key` | none | A private key for SSH remotes; anything in the container can read it. See [SSH keys](git.md#ssh-keys). CLI: `--git ssh_key=false` |
-| `git.clone` | `false` | [Clone mode](git.md#clone-mode): the container works on a copy of the repository; branches come back to yours only when you approve them. `-s git.clone=true` for one session |
-| `git.push_branches` | `["agent/*"]` | In clone mode, the branches (globs) the agent may have pushed back |
+| `git.clone` | `false` | [Clone mode](git.md#clone-mode): the container works on a copy of the repository; branches come back to yours only when you approve them. `--git clone=true` for one session |
+| `git.push_branches` | `["agent/*"]` | In clone mode, the branches (globs) the agent may have pushed back. CLI: `--git push_branches=GLOB` |
 | `git.host_config` | `[]` | Keys of your global git config to [carry over](git.md#settings-from-your-own-git-config) (`pull.rebase`, `core.autocrlf`); keys that run commands or give credentials are refused. CLI: `--git host_config=` |
 
 ## 6. Reports and monitoring
@@ -163,6 +164,7 @@ See [Network access](egress.md) and [Git security](git.md).
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine; sends no session data |
+| `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](agents-and-editors.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain; for testing only |
 
@@ -188,4 +190,4 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | The folders' shadow repositories (remote sessions' snapshots and results) | Never |
 | `channel/` | The Telegram bot's token, pairing and authenticator seed; the companion's pairing key | Never (a remote session's instance gets a copy, in memory) |
-| `analyzer-token`, `notifications.jsonl` | Optional analysis token; notifications | Never |
+| `analyzer-token`, `notifications.jsonl`, `update-check.json` | Optional analysis token; notifications; the last check for a new release | Never |

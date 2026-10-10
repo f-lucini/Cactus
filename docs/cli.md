@@ -19,6 +19,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus scan [<session id>]` | Scans a finished session and writes its [activity report](reports.md); without an id, lists the recent sessions |
 | `cactus channel setup\|test\|companion` | [Telegram](telegram.md): pair your bot (`--totp`: and an authenticator app), send a test message, show the code that pairs the companion (`--new-key`: a new one) |
 | `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote PROFILE[=ROLE]`: also the remote instances' role, which the roles trust. `cactus setup remote [--remote PROFILE[=ROLE]] [--roles-in PROFILE]`: that role, and the roles deployed before updated to trust it ([remote sessions](remote.md)); `cactus setup remote --companion` (`--remove-companion`): the companion's hosting ([Telegram](telegram.md#1-host-it)) |
+| `cactus update [--check] [-y]` | Shows a newer release and, once you say yes, installs it after checking its signature ([Updating](updating.md)); `--check` only lists what is new |
 
 One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 
@@ -56,12 +57,12 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 | `-y`, `--yes` | Do not ask to confirm the policies or to create a missing workspace |
 | `--agent claude-code\|codex\|none` | The [coding agent](agents-and-editors.md) (default from `agent`: Claude Code, none with Cursor and Kiro). Both: `claude-code,codex`. `none`: the editor's own AI |
 | `--ide vscode\|cursor\|kiro` | The editor (default from `ide`: VS Code). [Kiro](agents-and-editors.md#kiro) connects over SSH |
-| `--egress MODE,KEY=VALUE,…` | [Network access](egress.md): `open` or `allowlist`; `allow=HOST`, `deny=HOST`, `undeny=HOST` add to `egress.allow`, `deny`, `undeny`; `packages=false` closes the package registries |
-| `--git KEY=VALUE,…` | [Git](git.md) in the container. `token=HOST`: only these hosts' `git.credentials` tokens (`token=none`: none; with the allowlist, a host without its token stays reachable); `identity=host`, `none` or `Name <email>`; `ssh_key=false`: leave `git.ssh_key` out; `host_config=KEY`: one more key of your git config |
+| `--egress MODE,KEY=VALUE,…` | [Network access](egress.md): `open` or `allowlist`; `allow=HOST`, `deny=HOST`, `undeny=HOST` add to `egress.allow`, `deny`, `undeny`; `packages=false` closes the package registries; `upstream=http://HOST:PORT` goes through [your network's proxy](egress.md#behind-a-company-proxy) |
+| `--git KEY=VALUE,…` | [Git](git.md) in the container. `token=HOST`: only these hosts' `git.credentials` tokens (`token=none`: none; with the allowlist, a host without its token stays reachable); `identity=host`, `none` or `Name <email>`; `ssh_key=false`: leave `git.ssh_key` out; `host_config=KEY`: one more key of your git config; `clone=true`: [clone mode](git.md#clone-mode), with `push_branches=GLOB` the branches it may push back instead of `git.push_branches` |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: [scan](reports.md) that long after the session (default `analysis.auto_minutes`); `every=MINUTES`: review the activity every 5 to 240 minutes while it runs (default `analysis.monitor_minutes`); `0`: off |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `--region REGION` | STS region (default: each profile's) |
-| `--org NAME` | The organization settings (default: the one selected in the Web UI) |
+| `--org NAME` | The organization settings (default: the one selected in the Web UI; `--org ''`: the main configuration alone) |
 | `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
 | `--remote` | Run the session on an EC2 instance ([Remote sessions](remote.md)): the agent works on `--task`, and you follow it from your mobile device. `--continue`: carry on the workspace's last conversation |
 | `--task TEXT`, `--task-file PATH` | With `--remote`: the agent's first instruction |

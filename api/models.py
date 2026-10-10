@@ -154,6 +154,14 @@ class StartSessionRequest(BaseModel):
     git_ssh_key: Optional[bool] = Field(
         None, strict=True, description="--git ssh_key=false: the configured git.ssh_key is not copied into this session (default from config)",
     )
+    git_clone: Optional[bool] = Field(
+        None, strict=True, description="--git clone=BOOL (git.clone): the container works on a copy of the repository, "
+                                       "never the workspace (default from config)",
+    )
+    git_push_branches: list[str] = Field(
+        default_factory=list, description="--git push_branches=GLOB (git.push_branches): in clone mode, the branches the "
+                                          "agent may have pushed back, instead of the config's",
+    )
     # Optional: clients send null for "not set" (and the recorded start options
     # leave it out), which must mean false rather than a validation error.
     no_aws: Optional[bool] = Field(
@@ -183,7 +191,7 @@ class StartSessionRequest(BaseModel):
         return validate_workspace_path(v)
 
     @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", "settings", "egress_allow",
-                     "egress_deny", "egress_undeny", "git_host_config", "git_credentials", mode="before")
+                     "egress_deny", "egress_undeny", "git_host_config", "git_credentials", "git_push_branches", mode="before")
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
@@ -522,7 +530,7 @@ class ConfigResponse(BaseModel):
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}
-    # Outbound network access: {mode: open|allowlist, allow, packages, analysis}.
+    # Outbound network access: {mode: open|allowlist, allow, deny, undeny, packages, analysis, upstream}.
     egress: dict[str, Any] = {}
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
@@ -534,6 +542,8 @@ class ConfigResponse(BaseModel):
     # models: {agent: {model, effort}}, the model and effort each agent starts with.
     models: dict[str, Any] = {}
     assistant: bool = True
+    # Ask GitHub for the latest release once a day (src/updates.py).
+    update_check: bool = True
     # The organization whose file this is (None: the main config), the one
     # selected for sessions started without --org, and where such files live.
     org: Optional[str] = None
@@ -619,6 +629,7 @@ class HealthResponse(BaseModel):
 class UiAddress(BaseModel):
     """Where the Web UI answers this time."""
     url: str
+    pid: int = Field(0, description="The server's process, for a launcher that lost its pid file (cactus-ui)")
 
 
 class LoginExchangeRequest(BaseModel):

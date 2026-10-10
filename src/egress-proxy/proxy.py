@@ -17,6 +17,11 @@ What it enforces, per connection:
   user listed the host themselves (a private registry);
 - bounded headers, connection count and idle time.
 
+Behind a network's own proxy (`upstream`, a company's), the tunnel is opened
+through it, by name, once the allowlist allows it: that proxy resolves the
+name, often the only one on such a network that can, and so the address check
+above is its own.
+
 Every decision is appended to a JSON-lines log in a host directory, which the
 host reads as untrusted input (the host names are chosen by the agent).
 
@@ -77,18 +82,21 @@ def routable(address: str) -> bool:
 class Policy:
     """The session's allowlist. Patterns are `host` (exact) or `*.suffix` (any depth below it)."""
 
-    def __init__(self, allow: list[str], deny: tuple = (), allow_private: tuple = (), ports: tuple = (443,)):
+    def __init__(self, allow: list[str], deny: tuple = (), allow_private: tuple = (), ports: tuple = (443,),
+                 upstream: Optional[str] = None):
         self.allow = [p.lower() for p in allow]
         self.deny = [p.lower() for p in deny]
         self.allow_private = [p.lower() for p in allow_private]
         self.ports = tuple(int(p) for p in ports)
+        # (host, port) of the network's own proxy; a bad one stops the proxy at start.
+        self.upstream = split_target(upstream) if upstream else None
 
     @classmethod
     def from_file(cls, path: str) -> "Policy":
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         return cls(data.get("allow", []), tuple(data.get("deny", [])), tuple(data.get("allow_private", [])),
-                   tuple(data.get("ports", [443])))
+                   tuple(data.get("ports", [443])), data.get("upstream"))
 
     @staticmethod
     def _matches(host: str, patterns: list[str]) -> bool:
@@ -212,16 +220,19 @@ class Proxy:
         policy = self.policy  # one allowlist for the whole decision
         reason = policy.check(host, port)
         addresses: list[str] = []
-        if reason is None:
+        if reason is None and policy.upstream is None:
             addresses, reason = await self._resolve(host, port, policy)
         if reason is not None:
             self.log.write(decision="denied", client=peer, host=host[:253], port=port, reason=reason)
             await self._refuse(writer, 403, f"{host} is not reachable from this session: {reason}")
             return
 
+        upstream, error, address = None, None, None
+        if policy.upstream is not None:
+            address = "via %s:%d" % policy.upstream
+            upstream, error = await self._through(policy.upstream, host, port)
         # Every checked address in turn (an IPv6 one first is common, and often
         # unreachable from a Docker network); never a name resolved again.
-        upstream, error, address = None, None, None
         for address in addresses:
             try:
                 upstream = await asyncio.wait_for(asyncio.open_connection(address, port), CONNECT_TIMEOUT)
@@ -246,6 +257,28 @@ class Proxy:
             _close(up_writer)
             self.log.write(decision="allowed", client=peer, host=host, port=port, address=address,
                            seconds=round(time.monotonic() - started, 1), **counts)
+
+    @staticmethod
+    async def _through(proxy: tuple[str, int], host: str, port: int) -> tuple[Optional[tuple], Optional[str]]:
+        """A tunnel to host:port through the network's own proxy, or why there is none."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(*proxy, limit=HEADER_LIMIT),
+                                                    CONNECT_TIMEOUT)
+        except (asyncio.TimeoutError, OSError) as e:
+            return None, f"upstream proxy: {e}"
+        target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        try:
+            writer.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
+            _close(writer)
+            return None, "upstream proxy: no answer to CONNECT"
+        status = head.split(b"\r\n", 1)[0].decode("latin-1")
+        if status.split(" ")[1:2] != ["200"]:
+            _close(writer)
+            return None, f"upstream proxy: {status[:100]}"
+        return (reader, writer), None
 
     async def _resolve(self, host: str, port: int, policy: Policy) -> tuple[list[str], Optional[str]]:
         """The acceptable addresses of `host`, or why there are none."""

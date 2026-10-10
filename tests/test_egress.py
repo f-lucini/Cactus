@@ -30,10 +30,20 @@ class TestConfig:
         ({"allow": ["*"]}, "not a host name"),
         ({"allow": ["example.com:8443"]}, "not a host name"),
         ({"ports": [80]}, "unknown keys"),
+        ({"upstream": "proxy.corp.example:8080"}, "egress.upstream"),
+        ({"upstream": "https://proxy.corp.example:8080"}, "egress.upstream"),
+        ({"upstream": "http://jane:secret@proxy.corp.example:8080"}, "no user name or password"),
+        ({"upstream": "http://proxy.corp.example"}, "egress.upstream"),
+        ({"upstream": "http://proxy.corp.example:99999"}, "egress.upstream"),
     ])
     def test_bad_values_are_refused(self, value, message):
         with pytest.raises(ValueError, match=message):
             Config._from_dict({"egress": value})
+
+    def test_upstream(self):
+        e = Config._from_dict({"egress": {"mode": "allowlist", "upstream": "http://Proxy.Corp.example:8080/"}}).egress
+        assert e.upstream == "http://proxy.corp.example:8080"
+        assert Config._from_dict({"egress": {"upstream": "http://[fd00::1]:3128"}}).egress.upstream == "http://[fd00::1]:3128"
 
     def test_the_cli_mode_keeps_the_file_hosts(self, tmp_path):
         path = tmp_path / "c.yaml"
@@ -47,7 +57,12 @@ class TestAllowlist:
         policy = egress.session_policy(Config())
         assert "*.amazonaws.com" in policy["allow"] and "api.anthropic.com" in policy["allow"]
         assert "pypi.org" in policy["allow"] and "*.compute.amazonaws.com" in policy["deny"]
-        assert policy["allow_private"] == [] and policy["ports"] == [443]
+        assert policy["allow_private"] == [] and policy["ports"] == [443] and policy["upstream"] is None
+
+    def test_both_proxies_go_through_the_networks_own_proxy(self):
+        config = Config(egress=EgressConfig(analysis=True, upstream="http://proxy.corp.example:8080"))
+        assert egress.session_policy(config)["upstream"] == "proxy.corp.example:8080"
+        assert egress.analysis_policy(config)["upstream"] == "proxy.corp.example:8080"
 
     def test_bedrock_needs_no_anthropic_host_and_packages_can_go(self):
         config = Config._from_dict({"auth": {"mode": "bedrock", "claude_profile": "claude"}, "analysis": {"profile": "ai"},
@@ -157,7 +172,7 @@ class TestKnownBypasses:
 
     def test_a_built_in_host_can_be_taken_back_with_deny(self):
         config = Config._from_dict({"egress": {"mode": "allowlist", "deny": ["marketplace.visualstudio.com"]}})
-        policy = proxy.Policy(**{k: tuple(v) for k, v in egress.session_policy(config).items() if k != "ports"})
+        policy = proxy.Policy(**{k: tuple(v) for k, v in egress.session_policy(config).items() if k not in ("ports", "upstream")})
         assert "deny list" in policy.check("marketplace.visualstudio.com", 443)
         assert policy.check("sts.amazonaws.com", 443) is None
 
@@ -168,7 +183,7 @@ class TestKnownBypasses:
         policy = egress.session_policy(config)
         assert "*.execute-api.*.amazonaws.com" not in policy["deny"]
         assert "*.elb.amazonaws.com" in policy["deny"] and "bad.example.com" in policy["deny"]
-        checked = proxy.Policy(**{k: tuple(v) for k, v in policy.items() if k != "ports"})
+        checked = proxy.Policy(**{k: tuple(v) for k, v in policy.items() if k not in ("ports", "upstream")})
         assert checked.check("abc123.execute-api.eu-west-1.amazonaws.com", 443) is None
         with pytest.raises(ValueError, match="entries of the built-in deny list"):
             Config._from_dict({"egress": {"mode": "allowlist", "undeny": ["bad.example.com"]}})
@@ -251,6 +266,58 @@ class TestProxy:
         head, body = self.run(proxy.Policy(["localhost"]), b"GET http://localhost/ HTTP/1.1\r\n\r\n", tmp_path / "l")
         assert head.startswith(b"HTTP/1.1 403") and b"only HTTPS" in body
 
+    def through_upstream(self, allow, request: bytes, log_path, answer: bytes = b"HTTP/1.1 200 OK\r\n\r\n"):
+        """The proxy in front of a fake company proxy, which answers `answer` and then echoes; (head, body, its requests)."""
+        seen = []
+
+        async def scenario():
+            async def company_proxy(reader, writer):
+                seen.append(await reader.readuntil(b"\r\n\r\n"))
+                writer.write(answer)
+                await writer.drain()
+                if answer.startswith(b"HTTP/1.1 200"):
+                    writer.write(b"echo:" + await reader.read(100))
+                    await writer.drain()
+                writer.close()
+
+            upstream = await asyncio.start_server(company_proxy, "127.0.0.1", 0)
+            policy = proxy.Policy(allow, upstream=f"127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+            server = await proxy.start(policy, proxy.Log(str(log_path)), "127.0.0.1", 0)
+            reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+            writer.write(request)
+            await writer.drain()
+            head = await reader.readuntil(b"\r\n\r\n")
+            if head.startswith(b"HTTP/1.1 200"):
+                writer.write(b"hi")
+                await writer.drain()
+            body = await asyncio.wait_for(reader.read(1000), 5)
+            writer.close()
+            server.close()
+            upstream.close()
+            return head, body
+
+        return (*asyncio.run(scenario()), seen)
+
+    def test_through_the_networks_own_proxy_by_name(self, tmp_path):
+        # The name resolves nowhere here: the company's proxy resolves it, as on a network with no outside DNS.
+        head, body, seen = self.through_upstream(["registry.corp.invalid"],
+                                                 b"CONNECT registry.corp.invalid:443 HTTP/1.1\r\n\r\n", tmp_path / "l")
+        assert head.startswith(b"HTTP/1.1 200") and body == b"echo:hi"
+        assert seen == [b"CONNECT registry.corp.invalid:443 HTTP/1.1\r\nHost: registry.corp.invalid:443\r\n\r\n"]
+        [entry] = self.log(tmp_path / "l")
+        assert entry["decision"] == "allowed" and entry["address"].startswith("via 127.0.0.1:")
+
+    def test_the_allowlist_still_comes_first(self, tmp_path):
+        head, body, seen = self.through_upstream(["pypi.org"], b"CONNECT example.com:443 HTTP/1.1\r\n\r\n", tmp_path / "l")
+        assert head.startswith(b"HTTP/1.1 403") and seen == []  # never asked
+
+    def test_a_refusal_of_the_networks_proxy_is_a_502_with_its_answer(self, tmp_path):
+        head, body, _ = self.through_upstream(["pypi.org"], b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n", tmp_path / "l",
+                                              answer=b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 502")
+        [entry] = self.log(tmp_path / "l")
+        assert entry["decision"] == "failed" and "407 Proxy Authentication Required" in entry["reason"]
+
 
 class TestDockerAndSession:
     def test_ensure_network_recreates_one_of_the_other_kind(self, fake_docker):
@@ -270,6 +337,14 @@ class TestDockerAndSession:
         assert json.loads((tmp_path / "egress" / "config" / "egress.json").read_text())["ports"] == [443]
         egress.stop_proxy("abc")
         assert ["rm", "-f", "cactus-egress-abc"] in fake_docker.calls
+        assert "--add-host" not in run
+
+    def test_an_upstream_on_this_machine_is_reachable_by_name(self, fake_docker, tmp_path):
+        fake_docker.networks.add("cactus-abc")
+        config = Config(egress=EgressConfig(upstream="http://host.docker.internal:3128"))
+        egress.start_proxy("abc", "cactus-abc", egress.session_policy(config), tmp_path / "egress")
+        run = next(c for c in fake_docker.calls if c[0] == "run")
+        assert run[run.index("--add-host") + 1] == "host.docker.internal:host-gateway"
 
     def test_an_engine_without_cgroup_limits_runs_the_proxy_without_them(self, fake_docker, tmp_path, monkeypatch,
                                                                           capsys):
@@ -303,7 +378,11 @@ class TestDockerAndSession:
         config = generate_devcontainer_json(tmp_path, "x", "cactus-0", "cactus-x", proxy_env=env)
         assert config["containerEnv"]["https_proxy"] == "http://cactus-egress-x:3128"
         assert config["containerEnv"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
-        assert "HTTPS_PROXY" not in generate_devcontainer_json(tmp_path, "x", "cactus-0")["containerEnv"]
+        open_session = generate_devcontainer_json(tmp_path, "x", "cactus-0")
+        assert "HTTPS_PROXY" not in open_session["containerEnv"]
+        # No DNS out of the internal network, whatever the engine's version (CVE-2024-29018).
+        assert "--dns=192.0.2.1" in config["runArgs"]
+        assert not any(a.startswith("--dns") for a in open_session["runArgs"])
 
     def test_every_preinstalled_tool_is_pointed_at_the_proxy(self, tmp_path):
         """Nobody should have to configure a tool: the CLI, git, curl, pip and npm all read one of these."""
