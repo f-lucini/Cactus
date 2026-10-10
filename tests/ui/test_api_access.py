@@ -24,6 +24,12 @@ def test_api_refuses_calls_without_the_token(server):
     assert server.api("PUT", "/preferences", {"theme": "light"}, token=None)[0] == 401
     assert server.api("POST", "/shutdown", token=None)[0] == 401
     assert server.health(), "the server stopped on a call without the token"
+    # The update notices: refused like the rest, and never called here with
+    # the token, which could have the server ask GitHub (a test stays offline).
+    for method, path, body in (("GET", "/updates", None), ("POST", "/updates/check", None),
+                               ("POST", "/updates/dismiss", {"version": "9.9.9"})):
+        assert server.api(method, path, body, token=None)[0] == 401, path
+        assert server.api(method, path, body, token="0" * 64)[0] == 401, path
     # The health check answers anyone, and says whether the caller holds the token.
     assert server.api("GET", "/health", token=None)[1]["authenticated"] is False
     assert server.api("GET", "/health")[1]["authenticated"] is True
