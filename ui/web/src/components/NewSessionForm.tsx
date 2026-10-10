@@ -289,7 +289,9 @@ export function NewSessionForm({ onStarted, initialOptions, onCancel, submitLabe
       tokenBudget, awsBudget, launchIde, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts]);
 
-  const cliPreview = useMemo(() => cliCommand(options, Boolean(confirmCreate)), [options, confirmCreate]);
+  // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
+  const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org },
+    Boolean(confirmCreate)), [options, confirmCreate, orgs]);
 
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {

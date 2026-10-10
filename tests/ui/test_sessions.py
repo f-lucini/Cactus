@@ -19,6 +19,17 @@ pytestmark = pytest.mark.ui
 POLICY_TITLE = "Session policy (-p PROFILE=POLICY)"
 
 
+def setting_values(items: list[str]) -> list[tuple]:
+    """`--set` items as the config reads them (KEY, op, YAML value): the same whatever the JSON's spacing."""
+    import yaml
+
+    parsed = []
+    for item in items:
+        key, op, value = re.match(r"^([^+=]+)(\+?=)(.*)$", item, re.S).groups()
+        parsed.append((key, op, json.dumps(yaml.safe_load(value), sort_keys=True)))
+    return sorted(parsed)
+
+
 def profile_item(page, name: str):
     """A host profile's row in the picker's list."""
     return page.locator("label").filter(has=page.get_by_text(name, exact=True))
@@ -455,7 +466,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
     assert grouped.get("token_budget") == body["token_budget"] == 50000
     # Everything else reaches the config as `--set` items: the same ones either way.
     from_command = option_settings({**recorded, "settings": [*(args.settings or []), *group_settings]})
-    assert sorted(from_command) == sorted(option_settings(body)), (shown, body)
+    assert setting_values(from_command) == setting_values(option_settings(body)), (shown, body)
     assert "budget.enforce=true" in from_command and "tools+=[jq]" in from_command
 
 
@@ -518,3 +529,69 @@ def test_start_again_keeps_the_recorded_options(page, server, sign_in, expect, w
     assert body["egress"] == "allowlist" and body["egress_allow"] == ["api.example.com"]
     assert body["git_clone"] is True and body["git_push_branches"] == ["fix/*"]
     assert body["token_budget"] == 50000 and "budget.enforce=true" in body["settings"]
+
+
+def test_git_access_sent_is_what_was_ticked(session_form, server, expect, watch, keep_files, tmp_path):
+    """
+    Git credentials reach the container: the Git tab's ticks decide which of
+    the config's tokens and whether its SSH key go, and a token added for the
+    session goes with its repositories. What the page posts, and the command
+    it shows, must carry exactly that (caught: nothing starts).
+    """
+    import shlex
+
+    from cactus.cli import RECORDED_OPTIONS, build_parser, grouped_options
+    from cactus.session import option_settings
+
+    page = session_form
+    keep_files(server.config_file)
+    write_config(server, {"git": {
+        "credentials": [{"host": "github.com", "token_file": "~/.cactus/git/github.token"},
+                        {"host": "gitlab.example.com", "token_file": "~/.cactus/git/gitlab.token"}],
+        "ssh_key": "~/.ssh/id_ui_test"}})
+    page.reload()
+    open_session_form(page, expect)
+
+    posted: list[dict] = []
+
+    def catch(route):
+        posted.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "caught by the test: not started"})
+
+    page.route(re.compile(r"/api/sessions$"), lambda route: catch(route) if route.request.method == "POST"
+               else route.continue_())
+    watch.allow(r"409.*/api/sessions")
+    workspace = tmp_path / "ui-git-access"
+    workspace.mkdir()
+    page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+    page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
+    command = open_advanced(page)
+
+    launch_tab(page, "Git")
+    page.get_by_role("checkbox", name="HTTPS token for gitlab.example.com").uncheck()
+    page.get_by_role("checkbox", name=re.compile(r"^SSH key ")).uncheck()
+    session_token = tmp_path / "session.token"
+    page.get_by_label("New token: host", exact=True).fill("git.example.org")
+    page.get_by_label("New token: token file", exact=True).fill(str(session_token))
+    page.get_by_label("New token: repositories (owner/repo globs)", exact=True).fill("acme/*")
+    page.get_by_role("group", name=re.compile(r"^Tokens for this session")).get_by_role("button", name="Add").click()
+    expect(page.get_by_label("Token 1: host", exact=True)).to_have_value("git.example.org")
+    expect(command).to_contain_text("token=github.com")
+    expect(command).not_to_contain_text("gitlab.example.com")
+
+    shown = command.inner_text()
+    page.get_by_role("button", name="Start session").click()
+    expect(page.get_by_text("caught by the test: not started")).to_be_visible()
+    body = posted[-1]
+    assert body["git_credentials"] == ["github.com"], body
+    assert body["git_ssh_key"] is False
+    assert body["git_tokens"] == [{"host": "git.example.org", "token_file": str(session_token), "remotes": ["acme/*"]}]
+
+    args = build_parser().parse_args(shlex.split(shown)[1:])
+    grouped, group_settings = grouped_options(args)
+    # The command names the session's own token too: the CLI keeps only the hosts --git token= lists.
+    assert grouped.get("git_credentials") == ["github.com", "git.example.org"], shown
+    assert grouped.get("git_ssh_key") is False, shown
+    recorded = {key: grouped[key] for key in RECORDED_OPTIONS if key in grouped}
+    assert setting_values(option_settings({**recorded, "settings": [*(args.settings or []), *group_settings]})) \
+        == setting_values(option_settings(body)), (shown, body)
