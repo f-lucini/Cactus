@@ -1,7 +1,9 @@
 """
 The Permissions page. Without AWS: its empty state. With AWS (marker `aws`):
 a real session from the Web UI, permission requests dropped where
-`cactus-perm` in the container drops them, and answered from their cards.
+`cactus-perm` in the container drops them, and answered from their cards:
+AWS statements, a host for the egress allowlist, and a branch pushed back
+from clone mode.
 A request is only shown for a session with AWS credentials (its profile must
 be one of the session's), so that part cannot run without a login.
 """
@@ -68,12 +70,17 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
 
     server, profile, role = aws_server
     workspace = tmp_path_factory.mktemp("ui-perm-workspace")
-    subprocess.run(["git", "init", "-q", str(workspace)], capture_output=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], capture_output=True)
     (workspace / "README.md").write_text("ui test\n", encoding="utf-8")
-    # The session's own config (-c): the role, requests on, no analysis (no model call, no billed check).
+    git = ["git", "-C", str(workspace), "-c", "user.name=UI test", "-c", "user.email=ui@example.com"]
+    subprocess.run([*git, "add", "."], capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], capture_output=True)
+    # The session's own config (-c): the role, requests on, no analysis (no model call, no billed check),
+    # the allowlist and clone mode for the network and push requests.
     config = workspace.parent / f"{workspace.name}.yaml"
     config.write_text(yaml.safe_dump({"role_name": role, "ask_access": True,
-                                      "analysis": {"auto_minutes": 0, "monitor_minutes": 0}}), encoding="utf-8")
+                                      "analysis": {"auto_minutes": 0, "monitor_minutes": 0},
+                                      "egress": {"mode": "allowlist"}, "git": {"clone": True}}), encoding="utf-8")
     sign_in(page, via=server)
 
     session_id = ws_hash = None
@@ -146,7 +153,45 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
 
         logged = [json.loads(line)["status"] for line in
                   server.layout.permission_log(session_id).read_text(encoding="utf-8").splitlines() if line.strip()]
-        assert logged == ["approved", "denied"], logged
+        assert logged[:2] == ["approved", "denied"], logged
+
+        # A host for the allowlist: its own card, approved for this session.
+        send_request(requests, "103", {"type": "network", "reason": "Fetch the UI test's fixture",
+                                       "hosts": ["example.org"]})
+        card = page.get_by_test_id("permission-request").filter(has_text="Network request #103")
+        expect(card).to_be_visible(timeout=60_000)
+        expect(card).to_contain_text("egress allowlist")
+        expect(card).to_contain_text("example.org")
+        card.get_by_role("button", name="Approve (this session)").click()
+        expect(card).to_have_count(0, timeout=60_000)
+        answer = wait_for(lambda: read_json(responses / "req-103.json"), 60, "the answer to request 103")
+        assert answer["status"] == "approved", answer
+
+        # Clone mode: the agent commits on a branch of its copy and asks; the card shows the commit and
+        # the diff, and its button moves that branch in the user's repository, nothing else.
+        container = subprocess.run(["docker", "ps", "-q", "--filter", f"label=cactus.workspace={ws_hash}"],
+                                   capture_output=True, text=True, timeout=60).stdout.split()[0]
+        commit = subprocess.run(
+            ["docker", "exec", "-u", "vscode", container, "sh", "-c",
+             'cd "$(ls -d /workspaces/*/ | head -1)" && git checkout -q -b agent/ui-test'
+             ' && echo "from the agent" > agent.txt && git add agent.txt'
+             ' && git -c user.name=Agent -c user.email=agent@example.com commit -q -m "Add the UI test file"'
+             ' && git rev-parse HEAD'], capture_output=True, text=True, timeout=120)
+        assert commit.returncode == 0, commit.stderr
+        send_request(requests, "104", {"type": "git-push", "branch": "agent/ui-test", "reason": "The UI test's change"})
+        card = page.get_by_test_id("permission-request").filter(has_text="Push request #104")
+        expect(card).to_be_visible(timeout=120_000)
+        expect(card).to_contain_text("branch agent/ui-test → your repository")
+        expect(card).to_contain_text("Add the UI test file")
+        expect(card).to_contain_text("from the agent")
+        card.get_by_role("button", name="Push agent/ui-test").click()
+        expect(card).to_have_count(0, timeout=120_000)
+        answer = wait_for(lambda: read_json(responses / "req-104.json"), 60, "the answer to request 104")
+        assert answer["status"] == "approved", answer
+        moved = subprocess.run(["git", "-C", str(workspace), "rev-parse", "refs/heads/agent/ui-test"],
+                               capture_output=True, text=True, timeout=60).stdout.strip()
+        assert moved == commit.stdout.strip().splitlines()[-1]
+        assert not (workspace / "agent.txt").exists()  # the user's working tree is untouched
     finally:
         if session_id and server.session_status(session_id) in ("starting", "running"):
             server.api("DELETE", f"/sessions/{session_id}")
