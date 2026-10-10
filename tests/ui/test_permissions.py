@@ -168,16 +168,15 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
         assert answer["status"] == "approved", answer
 
         # Clone mode: the agent commits on a branch of its copy and asks; the card shows the commit and
-        # the diff, and its button moves that branch in the user's repository, nothing else.
-        container = subprocess.run(["docker", "ps", "-q", "--filter", f"label=cactus.workspace={ws_hash}"],
-                                   capture_output=True, text=True, timeout=60).stdout.split()[0]
-        commit = subprocess.run(
-            ["docker", "exec", "-u", "vscode", container, "sh", "-c",
-             'cd "$(ls -d /workspaces/*/ | head -1)" && git checkout -q -b agent/ui-test'
-             ' && echo "from the agent" > agent.txt && git add agent.txt'
-             ' && git -c user.name=Agent -c user.email=agent@example.com commit -q -m "Add the UI test file"'
-             ' && git rev-parse HEAD'], capture_output=True, text=True, timeout=120)
-        assert commit.returncode == 0, commit.stderr
+        # the diff, and its button moves that branch in the user's repository, nothing else. With no
+        # editor the container is not started, so the test commits in the copy as the agent would.
+        copy = server.layout.clones / f"{ws_hash}-{session_id}" / workspace.name
+        agent_git = ["git", "-C", str(copy), "-c", "user.name=Agent", "-c", "user.email=agent@example.com"]
+        subprocess.run([*agent_git, "checkout", "-q", "-b", "agent/ui-test"], check=True, timeout=60)
+        (copy / "agent.txt").write_text("from the agent\n", encoding="utf-8")
+        subprocess.run([*agent_git, "add", "agent.txt"], check=True, timeout=60)
+        subprocess.run([*agent_git, "commit", "-q", "-m", "Add the UI test file"], check=True, timeout=60)
+        commit = subprocess.run([*agent_git, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
         send_request(requests, "104", {"type": "git-push", "branch": "agent/ui-test", "reason": "The UI test's change"})
         card = page.get_by_test_id("permission-request").filter(has_text="Push request #104")
         expect(card).to_be_visible(timeout=120_000)

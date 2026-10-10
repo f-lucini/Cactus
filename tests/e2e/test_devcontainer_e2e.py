@@ -67,7 +67,10 @@ class TestCredentialsInsideContainer:
         meta = load_metadata(session["layout"].session_dir(session["session_id"]))
         policy = meta.session_policies[PROFILE]
         assert policy["managed"] == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-        assert policy["inline"]["Statement"][-1]["Sid"] == "CactusDenyAssumeRole"
+        # A role that denies sts:AssumeRole* itself (the template's) gets no repeat of it in the session
+        # policy, which may then have no inline part at all; an older role keeps the session's own deny.
+        inline = policy["inline"]
+        assert inline is None or inline["Statement"][-1]["Sid"] == "CactusDenyAssumeRole", inline
         assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
 
     def test_role_assumption_is_denied_inside(self, session):
