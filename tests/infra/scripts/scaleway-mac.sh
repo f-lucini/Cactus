@@ -6,13 +6,14 @@
 # AWS instance enabled).
 #
 #   scaleway-mac.sh keys            once: asks for the API key (not echoed) and saves it, creates
-#                                   the SSH key if missing and prints its public half for the console
+#                                   the SSH key if missing (setup installs it on the Mac)
 #   scaleway-mac.sh create [type]   order a Mac mini (default M2-M), flagged for deletion as soon as
 #                                   its 24 hours end, and wait until it is ready
 #   scaleway-mac.sh setup           passwordless sudo, autologin into the desktop, no sleep, reboot,
 #                                   then mac-install.sh (Homebrew: colima, Docker CLI, Python, Node, VS Code)
 #   scaleway-mac.sh job <job.sh>    run a job as the Mac's user in its desktop session, with env.sh's
 #                                   job_vars (mac-cactus.sh, mac-agents.sh); results as for mac-job.sh
+#   scaleway-mac.sh schedule        flag it for deletion at the end of its 24 hours (create does it)
 #   scaleway-mac.sh info            id, status, address, user, when it can be deleted (no password)
 #   scaleway-mac.sh delete          delete now if its 24 hours are over (it is flagged anyway)
 #
@@ -54,8 +55,7 @@ if [ "${1:-}" = keys ]; then
     mkdir -p "$(dirname "$ssh_key")"
     ssh-keygen -q -t ed25519 -N '' -C cactus-tests -f "$ssh_key"
   fi
-  echo "Public SSH key, to add in the Scaleway console (Project cactus-tests > SSH keys):"
-  cat "$ssh_key.pub"
+  echo "SSH key $ssh_key: setup installs it on the Mac (nothing to add in the console)"
   exit 0
 fi
 
@@ -86,9 +86,24 @@ server() { scw GET "/servers/$(cat "$state")"; }
 get() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
 remote() {  # remote <command>: over SSH as the Mac's user (stdin passed through)
   local s; s=$(server)
-  ssh -i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+  ssh -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
       -o UserKnownHostsFile="$INFRA/out/scaleway_known_hosts" -o ServerAliveInterval=30 \
       "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" "$@"
+}
+# A new Mac mini takes only its user's password over SSH (the project's SSH keys are not installed):
+# log in once with that password, given by SSH_ASKPASS from Scaleway's API (never on a command line
+# nor in a file), and add the public key, which every later connection uses.
+install_key() {
+  remote true 2>/dev/null && return 0
+  local s askpass rc; s=$(server); askpass=$(mktemp)
+  printf '#!/bin/sh\nexec "%s" askpass\n' "$here/scaleway-mac.sh" > "$askpass"; chmod 700 "$askpass"
+  SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force \
+    ssh -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$INFRA/out/scaleway_known_hosts" \
+        "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" \
+        'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < "$ssh_key.pub"
+  rc=$?; rm -f "$askpass"
+  [ $rc = 0 ] && remote true && echo "SSH key installed" || { echo "could not install the SSH key"; return 1; }
 }
 wait_ready() {
   local st
@@ -98,17 +113,30 @@ wait_ready() {
   done
   echo "not ready after an hour"; return 1
 }
+# Deleted by Scaleway as soon as the minimum lease ends: a forgotten Mac costs one day, not a month.
+# Refused (409) while the Mac is still starting, so only once it is ready, and checked.
+schedule_deletion() {
+  for _ in $(seq 1 10); do
+    scw PATCH "/servers/$(cat "$state")" '{"schedule_deletion": true}' >/dev/null 2>&1
+    [ "$(server | get deletion_scheduled)" = True ] && { echo "deletion scheduled at $(server | get deletable_at)"; return 0; }
+    sleep 30
+  done
+  echo "WARNING: deletion NOT scheduled: delete it in the console after $(server | get deletable_at)"; return 1
+}
 
 case ${1:-} in
   create)
     [ -s "$state" ] && { echo "a Mac is already recorded in $state: $(cat "$state")"; exit 1; }
     created=$(scw POST /servers "{\"name\": \"cactus-tests-$(date +%Y%m%d%H%M)\", \"project_id\": \"$project\", \"type\": \"${2:-M2-M}\"}")
     echo "$created" | get id > "$state"
-    # Deleted by Scaleway as soon as the minimum lease ends: a forgotten Mac costs one day, not a month.
-    scw PATCH "/servers/$(cat "$state")" '{"schedule_deletion": true}' >/dev/null
     echo "ordered $(cat "$state"), deletable at $(echo "$created" | get deletable_at)"
-    wait_ready ;;
+    wait_ready
+    schedule_deletion ;;
+  schedule)
+    schedule_deletion ;;
   setup)
+    wait_ready || exit 1; schedule_deletion || true   # a Mac reused while still starting
+    install_key || exit 1
     # The user's password (Scaleway gives it as sudo_password) goes over stdin only: passwordless
     # sudo for the jobs (a throwaway machine), and autologin, which needs that password (kcpassword,
     # as mac-setup.sh writes it for EC2).
@@ -136,6 +164,8 @@ os.write(fd, bytes(b ^ key[i % len(key)] for i, b in enumerate(pw))); os.close(f
     remote "mkdir -p ~/jobs && cat > ~/jobs/$name.sh" < "$tmp"; rm -f "$tmp"
     remote "sudo launchctl asuser \$(id -u) sudo -u \$(id -un) -i /bin/bash ~/jobs/$name.sh > ~/jobs/$name.log 2>&1; rc=\$?
             rm -f ~/jobs/$name.sh; tail -c 20000 ~/jobs/$name.log; echo \"job rc: \$rc\"; exit \$rc" ;;
+  askpass)  # for install_key's SSH_ASKPASS only
+    server | get sudo_password ;;
   info)
     server | python3 -c 'import json,sys; s=json.load(sys.stdin); print({k: s.get(k) for k in ("id","type","status","ip","ssh_username","deletable_at","deletion_scheduled")})' ;;
   delete)
