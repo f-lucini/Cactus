@@ -19,7 +19,7 @@ import type { ConfigInfo, StartSessionOptions } from './types';
 type PolicyChoice = { label: string; description?: string; value: string | null | 'custom' | 'each' };
 
 const POLICY_CHOICES: PolicyChoice[] = [
-  { label: 'From config (default)', description: 'the policy the config maps to each profile', value: null },
+  { label: "Each profile's policy (config default)", description: 'what the config maps to each profile', value: null },
   { label: 'ReadOnlyAccess', value: 'readonly' },
   { label: 'PowerUserAccess', value: 'poweruser' },
   { label: 'Custom…', description: 'managed policy names or ARNs (several: comma separated)', value: 'custom' },
