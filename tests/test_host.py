@@ -91,23 +91,23 @@ class TestWslInterop:
         server.listen(1)
         return server
 
-    def test_a_gone_server_is_replaced_by_one_that_answers(self, monkeypatch, tmp_path):
+    def test_a_gone_server_is_replaced_by_one_that_answers(self, monkeypatch, socket_dir):
         monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
-        monkeypatch.setattr(host, "WSL_INTEROP_DIR", tmp_path)
-        live = tmp_path / "42_interop"
+        monkeypatch.setattr(host, "WSL_INTEROP_DIR", socket_dir)
+        live = socket_dir / "42_interop"
         server = self._listen(live)
         try:
-            env = {"WSL_INTEROP": str(tmp_path / "7_interop")}
+            env = {"WSL_INTEROP": str(socket_dir / "7_interop")}
             host.ensure_wsl_interop(env)
             assert env["WSL_INTEROP"] == str(live)
         finally:
             server.close()
 
-    def test_one_that_answers_is_kept(self, monkeypatch, tmp_path):
+    def test_one_that_answers_is_kept(self, monkeypatch, socket_dir):
         monkeypatch.setattr(host, "detect_platform", lambda: host.WSL)
-        monkeypatch.setattr(host, "WSL_INTEROP_DIR", tmp_path)
-        current = tmp_path / "7_interop"
-        servers = [self._listen(current), self._listen(tmp_path / "42_interop")]
+        monkeypatch.setattr(host, "WSL_INTEROP_DIR", socket_dir)
+        current = socket_dir / "7_interop"
+        servers = [self._listen(current), self._listen(socket_dir / "42_interop")]
         try:
             env = {"WSL_INTEROP": str(current)}
             host.ensure_wsl_interop(env)

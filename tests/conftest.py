@@ -255,3 +255,19 @@ def workspace(tmp_path):
     ws = tmp_path / "project"
     ws.mkdir()
     return ws
+
+
+@pytest.fixture
+def socket_dir():
+    """
+    A directory for Unix sockets, short enough for their 104-byte path limit
+    on macOS: tmp_path lives under a long $TMPDIR there (/var/folders/...).
+    """
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.mkdtemp(prefix="cactus-", dir="/tmp" if os.name != "nt" else None))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)

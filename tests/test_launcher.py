@@ -258,7 +258,7 @@ class TestEditors:
 class TestEditorEnvironment:
     """A shell in an editor's remote window hands its `code` and socket to what it starts, the Web UI's server too."""
 
-    def test_a_dead_window_socket_and_its_remote_commands_are_dropped(self, tmp_path):
+    def test_a_dead_window_socket_and_its_remote_commands_are_dropped(self, tmp_path, socket_dir):
         import socket
         remote_cli = "/home/me/.vscode-server/bin/abc/bin/remote-cli"
         env = {"PATH": f"{remote_cli}:/usr/bin:/mnt/c/Program Files/Microsoft VS Code/bin",
@@ -271,7 +271,7 @@ class TestEditorEnvironment:
         (server_dir / "bin" / "remote-cli").mkdir(parents=True)
         (server_dir / "node").touch()
         env["PATH"] = f"{server_dir}/bin/remote-cli:/usr/bin"
-        live = tmp_path / "vscode-ipc-live.sock"
+        live = socket_dir / "vscode-ipc-live.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(str(live))
             server.listen(1)
@@ -279,7 +279,7 @@ class TestEditorEnvironment:
             assert launcher.editor_cli_env(env) == env  # the window is there: its `code` opens the session in it
         assert launcher.editor_cli_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}
 
-    def test_remote_commands_without_a_window_or_a_node_binary_are_dropped(self, tmp_path):
+    def test_remote_commands_without_a_window_or_a_node_binary_are_dropped(self, tmp_path, socket_dir):
         # A shell that kept a remote `code` on its PATH after its window went
         # (no socket at all), or whose server lost node in an update, must
         # fall back to the host's own command instead of "node: not found".
@@ -291,7 +291,7 @@ class TestEditorEnvironment:
         env = {"PATH": f"{remote_cli}:/usr/bin:{host_code}"}
         assert launcher.editor_cli_env(env)["PATH"] == f"/usr/bin:{host_code}"
 
-        live = tmp_path / "vscode-ipc-live.sock"
+        live = socket_dir / "vscode-ipc-live.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(str(live))
             server.listen(1)
