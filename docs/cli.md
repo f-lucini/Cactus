@@ -191,4 +191,4 @@ cactus start --org acme ~/project
 cactus scan <id> --org acme
 ```
 
-Without `--org`, the one selected in the Web UI's **Settings** applies.
+Without `--org`, the one selected in the Web UI's **Settings** (**Use for new sessions**) applies; `--org ''` uses the main configuration alone, whatever Settings selects.

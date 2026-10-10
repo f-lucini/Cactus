@@ -72,7 +72,7 @@ If the browser cannot reach the server while `cactus-ui --status` in WSL says it
 
 ## macOS
 
-Tested on: macOS 26.7 on Apple silicon (M1) and macOS 26.6 on an M2, colima 0.10.3 (Docker Engine 29.5.2) with the Docker CLI 29.9.0, VS Code 1.141.0 with Dev Containers 0.469.0, Python 3.13.16, all from Homebrew.
+Tested on: macOS 26.7 on Apple silicon (M1) and macOS 26.6 on an M2, colima 0.10.3 (Docker Engine 29.5.2) with the Docker CLI 29.9.0, VS Code 1.141.0 with Dev Containers 0.469.0, Python 3.13.16, all from Homebrew; on the M2 also Cursor 3.24 and Kiro 1.2.56 with Open Remote - SSH (experimental: [Support status](agents-and-editors.md#support-status)).
 
 - Install colima and the Docker CLI, and start colima (again after every restart):
 
