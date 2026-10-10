@@ -43,7 +43,7 @@ For one session: `cactus ~/proj -w ext=ms-python.python`. The id is the Marketpl
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Container**, or *Advanced* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
+For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Agent, editor and the container**, or **Launch options → Container** for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
 
 ## Leaving out a built-in one
 

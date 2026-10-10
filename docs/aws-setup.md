@@ -50,6 +50,7 @@ A **StackSet** deploys one CloudFormation stack to many accounts. An **organizat
 | `--region REGION` | Region of the stacks (default: the profile's, or setup asks) |
 | `--org NAME` | Write the client settings to `~/.cactus/orgs/NAME.yaml` |
 | `--dry-run`, `--yes` | Show the plan only; deploy without asking |
+| `--profile PROFILE`, `-c PATH` | The profile that deploys, instead of a [setup file](#deploying-from-a-setup-file)'s; the configuration file whose `orgs_dir` `--org` writes to |
 
 **You always name the policy**: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`AWSLambda_FullAccess`, `job-function/NetworkAdministrator`), an ARN, or a JSON policy file of at most 4,096 characters, created as the managed policy `<role>-Ceiling`. It becomes the role's policy and permissions boundary: the ceiling of every session in that account. Sessions pick their own policy inside it ([Session policies](session-policies.md)).
 
@@ -227,7 +228,7 @@ aws iam attach-role-policy --role-name CactusAgentRole \
 
 Replace `<ACCOUNT_ID>` in `deny-privilege-escalation.json` too. Keep the boundary and the deny policy: they are what keeps a session from widening the role, changing it, or hopping to another one. A role deployed before the deny on changing the role was added gets it when you run `cactus setup` again; until then, sessions carry the role-assumption deny themselves.
 
-**Client settings.** Whichever way you deploy, the client needs to know the role when it is not `CactusAgentRole`. In `~/.cactus/cactus.yaml` or an organization file (**Settings → AWS** in the Web UI):
+**Client settings.** Whichever way you deploy, the client needs to know the role when it is not `CactusAgentRole`. In `~/.cactus/cactus.yaml` or an organization file (**Settings → AWS access** in the Web UI):
 
 ```yaml
 role_name: CactusReadOnly        # one role everywhere

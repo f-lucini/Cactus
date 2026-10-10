@@ -27,7 +27,7 @@ cactus update
 ```
 
 1. It refuses while a session is running (its code would change under it) or while your checkout has local changes.
-2. It fetches the release tags from the repository you cloned. A release tag that changed since you last fetched it is refused.
+2. It fetches the release tags from the repository you cloned. A release tag that changed since you last fetched it is refused, and so is a release that does not follow from the commit you have (commits of your own, another branch): bring it in [by hand](#by-hand) then, with a merge or a rebase instead of `--ff-only`.
 3. It checks that the newest release tag is signed by a key listed in `.github/release-signers` **of the version you have now**, not of the one being downloaded: whoever could change the repository could change that file too.
 4. It shows the version, its main changes, the number of commits and the link to the release notes, and asks.
 5. On `y`, it moves your checkout to the release (your branch stays checked out), reinstalls the Python package and, if you built the Web UI, rebuilds it with `npm ci` (the exact versions of the lock file).
@@ -66,7 +66,7 @@ A newer configuration file still loads in an older release: keys it does not kno
 
 ## What the check sends
 
-One anonymous HTTPS request to `api.github.com` for the releases of the repository your checkout was cloned from (a fork checks its own). It carries no version, no identifier and nothing about your accounts or sessions; your network sees that you contacted GitHub. Your machine's `HTTPS_PROXY` applies. The answer is shown as plain text, and the links on the Updates page are built by Cactus from the repository and the release, never taken from the answer.
+One anonymous HTTPS request to `api.github.com` for the releases of the repository your checkout was cloned from (a fork checks its own). It carries no version, no identifier and nothing about your accounts or sessions; your network sees that you contacted GitHub. Your machine's `HTTPS_PROXY` applies. The answer is shown as plain text, and the links on the Updates page are built by Cactus from the repository and the release, never taken from the answer. When Cactus cannot tell which GitHub repository it comes from, nothing is sent, and `cactus update --check` says so.
 
 ## How it works
 

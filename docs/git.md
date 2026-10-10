@@ -125,7 +125,7 @@ git:
   push_branches: ["agent/*"]   # default
 ```
 
-For one session: `--git clone=true` (and `push_branches=GLOB`), or in the Web UI **Launch options → Git → On a copy** when you start it. For every session: **Settings → Network and git**.
+For one session: `--git clone=true` (and `push_branches=GLOB`, which replaces the configuration's branches for that session), in the Web UI **Launch options → Git → On a copy** when you start it, or **On a copy (clone mode)** in the VS Code extension's *Customize…*. For every session: **Settings → Network and git**.
 
 1. **At start**, Cactus copies the repository's last commit, with its history, to `~/cactus-clones/<id>/<name>`, and the editor opens that copy. Uncommitted changes and untracked files (`.env`, `node_modules`, build output) stay behind; the start says so. The copy has no remote.
 2. **The agent commits on a branch** such as `agent/fix-login` and asks for it with `cactus-perm` (the agent is told how).

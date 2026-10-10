@@ -37,8 +37,8 @@ In more detail: **Claude Code in VS Code** has every feature tested automaticall
 |---|---|---|
 | Claude Code in VS Code | Supported | WSL, Ubuntu, macOS (colima): every feature |
 | Codex | Experimental | CLI: WSL, Ubuntu. Extension: VS Code on WSL, Ubuntu; Cursor and Kiro on WSL |
-| Cursor | Experimental | WSL: works. Ubuntu: works, but the window can stay open at stop |
-| Kiro | Experimental | With Open Remote - SSH 0.4.0 or later. WSL: works. Ubuntu: works, but the window can stay open at stop |
+| Cursor | Experimental | WSL: works. Ubuntu, macOS: works, but the window can stay open at stop |
+| Kiro | Experimental | With Open Remote - SSH 0.4.0 or later. WSL: works. Ubuntu, macOS: works, but the window can stay open at stop |
 | Both agents together | Experimental | WSL (CLIs) |
 
 Known limits:

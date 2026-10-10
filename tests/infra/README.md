@@ -263,6 +263,7 @@ By hand, `scaleway-mac.sh` takes these commands:
 | `setup` | Passwordless sudo, autologin into the desktop (the editors need a session), no sleep, reboot, then `mac-install.sh` |
 | `job mac-cactus.sh` | Runs a job, here the suites |
 | `job mac-agents.sh` | Runs a job, here the desktop checks |
+| `schedule` | Flags the Mac for deletion at the end of its 24 hours, if `create` could not (`create` and `setup` do it) |
 | `info` | Shows the address, the user and when the Mac can be deleted (`deletable_at`) |
 | `delete` | Deletes the Mac after its 24 hours. Otherwise Scaleway deletes it itself at `deletable_at` |
 

@@ -38,7 +38,7 @@ Or check them by hand:
 
 You also need:
 
-- A configured AWS CLI profile for the account, allowed to deploy a CloudFormation stack that creates an IAM role (or an administrator who [deploys the role for you](aws-setup.md#deploying-from-the-aws-console-or-by-hand)).
+- A configured AWS CLI profile for the account, allowed to deploy a CloudFormation stack that creates an IAM role (or an administrator who [deploys the role for you](aws-setup.md#deploying-from-the-aws-console)).
 - `"window.restoreWindows": "none"` in your editor's user settings, so it does not reopen ended sessions ([why](platforms.md#keep-the-editor-from-reopening-a-finished-session)).
 
 On Windows, all of these but the editor go inside WSL, and so does Cactus: it does not run from PowerShell. What your platform needs: [Platforms](platforms.md).
@@ -81,7 +81,7 @@ cactus setup -p <your profile>=poweruser
 
 Run one of these. Cactus shows the CloudFormation stack it will deploy and asks first: answer `y`.
 
-To deploy a StackSet for the whole organization, and for other options, see [Setting up AWS](aws-setup.md#deploying-with-flags). An administrator can also deploy the role [from the AWS console](aws-setup.md#deploying-from-the-aws-console-or-by-hand), without Cactus.
+To deploy a StackSet for the whole organization, and for other options, see [Setting up AWS](aws-setup.md#deploying-with-flags). An administrator can also deploy the role [from the AWS console](aws-setup.md#deploying-from-the-aws-console), without Cactus.
 
 ## Step 4: Start a session
 
