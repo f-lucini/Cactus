@@ -202,7 +202,8 @@ The agent must write its transcript, and whatever it runs can write it too (same
     - the `cactus-ui` process;
     - `cactus scan` on CloudTrail.
   - **Opt-in**: the AWS scenarios (`--aws`) assume a test cactus role deployed from the product's template, trusted only by the machines' own instance role, so no user credentials reach the machines. The ones that change IAM, wait for CloudTrail, or call a model each need their own switch.
-  - **Not done**: a first full run (the new suites have only been checked to skip cleanly); GitHub-hosted runners, once the repository is public.
+  - **Run**: Ubuntu and WSL with every AWS scenario (including the ones that change IAM, wait for CloudTrail or call a model, and the logins), then again with the default AWS scenarios after the latest features; macOS on a Scaleway Mac mini, without AWS (no instance role there). Everything passes but Cursor's and Kiro's windows at stop outside WSL (L10).
+  - **Not done**: GitHub-hosted runners, once the repository is public.
 - ✅ **L12. Native Linux and macOS validated**: the unit tests and the end-to-end set without AWS (egress allowlist, git tokens, confinement as the kernel sees it) pass on native Linux (Ubuntu 24.04, Docker Engine) and macOS (macOS 26 on Apple silicon, colima); on both, VS Code opens on the container, `cactus stop` works, the Web UI starts sessions and its shortcut (an application entry and a desktop copy on Linux, an app in `~/Applications` with a Desktop alias on macOS) opens the browser signed in. The session window closes itself at stop on every platform (an extension in the tools image). Native Windows passed the same, then was dropped (section 3): on Windows, cactus runs in WSL. macOS: VS Code is opened on the Docker CLI's current context (colima's), and colima's file sharing needs no user-id mapping.
 
 ## 6. Non-goals
