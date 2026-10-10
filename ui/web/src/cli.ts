@@ -40,7 +40,8 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   group('--scan', [item('after', options.report_after), item('every', options.monitor_every), ...inSection('--scan')]);
   for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
   if (options.region) parts.push('--region', options.region);
-  if (options.org) parts.push('--org', shellQuote(options.org));
+  // '' is the main config alone, which `--org ''` asks for even when Settings selects an organization.
+  if (options.org != null) parts.push('--org', shellQuote(options.org));
   if (options.launch_ide === false) parts.push('--no-ide');
   parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');

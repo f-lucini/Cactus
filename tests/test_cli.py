@@ -170,6 +170,20 @@ class TestNoAws:
         assert "cannot be combined" in capsys.readouterr().err
 
 
+class TestOrg:
+    """`--org`: the organization laid over the main config, else the one Settings selects."""
+
+    def test_empty_means_the_main_config_whatever_settings_select(self):
+        """The Web UI's "Main config only" prints `--org ''`: it must not fall back to Settings' choice."""
+        from cactus.config import write_active_org
+
+        write_active_org("acme")
+        parse = build_parser().parse_args
+        assert cli.selected_org(parse(["start", "/w"])) == "acme"
+        assert cli.selected_org(parse(["start", "--org", "", "/w"])) is None
+        assert cli.selected_org(parse(["start", "--org", "beta", "/w"])) == "beta"
+
+
 class TestResolveWorkspace:
     def test_existing_dir(self, tmp_path):
         assert resolve_workspace(str(tmp_path)) == tmp_path.resolve()

@@ -285,7 +285,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--policy-file", action="append", metavar="[PROFILE=]PATH",
                        help="inline JSON policy, for the matching profiles or all")
     start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
-    start.add_argument("--org", metavar="NAME", help="organization settings (default: the Web UI's choice)")
+    start.add_argument("--org", metavar="NAME",
+                       help="organization settings (default: the Web UI's choice; '' for the main config alone)")
     start.add_argument("--no-ide", action="store_true", help="do not open the editor")
     _help_option(start)
     start.set_defaults(func=cmd_start)
@@ -411,7 +412,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
-        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None, org=org,
+        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None,
+        org=org if org or args.org is None else "",  # "" recorded, so Start again keeps "no organization"
         report_after=grouped.get("report_after"), monitor_every=grouped.get("monitor_every"),
         token_budget=grouped.get("token_budget"), aws_budget=grouped.get("aws_budget"),
         agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
@@ -662,9 +664,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
 def selected_org(args: argparse.Namespace) -> Optional[str]:
     """
     `--org NAME`, else the organization selected in the UI's Settings
-    (~/.cactus/active-org). None means the base config alone.
+    (~/.cactus/active-org). None means the base config alone, which `--org ''`
+    asks for whatever Settings selects (the Web UI's "Main config only").
     """
-    return getattr(args, "org", None) or read_active_org()
+    org = getattr(args, "org", None)
+    return read_active_org() if org is None else (org or None)
 
 
 def wants_no_aws(permissions: list[str], flag: bool = False) -> bool:

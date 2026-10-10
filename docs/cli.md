@@ -61,7 +61,7 @@ In the order `cactus start -h` lists them: the ones with a short form first.
 | `--scan KEY=VALUE,…` | `after=MINUTES`: [scan](reports.md) that long after the session (default `analysis.auto_minutes`); `every=MINUTES`: review the activity every 5 to 240 minutes while it runs (default `analysis.monitor_minutes`); `0`: off |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `--region REGION` | STS region (default: each profile's) |
-| `--org NAME` | The organization settings (default: the one selected in the Web UI) |
+| `--org NAME` | The organization settings (default: the one selected in the Web UI; `--org ''`: the main configuration alone) |
 | `--no-ide` | Do not open the editor; open the folder yourself or with the `devcontainer` CLI. With Kiro the container still starts |
 
 ### KEY=VALUE options
