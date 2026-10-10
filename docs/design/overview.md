@@ -6,7 +6,7 @@ What happens inside, and why it is built this way: the parts the user guide does
 
 **Keep it stupid simple, but secure.** Every choice below follows that rule. Host and container talk through files in two directories, not a service, and the only listener Cactus adds is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed.
 
-Three pages: this one, about AWS access and the session's records, [The container and the platforms](container.md), and [Remote sessions](remote.md).
+Three pages: this one, about AWS access and the session's records, [The container and the platforms](container.md), and [How remote sessions work](remote.md).
 
 ## AWS access
 

@@ -52,7 +52,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
     "design-container": ("Architecture and design", "The container and the platforms", DESIGN_DIR / "container.md"),
-    "design-remote": ("Architecture and design", "Remote sessions", DESIGN_DIR / "remote.md"),
+    "design-remote": ("Architecture and design", "How remote sessions work", DESIGN_DIR / "remote.md"),
     "development": ("Contribute", "Development", DOCS_DIR / "development.md"),
     "contributing": ("Contribute", "Contributing", DOCS_DIR / "contributing.md"),
 }

@@ -1054,9 +1054,11 @@ const SECTION_KEYS: string[][] = [
   ['profiles', 'role_name', 'default_profile', 'region', 'roles', 'no_role'],
   ['policies', 'escalation_guard'],
   ['ask_access', 'editor', 'policy_validation'],
-  ['agent', 'ide', 'auth', 'extensions', 'tools', 'agent_cli'],
+  ['agent', 'ide', 'auth', 'extensions', 'tools', 'agent_cli', 'models'],
   ['egress', 'git'],
   ['analysis', 'budget', 'logging_account'],
+  ['remote'],
+  ['channel'],
   ['orgs_dir', 'assistant', 'update_check', 'debug_renewal_seconds', 'allowed_tools'],
 ];
 

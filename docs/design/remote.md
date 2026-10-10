@@ -1,4 +1,4 @@
-# Remote sessions
+# How remote sessions work
 
 How a session runs on an EC2 instance and reaches the user's mobile device, and why. The user guide is [Remote sessions](../remote.md).
 
