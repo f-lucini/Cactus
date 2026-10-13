@@ -4,7 +4,8 @@ import json
 import os
 
 from cactus import login as login_module
-from cactus.login import CREDENTIALS_FILE, adopt_newest_login, host_login_paths, refresh_shared_login, sync_login
+from cactus.login import (CREDENTIALS_FILE, adopt_login, adopt_newest_login, host_login_paths, other_logins,
+                          refresh_shared_login, sync_login)
 
 
 LOGIN = '{"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 1}}'
@@ -206,6 +207,40 @@ class TestAdoptNewestLogin:
         assert refresh_shared_login(shared, workspaces) == workspaces / "h2" / "claude-data" / CREDENTIALS_FILE
         assert '"ws2"' in shared.read_text() and '"host"' in host.read_text()
         assert refresh_shared_login(shared, tmp_path / "no-workspaces") is None
+
+
+class TestOtherLogins:
+    """What the analysis tries when the shared login is refused."""
+
+    @staticmethod
+    def login(token: str, expires_at: int) -> str:
+        return json.dumps({"claudeAiOauth": {"accessToken": token, "refreshToken": "r", "expiresAt": expires_at}})
+
+    def test_valid_other_logins_latest_expiring_first(self, tmp_path):
+        now = time_ms()
+        hour = 3600 * 1000
+        shared = tmp_path / "shared"
+        write(shared, self.login("refused", now + 8 * hour), 1)
+        paths = {name: tmp_path / name for name in ("same", "expired", "expiring", "later", "sooner", "logged-out")}
+        write(paths["same"], self.login("refused", now + hour), 1)  # a copy of the refused login
+        write(paths["expired"], self.login("e", now - hour), 1)
+        write(paths["expiring"], self.login("x", now + 60_000), 1)  # the CLI would refresh it
+        write(paths["later"], self.login("l", now + 3 * hour), 1)
+        write(paths["sooner"], self.login("s", now + hour), 1)
+        write(paths["logged-out"], LOGGED_OUT, 1)
+        candidates = [*paths.values(), tmp_path / "missing", shared]
+        margin = 15 * 60 * 1000
+        assert other_logins(shared, candidates, 3, margin) == [paths["later"], paths["sooner"]]
+        assert other_logins(shared, candidates, 1, margin) == [paths["later"]]
+
+    def test_adopt_login_replaces_a_later_expiring_one(self, tmp_path):
+        shared, other = tmp_path / "shared", tmp_path / "other"
+        write(shared, self.login("refused", time_ms() + 8 * 3600 * 1000), 1)
+        write(other, self.login("works", time_ms() + 3600 * 1000), 1)
+        assert adopt_login(shared, other)
+        assert json.loads(shared.read_text())["claudeAiOauth"]["accessToken"] == "works"
+        write(other, LOGGED_OUT, 1)
+        assert not adopt_login(shared, other)  # never a file without tokens
 
 
 class TestExpiresAtBasedSelection:

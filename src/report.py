@@ -1422,7 +1422,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                 analysis = run_analysis(
                     prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,
                     sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
-                    bedrock=sandbox.bedrock,
+                    bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
                 )
         except AnalysisError as e:
             error = str(e)

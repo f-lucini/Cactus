@@ -196,15 +196,64 @@ def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: LoginOwner =
     Raises:
         OSError: the copy failed.
     """
-    candidates: list[Path] = [shared]
+    return adopt_newest_login(shared, [shared, *login_candidates(workspaces_dir, agent)], agent)
+
+
+def login_candidates(workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE) -> list[Path]:
+    """Where a login of the agent may be besides the shared one: the workspaces' copies, then the host's own."""
+    candidates: list[Path] = []
     try:
         for entry in sorted(workspaces_dir.iterdir()):
             if entry.is_dir() and not entry.is_symlink():
                 candidates.append(entry / agent.data_dir / agent.login_file)
     except OSError:
         pass
-    candidates += host_login_paths(agent)
-    return adopt_newest_login(shared, candidates, agent)
+    return candidates + host_login_paths(agent)
+
+
+def other_logins(shared: Path, candidates: Iterable[Path], limit: int, margin_ms: int) -> list[Path]:
+    """
+    Up to `limit` Claude logins among `candidates` that are not the shared
+    one (another access token) and stay valid for `margin_ms` more, the
+    latest-expiring first: what is tried when the shared login is refused.
+    """
+    now_ms = int(time.time() * 1000)
+    seen = {_access_token(login.content) for login in [_read(shared)] if login is not None}
+    found: list[_Login] = []
+    for path in dict.fromkeys(candidates):
+        login = _read(path)
+        if login is None or not login.expires_at or login.expires_at <= now_ms + margin_ms:
+            continue
+        token = _access_token(login.content)
+        if token is None or token in seen:
+            continue
+        seen.add(token)
+        found.append(login)
+    found.sort(key=lambda login: login.expires_at, reverse=True)
+    return [login.path for login in found[:limit]]
+
+
+def _access_token(content: bytes) -> Optional[str]:
+    """The access token of a Claude login, which tells two logins apart."""
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    token = oauth.get("accessToken") if isinstance(oauth, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
+def adopt_login(shared: Path, source: Path, agent: LoginOwner = CLAUDE_CODE) -> bool:
+    """
+    Copy `source` over `shared` whatever their expiry, when it holds tokens:
+    a login that works replaces one that was refused. True if copied.
+
+    Raises:
+        OSError: the copy failed.
+    """
+    login = _read(source, agent)
+    return login is not None and login.has_tokens and _copy(login, shared, agent)
 
 
 def sync_login(shared: Path, local: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[str]:

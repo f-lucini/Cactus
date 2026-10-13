@@ -438,7 +438,7 @@ class Monitor:
                                   system_prompt_file=self.prompt_file, schema_file=self.schema_file,
                                   validate=validate, timeout=MONITOR_TIMEOUT,
                                   egress=analysis_policy(config), agent=sandbox.agent, bedrock=sandbox.bedrock,
-                                  **quick)
+                                  other_logins_from=sandbox.other_logins, **quick)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return review, f"codex ({CODEX_EFFORT} effort)" if sandbox.codex else SANDBOX_MODEL

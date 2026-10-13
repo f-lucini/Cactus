@@ -42,7 +42,8 @@ from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE,
 from .credentials import atomic_write, profile_credentials, write_credential_file
 from .devcontainer import NO_DNS, bind_mount
 from .host import limits_refused, resource_limits
-from .login import CREDENTIALS_FILE, has_login, refresh_shared_login, sync_login
+from .login import (CREDENTIALS_FILE, adopt_login, has_login, login_candidates, other_logins, refresh_shared_login,
+                    sync_login)
 
 
 ANALYZER_DIR = Path(__file__).resolve().parent / "sandbox"
@@ -68,6 +69,12 @@ BUILD_TIMEOUT = 15 * 60
 RUN_TIMEOUT = 15 * 60
 ABORT_POLL_SECONDS = 5.0
 TOKEN_MAX_BYTES = 4096
+
+# When the API refuses the shared Claude login, the other logins tried before giving up.
+MAX_OTHER_LOGINS = 3
+# Only one that stays valid this long: the CLI refreshes a token close to its
+# expiry, and a refreshed token in the copy of a login that then fails is lost.
+OTHER_LOGIN_MARGIN_MS = 15 * 60 * 1000
 
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"  # `claude setup-token`  # nosec B105
 SEVERITIES = ("low", "medium", "high", "critical")
@@ -111,6 +118,7 @@ class Sandbox:
     login_file: Path  # the sessions' shared login of that agent
     token_file: Optional[Path] = None  # Claude only: `claude setup-token` output or an API key
     bedrock: Optional[SandboxBedrock] = None  # auth `bedrock`: the agent's profile instead of a login
+    other_logins: tuple[Path, ...] = ()  # Claude only: where else a login may be (login_candidates)
 
     @property
     def codex(self) -> bool:
@@ -120,7 +128,7 @@ class Sandbox:
     def description(self) -> str:
         if self.bedrock is not None:
             return f"{self.agent.title} on Amazon Bedrock, profile {self.bedrock.profile}"
-        if self.token_file is not None and (self.token_file.exists() or self.token_file.is_symlink()):
+        if uses_token_file(self.token_file):
             return "token file"
         return f"shared {self.agent.title} login"
 
@@ -158,7 +166,8 @@ def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
                           layout.agent_auth(CODEX) / CODEX.login_file, bedrock=bedrock)
     else:
         sandbox = Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
-                          ANALYZER_TOKEN_FILE, bedrock=bedrock)
+                          ANALYZER_TOKEN_FILE, bedrock=bedrock,
+                          other_logins=() if bedrock else tuple(login_candidates(layout.workspaces)))
     if bedrock is None:
         try:
             refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent)
@@ -169,6 +178,10 @@ def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
 
 class AnalysisError(Exception):
     """The analysis could not run or produced no usable output."""
+
+
+class LoginRefused(AnalysisError):
+    """The model's API refused the Claude login the sandbox ran on."""
 
 
 def _run(
@@ -246,7 +259,7 @@ def resolve_auth(token_file: Optional[Path], login_file: Optional[Path], work_di
     Raises:
         AnalysisError: neither is usable.
     """
-    if token_file is not None and (token_file.exists() or token_file.is_symlink()):
+    if uses_token_file(token_file):
         env_var, token = read_token(token_file)
         return Auth(env_var=env_var, token=token)
     if login_file is not None and has_login(login_file, agent):
@@ -273,16 +286,24 @@ def resolve_auth(token_file: Optional[Path], login_file: Optional[Path], work_di
     )
 
 
-def finish_auth(auth: Auth, login_file: Optional[Path], agent: Agent = CLAUDE_CODE) -> None:
+def uses_token_file(token_file: Optional[Path]) -> bool:
+    """The token file wins over the shared login when it exists."""
+    return token_file is not None and (token_file.exists() or token_file.is_symlink())
+
+
+def finish_auth(auth: Auth, login_file: Optional[Path], agent: Agent = CLAUDE_CODE, adopt: bool = False) -> None:
     """
-    A token refreshed by the sandbox goes back to the shared login; the copy is
-    deleted, with whatever else the CLI wrote next to it (Codex keeps its logs
-    there, the prompt included).
+    A token refreshed by the sandbox goes back to the shared login (with
+    `adopt`, the copy replaces it whatever its expiry); the copy is deleted,
+    with whatever else the CLI wrote next to it (Codex keeps its logs there,
+    the prompt included).
     """
     if auth.login_dir is None:
         return
     try:
-        if login_file is not None:
+        if login_file is not None and adopt:
+            adopt_login(login_file, auth.login_dir / agent.login_file, agent)
+        elif login_file is not None:
             sync_login(login_file, auth.login_dir / agent.login_file, agent)
     finally:
         shutil.rmtree(auth.login_dir, ignore_errors=True)
@@ -553,6 +574,9 @@ def failure_hint(error: Optional[str], agent: Agent = CLAUDE_CODE, bedrock: Opti
                 f"(aws sso login --profile {bedrock.profile}).")
     if is_auth_error(error) and agent is CODEX:
         return " The Codex login the analysis uses was revoked or has expired: sign in to Codex again inside a session."
+    if "oauth_not_allowed" in (error or "").lower():
+        # The token is valid: the account's organization refuses it. Signing in again with it changes nothing.
+        return " Its organization does not allow this Claude account here: sign in with another one inside a session."
     if is_auth_error(error):
         return (" The Claude login the analysis uses was revoked or has expired: sign in again inside a session "
                 "(/login in the container; the login is shared), or put a token from `claude setup-token` in the token file.")
@@ -589,6 +613,7 @@ def run_analysis(
     agent: Agent = CLAUDE_CODE,
     effort: Optional[str] = None,
     bedrock: Optional[SandboxBedrock] = None,
+    other_logins_from: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """
     Write the prompt, run the sandbox, return the validated analysis object.
@@ -608,6 +633,9 @@ def run_analysis(
         effort: Codex's reasoning effort (default: the model's own).
         bedrock: auth `bedrock` (Sandbox.bedrock): the CLI signs in with the
             agent's profile, and the login and the token file are not used.
+        other_logins_from: Claude only (Sandbox.other_logins): when the API
+            refuses the shared login, up to MAX_OTHER_LOGINS other valid ones
+            found there are tried, and the first that works replaces it.
 
     Raises:
         AnalysisError: authentication, docker or output problems.
@@ -615,7 +643,40 @@ def run_analysis(
     if agent is CODEX:
         return _run_codex(prompt_text, prompt_file, image, login_file, runner, system_prompt_file, schema_file,
                           validate, timeout, egress, effort, bedrock)
-    auth = Auth() if bedrock is not None else resolve_auth(token_file, login_file, prompt_file.parent)
+
+    def attempt(login: Optional[Path]) -> dict[str, Any]:
+        return _run_claude(prompt_text, prompt_file, image, token_file, login, login_file, runner,
+                           system_prompt_file, schema_file, validate, timeout, egress, model, bedrock)
+
+    if bedrock is not None or uses_token_file(token_file) or login_file is None:
+        return attempt(login_file)
+    try:
+        return attempt(login_file)
+    except LoginRefused as refused:
+        others = other_logins(login_file, other_logins_from, MAX_OTHER_LOGINS, OTHER_LOGIN_MARGIN_MS)
+        for other in others:
+            try:
+                return attempt(other)
+            except LoginRefused:
+                continue
+        if not others:
+            raise
+        raise LoginRefused(f"{refused} The other {len(others)} valid Claude login(s) on this machine were refused "
+                           f"too.") from refused
+
+
+def _run_claude(
+    prompt_text: str, prompt_file: Path, image: str, token_file: Optional[Path], login: Optional[Path],
+    login_file: Optional[Path], runner: Runner, system_prompt_file: Path, schema_file: Path,
+    validate: Optional[Callable[[Any], None]], timeout: int, egress: Optional[dict[str, Any]],
+    model: Optional[str], bedrock: Optional[SandboxBedrock],
+) -> dict[str, Any]:
+    """
+    run_analysis with Claude, signed in with `login`: the shared login
+    (`login_file`), which gets a refreshed token back, or another one tried
+    after the shared one was refused, which replaces it if it works.
+    """
+    auth = Auth() if bedrock is not None else resolve_auth(token_file, login, prompt_file.parent)
     debug_dir = prompt_file.parent / "analysis-debug"
     shutil.rmtree(debug_dir, ignore_errors=True)
     debug_dir.mkdir(parents=True)
@@ -623,7 +684,7 @@ def run_analysis(
     container = f"cactus-analysis-{make_nonce()}"
     if runner is _run:  # the default runner can stop early and clean up; injected ones keep the plain signature
         runner = functools.partial(_run, abort_if=lambda: auth_failure(debug_dir), container=container)
-    aws_dir = None
+    aws_dir, worked = None, False
     try:
         aws_dir = bedrock_credentials(bedrock, prompt_file.parent) if bedrock is not None else None
         atomic_write(prompt_file, prompt_text, 0o644)  # the container user must be able to read it
@@ -639,20 +700,26 @@ def run_analysis(
             result = runner(command(), env, timeout)
             if _limits_refused(result, container):  # this engine applies no cgroup limits: once more without them
                 result = runner(command(), env, timeout)
-        last_error = last_cli_error(debug_dir) if result.returncode != 0 else None
+        if result.returncode != 0:
+            last_error = last_cli_error(debug_dir)
+            detail = (result.stderr or result.stdout).strip()[-2000:]
+            if last_error:
+                detail += f"\nLast error in the CLI log: {last_error}"
+            # On Bedrock the refusal may be in the output alone (no OAuth retries to log).
+            hint = failure_hint(last_error or (detail if bedrock is not None else None), bedrock=bedrock)
+            error = LoginRefused if bedrock is None and is_auth_error(last_error) else AnalysisError
+            raise error(f"analyzer exited with {result.returncode}: {detail}{hint}")
+        analysis = parse_output(result.stdout, validate or validate_analysis)
+        worked = True
+        return analysis
     finally:
-        finish_auth(auth, login_file)
+        if login == login_file:
+            finish_auth(auth, login_file)
+        else:  # another login: kept only if it worked, never written back where it came from
+            finish_auth(auth, login_file if worked else None, adopt=True)
         shutil.rmtree(debug_dir, ignore_errors=True)  # the log quotes the prompt, evidence included
         if aws_dir is not None:
             shutil.rmtree(aws_dir, ignore_errors=True)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()[-2000:]
-        if last_error:
-            detail += f"\nLast error in the CLI log: {last_error}"
-        # On Bedrock the refusal may be in the output alone (no OAuth retries to log).
-        hint = failure_hint(last_error or (detail if bedrock is not None else None), bedrock=bedrock)
-        raise AnalysisError(f"analyzer exited with {result.returncode}: {detail}{hint}")
-    return parse_output(result.stdout, validate or validate_analysis)
 
 
 def _run_codex(
@@ -744,7 +811,8 @@ def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) 
         raise AnalysisError("analyzer output is not a JSON object")
     if envelope.get("is_error"):
         message = str(envelope.get("result"))[:500]
-        raise AnalysisError(f"analyzer reported an error: {message}{failure_hint(message)}")
+        error = LoginRefused if is_auth_error(message) else AnalysisError
+        raise error(f"analyzer reported an error: {message}{failure_hint(message)}")
 
     analysis = envelope.get("structured_output")
     if analysis is None:

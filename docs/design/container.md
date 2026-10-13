@@ -48,7 +48,7 @@ Both are the vendor's organization-level layer, mounted read-only, which user an
 
 ### Signing in once
 
-Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each workspace's copy is kept equal to the shared one while the session runs, so a token refreshed in one container reaches the others; the copy that expires last wins, and a logged-out file never replaces a login. With `auth: bedrock`, the host turns the agent's profile into temporary credentials: its configuration and keys stay on your machine.
+Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each workspace's copy is kept equal to the shared one while the session runs, so a token refreshed in one container reaches the others; the copy that expires last wins, and a logged-out file never replaces a login. Expiry says nothing about the account: when the API refuses the shared Claude login, the analysis tries up to three other logins valid for at least a quarter of an hour (a CLI refreshes one closer to its expiry, and a refreshed token in a copy that is then discarded would be lost), and the first that works replaces the shared one. With `auth: bedrock`, the host turns the agent's profile into temporary credentials: its configuration and keys stay on your machine.
 
 ## Editors
 
