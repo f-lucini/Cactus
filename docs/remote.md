@@ -63,7 +63,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 | Claude Code or Codex as the agent | Its CLI |
 | Cursor or Kiro, with no agent (their own AI) | Their own CLI, with an API key in `~/.cactus/cursor-api-key` or `~/.cactus/kiro-api-key` (Kiro: Pro plans). Experimental: cactus does not see its tool calls, so `allowed_tools` cannot apply. |
 
-The model and effort each one starts with are set in `models:` (Settings, section *Agent*).
+The model and effort each one starts with are set in `models:` (Settings, section *Agent, editor and the container*).
 
 **Your folder** goes as it is, uncommitted changes included, a git repository or not. Left out, and listed before the start: what `.gitignore` excludes, caches, files that look like secrets (`.env`, keys, `*.tfstate`...), files over 50 MB.
 
@@ -75,7 +75,7 @@ The model and effort each one starts with are set in `models:` (Settings, sectio
 | `edits` (default without Telegram) | Without asking | Refused |
 | `all` | Without asking | Without asking |
 
-Reading files and `cactus-perm`, which asks you for AWS access, never need an answer. `ask` works with Claude Code and Codex; Cursor's and Kiro's CLIs get `edits` or `all`. The container, the session policy, the egress allowlist and `allowed_tools` stay the limits whatever you allow.
+Reading files and `cactus-perm`, which asks you for AWS access, never need an answer. `ask` works with Claude Code and Codex; Cursor's and Kiro's own CLIs get `edits` (their default) or `all`. The container, the session policy, the egress allowlist and `allowed_tools` stay the limits whatever you allow.
 
 **A session you are running** can carry on remotely: *Continue on a remote instance…* in its details (`--continue` on a terminal). It stops here, and the agent resumes the same conversation there.
 
@@ -98,7 +98,7 @@ A permission request with no warning, whose checks (on with `analysis.auto_minut
 
 A session ends `remote.idle_minutes` (15) after the agent's last turn with no reply, at `remote.max_hours` (8, held at every boot), or with `/stop`. The instance then commits the folder, deletes everything secret, tells you, and stops.
 
-To bring the work back: in Sessions, under *Remote*, *Bring back* then *Apply*; on a terminal, `cactus stop ~/proj` (`--discard` drops it). Until then cactus reminds you at every command. The changes go into your folder when you changed none of the same files since the start; otherwise they go to a new folder next to it (`proj.cactus-<id>`). The session's records come back too, so `cactus scan` reports on it. The instance is then terminated.
+To bring the work back: in Sessions, under *Remote*, *Bring back* then *Apply*; on a terminal, `cactus stop ~/proj` (`--discard` drops it). Until then cactus reminds you at every command. The changes go into your folder when you changed none of the same files since the start; otherwise they go to a new folder next to it (`proj.cactus-<id>`). The session's records come back too, so `cactus scan` reports on it. `cactus stop` then terminates the instance; in the Web UI, choose *Terminate* once applied (until then its disk is kept, the instance stopped).
 
 ## Security
 
@@ -107,7 +107,7 @@ To bring the work back: in Sessions, under *Remote*, *Bring back* then *Apply*; 
 | Where | What | Until |
 |---|---|---|
 | Memory | Your temporary credentials or your mobile sign-in, git tokens, an editor CLI's API key, the Telegram bot's token | The session's end, or the instance's stop |
-| Its disk, encrypted with your key | Your folder, the session's records, the agent's login | Bring back, or Terminate |
+| Its disk, encrypted with your key | Your folder, the session's records, the agent's login | Terminate (`cactus stop` does it once the work is back) |
 | Its user data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 
 ### Who can do what
@@ -157,11 +157,11 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 
 | What | Made | Cost | Removing it |
 |---|---|---|---|
-| The instance and its disk | At each start; until Bring back, Terminate or `cactus stop --discard` | Its hourly price while it runs; its disk while it exists | Terminate (cancel its spot request first) |
+| The instance and its disk | At each start; until Terminate, `cactus stop` or `cactus stop --discard` | Its hourly price while it runs; its disk while it exists | Terminate (cancel its spot request first) |
 | Security group `cactus-remote-<vpc>` | First start in a VPC | None | Delete when no instance uses it |
 | EC2 Instance Connect Endpoint, its group `cactus-remote-eice-<vpc>` | First start in a VPC with none (an existing one is reused) | None | Delete the endpoint, then its group |
 | Disk key `alias/cactus-remote/<you>` | First start with `disk_key: cactus` | About 1 USD a month | Delete the alias, schedule the key's deletion |
-| Stack `cactus-remote` (the instances' role) | `cactus setup remote` | None | Delete the stack |
+| Stack `cactus-remote` (the instances' role) | `cactus setup remote`, or `cactus setup --remote PROFILE=ROLE` | None | Delete the stack |
 | Stack `cactus-companion` (the companion's hosting) | `cactus setup remote --companion` | Cents | `cactus setup remote --remove-companion` |
 
 ## Permissions your profile needs
@@ -169,14 +169,15 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 In the account of `remote.profile`:
 
 - **EC2:**
-  - `RunInstances`, `CreateTags`, `DescribeInstances`, `DescribeInstanceTypes`, `DescribeImages`;
+  - `RunInstances`, `CreateTags`, `DescribeInstances`, `DescribeInstanceTypes`, `DescribeImages`, `DescribeInstanceAttribute` (the user data, checked before every restart);
   - `StartInstances`, `TerminateInstances`, `CancelSpotInstanceRequests`;
   - `DescribeSubnets`, `DescribeRouteTables`;
   - `DescribeSecurityGroups`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress`.
 - **EC2 Instance Connect Endpoint:** `ec2:CreateInstanceConnectEndpoint`, `ec2:CreateNetworkInterface`, `ec2:DescribeInstanceConnectEndpoints`, `ec2-instance-connect:OpenTunnel` (it can be limited to port 22 with `ec2-instance-connect:remotePort`). The first endpoint of the account also needs `iam:CreateServiceLinkedRole`.
-- **KMS:** `CreateKey`, `CreateAlias`, `DescribeKey`. The key's own policy gives you the rest on it.
-- **The image:** `ssm:GetParameter` on the public parameter of Debian's images.
+- **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias`, `DescribeKey`. The key's own policy gives you the rest on it.
+- **The image:** `ssm:GetParameter` on the public parameter of Debian's images (Parameter Store, read only: nothing of Systems Manager runs on the instance).
 - **The role way:** `cloudformation:DescribeStacks`, and `iam:PassRole` on the instances' role.
+- **The companion's hosting** (`cactus setup remote --companion`, once): CloudFormation on the stack `cactus-companion`, S3 (the bucket, its policy, its objects and their versions) and CloudFront (a distribution, an origin access control, a response headers policy).
 
 ## Costs
 

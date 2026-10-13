@@ -568,7 +568,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         <div style={{ gridColumn: '1 / -1' }}>
           <Field label="Where it runs" hint={config?.remote?.profile
             ? 'A remote instance keeps working while this computer is off: you follow it from your mobile device, and bring its work back with Bring back.'
-            : 'Remote instances need remote.profile, in Settings (Remote sessions).'}>
+            : 'Remote instances need remote.profile and remote.subnet, in Settings › Remote.'}>
             {() => (
               <div>
                 <label style={{ ...s.row, gap: 8, marginBottom: 4, cursor: 'pointer' }}>

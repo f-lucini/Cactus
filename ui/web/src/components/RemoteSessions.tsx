@@ -2,7 +2,7 @@
  * The remote sessions of this computer (src/remote.py): what each one's
  * instance is doing, and bringing its work back. A start, a fetch and a
  * termination take minutes, so each runs on the server as a job, and the list
- * shows what the job said, as `cactus start --remote` or `cactus remote fetch`
+ * shows what the job said, as `cactus start --remote` or `cactus stop`
  * prints it.
  */
 

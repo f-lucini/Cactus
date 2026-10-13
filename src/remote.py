@@ -311,8 +311,8 @@ def setup(profile: str, region: Optional[str], role_names: list[str], role_name:
           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
     """
     `cactus setup remote`: deploy templates/cactus-remote-host.yaml in the
-    remote profile's account, a role for the instances limited to Systems
-    Manager, dedicated to cactus (what the role way trusts), named
+    remote profile's account, a role for the instances that may only assume
+    the cactus roles, dedicated to cactus (what the role way trusts), named
     `role_name` (default CactusRemoteHost), allowed to assume `role_names`. Its instance profile is then used when the config
     names none.
     """

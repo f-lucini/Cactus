@@ -534,7 +534,7 @@ class ConfigResponse(BaseModel):
     egress: dict[str, Any] = {}
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
-    # remote: sessions on an EC2 instance (remote.py); channel: the phone (channel.py), with
+    # remote: sessions on an EC2 instance (remote.py); channel: the mobile device (channel.py), with
     # `paired`, `authenticator` and `companion_paired` (whether `cactus channel setup` and `companion`
     # were run, never their secrets).
     remote: dict[str, Any] = {}

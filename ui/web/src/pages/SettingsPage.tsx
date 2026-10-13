@@ -363,6 +363,8 @@ function ConfigForm({ config, data, org, set, changed }: {
   const ownAi = editorHasOwnAi(d, ide);
   const defaultAgentList = ownAi ? [] : ['claude-code'];
   const agents = fileNone ? [] : fileAgents.length ? fileAgents : defaultAgentList;
+  // A remote session with no agent runs Cursor's or Kiro's own CLI (remote_agent in src/remote.py).
+  const nativeCli = agents.length === 0 && (ide === 'cursor' || ide === 'kiro');
   // Unless the file names one, the analyses run on Nova when it names Nova's profile, else on the
   // agents' own CLI, which signs in as they do (also on Bedrock): the sign-in does not choose.
   const analysisEngine = String(getPath(data, ['analysis', 'engine'])
@@ -839,8 +841,8 @@ function ConfigForm({ config, data, org, set, changed }: {
 
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Sessions on an EC2 instance that go on while this computer is off. A profile, a subnet with a way out
-          and an instance profile with Systems Manager are enough. With Cursor or Kiro and no agent, their own
+          Sessions on an EC2 instance that go on while this computer is off. A profile and a private subnet with
+          a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
         </div>
         <div style={GRID}>
@@ -873,11 +875,11 @@ function ConfigForm({ config, data, org, set, changed }: {
           <Field label="remote.max_hours" hint="The instance stops after this, whatever happens.">
             {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}
           </Field>
-          <Field label="remote.agent_permissions" hint="Nobody is at a terminal to answer the agent's prompts: file edits run without asking; with Ask, every other tool call is asked on your mobile device (Telegram), else it is refused; Every tool runs everything. Default: Ask with Telegram set up.">
+          <Field label="remote.agent_permissions" hint="Nobody is at a terminal to answer the agent's prompts: file edits run without asking; with Ask, every other tool call is asked on your mobile device (Telegram), else it is refused; Every tool runs everything. Default: Ask with Telegram set up, unless Cursor's or Kiro's own CLI runs (no agent), which cannot ask.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'agent_permissions']) ?? '')}
                 onChange={(v) => set(['remote', 'agent_permissions'], v || undefined)}
-                configValue={config.remote.agent_permissions ?? (getPath(data, ['channel', 'type']) ?? config.channel.type ? 'ask' : 'edits')}
+                configValue={config.remote.agent_permissions ?? ((getPath(data, ['channel', 'type']) ?? config.channel.type) && !nativeCli ? 'ask' : 'edits')}
                 defaultTag="default" options={[{ value: 'ask', label: 'Ask on your mobile device' },
                                                { value: 'edits', label: 'File edits only' },
                                                { value: 'all', label: 'Every tool' }]} />
@@ -895,7 +897,7 @@ function ConfigForm({ config, data, org, set, changed }: {
             <Field label="remote.spot" hint="Spot capacity: cheaper; an interruption stops the instance, and Bring back starts it again.">
               {bool(['remote', 'spot'], config.remote.spot)}
             </Field>
-            <Field label="remote.security_group" hint="Empty: made at the first start, with no inbound rule.">
+            <Field label="remote.security_group" hint="Empty: made at the first start, letting in only SSH from the VPC's EC2 Instance Connect Endpoint.">
               {text(['remote', 'security_group'], config.remote.security_group || 'made by cactus', { mono: true })}
             </Field>
             <Field label="remote.volume_gb" hint="The encrypted disk.">

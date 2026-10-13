@@ -196,7 +196,7 @@ def apply_remote(remote_id: str) -> dict[str, Any]:
             "elsewhere": str(outcome.elsewhere) if outcome.elsewhere else None}
 
 
-@router.post("/{remote_id}/destroy", summary="Terminate the instance (and the NAT gateway with the last one)")
+@router.post("/{remote_id}/destroy", summary="Terminate the instance (its spot request cancelled first)")
 def destroy_remote(remote_id: str) -> dict[str, Any]:
     layout = _layout()
     _checked(remote_id)
