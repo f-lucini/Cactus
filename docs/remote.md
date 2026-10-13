@@ -2,7 +2,7 @@
 
 A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it on your mobile device, in Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
 
-*Before using it for work:* your folder and AWS access go to another account, maybe in another region or country, and the AWS calls come from there. Check that this fits your organisation's guidelines and internal standards. Cactus is provided as is: its use within those rules is up to you, and its authors take no responsibility for its misuse.
+*Before using it for work:* your folder and AWS access can go to another AWS account that you configure, maybe in another region or country, and the AWS calls then come from there. Check that this fits your organisation's guidelines and internal standards. Cactus is provided as is: its use within those rules is up to you, and its authors take no responsibility for its misuse.
 
 ## Setting it up
 
