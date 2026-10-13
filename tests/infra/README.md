@@ -8,7 +8,7 @@ Throwaway machines that run every Cactus test on every platform: native Ubuntu, 
 - the VS Code extension in a real extension host: VS Code, then Cursor and Kiro (`ext-editors`);
 - the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches, and closes at stop; also no agent in Cursor and Kiro (the session's hooks for their own AI are in the container), and both agents together in VS Code.
 
-They are the only place these tests run. A developer machine runs the unit tests at most. The traps found so far, and why things are as they are: [tests/README.md](../README.md).
+**Not needed for a contribution.** A change needs its tests on your own platform ([Tests for a change](../../docs/contributing.md#tests-for-a-change)) and the checks GitHub's Linux runner makes on every pull request ([GitHub's runner](#githubs-runner)). These machines are worth their cost only for a change to what differs from one platform or device to another: the container engine, how an editor attaches and closes, the host's paths, processes and desktop. The traps found so far, and why things are as they are: [tests/README.md](../README.md).
 
 **These tests are never run unless the user asks for them.** They create billable resources in an AWS account. Before creating anything, whoever runs them (a person or a coding agent) must:
 
@@ -27,7 +27,7 @@ They are the only place these tests run. A developer machine runs the unit tests
 - [macOS on Scaleway](#macos-on-scaleway)
 - [Step by step](#step-by-step)
 - [Cleanup](#cleanup)
-- [Later: GitHub-hosted runners](#later-github-hosted-runners)
+- [GitHub's runner](#githubs-runner)
 
 ## What is created
 
@@ -194,7 +194,7 @@ Some refresh tokens are single-use. A machine that refreshes one, for example Ki
 
 ## macOS on Scaleway
 
-Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac mini M2 (16 GB) costs 0.17 €/h, about 4 € for those 24 hours, against about 17 $ for an EC2 Mac host (Scaleway's prices, October 2026: check [scaleway.com/en/pricing/apple-silicon](https://www.scaleway.com/en/pricing/apple-silicon/)). The M1 is cheaper, but its 8 GB leave colima 4 GB (it gets half the Mac's memory) and little for the editors. Mac minis are often out of stock, every type at once at times: the API's server types say so (`no_stock`), and an order then fails.
+Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac mini M2 (16 GB) costs 0.17 €/h, about 4 € for those 24 hours, against about 17 $ for an EC2 Mac host (Scaleway's prices, October 2026: check [scaleway.com/en/pricing/apple-silicon](https://www.scaleway.com/en/pricing/apple-silicon/)). The M1 is cheaper, but its 8 GB leave colima 4 GB (it gets half the Mac's memory) and little for the editors. Availability is limited: Mac minis are often out of stock, every type at once at times, for hours. The API's server types say so (`no_stock`), and an order then fails.
 
 `scripts/scaleway-mac.sh` orders the Mac through Scaleway's API and **flags it for deletion as soon as its 24 hours end**: a forgotten Mac costs one day, not a month. Within those 24 hours, `full-run.sh --platforms scaleway` reuses it. The code and the results go through the AWS run's bucket, so `terraform apply` must have run, even with no AWS instance enabled.
 
@@ -202,7 +202,7 @@ Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac 
 
 In the [Scaleway console](https://console.scaleway.com):
 
-1. **Account and billing.** Create the account, add a payment method, and agree to the Bare Metal and macOS licence conditions.
+1. **Account and billing.** Create the account, add a payment method (Scaleway does not accept prepaid or reloadable cards), and agree to the Bare Metal and macOS licence conditions.
 2. **Project.** Create a project `cactus-tests`. Note its ID (*Project settings*).
 3. **IAM application**, a robot identity that is not you. Under *IAM > Applications*, create `cactus-tests-runner`.
 4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else. Check that the policy's **principal** is the application: a policy without one gives the key nothing, and ordering fails with `403 permissions_denied`.
@@ -340,11 +340,8 @@ aws resourcegroupstaggingapi get-resources --tag-filters Key=Project,Values=cact
 
 A Scaleway Mac mini deletes itself at its `deletable_at` (`scaleway-mac.sh info`).
 
-## Later: GitHub-hosted runners
+## GitHub's runner
 
-Once the repository is public, GitHub's hosted runners are free for it. They can take over every suite except two:
+`.github/workflows/tests.yml` runs on GitHub's Linux runner at every push and pull request: the unit tests, the type checks, the Web UI's build and its browser tests that need no Docker. That, with the tests on your own platform, is what a contribution needs.
 
-- the end-to-end scenarios on macOS: the macOS runners have no nested virtualization, so no colima;
-- those on Windows: the Windows runners have no WSL 2, which Cactus needs there.
-
-Those two would stay here, or move to these machines registered as self-hosted runners. Not set up yet.
+GitHub's other runners cannot take over what these machines do: the macOS runners have no nested virtualization, so no colima, and the Windows runners have no WSL 2, which Cactus needs there.
