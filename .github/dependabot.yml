@@ -1,0 +1,16 @@
+# Keeps the workflows' actions, pinned to a commit, up to date: one pull
+# request a month for all of them, and only for releases a week old, so a
+# compromised release has time to be noticed first (docs/development.md,
+# "CI security"). Vulnerable dependencies are Dependabot's security updates,
+# turned on in the repository's settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

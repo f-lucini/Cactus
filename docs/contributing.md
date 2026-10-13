@@ -38,7 +38,7 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 Standard open-source analysers, configured in the repository (`pyproject.toml`, `.hadolint.yaml`). Install them in a virtual environment of their own, apart from Cactus's (semgrep pins libraries the Web UI's server also uses):
 
 ```bash
-python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit semgrep cfn-lint shellcheck-py hadolint-py
+python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit semgrep cfn-lint shellcheck-py hadolint-py zizmor
 export PATH=~/venv-lint/bin:$PATH
 ```
 
@@ -54,8 +54,9 @@ Then, from the repository's root, each should report nothing (GitHub's runner ch
 | Shell scripts | `shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd` and `shellcheck -s bash -S warning tests/infra/scripts/*.sh` |
 | Dockerfiles | `hadolint` on each `Dockerfile` (`git ls-files '*Dockerfile'`) |
 | npm dependencies | `npm audit` in `ui/web` and `ui/vscode-extension` |
+| GitHub workflows | `zizmor --offline .github` |
 
-A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
+A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck), `# zizmor: ignore[<audit>]` (zizmor). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
 
 ## Adding a sign-in mode, an agent or an editor
 

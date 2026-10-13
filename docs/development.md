@@ -10,6 +10,8 @@ For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where
 - [Web UI and extension tests](#web-ui-and-extension-tests)
 - [Platform test runs](#platform-test-runs)
 - [Working on the Web UI and the extension](#working-on-the-web-ui-and-the-extension)
+- [Documentation site](#documentation-site)
+- [CI security](#ci-security)
 - [Releases](#releases)
 - [Handling a vulnerability report](#handling-a-vulnerability-report)
 - [Adding an agent, an editor or a platform](#adding-an-agent-an-editor-or-a-platform)
@@ -166,6 +168,26 @@ python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then h
 The pages and the search come from the same code as the API's (`api/routes/docs.py`), written once as JSON. The search runs in the browser (`ui/web/src/docs-site/search.ts`) and follows the API's: change both together. `tests/test_docs_site.py` checks that the site holds the API's pages and nothing of the host.
 
 To publish: in the GitHub repository, **Settings → Pages → Source: GitHub Actions**. `.github/workflows/docs-site.yml` then builds and deploys the site at every push to `main` that touches the documentation or the Web UI. Run it manually from the Actions tab.
+
+## CI security
+
+The workflows in `.github/workflows` run code from pull requests, so they hold nothing worth stealing, and what they run is pinned:
+
+- **No secrets and a read-only token.** `tests.yml` gets `contents: read` and no secrets, and `actions/checkout` does not leave the token in `.git/config`, where the code under test could read it. Only the documentation site's deploy job may write, to Pages, from the `github-pages` environment. A step that needs a secret or a write permission goes in a workflow of its own that never runs a pull request's code: never `pull_request_target` or `workflow_run` with a checkout of the pull request.
+- **No cache.** A cache written by one run is read by the next, on other branches too; the installs take a minute without one.
+- **Pinned.** Actions by full commit SHA, with the release in a comment; Dependabot (`.github/dependabot.yml`) proposes the updates once a month, for releases at least a week old: read the actions' release notes before merging. The analysers, Playwright and the Dev Containers CLI by version; npm packages from the lock files, with `--ignore-scripts` (no package's install script is needed to build or test). Cactus's own Python dependencies are installed from `pyproject.toml`'s ranges, as users install them, so the runner tests what users get.
+- **Checked.** The static analysis job runs `zizmor` on the workflows. Change a workflow only with it clean.
+
+Once, in the repository's settings on GitHub:
+
+| Where | What |
+|---|---|
+| Actions → General | Workflow permissions: **Read repository contents**, and **Allow GitHub Actions to create and approve pull requests** off. Fork pull request workflows: approval required for every outside contributor. Actions allowed: GitHub's own, pinned to a full-length commit SHA. |
+| Rules → Rulesets | On `main`: pull requests only, the five jobs of `tests.yml` required, no force push or deletion. On tags `v*`: no update or deletion ([Releases](#releases)). |
+| Environments → `github-pages` | Deployment branches: `main` only. |
+| Code security | Dependabot alerts and security updates, secret scanning with push protection, CodeQL default setup, and private vulnerability reporting ([below](#handling-a-vulnerability-report)). |
+
+The settings' names change from time to time on GitHub's side: what matters is what each row asks for.
 
 ## Releases
 
