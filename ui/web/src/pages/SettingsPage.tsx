@@ -420,8 +420,6 @@ function ConfigForm({ config, data, org, set, changed }: {
   };
   // What the remote section shows depends on the way the session's credentials come.
   const credentials = String(getPath(data, ['remote', 'credentials']) ?? config.remote.credentials ?? 'user');
-  const companionReady = !!(config.channel.type && (getPath(data, ['channel', 'companion']) ?? config.channel.companion)
-    && config.channel.companion_paired);
   // The section in view, marked in the links (the first one whose top is in the upper part of the window).
   const [current, setCurrent] = useState(SECTIONS[0][0]);
   useEffect(() => {
@@ -841,7 +839,7 @@ function ConfigForm({ config, data, org, set, changed }: {
 
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Sessions on an EC2 instance that go on while this computer is off. A profile and a private subnet with
+          Experimental. Sessions on an EC2 instance that go on while this computer is off. A profile and a private subnet with
           a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
           Your folder and AWS access go to that account and region: check first that this fits your organisation's guidelines. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
@@ -861,8 +859,8 @@ function ConfigForm({ config, data, org, set, changed }: {
             )}
           </Field>
           {credentials === 'user' && (
-            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion (section Mobile), and renews itself while that sign-in lasts. Default: on once the companion is set up.">
-              {bool(['remote', 'mobile_signin'], config.remote.mobile_signin ?? companionReady)}
+            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion (section Mobile), and renews itself while that sign-in lasts. Off by default: signing in before the start, with a long enough session, is safer.">
+              {bool(['remote', 'mobile_signin'], config.remote.mobile_signin)}
             </Field>
           )}
           {credentials === 'role' && (
@@ -916,7 +914,7 @@ function ConfigForm({ config, data, org, set, changed }: {
 
       <Section n={8}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Telegram: local sessions' notifications; for remote sessions the agent's replies, your next instruction,
+          Experimental. Telegram: local sessions' notifications; for remote sessions the agent's replies, your next instruction,
           your answers, and the AWS sign-in on your mobile device (the companion).
         </div>
         <ChannelSetup paired={!!config.channel.paired} authenticator={!!config.channel.authenticator}

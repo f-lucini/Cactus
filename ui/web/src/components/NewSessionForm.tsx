@@ -578,7 +578,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 <label style={{ ...s.row, gap: 8, cursor: config?.remote?.profile ? 'pointer' : 'not-allowed', opacity: config?.remote?.profile ? 1 : 0.55 }}>
                   <input type="radio" name="where" checked={remote} disabled={!config?.remote?.profile}
                     onChange={() => { setRemote(true); setPlan(null); }} />
-                  <span>A remote instance{config?.remote?.profile ? <> (profile <code style={s.mono}>{config.remote.profile}</code>)</> : ''}</span>
+                  <span>A remote instance (experimental){config?.remote?.profile ? <> (profile <code style={s.mono}>{config.remote.profile}</code>)</> : ''}</span>
                 </label>
               </div>
             )}

@@ -1,6 +1,6 @@
 # Remote sessions
 
-A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it on your mobile device, in Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
+*Experimental.* A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it on your mobile device, in Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
 
 *Before using it for work:* your folder and AWS access can go to another AWS account that you configure, maybe in another region or country, and the AWS calls then come from there. Check that this fits your organisation's guidelines and internal standards. Cactus is provided as is: its use within those rules is up to you, and its authors take no responsibility for its misuse.
 
@@ -25,7 +25,7 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
 
 ## The session's AWS credentials
 
-`remote.credentials` (Settings › Remote):
+There are two ways, `remote.credentials` (Settings › Remote): the instance uses your own temporary credentials, with nothing to set up, until your profiles' session ends; or a role of its own, trusted by the cactus role of each account, set up once, for as long as the session.
 
 | | `user` (default): yours | `role`: the instances' role |
 |---|---|---|
@@ -35,7 +35,9 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
 
 **Yours.** Your SSO login never leaves your computer, and an IAM user's keys go as a session token. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`).
 
-**Renewed from your mobile device** (`remote.mobile_signin`, with yours). About 20 minutes before your credentials end, the session sends a link in its chat. You sign in to AWS on your mobile device, in the companion, a Telegram Mini App of your own, and the session renews its access by itself while that sign-in lasts. It is on by default once the companion is set up: [Telegram › the companion](telegram.md#the-companion-signing-in-on-your-mobile-device). It needs session profiles that sign in with IAM Identity Center, all on one portal. Like the AWS CLI's, that sign-in reaches every account and role you have in that Identity Center.
+**Renewed from your mobile device** (`remote.mobile_signin`, with yours): off by default. The safer way, for your own sessions, is to sign in (`aws sso login`) before starting one: its credentials then last your permission set's session duration, and if that is too short for your work, your administrator can make it longer in IAM Identity Center (up to 12 hours).
+
+You can still sign in from your mobile device before they end. About 20 minutes before, the session sends a link in its chat. It opens the companion, a Telegram Mini App of your own, paired with your computer, where you sign in to your AWS access portal as usual; you send its reply back in the chat, sealed so that only this session can read it. The session then renews its access by itself while that sign-in lasts, and logs it out at its end. It needs the companion set up ([Telegram › the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) and session profiles that sign in with IAM Identity Center, all on one portal. Why it is off by default: like the AWS CLI's, that sign-in reaches every account and role you have in that Identity Center, and the instance holds it while it lasts.
 
 **The instances' role** is set up once, by whoever deploys the cactus role:
 
@@ -205,6 +207,5 @@ Prices: the AWS pricing pages for your region.
 | *… needs one inbound rule: TCP 22 from …* | `remote.security_group` must let in SSH from the endpoint's group, and nothing else. |
 | Bring back fails with `Client.InvalidKMSKey` | The disk key is disabled, scheduled for deletion, or you are not its owner (another user, another role). |
 | The endpoint cannot be made | A VPC takes one EC2 Instance Connect Endpoint, an account five per region: reuse the VPC's, or free one. |
-| *no sign-in from your mobile device for this session* | The mobile sign-in is on by default but cannot apply (a profile without IAM Identity Center, two portals, a companion paired before the portal was added): the session uses your credentials until they end. |
 
 How it works inside: [design/remote.md](design/remote.md).

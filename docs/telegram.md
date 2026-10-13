@@ -1,6 +1,6 @@
 # Telegram
 
-Cactus reaches you on your mobile device, in Telegram:
+*Experimental.* Cactus reaches you on your mobile device, in Telegram:
 
 - **Local sessions:** their notifications (`channel.notify`).
 - **[Remote sessions](remote.md):** the agent's replies, your next instruction, permission requests, the session's commands; and, before your credentials end, a sign-in to AWS in the companion, a Telegram Mini App of your own.
@@ -28,7 +28,7 @@ What you can do from the chat during a remote session: [From your mobile device]
 
 ## The companion: signing in on your mobile device
 
-A remote session with your credentials has them until your profiles' session ends. With the companion, it asks you, about 20 minutes before, to sign in to AWS on your mobile device, the way `aws sso login` signs you in on a computer. The session then renews its access by itself while that sign-in lasts, and logs it out at its end. Once the companion is set up, this is on for every remote session with your credentials (`remote.mobile_signin`, Settings › Remote).
+A remote session with your credentials has them until your profiles' session ends. With the companion, it asks you, about 20 minutes before, to sign in to AWS on your mobile device, the way `aws sso login` signs you in on a computer. The session then renews its access by itself while that sign-in lasts, and logs it out at its end. It is off by default: turn on `remote.mobile_signin` (Settings › Remote) once the companion is set up. Signing in before a session starts, with a long enough session duration, is the safer way: [why](remote.md#the-sessions-aws-credentials).
 
 **What you need:**
 

@@ -454,7 +454,7 @@ class RemoteConfig:
     also when the session's source credentials end (otherwise the agent goes
     on without AWS). `credentials` picks where they come from (the user's,
     or the instances' trusted role); with the user's, `mobile_signin` renews
-    them by a sign-in on the mobile device (None: when the companion is set).
+    them by a sign-in on the mobile device (off unless set).
     """
 
     profile: Optional[str] = None
@@ -470,7 +470,7 @@ class RemoteConfig:
     agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
     credentials: str = "user"
-    mobile_signin: Optional[bool] = None
+    mobile_signin: bool = False
     disk_key: str = "cactus"
 
     @property

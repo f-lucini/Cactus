@@ -30,7 +30,7 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 - [Using the terminal](docs/cli.md): every command and option, or [the Web UI and VS Code](docs/ui.md).
 - [Session policies](docs/session-policies.md): what a session may do, and [how the agent asks for more](docs/permission-requests.md).
 - [Reports and monitoring](docs/reports.md): what a session did, live alerts and the budget.
-- [Remote sessions](docs/remote.md): the agent on an EC2 instance while your computer is off, followed and answered from your mobile device on [Telegram](docs/telegram.md).
+- [Remote sessions](docs/remote.md) (experimental): the agent on an EC2 instance while your computer is off, followed and answered from your mobile device on [Telegram](docs/telegram.md) (experimental).
 - [Configuration](docs/configuration.md): every setting, then [Platforms](docs/platforms.md) and [Troubleshooting](docs/troubleshooting.md).
 - [Updating](docs/updating.md): how you learn of a release, and `cactus update`, which checks its signature and asks first.
 

@@ -32,7 +32,7 @@ The session's AWS credentials, two ways (`remote.credentials`):
   sent to the instance's memory. They end with their profile's session (an
   Identity Center permission set: 1 to 12 hours); the agent then goes on
   without AWS, or the session ends (`remote.end_with_credentials`). With
-  `remote.mobile_signin`, before they end the session asks for an IAM
+  `remote.mobile_signin` (off unless set), before they end the session asks for an IAM
   Identity Center sign-in on the user's mobile device, in the Telegram
   companion (companion.py), and gets a token of its own, renewed while that
   sign-in lasts and logged out at its end. The computer sends a request only
@@ -1160,14 +1160,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     ends_by = started + timedelta(hours=remote.max_hours)
     signin = None
     if profiles and mobile_signin_on(config, layout):
-        try:
-            signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by)
-        except RemoteError as e:
-            if config.remote.mobile_signin:  # asked for: refused; on by default only: said, and off
-                raise
-            bundle.notes.append(f"no sign-in from your mobile device for this session ({e})")
-        else:
-            _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
+        signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by)
+        _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
@@ -1231,16 +1225,18 @@ def agent_permissions_of(config: Config) -> str:
 
 def mobile_signin_on(config: Config, layout: Layout) -> bool:
     """
-    `remote.mobile_signin`: True and False as set; unset, on when the
-    companion is set up (channel.companion, paired). The user way only.
+    `remote.mobile_signin`: off unless set, the safer default: a session
+    that ends with the credentials it was given carries no token that
+    reaches every account of the user's Identity Center. The user way only;
+    set, it needs the companion (channel.companion, paired).
     """
     from .companion import Pairing
 
     remote = config.remote
-    if remote.credentials != "user" or remote.mobile_signin is False or config.no_aws:
+    if remote.credentials != "user" or not remote.mobile_signin or config.no_aws:
         return False
     ready = config.channel.enabled and bool(config.channel.companion) and Pairing.load(layout.channel) is not None
-    if remote.mobile_signin and not ready:
+    if not ready:
         raise RemoteError("remote.mobile_signin needs the Telegram companion: channel.type, channel.companion, "
                           "and its pairing (cactus channel companion, or Settings › Mobile)")
     return ready

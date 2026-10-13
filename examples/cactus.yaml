@@ -246,7 +246,7 @@ budget:
 #   profile: my-sandbox                     # the account that runs the instances: best, one only you reach
 #   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
 #   credentials: user                       # user (yours) or role (cactus setup --remote)
-#   mobile_signin: null                     # user only: renewed on your mobile device (null: once the companion is set up)
+#   mobile_signin: false                    # user only: renewed on your mobile device (the companion)
 #   instance_profile: null                  # role only (cactus setup remote)
 #   security_group: null                    # made at the first start: SSH from the endpoint only
 #   disk_key: cactus                        # cactus (your own KMS key), account, or a key's ARN or alias

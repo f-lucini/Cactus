@@ -642,11 +642,11 @@ class TestMobileSignIn:
                                             instance_account="222222222222",
                                             identities={p: ("111111111111", self.ARN) for p in profiles})
 
-    def test_on_once_the_companion_is_set_up(self, layout, tmp_path, monkeypatch):
+    def test_on_when_asked_for(self, layout, tmp_path, monkeypatch):
         from cactus.companion import Pairing, b64u, session_key, unb64u
-        assert self.bundle(layout, tmp_path, monkeypatch, name="s0").data["signin"] is None  # no pairing yet: off
         pairing = Pairing.create(layout.channel, [(self.START, "eu-west-1")], "acme_bot")
-        bundle = self.bundle(layout, tmp_path, monkeypatch)
+        assert self.bundle(layout, tmp_path, monkeypatch, name="s0").data["signin"] is None  # off unless set
+        bundle = self.bundle(layout, tmp_path, monkeypatch, mobile=True)
         signin = bundle.data["signin"]
         assert bundle.data["credentials"] == "user" and (bundle.secret / "aws" / "dev.json").is_file()
         assert signin["link"].startswith("https://t.me/acme_companion_bot/signin?startapp=")
@@ -658,11 +658,9 @@ class TestMobileSignIn:
         assert b64u(pairing.key) not in json.dumps(bundle.data) + key  # the shared key stays on the computer
         assert self.bundle(layout, tmp_path, monkeypatch, name="s1", mobile=False).data["signin"] is None
 
-    def test_by_default_what_cannot_be_renewed_is_said_not_refused(self, layout, tmp_path, monkeypatch):
+    def test_what_cannot_be_renewed_is_refused(self, layout, tmp_path, monkeypatch):
         from cactus.companion import Pairing
         Pairing.create(layout.channel, [(self.START, "eu-west-1")], "acme_bot")
-        bundle = self.bundle(layout, tmp_path, monkeypatch, profiles=("dev", "keys"))
-        assert bundle.data["signin"] is None and any("mobile device" in n for n in bundle.notes)
         with pytest.raises(remote_module.RemoteError, match="does not sign in with IAM Identity Center"):
             self.bundle(layout, tmp_path, monkeypatch, profiles=("dev", "keys"), name="s2", mobile=True)
 
@@ -684,7 +682,7 @@ def test_the_mobile_sign_in_settings():
     config = Config._from_dict({"remote": {"profile": "sandbox", "mobile_signin": True},
                                 "channel": {"type": "telegram", "companion": "https://t.me/acme_companion_bot/signin"}})
     assert config.remote.mobile_signin is True and config.channel.companion.endswith("/signin")
-    assert Config._from_dict({"remote": {"profile": "sandbox"}}).remote.mobile_signin is None  # automatic
+    assert Config._from_dict({"remote": {"profile": "sandbox"}}).remote.mobile_signin is False  # off unless set
     for bad in ({"credentials": "phone"}, {"mobile_signin": "sometimes"}):
         with pytest.raises(ValueError, match="remote"):
             Config._from_dict({"remote": bad})

@@ -143,7 +143,7 @@ export interface RemoteConfig {
   /** user: the user's temporary credentials; role: the instances' role. */
   credentials: 'user' | 'role';
   /** The user's way: renewed by a sign-in on the mobile device (null: when the companion is set up). */
-  mobile_signin: boolean | null;
+  mobile_signin: boolean;
   /** cactus (the user's own KMS key), account (the account's EBS key), or a key's ARN or alias. */
   disk_key: string;
 }

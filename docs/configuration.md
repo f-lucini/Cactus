@@ -132,7 +132,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.profile` | none | The account that runs the instances |
 | `remote.subnet` | none (required) | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only |
 | `remote.credentials` | `user` | `user`: your temporary credentials; `role`: the instances' role, trusted by the cactus role of each account ([the two ways](remote.md#the-sessions-aws-credentials)) |
-| `remote.mobile_signin` | on once the companion is set up | With `user`: before your credentials end, a sign-in on your mobile device renews them ([the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) |
+| `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your mobile device renews them ([the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) |
 | `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
 | `remote.security_group` | made at the first start | One that lets in only SSH from the VPC's EC2 Instance Connect Endpoint |
 | `remote.disk_key` | `cactus` | What encrypts the instance's disk: `cactus` (a KMS key of yours that only you may use, made once), `account` (the account's default EBS key), or a KMS key's ARN or alias |
