@@ -2,7 +2,7 @@
 
 A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it on your mobile device, in Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
 
-*Before using it for work:* a remote session takes your folder and AWS access (your credentials, or a role's) to an instance in another account, possibly in another region and country, and its AWS calls come from that instance's network, not from your computer. Check that this fits your organisation's guidelines and internal standards first: which accounts may hold its code and credentials, from where its accounts may be reached, and how cross-account access is to be set up. Cactus is provided as is, with no warranty (MIT license); using it within those rules is up to you, and its authors take no responsibility for its misuse.
+*Before using it for work:* your folder and AWS access go to another account, maybe in another region or country, and the AWS calls come from there. Check that this fits your organisation's guidelines and internal standards. Cactus is provided as is (MIT license): its use within those rules is up to you, and its authors take no responsibility for its misuse.
 
 ## Setting it up
 
@@ -48,7 +48,7 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
   In a setup file: `remote: my-sandbox=CactusRemoteHost`. When the role exists already, `--remote` also takes its ARN.
 - **For cactus roles deployed before:** `cactus setup remote --remote PROFILE=ROLE --roles-in <profile>` deploys the instances' role, finds the cactus roles that profile deployed (stacks and StackSets), and asks before updating each one's trust.
 
-*Check with your organisation first:* when the instances' account is not one of the sessions' accounts, every session assumes their cactus role from another account, and from another organisation when the instances' account is outside yours (a personal account, say). That trust is reported as external access (IAM Access Analyzer, for instance), may be refused by the organisation's policies, and stands out in its audits. Set it up only where your organisation's guidelines allow it; the responsibility for how it is used is yours, as above.
+*Check with your organisation first:* from an account outside it (a personal one, say), the sessions assume the cactus roles from another organisation, which its audits readily spot as external access. Set it up only where its guidelines allow it; the responsibility is yours. An organisation that wants to rule this out can block access from other organisations to its roles with a resource control policy (RCP).
 
 Then set `remote.credentials: role`. The trust admits only sessions named `claude-*` that carry a source identity; the session policy still applies, within the role's ceiling. Anyone allowed to launch an instance with that role in the instances' account (`ec2:RunInstances` and `iam:PassRole` on it) could assume the cactus roles that trust it, as any user: keep that account to cactus and to the people who may.
 
