@@ -77,3 +77,7 @@ Policies, container, mounts, journal and requests are the same on WSL, Linux and
 | Containers reaching the host's loopback (Docker Desktop, colima) | The Web UI's API requires [its token](overview.md#the-web-ui-and-its-tokens) |
 | Logins on the Windows side of WSL, the macOS Keychain | Windows `~/.claude` and `~/.codex` are read from WSL, the Keychain is not |
 | The editor's window on another OS (WSL) | Also closed from Windows, by its title |
+
+**Windows only through WSL.** Cactus once ran in Windows' own Python, with Podman on WSL 2, and passed the same tests. It still needed WSL 2 for Podman's machine, and that machine and the NTFS bind mounts kept failing: the AWS CLI hanging in containers, the analysis sandbox refused, Codex's home on NTFS, mounted files open to everyone (so no SSH `StrictModes` and no `git.ssh_key`), no resource limits, containers unable to reach the Web UI's server, and processes stopped only by a hard kill. Running everything inside WSL removes all of it, with the editor still on Windows.
+
+**The recommended engines are licence-free** (Docker Engine, colima); Docker Desktop works where your organization has the licence.

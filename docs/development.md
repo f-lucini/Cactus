@@ -1,6 +1,6 @@
 # Development
 
-For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where things are, and [PROMPT.md](../PROMPT.md), the stories, decisions and security invariants. Each module's docstring explains its design.
+For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where things are, [Architecture and design](design/overview.md), the decisions and the [security invariants](design/overview.md#security-invariants), and [Contributing](contributing.md), what a change needs and the work still open. Each module's docstring explains its design.
 
 **Topics**
 
@@ -203,7 +203,7 @@ git add .github/release-signers && git commit -m "chore(release): the release si
 
 Each release:
 
-1. Set the version in `pyproject.toml` and `src/__init__.py`, update the statuses in `PROMPT.md`, commit.
+1. Set the version in `pyproject.toml` and `src/__init__.py`, update [Where help is most useful](contributing.md#where-help-is-most-useful) for what the release does, commit.
 2. Tag it, signed: `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/cactus-release" tag -s v0.3.0 -m "Cactus 0.3.0"`, check it with `git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag v0.3.0`, push `main` and the tag.
 3. On GitHub, make a release from the tag. Its notes **start with the main changes as bullets**: the Web UI's banner and Updates page show the first six, as plain text, so each bullet stands alone. A release that fixes a vulnerability has a `## Security` heading, which marks it as a security fix everywhere; say there what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
 

@@ -5,6 +5,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 **Topics**
 
 - [What is tested where](#what-is-tested-where)
+- [Where help is most useful](#where-help-is-most-useful)
 - [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Issues and pull requests](#issues-and-pull-requests)
 - [Tests for a change](#tests-for-a-change)
@@ -16,6 +17,19 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 
 Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
 
+## Where help is most useful
+
+What Cactus does not do yet, or has not been checked on yet. Each is a pull request of its own; for a large one, open an issue first to agree on the design.
+
+- **Agents, editors and sign-in**: Gemini CLI; JetBrains Gateway; the sign-in modes listed [below](#adding-a-sign-in-mode-an-agent-or-an-editor), and Claude on Bedrock's Mantle endpoint.
+- **Closing the window at stop** outside WSL, with Cursor signed in and Kiro's workspace trusted ([Support status](agents-and-editors.md#support-status)); Kiro's own AI signed in inside the container, and Cursor's hooks in its window, checked in the editor rather than only in the end-to-end suite.
+- **The container**: further hardening against reaching the host.
+- **Live monitoring**: alerts outside the Web UI, VS Code and the terminal (e-mail, chat).
+- **The journal**: telling a record the agent forged from a real one (today it can add records, not remove them).
+- **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
+- **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
+- **The VS Code extension**: the update banner the Web UI has, and an update that rebuilds it.
+
 ## Reporting a vulnerability
 
 Not in an issue: report it privately, on the repository's **Security** tab (**Report a vulnerability**). [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. A fix for a reported vulnerability is prepared in the advisory's private fork, not in a public pull request.
@@ -24,7 +38,10 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 
 - **An issue** says the platform, container engine, agent and editor, what you ran, and what you expected. Logs help: `~/.cactus/api.log` for the Web UI, the session's terminal output, the editor's Dev Containers log. Remove account ids, user names and tokens first.
 - **A pull request** does one thing, says why in its description, and keeps the user guide, the design pages and the tests in step with the code. Commits use conventional prefixes (`feat(area): …`, `fix(area): …`, `docs(area): …`).
-- **Security first.** A change must keep the security invariants: your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you. A change that needs a new listener, service or dependency says what needs it.
+- **Security first.** A change must keep the [security invariants](design/overview.md#security-invariants): your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you.
+- **Simple, but secure.** The simplest design that keeps the invariants wins. A change that needs a new listener, service, daemon or dependency says what needs it, and a design that needs more complexity is proposed in an issue, with its options, before it is built.
+- **Design decisions** ([Architecture and design](design/overview.md), including [what Cactus does not do](design/overview.md#what-cactus-does-not-do)) change on purpose, not along the way: a pull request that finds one wrong or impossible says why, and what it proposes instead.
+- **Done** means: the tests below pass, the user guide and the design pages say what the code does, and the pull request says what was built, how it was tested and its known limits.
 
 ## Tests for a change
 

@@ -6,7 +6,7 @@ Cactus is, at this stage, a personal project, offered without any guarantee of s
 
 Report it privately on GitHub: the repository's **Security** tab → **Report a vulnerability**. Please include:
 
-- what an agent, a container, a web page or another local user can do that it should not (the [security invariants](PROMPT.md) say what Cactus promises);
+- what an agent, a container, a web page or another local user can do that it should not (the [security invariants](docs/design/overview.md#security-invariants) say what Cactus promises);
 - the steps or a proof of concept, and the Cactus version (`git describe --tags`), platform, agent and editor.
 
 Remove account ids, tokens and anything else of yours first, and test only on your own machine and your own AWS accounts.
