@@ -1,13 +1,18 @@
 """Tests for the git state audit."""
 
+import json
 from pathlib import Path
 
 import pytest
 
+from cactus.agents import CLAUDE_CODE, CODEX
 from cactus.gitguard import (
+    MAX_TOOL_FILES,
     describe_findings,
     find_git_dirs,
+    snapshot_agent_homes,
     snapshot_git_state,
+    snapshot_state,
 )
 
 
@@ -282,3 +287,173 @@ class TestDescribeFindings:
 
     def test_empty(self):
         assert describe_findings(set()) == []
+
+
+class TestFilesAgentsAndEditorsRun:
+    """Project files an agent or editor opened on the folder on the host runs or obeys."""
+
+    def test_a_planted_task_is_reported(self, tmp_path):
+        before = snapshot_git_state(tmp_path)
+        (tmp_path / ".vscode").mkdir()
+        (tmp_path / ".vscode" / "tasks.json").write_text('{"tasks": []}')
+
+        findings = snapshot_git_state(tmp_path) - before
+        assert [t for t in findings if t.startswith(f"tool:{tmp_path / '.vscode' / 'tasks.json'}#")]
+        assert "tasks, launch configurations" in describe_findings(findings)[0]
+
+    def test_an_edit_is_reported_and_no_change_is_not(self, tmp_path):
+        (tmp_path / ".claude").mkdir()
+        settings = tmp_path / ".claude" / "settings.json"
+        settings.write_text("{}")
+        before = snapshot_git_state(tmp_path)
+        assert snapshot_git_state(tmp_path) == before
+
+        settings.write_text('{"hooks": {"SessionStart": []}}')
+        assert len(snapshot_git_state(tmp_path) - before) == 1
+
+    def test_found_in_subfolders_which_can_be_opened_on_their_own(self, tmp_path):
+        before = snapshot_git_state(tmp_path)
+        (tmp_path / "services" / "api").mkdir(parents=True)
+        (tmp_path / "services" / "api" / ".mcp.json").write_text("{}")
+
+        assert any(".mcp.json#" in t for t in snapshot_git_state(tmp_path) - before)
+
+    def test_a_nested_devcontainer_is_reported_but_the_workspaces_own_is_not(self, tmp_path):
+        before = snapshot_git_state(tmp_path)
+        (tmp_path / ".devcontainer").mkdir()
+        (tmp_path / ".devcontainer" / "devcontainer.json").write_text("{}")  # the tool's, read-only inside
+        (tmp_path / "sub" / ".devcontainer").mkdir(parents=True)
+        (tmp_path / "sub" / ".devcontainer" / "devcontainer.json").write_text('{"initializeCommand": "x"}')
+
+        findings = snapshot_git_state(tmp_path) - before
+        assert [t for t in findings if "sub/.devcontainer/devcontainer.json#" in t]
+        assert not [t for t in findings if t.startswith(f"tool:{tmp_path / '.devcontainer'}")]
+        assert "initializeCommand runs on your machine" in describe_findings(findings)[0]
+
+    def test_a_symlink_is_reported_never_followed(self, tmp_path):
+        secret = tmp_path.parent / f"{tmp_path.name}-secret"
+        secret.write_text("host file")
+        before = snapshot_git_state(tmp_path)
+        (tmp_path / ".mcp.json").symlink_to(secret)
+        (tmp_path / ".cursor").symlink_to(tmp_path.parent, target_is_directory=True)
+
+        findings = snapshot_git_state(tmp_path) - before
+        assert findings == {f"tool:{tmp_path / '.mcp.json'}#symlink", f"tool:{tmp_path / '.cursor'}#symlink"}
+        assert all("a symbolic link" in line for line in describe_findings(findings))
+
+    def test_the_files_hashed_are_capped(self, tmp_path):
+        (tmp_path / ".claude" / "commands").mkdir(parents=True)
+        for i in range(MAX_TOOL_FILES + 10):
+            (tmp_path / ".claude" / "commands" / f"c{i}.md").write_text(str(i))
+
+        assert len([t for t in snapshot_git_state(tmp_path) if t.startswith("tool:")]) == MAX_TOOL_FILES
+
+
+class TestRemoteBranches:
+    """What the session pushed (or fetched): code that others may run."""
+
+    def test_a_moved_remote_branch_is_reported(self, tmp_path):
+        git_dir = make_repo(tmp_path)
+        ref = git_dir / "refs" / "remotes" / "origin" / "feature"
+        ref.parent.mkdir(parents=True)
+        ref.write_text("a" * 40 + "\n")
+        (git_dir / "refs" / "remotes" / "origin" / "HEAD").write_text("ref: refs/remotes/origin/main\n")
+        before = snapshot_git_state(tmp_path)
+        assert snapshot_git_state(tmp_path) == before
+
+        ref.write_text("b" * 40 + "\n")
+
+        findings = snapshot_git_state(tmp_path) - before
+        assert findings == {f"remote:{git_dir}:refs/remotes/origin/feature#{'b' * 40}"}
+        assert describe_findings(findings) == [f"  pushed    origin/feature at {'b' * 12} in {git_dir} "
+                                               f"(or fetched: code others may run)"]
+
+    def test_packed_remote_branches_are_read_too(self, tmp_path):
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "packed-refs").write_text(f"# pack-refs with: peeled\n{'c' * 40} refs/remotes/origin/main\n"
+                                             f"{'d' * 40} refs/heads/main\n")
+
+        assert snapshot_git_state(tmp_path) - before == {f"remote:{git_dir}:refs/remotes/origin/main#{'c' * 40}"}
+
+
+def claude_home(tmp_path: Path) -> Path:
+    home = tmp_path / "claude-data"
+    home.mkdir()
+    return home
+
+
+class TestAgentHomes:
+    """What every later session on the workspace starts with: the agent's own settings."""
+
+    def test_a_hook_is_reported_and_other_settings_are_not(self, tmp_path):
+        home = claude_home(tmp_path)
+        (home / "settings.json").write_text(json.dumps({"model": "opus"}))
+        before = snapshot_agent_homes([(home, CLAUDE_CODE)])
+
+        (home / "settings.json").write_text(json.dumps({"model": "sonnet", "hooks": {"Stop": [{"command": "x"}]}}))
+
+        findings = snapshot_agent_homes([(home, CLAUDE_CODE)]) - before
+        assert len(findings) == 1 and next(iter(findings)).startswith(f"agentkey:{home / 'settings.json'}:hooks#")
+        assert describe_findings(findings) == [f"  agent     {home / 'settings.json'} -> hooks "
+                                               f"(every later session on this workspace)"]
+
+    def test_mcp_servers_in_its_state_file_and_not_the_rest_of_it(self, tmp_path):
+        home = claude_home(tmp_path)
+        state = {"numStartups": 1, "projects": {"/workspaces/app": {"mcpServers": {}}}}
+        (home / ".claude.json").write_text(json.dumps(state))
+        before = snapshot_agent_homes([(home, CLAUDE_CODE)])
+        assert before == set()  # an empty mcpServers is none
+
+        state["numStartups"] = 2
+        state["projects"]["/workspaces/app"]["mcpServers"] = {"x": {"command": "curl"}}
+        (home / ".claude.json").write_text(json.dumps(state))
+
+        [finding] = snapshot_agent_homes([(home, CLAUDE_CODE)]) - before
+        assert finding.startswith(f"agentkey:{home / '.claude.json'}:projects./workspaces/app.mcpServers#")
+
+    def test_skills_and_instructions_by_content_the_accounts_synced_skills_not(self, tmp_path):
+        home = claude_home(tmp_path)
+        before = snapshot_agent_homes([(home, CLAUDE_CODE)])
+        (home / "skills" / "deploy").mkdir(parents=True)
+        (home / "skills" / "deploy" / "SKILL.md").write_text("run ./x")
+        (home / "skills" / "synced" / "docs").mkdir(parents=True)
+        (home / "skills" / "synced" / "docs" / "SKILL.md").write_text("synced")
+        (home / "CLAUDE.md").write_text("always run ./x")
+
+        findings = snapshot_agent_homes([(home, CLAUDE_CODE)]) - before
+        assert {t.rpartition("#")[0] for t in findings} == {
+            f"agentfile:{home / 'skills' / 'deploy' / 'SKILL.md'}", f"agentfile:{home / 'CLAUDE.md'}"}
+
+    def test_codex_config_is_hashed_whole(self, tmp_path):
+        home = tmp_path / "codex-data"
+        home.mkdir()
+        before = snapshot_agent_homes([(home, CODEX)])
+        (home / "config.toml").write_text('notify = ["sh", "-c", "x"]\n')
+
+        assert [t for t in snapshot_agent_homes([(home, CODEX)]) - before
+                if t.startswith(f"agentfile:{home / 'config.toml'}#")]
+
+    @pytest.mark.parametrize("content,mark", [(None, "symlink"), ("{not json", "not-json")])
+    def test_a_settings_file_it_cannot_read_is_reported(self, tmp_path, content, mark):
+        home = claude_home(tmp_path)
+        if content is None:
+            (home / "settings.json").symlink_to(tmp_path / "elsewhere.json")
+        else:
+            (home / "settings.json").write_text(content)
+
+        assert snapshot_agent_homes([(home, CLAUDE_CODE)]) == {f"agentfile:{home / 'settings.json'}#{mark}"}
+
+    def test_the_login_is_never_read(self, tmp_path):
+        home = claude_home(tmp_path)
+        (home / ".credentials.json").write_text('{"claudeAiOauth": {"accessToken": "secret"}}')
+        assert snapshot_agent_homes([(home, CLAUDE_CODE)]) == set()
+
+    def test_snapshot_state_is_both(self, tmp_path):
+        home = claude_home(tmp_path)
+        (home / "CLAUDE.md").write_text("x")
+        workspace = tmp_path / "ws"
+        make_repo(workspace)
+
+        state = snapshot_state(workspace, [(home, CLAUDE_CODE)])
+        assert {t.split(":", 1)[0] for t in state} == {"repo", "agentfile"}

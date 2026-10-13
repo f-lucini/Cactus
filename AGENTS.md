@@ -23,7 +23,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | Releases: the daily check for a new one, `cactus update` (signature against the installed version's signers) | `updates.py`, `api/routes/updates.py`, `ui/web/src/components/UpdateBanner.tsx`, `pages/UpdatesPage.tsx`; vulnerability reports: `SECURITY.md` |
 | Help assistant (Web UI): documentation sections picked on the host, the analyses' cheapest model | `assistant.py`, `sandbox/assistant-*`, `api/routes/assistant.py`, `ui/web/src/components/AssistantPanel.tsx` |
 | AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
-| Git: protection of the host's git, git inside the container (identity, tokens) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
+| Git: protection of the host's git, git inside the container (identity, tokens); the review of what runs outside the container (agent and editor files, the agent home, remote branches) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Network allowlist (egress proxy container) | `egress.py`, `egress-proxy/` |
 | Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `auth.py` the token, `security.py` the browser guards; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |
 

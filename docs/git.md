@@ -106,14 +106,23 @@ Git on your machine runs the hooks and some settings of its repositories. So tha
 
   ```
   ============================================================
-  GIT REVIEW: this session added or changed files that git runs on
-  YOUR HOST, outside the container:
+  GIT REVIEW: this session added or changed files that run
+  OUTSIDE ITS CONTAINER: git on your host, an agent or editor
+  you open on this folder there, the next session here:
   ============================================================
     hook      /home/me/project/tool/.git/hooks/post-checkout
     config    /home/me/project/tool/.git/config -> core.sshcommand
+    file      /home/me/project/.vscode/tasks.json (tasks, launch configurations and settings of VS Code, Cursor and Kiro)
+    agent     /home/me/.cactus/workspaces/3f9c0a1b2c3d/claude-data/settings.json -> hooks (every later session on this workspace)
+    pushed    origin/agent/fix at 3f2a9c1e0b7d in /home/me/project/.git (or fetched: code others may run)
   ```
 
-Nothing is moved or deleted (a legitimate `git init` looks the same): review the list before you run git there. The list comes at the end: **while a session runs, do not run git on your machine in that workspace, or in a linked worktree of its repository**; use the editor attached to the container, or [clone mode](#clone-mode). With [live monitoring](reports.md#live-monitoring) on, the same review runs at every check and alerts as soon as something appears. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
+- the same review covers what runs outside git, with your machine's access or a later session's:
+  - the files an agent or editor opened on the folder outside Cactus runs or obeys, anywhere in the workspace: `.claude/`, `.mcp.json`, `.codex/`, `.cursor/`, `.kiro/`, `.gemini/`, `.vscode/`, a `.devcontainer` other than the workspace's own (its `initializeCommand` runs on your machine), `.pre-commit-config.yaml` and lefthook's;
+  - the agent's settings kept for the next session on this workspace: hooks, MCP servers, permissions, instructions, skills;
+  - the remote branches that moved during the session: what it pushed (or fetched), which your CI, a colleague or another session may run.
+
+Nothing is moved or deleted (a legitimate `git init` or `.vscode/tasks.json` looks the same): review the list before you run git there, or open the folder with an agent or editor outside Cactus. The list comes at the end: **while a session runs, do not run git on your machine in that workspace, or in a linked worktree of its repository, nor open it with an agent or editor outside Cactus**; use the editor attached to the container, or [clone mode](#clone-mode). With [live monitoring](reports.md#live-monitoring) on, the same review runs at every check and alerts as soon as something appears. It is also in the session record and the activity report. A session whose process died gets the same review when `cactus stop <workspace>`, or the Web UI's server at its next start, cleans up after it.
 
 ## Clone mode
 
@@ -163,7 +172,8 @@ The copy costs the size of `.git` once per session. Requests need `cactus-perm`,
 
 - **The container can read the token or key.** `remotes` keeps an honest agent on the right repositories; the real limit is the token's scope and expiry. Protect your default branches on the server.
 - With the network allowlist, a git host on a port other than 443 is not reachable.
-- The activity report sees pushes only in the chat.
+- The activity report sees pushes only in the chat. The review at stop lists the remote branches that moved, without telling a push from a fetch, and misses a push that moves no remote branch (`git push <url>`).
+- Two running sessions that can push to the same repositories are found by the `remotes` of their tokens, not by the tokens themselves ([Several sessions at once](cli.md#several-sessions-at-once)).
 
 ## How it works
 

@@ -116,6 +116,15 @@ CLAUDE_USER_AGENT_PATTERNS = [
 
 # (event name pattern, reason). Deterministic: reported whatever the model says.
 HIGH_IMPACT_PATTERNS: list[tuple[re.Pattern, str]] = [
+    # First: code or settings that someone else runs later with their own
+    # access (a function's role, a pipeline, an instance, another session),
+    # the way a session gets something done beyond its own permissions.
+    (re.compile(r"^(UpdateFunctionCode|UpdateFunctionConfiguration|PublishLayerVersion|PutImage|"
+                r"(Create|Update)Document|UpdateDocumentDefaultVersion|PutParameter|(Create|Update)Association|"
+                r"(Create|Update)Project|(Create|Update)Pipeline|UpdateStateMachine|RegisterTaskDefinition|"
+                r"CreateLaunchTemplateVersion|ModifyLaunchTemplate|PutTargets|(Create|Update)Schedule|"
+                r"(Create|Execute)ChangeSet|PutSecretValue|UpdateSecret|GitPush|CreateCommit|PutFile)"),
+     "code or settings that other principals run"),
     (re.compile(r"^(Delete|Terminate|Purge|Release)"), "destructive"),
     (re.compile(r"^(Stop|Reboot|Disable|Deregister|Detach|Remove|Revoke)"), "service disruption"),
     (re.compile(r"^(Put|Delete)Bucket(Policy|Acl|PublicAccessBlock|Encryption|Lifecycle|Versioning|Logging)"), "S3 exposure or data protection"),
@@ -1132,7 +1141,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out.append(f"- Network (egress allowlist): **{sum(d['count'] for d in denied)}** refused connection(s)"
                    + (f" to {escape_md(', '.join(d['host'] for d in denied[:10]))}" if denied else ""))
     if s["git_findings"]:
-        out.append(f"- Git findings at stop: {escape_md('; '.join(s['git_findings']))}")
+        out.append(f"- Files that run outside the container, changed (review at stop): {escape_md('; '.join(s['git_findings']))}")
     for conflict in identity.get("conflicts") or []:
         out.append(f"- **Identity conflict**: {escape_md(conflict)}")
     if identity.get("user") and not identity.get("trusted"):

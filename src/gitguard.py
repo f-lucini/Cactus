@@ -1,20 +1,38 @@
 """
-Git state auditing for the workspace.
+Auditing what runs outside the container: the workspace's git state, the
+agents' and editors' project files, and the agent's home kept for the next
+session.
 
-The threat: code running inside the container writes to `.git` (hooks, config)
-and the *host* executes it later, when the user runs git in that workspace.
+The threat: code running inside the container writes files that something
+else runs later, with more than the session's access:
 
-This module never moves or deletes anything on the host. It takes a snapshot of
-the git state before and after the session and reports what changed, so the user
-can decide. Snapshots are plain sets of strings, which makes diffing trivial and
-keeps them JSON-serialisable for session metadata.
+- `.git` (hooks, config): the *host's* git runs them when the user runs git in
+  that workspace;
+- the project files of agents, editors and commit tools (`.claude/`,
+  `.mcp.json`, `.vscode/tasks.json`, `.cursor/`, `.kiro/`, a nested
+  `.devcontainer/`, `.pre-commit-config.yaml`...): an agent or editor opened on
+  the folder on the host runs or obeys them, with the host's credentials;
+- the agent's home, kept per workspace (hooks, MCP servers, permissions,
+  instructions): every later session on the workspace runs them, whatever
+  its profiles.
+
+This module never moves or deletes anything on the host. It takes a snapshot
+before and after the session (and at every check of live monitoring) and
+reports what changed, so the user can decide. Snapshots are plain sets of
+strings, which makes diffing trivial and keeps them JSON-serialisable for
+session metadata. Everything it reads was written by the container: no
+symlink is followed, sizes and counts are capped.
 """
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterator, Optional, Sequence
+
+from .agents import Agent
+from .journal import _read_regular
 
 
 # Config keys that let a repository run commands or redirect network/credentials
@@ -54,11 +72,39 @@ MAX_GIT_DIRS = 256
 MAX_HOOK_BYTES = 1024 * 1024
 MAX_POINTER_BYTES = 4096
 MAX_LINKED_WORKTREES = 64
+MAX_REMOTE_REFS = 256
+MAX_PACKED_REFS_BYTES = 1024 * 1024
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv"}
 
+# Files and directories of a workspace that something on the host runs or
+# obeys when the folder is opened there, outside the container, with what that
+# is. Anywhere in the workspace, since a subfolder can be opened on its own.
+# The container can write all of them; the workspace's own `.devcontainer` is
+# the exception (mounted read-only, and written by the tool at start).
+HOST_TOOL_FILES = {
+    ".claude": "Claude Code's project settings, hooks, commands and agents",
+    ".mcp.json": "MCP servers Claude Code starts",
+    ".codex": "Codex's project settings",
+    ".cursor": "Cursor's hooks, rules and MCP servers",
+    ".kiro": "Kiro's hooks, steering and MCP servers",
+    ".gemini": "Gemini CLI's settings",
+    ".vscode": "tasks, launch configurations and settings of VS Code, Cursor and Kiro",
+    ".devcontainer": "a dev container configuration: its initializeCommand runs on your machine",
+    ".devcontainer.json": "a dev container configuration: its initializeCommand runs on your machine",
+    ".pre-commit-config.yaml": "commands pre-commit runs at a commit",
+    "lefthook.yml": "commands lefthook runs at a commit",
+    ".lefthook.yml": "commands lefthook runs at a commit",
+}
+MAX_TOOL_FILES = 512
+MAX_TOOL_DEPTH = 4
+# The agent's settings files are parsed: .claude.json holds its whole state.
+MAX_SETTINGS_BYTES = 4 * 1024 * 1024
+MAX_SETTINGS_ENTRIES = 256
+
 # A section header, and what follows it on the same line (git accepts
 # `[alias] x = !cmd`).
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _SECTION_RE = re.compile(r'^\[([A-Za-z0-9.\-]+)(?:\s+"(.*?)")?\]\s*(.*)$')
 
 
@@ -74,11 +120,21 @@ def find_git_dirs(workspace_path: Path) -> list[Path]:
     would let container-written content steer host-side file access, so such
     entries are skipped entirely. Results are always inside `workspace_path`.
     """
+    return _scan(workspace_path)[0]
+
+
+def _scan(workspace_path: Path) -> tuple[list[Path], list[Path]]:
+    """One walk of the workspace: its git directories, and the HOST_TOOL_FILES entries in it."""
     workspace = workspace_path.resolve()
     git_dirs: list[Path] = []
+    tool_entries: list[Path] = []
     seen: set[Path] = set()
 
-    for root, dirs, _files in _walk(workspace):
+    for root, dirs, files in _walk(workspace):
+        for name in sorted(HOST_TOOL_FILES.keys() & (set(dirs) | set(files))):
+            if root == workspace and name == ".devcontainer":
+                continue
+            tool_entries.append(root / name)
         entry = root / ".git"
 
         if entry.is_symlink():
@@ -92,26 +148,34 @@ def find_git_dirs(workspace_path: Path) -> list[Path]:
         elif entry.is_file():
             resolved = _resolve_gitdir_pointer(entry, workspace)
 
-        if resolved is not None and resolved not in seen and _is_inside(resolved, workspace):
+        if resolved is not None and resolved not in seen and _is_inside(resolved, workspace) \
+                and len(git_dirs) < MAX_GIT_DIRS:
             seen.add(resolved)
             git_dirs.append(resolved)
-            if len(git_dirs) >= MAX_GIT_DIRS:
-                break
 
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        # The tool directories are hashed whole by _tree_findings.
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d not in HOST_TOOL_FILES]
 
-    return git_dirs
+    return git_dirs, tool_entries
+
+
+def snapshot_state(workspace_path: Path, agent_homes: Sequence[tuple[Path, Agent]] = ()) -> set[str]:
+    """Everything this module audits: the workspace's (snapshot_git_state) and the agents' homes'."""
+    return snapshot_git_state(workspace_path) | snapshot_agent_homes(agent_homes)
 
 
 def snapshot_git_state(workspace_path: Path) -> set[str]:
     """
-    Describe the executable-on-host parts of every repo in the workspace.
+    Describe the executable-on-host parts of the workspace: every repo's git
+    state, and the files agents and editors run (HOST_TOOL_FILES).
 
     Returns a set of opaque tokens, one per finding:
         "repo:<git-dir>"
         "hook:<path>:<sha256 prefix>"
         "config:<path>:<key>#<sha256 prefix of the value>"
         "commondir:<path>:<sha256 prefix>"
+        "tool:<path>#<sha256 prefix>" (or #symlink, never followed)
+        "remote:<git-dir>:<ref>#<commit>"
 
     Besides `config`, git reads two files of a git directory that the
     read-only mounts do not cover, because the container cannot be kept from
@@ -123,12 +187,22 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     where the user runs git, can be anywhere on the host. A symlink in their
     place is reported, never followed.
 
+    The remote-tracking branches (`refs/remotes/`) are not run by anything:
+    one that moved during the session is code the session pushed (or
+    fetched), which other sessions, CI or a colleague may fetch and run with
+    more access than this session had.
+
     Diffing two snapshots gives exactly what a session introduced or changed.
     """
     state: set[str] = set()
     workspace = workspace_path.resolve()
+    git_dirs, tool_entries = _scan(workspace_path)
 
-    for git_dir in find_git_dirs(workspace_path):
+    budget = [MAX_TOOL_FILES]
+    for entry in tool_entries:
+        _tree_findings(entry, "tool", state, budget)
+
+    for git_dir in git_dirs:
         state.add(f"repo:{git_dir}")
 
         hook_dirs = [git_dir / "hooks"]
@@ -139,6 +213,7 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
                     hooks_path = Path(value).expanduser()
                     hook_dirs.append(hooks_path if hooks_path.is_absolute() else git_dir.parent / hooks_path)
         _pointer_finding(git_dir / "commondir", state)
+        _remote_refs(git_dir, state)
 
         for linked in _linked_worktrees(git_dir):
             _pointer_finding(linked / "commondir", state)
@@ -153,6 +228,97 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
                 state.add(f"hook:{hook}:{_digest(hook)}")
 
     return state
+
+
+def snapshot_agent_homes(agent_homes: Sequence[tuple[Path, Agent]]) -> set[str]:
+    """
+    What in each agent home (the workspace's copy of ~/.claude or ~/.codex,
+    on the host) runs commands or instructs the agent in every later session
+    on the workspace: the settings keys and paths the Agent record names.
+
+    Tokens:
+        "agentkey:<file>:<key>#<sha256 prefix of the value>" (an empty value is none)
+        "agentfile:<path>#<sha256 prefix>" (or #symlink, #too-large, #not-json)
+    """
+    state: set[str] = set()
+    budget = [MAX_TOOL_FILES]
+    for home, agent in agent_homes:
+        if home.is_symlink() or not home.is_dir():
+            continue
+        for name, keys in agent.persistent_settings:
+            _settings_findings(home / name, keys, state)
+        for rel in agent.persistent_paths:
+            _tree_findings(home / rel, "agentfile", state, budget,
+                           skip=frozenset(home / s for s in agent.persistent_skip))
+    return state
+
+
+def _settings_findings(path: Path, keys: Sequence[str], state: set[str]) -> None:
+    """The listed keys of a JSON settings file; `a.*.b` is key b of every entry of a."""
+    if path.is_symlink():
+        state.add(f"agentfile:{path}#symlink")
+        return
+    data = _read_regular(path, MAX_SETTINGS_BYTES + 1)
+    if data is None:
+        return
+    if len(data) > MAX_SETTINGS_BYTES:
+        state.add(f"agentfile:{path}#too-large")
+        return
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        state.add(f"agentfile:{path}#not-json")
+        return
+    for key, value in _settings_values(document, keys):
+        if value in (None, "", [], {}):
+            continue  # Claude Code writes an empty mcpServers for every project
+        encoded = json.dumps(value, sort_keys=True, ensure_ascii=True, default=str)
+        state.add(f"agentkey:{path}:{key}#{hashlib.sha256(encoded.encode()).hexdigest()[:8]}")
+
+
+def _settings_values(document: Any, keys: Sequence[str]) -> Iterator[tuple[str, Any]]:
+    if not isinstance(document, dict):
+        return
+    for spec in keys:
+        head, _, rest = spec.partition(".*.")
+        value = document.get(head)
+        if not rest:
+            if head in document:
+                yield spec, value
+        elif isinstance(value, dict):
+            for name, entry in list(value.items())[:MAX_SETTINGS_ENTRIES]:
+                if isinstance(entry, dict) and rest in entry:
+                    yield f"{head}.{name}.{rest}", entry[rest]
+
+
+def _tree_findings(entry: Path, kind: str, state: set[str], budget: list[int], skip: frozenset = frozenset()) -> None:
+    """
+    A file, or every file of a directory (MAX_TOOL_DEPTH deep), by content.
+    `budget` is the number of files the whole snapshot may still hash.
+    """
+    def add(path: Path, digest: str) -> None:
+        if budget[0] > 0:
+            budget[0] -= 1
+            state.add(f"{kind}:{path}#{digest}")
+
+    if entry.is_symlink():
+        add(entry, "symlink")
+    elif entry.is_file():
+        add(entry, _digest(entry))
+    elif entry.is_dir():
+        base_depth = len(entry.parts)
+        for root, dirs, files in _walk(entry):
+            if root in skip or len(root.parts) - base_depth >= MAX_TOOL_DEPTH:
+                dirs[:] = []
+                continue
+            for name in sorted(dirs):
+                if (root / name).is_symlink():
+                    add(root / name, "symlink")
+            for name in sorted(files):
+                path = root / name
+                add(path, "symlink" if path.is_symlink() else _digest(path))
+            if budget[0] <= 0:
+                return
 
 
 def _config_findings(config: Path, state: set[str]) -> list[tuple[str, str]]:
@@ -181,6 +347,28 @@ def _pointer_finding(path: Path, state: set[str]) -> None:
         state.add(f"commondir:{path}:{hashlib.sha256(data).hexdigest()[:12]}")
 
 
+def _remote_refs(git_dir: Path, state: set[str]) -> None:
+    """The remote-tracking branches and the commits they point at, loose and packed (MAX_REMOTE_REFS)."""
+    refs: dict[str, str] = {}
+    packed = _read_regular(git_dir / "packed-refs", MAX_PACKED_REFS_BYTES)
+    for line in (packed or b"").decode("utf-8", errors="replace").splitlines():
+        commit, _, ref = line.partition(" ")
+        if ref.startswith("refs/remotes/") and _COMMIT_RE.match(commit):
+            refs[ref.strip()] = commit
+    root = git_dir / "refs" / "remotes"
+    if root.is_dir() and not root.is_symlink():
+        for directory, _dirs, files in _walk(root):
+            for name in sorted(files):
+                data = _read_regular(directory / name, 128)
+                commit = (data or b"").decode("ascii", errors="replace").strip()
+                if _COMMIT_RE.match(commit):  # not a symbolic ref (origin/HEAD)
+                    refs[(directory / name).relative_to(git_dir).as_posix()] = commit
+            if len(refs) > MAX_REMOTE_REFS:
+                break
+    for ref, commit in sorted(refs.items())[:MAX_REMOTE_REFS]:
+        state.add(f"remote:{git_dir}:{ref}#{commit}")
+
+
 def _linked_worktrees(git_dir: Path) -> list[Path]:
     """The per-worktree directories under `<git-dir>/worktrees`, never through a symlink."""
     root = git_dir / "worktrees"
@@ -195,7 +383,7 @@ def _linked_worktrees(git_dir: Path) -> list[Path]:
 
 def describe_findings(findings: set[str]) -> list[str]:
     """Turn snapshot tokens into human-readable lines, most important first."""
-    hooks, pointers, configs, repos = [], [], [], []
+    hooks, pointers, configs, tools, agent, remotes, repos = [], [], [], [], [], [], []
 
     for token in sorted(findings):
         kind, _, rest = token.partition(":")
@@ -208,10 +396,37 @@ def describe_findings(findings: set[str]) -> list[str]:
         elif kind == "config":
             path, _, key = rest.rpartition(":")
             configs.append(f"  config    {path} -> {key.split('#', 1)[0]}")
+        elif kind == "tool":
+            path, _, digest = rest.rpartition("#")
+            tools.append(f"  file      {path} ({_tool_hint(path)}){' a symbolic link' if digest == 'symlink' else ''}")
+        elif kind == "agentkey":
+            path, _, key = rest.rpartition("#")[0].rpartition(":")
+            agent.append(f"  agent     {path} -> {key} (every later session on this workspace)")
+        elif kind == "agentfile":
+            path, _, digest = rest.rpartition("#")
+            note = {"symlink": " a symbolic link", "too-large": " too large to read", "not-json": " not JSON"}
+            agent.append(f"  agent     {path} (every later session on this workspace){note.get(digest, '')}")
+        elif kind == "remote":
+            where, _, commit = rest.rpartition("#")
+            git_dir, _, ref = where.rpartition(":")
+            remotes.append(f"  pushed    {ref.removeprefix('refs/remotes/')} at {commit[:12]} in {git_dir} "
+                           f"(or fetched: code others may run)")
         elif kind == "repo":
             repos.append(f"  new repo  {rest}")
 
-    return hooks + pointers + configs + repos
+    return hooks + pointers + configs + tools + agent + remotes + repos
+
+
+def is_git_finding(token: str) -> bool:
+    """A hook, a risky setting or a `commondir`: what the host's git runs at its next command."""
+    return token.startswith(("hook:", "config:", "commondir:"))
+
+
+def _tool_hint(path: str) -> str:
+    for part in reversed(Path(path).parts):
+        if part in HOST_TOOL_FILES:
+            return HOST_TOOL_FILES[part]
+    return "a file agents or editors read"
 
 
 def _walk(workspace: Path):
@@ -251,10 +466,9 @@ def _resolve_gitdir_pointer(git_file: Path, workspace: Path) -> Optional[Path]:
 
 
 def _digest(path: Path) -> str:
-    """Short content hash, so an edited hook shows up as a new finding."""
-    try:
-        data = path.read_bytes()[:MAX_HOOK_BYTES]
-    except OSError:
+    """Short content hash, so an edited hook shows up as a new finding. A symlink is never read."""
+    data = _read_regular(path, MAX_HOOK_BYTES)
+    if data is None:
         return "unreadable"
     return hashlib.sha256(data).hexdigest()[:12]
 

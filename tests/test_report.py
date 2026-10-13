@@ -14,6 +14,7 @@ from cactus.analyzer import AnalysisError
 from cactus.config import Config, Layout
 from cactus.devcontainer import workspace_hash
 from cactus.report import (
+    high_impact_reason,
     build_evidence,
     collect_chat,
     collect_cloudtrail,
@@ -869,3 +870,18 @@ class TestJournal:
         assert "journal" not in evidence["findings"]
         out = capsys.readouterr().out
         assert "in the session's journal" in out and "after it was recorded" not in out
+
+
+class TestCodeOthersRun:
+    """Writes that someone with more access runs later: marked whatever the model says."""
+
+    @pytest.mark.parametrize("name", ["UpdateFunctionCode20150331v2", "PutImage", "UpdateDocument", "PutParameter",
+                                      "UpdateProject", "RegisterTaskDefinition", "CreateLaunchTemplateVersion",
+                                      "PutTargets", "GitPush"])
+    def test_marked(self, name):
+        assert high_impact_reason({"source": "x.amazonaws.com", "name": name}) == \
+            "code or settings that other principals run"
+
+    def test_other_writes_keep_their_reason(self):
+        assert high_impact_reason({"source": "ec2.amazonaws.com", "name": "TerminateInstances"}) == "destructive"
+        assert high_impact_reason({"source": "s3.amazonaws.com", "name": "CreateBucket"}) is None

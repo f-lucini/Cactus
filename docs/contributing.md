@@ -25,6 +25,7 @@ What Cactus does not do yet, or has not been checked on yet. Each is a pull requ
 - **Closing the window at stop** outside WSL, with Cursor signed in and Kiro's workspace trusted ([Support status](agents-and-editors.md#support-status)); Kiro's own AI signed in inside the container, and Cursor's hooks in its window, checked in the editor rather than only in the end-to-end suite.
 - **The container**: further hardening against reaching the host.
 - **Live monitoring**: alerts outside the Web UI, VS Code and the terminal (e-mail, chat).
+- **Sessions side by side**: telling a push from a fetch in the review at stop; finding two sessions that share a git token by the token, not by its `remotes`; following code another session wrote to AWS into the session that runs it ([Sessions side by side](design/container.md#sessions-side-by-side)).
 - **The journal**: telling a record the agent forged from a real one (today it can add records, not remove them).
 - **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
 - **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.

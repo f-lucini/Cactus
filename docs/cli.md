@@ -20,7 +20,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table |
 | `cactus update [--check] [-y]` | Shows a newer release and, once you say yes, installs it after checking its signature ([Updating](updating.md)); `--check` only lists what is new |
 
-One session per workspace runs at a time. Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
+One session per workspace runs at a time, and never two whose workspaces nest ([Several sessions at once](#several-sessions-at-once)). Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
 
 ## Starting a session
 
@@ -129,6 +129,20 @@ policies:
 ```
 
 Each profile becomes a container profile of the same name (`aws --profile dev-orders ...`). `default_profile` makes one of them the container's `[default]`. `-p PROFILE=POLICY` and `-p PROFILE:ROLE` come before the file's rules.
+
+## Several sessions at once
+
+Sessions on different workspaces run side by side, each with its own credentials, container, network and agent home: one cannot read another's credentials or reach its container. What they can share is what one session writes and another runs, and that is what to watch when their AWS access differs:
+
+- **Nested workspaces never run at the same time.** With a session on `~/proj`, one on `~/proj/api` is refused, and the other way round. The outer container could write every file of the inner workspace, `.git/hooks` included, and a hook planted there would run with the inner session's AWS access. To work on one repository in two sessions, use two clones of it, or [clone mode](git.md#clone-mode).
+- **A repository both can push to.** What one session pushes, the other, your CI or a colleague can fetch and run with their own access. The start warns when another running session has a token for the same repositories (`git.credentials`), and the [review at stop](git.md#protecting-your-machines-git) lists the remote branches that moved. Give sessions with different access tokens for different repositories, protect the branches on the server, or use clone mode, where nothing reaches the server without you.
+- **The workspace's files.** An agent or editor you open on the folder on your machine runs or obeys `.claude/`, `.mcp.json`, `.vscode/tasks.json`, `.cursor/`, `.kiro/` and the like, with your machine's access. The review at stop lists the ones the session changed: look before you open the folder outside Cactus.
+- **The agent's home**, kept per workspace. Hooks, MCP servers, permissions and instructions a session leaves there run in every later session on the workspace, whatever its profiles. The start lists the ones it finds; the review at stop and [live monitoring](reports.md#live-monitoring) list those the session changed. Before a session with broader access on a workspace a less trusted session used, review them, or delete everything but the login (`.credentials.json`, `auth.json`) in `~/.cactus/workspaces/<hash>/claude-data` or `codex-data` (the hash is printed next to the workspace at start).
+- **AWS resources.** Code or settings a session writes where others run them (function code, container images, SSM documents and parameters, build projects, pipelines, launch templates) run with those others' access. Reports and live monitoring mark these writes as *code or settings that other principals run*; keep them out of the policies of the sessions you trust less.
+- **The agent's sign-in** is shared by every workspace ([Agent sign-in](sign-in.md)).
+- **The network.** When Docker cannot create the session's own network, the session runs on Docker's default bridge, where other containers, other sessions' included, can reach it. The start says so, in the terminal and as a notification: stop it and start again once the network can be created.
+
+Design: [Sessions side by side](design/container.md#sessions-side-by-side).
 
 ## Without the cactus role
 

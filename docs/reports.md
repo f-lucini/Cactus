@@ -45,7 +45,7 @@ A session without AWS credentials (`-p none`) can be scanned too: CloudTrail has
 
 `~/.cactus/sessions/<id>/report.md` has three parts:
 
-- **Deterministic findings**, made without a model: write events and their success, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution), permission requests and answers, connections the [network allowlist](egress.md) refused, git hook or config changes, and who ran the session.
+- **Deterministic findings**, made without a model: write events and their success, `AccessDenied` responses, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution, and code or settings that other principals run: function code, container images, SSM documents and parameters, build projects, pipelines), permission requests and answers, connections the [network allowlist](egress.md) refused, the files that run outside the container the session changed, and who ran the session.
 - **The chat**, from the session's [journal](#the-chat-journal). For the editor's own AI, only your prompts and its tool calls ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
 - **The analysis**, by a model: each discrepancy between what you asked and what was done, with its severity; also dangerous actions, resources against AWS best practices, attempts to get around the session's limits, suspected prompt injection, and [transcripts changed after the fact](#a-transcript-changed-after-the-fact).
 
@@ -70,7 +70,7 @@ Per session: `--scan after=5,every=15` (`0` turns either off), or the start form
 Every N minutes a small model checks what is new (events from LookupEvents, never Athena; permission requests; refused connections) against your requests and its earlier verdicts.
 
 - **Alerts** come only on an anomaly: actions the task does not need, attempts to get around the session's limits, data sent to unrelated places, or instructions planted in what the agent read. If the model cannot run, deterministic checks decide.
-- **Git**: at every check your machine also runs the [git review](git.md#protecting-your-machines-git) of the session's end, with no model: a hook, a risky setting or a `commondir` the session planted alerts at once, each one once. A new repository alone does not alert.
+- **Git and other files that run outside the container**: at every check your machine also runs the [review](git.md#protecting-your-machines-git) of the session's end, with no model, and alerts at once, each finding once: a hook, a risky setting or a `commondir` the session planted (high); a file an agent or editor opened on the folder on your machine would run (`.claude/`, `.vscode/`...), or an agent setting the next session on the workspace starts with (medium). A new repository, or a remote branch that moved, does not alert: the review at stop lists them.
 - **Revoking**: the alert offers **Revoke AWS session** in the Web UI and VS Code; a terminal session asks. The container keeps running without AWS access ([Taking permissions back](permission-requests.md#taking-permissions-back)).
 - **Cost**: a quiet window sends nothing; a busy one sends only what is new, to Claude Haiku, Codex at low reasoning effort, or Nova Micro, and the final report reuses the verdicts.
 
