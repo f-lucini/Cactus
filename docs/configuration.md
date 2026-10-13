@@ -142,7 +142,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
 | `remote.idle_minutes` | `15` | The session ends this long after the agent's last turn without a reply |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
-| `remote.agent_permissions` | `edits` | What the agent does without asking, since nobody answers its prompts: `edits` (file edits, `cactus-perm`) or `all` (every tool), in the container |
+| `remote.agent_permissions` | `ask` with Telegram set up, else `edits` | What the agent may do, since nobody is at a terminal to answer its prompts: `ask` (file edits; any other tool call asked on your mobile device), `edits` (file edits; the rest refused) or `all` (every tool), in the container |
 | `remote.end_with_credentials` | `false` | End the session when its AWS credentials end (otherwise the agent goes on without AWS) |
 
 ## 8. Mobile

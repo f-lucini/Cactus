@@ -254,7 +254,7 @@ budget:
 #   spot: true
 #   idle_minutes: 15                        # after the agent's last turn without a reply
 #   max_hours: 8
-#   agent_permissions: edits                # edits (file edits, cactus-perm) or all
+#   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
 
 # ============================================================================

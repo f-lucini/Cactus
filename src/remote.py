@@ -1202,7 +1202,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "handoff": ({"agent": handoff.agent, "thread_id": handoff.thread_id,
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
         "idle_minutes": remote.idle_minutes,
-        "agent_permissions": remote.agent_permissions,
+        "agent_permissions": agent_permissions_of(config),
     }
     if handoff:
         for rel, content in handoff.files:
@@ -1211,6 +1211,22 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
             _write_bytes(target, content)
     atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
     return bundle
+
+
+def agent_permissions_of(config: Config) -> str:
+    """
+    `remote.agent_permissions`, or its default: `ask` with a channel, which
+    has someone to ask, `edits` without. `ask` needs the agent's hooks, which
+    the editors' own CLIs do not run headless, and a channel.
+    """
+    chosen = config.remote.agent_permissions
+    native = remote_agent(config) in NATIVE_CLIS
+    if chosen == "ask" and (native or not config.channel.enabled):
+        raise RemoteError("remote.agent_permissions: ask asks on your mobile device: it needs the channel "
+                          "(channel.type), and Claude Code or Codex as the agent")
+    if chosen:
+        return chosen
+    return "ask" if config.channel.enabled and not native else "edits"
 
 
 def mobile_signin_on(config: Config, layout: Layout) -> bool:
@@ -1460,6 +1476,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
         except PolicyError as e:
             raise RemoteError(str(e)) from e
     mobile = mobile_signin_on(config, layout)
+    permissions = agent_permissions_of(config)
     if config.channel.enabled:
         busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
         if busy:
@@ -1475,9 +1492,11 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
                  "cactus": "your own KMS key, which only you may use",
                  "account": "the account's EBS key (anyone allowed EBS there can read it)"}.get(
                  remote.disk_key, f"the KMS key {remote.disk_key}"),
-             f"Agent: {native.title if native else config.agents[0]} "
-             f"({'every tool' if remote.agent_permissions == 'all' else 'file edits'} without asking, inside the "
-             f"container)" + (", experimental: its tool calls are not recorded" if native else ""),
+             f"Agent: {native.title if native else config.agents[0]} ("
+             + {"all": "every tool without asking",
+                "ask": "file edits without asking; any other tool call asked on your mobile device",
+                "edits": "file edits without asking"}[permissions]
+             + ", inside the container)" + (", experimental: its tool calls are not recorded" if native else ""),
              f"Channel: {config.channel.type or 'none: the agent works alone'}",
              "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
                                     if remote.credentials == "role" else

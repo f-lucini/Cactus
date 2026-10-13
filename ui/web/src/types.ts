@@ -137,7 +137,8 @@ export interface RemoteConfig {
   volume_gb: number;
   max_hours: number;
   idle_minutes: number;
-  agent_permissions: 'edits' | 'all';
+  /** edits, ask (on the mobile device) or all; null: ask with a channel, edits without. */
+  agent_permissions: 'edits' | 'ask' | 'all' | null;
   end_with_credentials: boolean;
   /** user: the user's temporary credentials; role: the instances' role. */
   credentials: 'user' | 'role';

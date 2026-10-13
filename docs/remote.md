@@ -67,7 +67,15 @@ The model and effort each one starts with are set in `models:` (Settings, sectio
 
 **Your folder** goes as it is, uncommitted changes included, a git repository or not. Left out, and listed before the start: what `.gitignore` excludes, caches, files that look like secrets (`.env`, keys, `*.tfstate`...), files over 50 MB.
 
-**What the agent may do without asking** (`remote.agent_permissions`): nobody is there to answer its prompts, so it gets either `edits` (file edits, and `cactus-perm` to ask you for AWS access) or `all` (every tool). The container, the session policy, the egress allowlist and `allowed_tools` stay the limits.
+**What the agent may do** (`remote.agent_permissions`): nobody is at a terminal to answer its prompts, so:
+
+| Setting | File edits | Any other tool call (a command, a web fetch, an MCP tool) |
+|---|---|---|
+| `ask` (default with Telegram set up) | Without asking | Asked on your mobile device: *Allow*, *Always* (this exact command, or this tool, for the rest of the session) or *Deny*. Without an answer in 15 minutes, denied, and the agent goes on without it |
+| `edits` (default without Telegram) | Without asking | Refused |
+| `all` | Without asking | Without asking |
+
+Reading files and `cactus-perm`, which asks you for AWS access, never need an answer. `ask` works with Claude Code and Codex; Cursor's and Kiro's CLIs get `edits` or `all`. The container, the session policy, the egress allowlist and `allowed_tools` stay the limits whatever you allow.
 
 **A session you are running** can carry on remotely: *Continue on a remote instance…* in its details (`--continue` on a terminal). It stops here, and the agent resumes the same conversation there.
 
@@ -82,6 +90,7 @@ At the end of each turn the agent's reply comes to the chat, as text: links defa
 | `/revoke` | Take its AWS credentials away, for good, and log out the mobile sign-in |
 | `/signin` | The companion's link, to sign in on your mobile device |
 | `/approve <request> [code]`, `/deny <request>` | Answer a permission request |
+| `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer a tool call the agent asks to make (`ask`); the message's buttons do the same |
 
 A permission request with no warning, whose checks (on with `analysis.auto_minutes`) found nothing, is approved with a button or `/approve`. Any other only with `/approve <request> <code>` and your authenticator app (`channel.totp`).
 

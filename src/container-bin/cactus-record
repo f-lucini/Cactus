@@ -12,6 +12,11 @@
 # (a tool outside the session's allowed tools), and the text says why. Files only, no network; needs nothing but bash and
 # coreutils. The host validates everything.
 #
+# In a remote session that asks before acting (remote.agent_permissions: ask), the host may hold a call for the
+# user's answer on the mobile device: `<id>.hold` makes this wait up to ASK_TENTHS, then `<id>.allow` lets the
+# call run (what it holds is printed: for Claude Code, the decision that skips its own prompt) and an answer
+# with text refuses it, as above. The container can write none of these.
+#
 # `cactus-record kiro` (or cursor): the hook of the editor's own AI, whose
 # records the host keeps apart from the agents' (it has no transcript of its
 # own there): the name goes in the record's file name.
@@ -21,6 +26,7 @@ RECORD=/run/cactus/record
 ACKS=/run/cactus/record-ack
 MAX_BYTES=262144
 WAIT_TENTHS=200   # 20 seconds, less than the hook's own timeout
+ASK_TENTHS=9000   # 15 minutes, once the host holds the call for the user's answer
 
 refuse() {
   echo "cactus: $1" >&2
@@ -45,7 +51,12 @@ if ! { head -c "$((MAX_BYTES + 1))" > "$tmp"; cat > /dev/null; }; then
 fi
 mv -f -- "$tmp" "$RECORD/$id$source.json" || refuse "cannot write the record, so this was not run."
 
-for ((i = 0; i < WAIT_TENTHS; i++)); do
+limit=$WAIT_TENTHS
+for ((i = 0; i < limit; i++)); do
+  if [ -e "$ACKS/$id.allow" ]; then
+    head -c 4000 -- "$ACKS/$id.allow"
+    exit 0
+  fi
   if [ -e "$ACKS/$id" ]; then
     # An answer with text is the host's refusal (allowed_tools): its reason.
     if [ -s "$ACKS/$id" ]; then
@@ -53,6 +64,12 @@ for ((i = 0; i < WAIT_TENTHS; i++)); do
     fi
     exit 0
   fi
+  if [ "$limit" -eq "$WAIT_TENTHS" ] && [ -e "$ACKS/$id.hold" ]; then
+    limit=$ASK_TENTHS
+  fi
   sleep 0.1
 done
+if [ "$limit" -eq "$ASK_TENTHS" ]; then
+  refuse "the user did not answer on their mobile device within 15 minutes, so this was not run. Go on without it, or ask again later."
+fi
 refuse "the host did not record this within 20 seconds, so it was not run. The cactus process on the host that runs this session (its terminal, or the Web UI server) is not answering: it may be paused, stopping or no longer running. Tell the user."

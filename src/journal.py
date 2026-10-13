@@ -47,6 +47,14 @@ name matches none of the user's patterns gets an answer carrying the reason,
 and cactus-record refuses the call with it. The decision is the host's; the
 container only learns it.
 
+A remote session whose agent asks before it acts (`remote.agent_permissions:
+ask`) also hands each tool call to a `gate` (remotehost.py), which can let it
+run, refuse it, or hold it for the user's answer on the mobile device: the
+answer is then `<id>.hold` (cactus-record waits up to ASK_SECONDS for the
+next one), and `decide` later writes `<id>.allow` (with what the hook prints:
+for Claude Code, the decision that skips its own prompt) or a refusal. A call
+held past ASK_SECONDS is refused. The container can write none of these.
+
 What it cannot do: tell a record written by the agent's hook from one the
 agent forged by writing into `record/` itself. The agent can add to the record
 (a forged prompt would stand out against the transcript), not take anything
@@ -71,6 +79,8 @@ from .credentials import atomic_write, same_file
 
 # What cactus-record waits for an answer; it refuses the call after that.
 RECORD_WAIT_SECONDS = 20
+# What it waits once the host holds a call for the user's answer (cactus-record's ASK_TENTHS).
+ASK_SECONDS = 15 * 60
 POLL_SECONDS = 0.2
 MIRROR_SECONDS = 1.0
 VERIFY_SECONDS = 60.0
@@ -94,6 +104,7 @@ MAX_COMPARE_BYTES = 64 * 1024 * 1024
 MAX_HIDDEN_BYTES = 64 * 1024 * 1024
 # `<id>.json` from an agent's hook, `<id>.<editor>.json` from the editor's own AI's (cactus-record).
 RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})(?:\.(kiro|cursor))?\.json$")
+RECORD_ID = re.compile(r"^\d{10,20}-\d{1,10}-\d{1,10}$")
 RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
 
 
@@ -138,7 +149,8 @@ class Journal:
 
     def __init__(self, sources: Sequence[tuple[Agent, Path]], journal_dir: Path, record_dir: Path, ack_dir: Path,
                  on_event: Optional[Callable[[dict[str, Any]], None]] = None,
-                 allowed_tools: Optional[Sequence[str]] = None):
+                 allowed_tools: Optional[Sequence[str]] = None,
+                 gate: Optional[Callable[[str, dict[str, Any]], Optional[tuple[str, str]]]] = None):
         """
         Args:
             sources: (agent, its home on the host: the container's ~/.claude
@@ -147,7 +159,16 @@ class Journal:
                 call, for the terminal and the UI.
             allowed_tools: the tool names or globs a call may name (config
                 `allowed_tools`); None lets every tool through.
+            gate: called with (record id, event) for each tool call
+                allowed_tools let through: None to let it run as usual,
+                ("allow", what the hook prints), ("deny", why), or ("hold",
+                "") to wait for `decide`. Called on this journal's thread.
         """
+        self.gate = gate
+        self._held: dict[str, float] = {}
+        # One lock for a pass and for decide(), which the host calls from its own thread; reentrant, as a pass
+        # writes events and may decide at once.
+        self._lock = threading.RLock()
         self.allowed_tools = list(allowed_tools) if allowed_tools is not None else None
         self._refused = 0
         self.sources = list(sources)
@@ -171,7 +192,6 @@ class Journal:
         self._last_mirror = 0.0
         self._last_verify = 0.0
         self._last_cleanup = 0.0
-        self._lock = threading.Lock()
 
     # --- lifecycle -----------------------------------------------------------------
 
@@ -231,6 +251,8 @@ class Journal:
             if now - self._last_cleanup >= ACK_KEEP_SECONDS:
                 self._last_cleanup = now
                 self._clean_acks()
+            if self._held:
+                self._expire_held()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -262,9 +284,10 @@ class Journal:
         names = names[:MAX_RECORDS_PER_PASS]
         if not names:
             return 0
-        readable, refusals = [], {}
+        readable, refusals, events = [], {}, {}
         for name in names:
             event = self._read_record(self.record_dir / name)
+            events[name] = event
             refusal = self._refusal(event) if "error" not in event else None
             if refusal:
                 event["refused"] = refusal
@@ -285,8 +308,16 @@ class Journal:
         for name in names:
             record_id = RECORD_NAME.match(name).group(1)
             if name in readable:
+                gated = None if name in refusals else self._gated(record_id, events[name])
                 try:
-                    atomic_write(self.ack_dir / record_id, refusals.get(name, ""), 0o644)
+                    if gated is None:
+                        atomic_write(self.ack_dir / record_id, refusals.get(name, ""), 0o644)
+                    elif gated[0] == "hold":
+                        with self._lock:
+                            self._held[record_id] = time.monotonic() + ASK_SECONDS
+                        atomic_write(self.ack_dir / f"{record_id}.hold", "", 0o644)
+                    else:
+                        self._write_decision(record_id, gated[0] == "allow", gated[1])
                 except OSError as e:
                     self._note(f"cannot answer record {record_id}: {e}")
             try:
@@ -295,6 +326,49 @@ class Journal:
                 self._done_records.add(name)
         self._records += len(readable)
         return len(readable)
+
+    def _gated(self, record_id: str, event: dict[str, Any]) -> Optional[tuple[str, str]]:
+        """The gate's answer for a tool call; a gate that fails refuses it (what cannot be asked does not run)."""
+        if self.gate is None or "tool_name" not in event or event.get("event") != "PreToolUse":
+            return None
+        try:
+            return self.gate(record_id, event)
+        except Exception as e:
+            self._note(f"cannot ask about record {record_id}: {e!r}")
+            return ("deny", "the host could not ask the user about this call, so it was not run.")
+
+    def decide(self, record_id: str, allow: bool, text: str = "") -> bool:
+        """
+        The answer to a held call: allowed, with what the hook prints, or
+        refused with why. False when the call was not waiting (answered
+        already, or past ASK_SECONDS).
+        """
+        if not RECORD_ID.match(record_id):
+            return False
+        with self._lock:
+            waiting = self._held.pop(record_id, None)
+            if waiting is None or time.monotonic() > waiting:
+                return False
+            self._write_decision(record_id, allow, text)
+        return True
+
+    def _write_decision(self, record_id: str, allow: bool, text: str) -> None:
+        with self._lock:
+            atomic_write(self.ack_dir / (f"{record_id}.allow" if allow else record_id), text, 0o644)
+            self._event({"time": _now(), "kind": "decision", "record": record_id,
+                         "decision": "allowed" if allow else "refused", **({} if allow else {"reason": _clip(text, 500)})})
+
+    def _expire_held(self) -> None:
+        """Calls held past ASK_SECONDS: refused (cactus-record has given up on them by then)."""
+        now = time.monotonic()
+        with self._lock:
+            late = [record_id for record_id, deadline in self._held.items() if now > deadline]
+        for record_id in late:
+            with self._lock:
+                if self._held.pop(record_id, None) is None:
+                    continue  # answered meanwhile
+                self._write_decision(record_id, False, f"the user did not answer within {ASK_SECONDS // 60} "
+                                                       f"minutes, so it was not run.")
 
     def _refusal(self, event: dict[str, Any]) -> Optional[str]:
         """
@@ -581,6 +655,10 @@ class Journal:
         self._event({"time": _now(), "kind": "note", "detail": message})
 
     def _event(self, event: dict[str, Any]) -> None:
+        with self._lock:  # decide() writes from the host's own thread
+            self._write_event(event)
+
+    def _write_event(self, event: dict[str, Any]) -> None:
         line = json.dumps(event, ensure_ascii=False) + "\n"
         if self._events_bytes + len(line) > MAX_EVENTS_BYTES:
             if not self._full:

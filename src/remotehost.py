@@ -54,6 +54,7 @@ from . import totp
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, message, untrusted)
 from .companion import REPLY_PREFIX
+from .journal import ASK_SECONDS
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
@@ -79,12 +80,28 @@ PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
 ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 
+# remote.agent_permissions: ask. The tools never asked about: they read, edit files (what `edits` lets
+# through anyway), plan or follow a subagent, whose own calls come through here too.
+SAFE_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit",
+              "TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "BashOutput", "KillShell",
+              "apply_patch", "update_plan", "view_image"}
+# Commands: "always" means this exact command, never every command that starts the same way (`cd x && ...`).
+SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
+# What the hook prints when the user allowed a call: Claude Code's decision, which skips its own prompt (a
+# prompt nobody can answer is a refusal). Codex never asks in the container: it needs nothing.
+CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                  "permissionDecisionReason": "the user allowed it on their mobile "
+                                                                              "device"}})
+ASK_SHOWN_CHARS = 1500
+ASK_ID = re.compile(r"^t(\d{1,6})$")
+
 HELP = ("Reply with text to give the agent its next instruction.\n"
         "/status: the session now\n"
         "/stop: end the session (its work waits on the instance until you bring it back)\n"
         "/revoke: take the session's AWS credentials away for good (and log out your mobile sign-in)\n"
         "/signin: the companion's link, to sign in to AWS from your mobile device\n"
         "/approve <request> [code], /deny <request>: answer a permission request\n"
+        "/allow t<n>, /always t<n>, /deny t<n>: answer a tool call the agent asks to make\n"
         "A voice message (with channel.voice): its text comes back, and /y sends it to the agent\n\n"
         + CHAT_RULES)
 
@@ -229,6 +246,35 @@ def run_turn(agent: str, command: list[str], text: str, timeout: float,
 
 
 @dataclass
+class ToolAsk:
+    """A tool call the agent asks to make, held by the journal until the user answers on the mobile device."""
+
+    number: int
+    record_id: str
+    tool: str
+    shown: str
+    always: str  # what "always" allows: this exact command, or this tool
+    since: float = 0.0
+    message_id: Optional[str] = None
+
+
+def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
+    """What a tool call shows the user, and what "always" would allow for the rest of the session."""
+    tool = str(event.get("tool_name", ""))
+    raw = str(event.get("tool_input", ""))
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    command = data.get("command") if isinstance(data, dict) else None
+    if isinstance(command, list):
+        command = " ".join(str(part) for part in command)
+    if tool in SHELL_TOOLS and isinstance(command, str):
+        return command, f"{tool}\0{command}"
+    return raw, tool
+
+
+@dataclass
 class Pending:
     """A permission request shown on the channel: what was shown is what an answer applies to."""
 
@@ -302,6 +348,11 @@ class RemoteHost:
         self._last_signin_check = 0.0
         self._polling = False
         self.code_failures = 0
+        # remote.agent_permissions: ask: the tool calls waiting for an answer, by number, and those allowed
+        # for the rest of the session.
+        self.asks: dict[int, ToolAsk] = {}
+        self.always: set[str] = set()
+        self._ask_count = 0
 
     # --- records ------------------------------------------------------------------
 
@@ -504,6 +555,8 @@ class RemoteHost:
                           options=self.data.get("options"), layout=self.layout)
         self.build_image()
         session.request_checks = bool(self.data.get("checks"))
+        if self.permissions == "ask":
+            session.tool_gate = self.tool_gate
         session.extra_context = self.reply_context()
         if self.data.get("credentials") == "role":
             session.profile_accounts = dict(self.data.get("role_accounts") or {})
@@ -581,6 +634,9 @@ class RemoteHost:
                 self.send("This session's AWS access was revoked: it stays off until the session ends.")
             else:
                 self.ask_signin("sign in to AWS again from the companion")
+        elif command in ("/allow", "/always", "/approve", "/deny") and args and ASK_ID.match(args[0]):
+            verdict = {"/allow": "allow", "/approve": "allow", "/always": "always", "/deny": "deny"}[command]
+            self.answer_ask(int(ASK_ID.match(args[0]).group(1)), verdict, event.message_id)
         elif command in ("/approve", "/deny") and args:
             self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
                         message_id=event.message_id)
@@ -643,6 +699,78 @@ class RemoteHost:
             self.finish("stopped from the channel")
         elif action == "revoke":
             self.revoke()
+        elif action in ("tool-allow", "tool-always", "tool-deny") and target.isdigit():
+            self.answer_ask(int(target), action[len("tool-"):], None)
+
+    # --- the agent's tool calls, asked on the mobile device (remote.agent_permissions: ask) ---
+
+    def allow_text(self) -> str:
+        return CLAUDE_ALLOW if self.agent == "claude-code" else ""
+
+    def tool_gate(self, record_id: str, event: dict[str, Any]) -> Optional[tuple[str, str]]:
+        """
+        The journal's gate (its own thread): a call that needs no asking runs
+        as usual; one the user allowed for the session runs at once; any
+        other is held, and the main loop asks the user.
+        """
+        tool = str(event.get("tool_name", ""))
+        shown, always = tool_detail(event)
+        if tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
+            return None
+        if always in self.always:
+            return ("allow", self.allow_text())
+        if self.messenger is None:
+            return ("deny", "nobody can be asked about this call (the session has no channel), so it was not run.")
+        self.events.put(("ask", (record_id, tool, shown, always)))
+        return ("hold", "")
+
+    def on_ask(self, payload: tuple[str, str, str, str]) -> None:
+        record_id, tool, shown, always = payload
+        self._ask_count += 1
+        ask = ToolAsk(self._ask_count, record_id, tool, shown, always, since=time.monotonic())
+        self.asks[ask.number] = ask
+        label = f"t{ask.number}"
+        buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
+                   ("Always this command" if tool in SHELL_TOOLS else f"Always {tool[:30]}",
+                    self.buttons.issue("tool-always", str(ask.number))),
+                   ("Deny", self.buttons.issue("tool-deny", str(ask.number)))]
+        ask.message_id = self.send(message(
+            f"The agent asks to use {untrusted(tool, 80)[2:]} ({label}):", untrusted(shown, ASK_SHOWN_CHARS),
+            f"/allow {label}, /always {label} (for the rest of the session), /deny {label}. "
+            f"Without an answer in {ASK_SECONDS // 60} minutes it is denied."), buttons)
+
+    def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
+        ask = self.asks.pop(number, None)
+        if ask is None or self.session is None or getattr(self.session, "journal", None) is None:
+            self.send(f"No tool call t{number} is waiting.")
+            return
+        allow = verdict in ("allow", "always")
+        if verdict == "always":
+            self.always.add(ask.always)
+        done = self.session.journal.decide(
+            ask.record_id, allow, self.allow_text() if allow else
+            "the user denied this call on their mobile device, so it was not run. Do not try to reach the same "
+            "result another way: go on without it, or tell the user what you need it for.")
+        messenger = self.messenger
+        if ask.message_id and messenger is not None:
+            self._quietly(lambda: messenger.clear_buttons(ask.message_id))
+        if not done:
+            self.send(f"t{number} is no longer waiting: it was denied after {ASK_SECONDS // 60} minutes.")
+            return
+        self.log_decision(action=f"tool-{verdict}", tool=ask.tool, shown=ask.shown[:500],
+                          channel_user=self.channel_user)
+        self.send(f"t{number}: " + {"allow": "allowed", "always": "allowed, and from now on for this session",
+                                     "deny": "denied"}[verdict] + ".")
+
+    def expire_asks(self) -> None:
+        """The journal refuses a call nobody answered in time; its question goes too."""
+        late = [n for n, ask in self.asks.items() if time.monotonic() - ask.since > ASK_SECONDS]
+        for number in late:
+            ask = self.asks.pop(number)
+            messenger = self.messenger
+            if ask.message_id and messenger is not None:
+                self._quietly(lambda m=messenger, i=ask.message_id: m.clear_buttons(i))
+            self.send(f"t{number} was denied: no answer in {ASK_SECONDS // 60} minutes.")
 
     # --- signing in on the mobile device ---------------------------------------------
 
@@ -1050,6 +1178,8 @@ class RemoteHost:
                         self.on_turn(payload)
                     elif kind == "heard":
                         self.on_heard(payload)
+                    elif kind == "ask":
+                        self.on_ask(payload)
                     else:
                         self.on_event(payload)
                     if self.finished:
@@ -1059,6 +1189,8 @@ class RemoteHost:
             self.scan_requests()
             self.forward_alerts()
             self.check_signin()
+            if self.asks:
+                self.expire_asks()
             if time.monotonic() - self._last_sync > 30:
                 self._last_sync = time.monotonic()
                 self.session._sync_login()

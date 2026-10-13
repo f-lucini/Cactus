@@ -83,9 +83,10 @@ AUTH_MODES = (AUTH_LOGIN, AUTH_BEDROCK)
 # The hook command both agents run (container-bin/cactus-record, mounted read-only).
 RECORD_COMMAND = "/usr/local/bin/cactus-record"
 # What Claude Code and Codex give a hook before it is killed. cactus-record
-# gives up sooner (journal.py, RECORD_WAIT_SECONDS) and then refuses the call
-# itself: a hook that times out lets the call through.
-RECORD_HOOK_TIMEOUT = 30
+# gives up sooner (journal.py, RECORD_WAIT_SECONDS; ASK_SECONDS when the host
+# holds a call for the user's answer on the mobile device) and then refuses
+# the call itself: a hook that times out lets the call through.
+RECORD_HOOK_TIMEOUT = 960
 
 
 @dataclass(frozen=True)

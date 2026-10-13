@@ -41,7 +41,7 @@ class TestSettings:
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
         assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.credentials) == (8, 15, "user")
-        assert config.remote.agent_permissions == "edits" and config.remote.spot is True
+        assert config.remote.agent_permissions is None and config.remote.spot is True  # ask with a channel
         assert config.remote.end_with_credentials is False
 
     def test_parsed(self):
@@ -741,3 +741,20 @@ def test_the_companion_is_another_bots_mini_app():
     check_two_bots("https://t.me/acme_companion_bot/signin", "acme_cactus_bot")
     with pytest.raises(CompanionError, match="second bot"):
         check_two_bots("https://t.me/Acme_Cactus_Bot/signin", "acme_cactus_bot")
+
+
+def test_the_agent_asks_on_the_mobile_device_when_there_is_one():
+    from cactus.remote import agent_permissions_of
+
+    with_channel = Config._from_dict({"agent": "claude-code", "channel": {"type": "telegram"},
+                                      "remote": {"profile": "sandbox"}})
+    assert agent_permissions_of(with_channel) == "ask"
+    assert agent_permissions_of(Config._from_dict({"agent": "claude-code", "remote": {"profile": "sandbox"}})) == "edits"
+    for config in (Config._from_dict({"agent": "claude-code", "remote": {"profile": "sandbox", "agent_permissions": "ask"}}),
+                   Config._from_dict({"agent": "none", "ide": "cursor", "channel": {"type": "telegram"},
+                                      "remote": {"profile": "sandbox", "agent_permissions": "ask"}})):
+        with pytest.raises(RemoteError, match="ask"):
+            agent_permissions_of(config)
+    chosen = Config._from_dict({"agent": "claude-code", "channel": {"type": "telegram"},
+                                "remote": {"profile": "sandbox", "agent_permissions": "edits"}})
+    assert agent_permissions_of(chosen) == "edits"

@@ -438,3 +438,82 @@ class TestThread:
         summary = world.journal.stop()
         assert os.listdir(world.acks) == ["1790000000000-1-2"] and summary.records == 1
         assert world.copy() == '{"n": 1}\n'
+
+
+class TestAskedCalls:
+    """remote.agent_permissions: ask: the gate holds a call, the user's answer (or the clock) decides it."""
+
+    def world(self, tmp_path, gate):
+        w = World(tmp_path)
+        w.journal = Journal([(CLAUDE_CODE, w.data)], w.dir, w.record, w.acks, on_event=w.events.append, gate=gate)
+        return w
+
+    def test_held_then_allowed_with_what_the_hook_prints(self, tmp_path):
+        held = []
+        w = self.world(tmp_path, lambda record_id, event: held.append((record_id, event["tool_name"])) or ("hold", ""))
+        w.hook()
+        w.hook(record_id="1790000000000-1-3", data={"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+        w.poll()
+        assert held == [("1790000000000-1-2", "Bash")]  # a prompt is never asked about
+        assert (w.acks / "1790000000000-1-2.hold").exists() and not (w.acks / "1790000000000-1-2").exists()
+        assert (w.acks / "1790000000000-1-3").read_text() == ""
+        assert w.journal.decide("1790000000000-1-2", True, '{"decision": "allow"}')
+        assert (w.acks / "1790000000000-1-2.allow").read_text() == '{"decision": "allow"}'
+        assert not w.journal.decide("1790000000000-1-2", False, "too late")  # answered once
+        decisions = [e for e in read_events(w.dir) if e.get("kind") == "decision"]
+        assert decisions == [{**decisions[0], "record": "1790000000000-1-2", "decision": "allowed"}]
+
+    def test_denied_and_expired(self, tmp_path, monkeypatch):
+        w = self.world(tmp_path, lambda record_id, event: ("hold", ""))
+        w.hook(record_id="1790000000000-1-2")
+        w.hook(record_id="1790000000000-1-3")
+        w.poll()
+        assert w.journal.decide("1790000000000-1-2", False, "the user denied it")
+        assert (w.acks / "1790000000000-1-2").read_text() == "the user denied it"
+        clock = [time.monotonic() + journal_module.ASK_SECONDS + 1]
+        monkeypatch.setattr(journal_module.time, "monotonic", lambda: clock[0])
+        w.journal.poll(now=clock[0])
+        assert "did not answer within 15 minutes" in (w.acks / "1790000000000-1-3").read_text()
+
+    def test_the_gate_decides_at_once_or_fails_closed(self, tmp_path):
+        answers = iter([("allow", "ok"), ("deny", "no"), RuntimeError("broken")])
+
+        def gate(record_id, event):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        w = self.world(tmp_path, gate)
+        for n in (2, 3, 4):
+            w.hook(record_id=f"1790000000000-1-{n}")
+        w.poll()
+        assert (w.acks / "1790000000000-1-2.allow").read_text() == "ok"
+        assert (w.acks / "1790000000000-1-3").read_text() == "no"
+        assert "could not ask the user" in (w.acks / "1790000000000-1-4").read_text()
+
+    def test_cactus_record_waits_for_the_users_answer(self, tmp_path):
+        script = (Path(journal_module.__file__).parent / "container-bin" / "cactus-record").read_text()
+        record, acks = tmp_path / "record", tmp_path / "acks"
+        record.mkdir()
+        acks.mkdir()
+        local = tmp_path / "cactus-record"
+        local.write_text(script.replace("RECORD=/run/cactus/record", f"RECORD={record}")
+                         .replace("ACKS=/run/cactus/record-ack", f"ACKS={acks}"))
+        held = []
+        journal = Journal([(CLAUDE_CODE, tmp_path / "data")], tmp_path / "journal", record, acks,
+                          gate=lambda record_id, event: held.append(record_id) or ("hold", ""))
+        proc = subprocess.Popen(["bash", str(local)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        proc.stdin.write(json.dumps(HOOK))
+        proc.stdin.close()
+        for _ in range(50):
+            journal.poll()
+            if held:
+                break
+            time.sleep(0.1)
+        time.sleep(2.5)  # past the first seconds: still waiting, held
+        assert proc.poll() is None
+        journal.decide(held[0], True, '{"hookSpecificOutput": {"permissionDecision": "allow"}}')
+        assert proc.wait(timeout=10) == 0
+        assert json.loads(proc.stdout.read())["hookSpecificOutput"]["permissionDecision"] == "allow"

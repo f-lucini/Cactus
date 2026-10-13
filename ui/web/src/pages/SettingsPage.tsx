@@ -873,11 +873,14 @@ function ConfigForm({ config, data, org, set, changed }: {
           <Field label="remote.max_hours" hint="The instance stops after this, whatever happens.">
             {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}
           </Field>
-          <Field label="remote.agent_permissions" hint="What the agent does without asking, in the container.">
+          <Field label="remote.agent_permissions" hint="Nobody is at a terminal to answer the agent's prompts: file edits run without asking; with Ask, every other tool call is asked on your mobile device (Telegram), else it is refused; Every tool runs everything. Default: Ask with Telegram set up.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'agent_permissions']) ?? '')}
-                onChange={(v) => set(['remote', 'agent_permissions'], v || undefined)} configValue={d.remote.agent_permissions}
-                defaultTag="default" options={[{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]} />
+                onChange={(v) => set(['remote', 'agent_permissions'], v || undefined)}
+                configValue={config.remote.agent_permissions ?? (getPath(data, ['channel', 'type']) ?? config.channel.type ? 'ask' : 'edits')}
+                defaultTag="default" options={[{ value: 'ask', label: 'Ask on your mobile device' },
+                                               { value: 'edits', label: 'File edits only' },
+                                               { value: 'all', label: 'Every tool' }]} />
             )}
           </Field>
         </div>

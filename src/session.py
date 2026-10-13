@@ -704,6 +704,8 @@ class Session:
         # Deny statements for the profiles of one account, by account id: a remote session's
         # instance, when the session works in the account that runs it (remote.py).
         self.extra_deny: dict[str, list[dict[str, Any]]] = {}
+        # A remote session that asks before the agent acts (remotehost.py): the journal's gate for tool calls.
+        self.tool_gate: Optional[Callable[[str, dict[str, Any]], Optional[tuple[str, str]]]] = None
         # Remote sessions, the role way (remotehost.py): the profiles' credentials are the
         # instance's role, so each profile's account and the user's identity come from the computer.
         self.profile_accounts: dict[str, str] = {}
@@ -1611,7 +1613,7 @@ class Session:
             [(agent, self.layout.agent_data_dir(self.ws_hash, agent)) for agent in self.agents],
             self.layout.journal_dir(self.session_id),
             self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id),
-            on_event=self._journal_event, allowed_tools=self.config.allowed_tools)
+            on_event=self._journal_event, allowed_tools=self.config.allowed_tools, gate=self.tool_gate)
         if self.config.allowed_tools is not None:
             print(f"Allowed tools: {', '.join(self.config.allowed_tools) or 'none'}; any other tool call is "
                   "refused before it runs.")

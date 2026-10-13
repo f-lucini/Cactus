@@ -85,11 +85,14 @@ DEFAULT_REMOTE_MAX_HOURS = 8
 MAX_REMOTE_HOURS = 36  # the most a session token of an IAM user lasts, the longest source the instance gets
 DEFAULT_REMOTE_IDLE_MINUTES = 15
 MAX_REMOTE_IDLE_MINUTES = 24 * 60
-# What the agent may do in the container without a prompt nobody is there to
-# answer: `edits`, file edits (Claude Code's acceptEdits; its other tools only
-# where its own settings allow them); `all`, every tool (the container, its
-# session policy, its egress and the host's allowed_tools stay the limits).
-REMOTE_AGENT_PERMISSIONS = ("edits", "all")
+# What the agent may do in the container, where nobody is at a terminal to
+# answer its prompts: `edits`, file edits (Claude Code's acceptEdits; its
+# other tools only where its own settings allow them); `ask`, file edits, and
+# every other tool call asked on the mobile device (the channel; journal.py's
+# gate); `all`, every tool (the container, its session policy, its egress and
+# the host's allowed_tools stay the limits). Unset: `ask` with a channel,
+# `edits` without.
+REMOTE_AGENT_PERMISSIONS = ("edits", "ask", "all")
 # Where a remote session's AWS credentials come from: `user`, the user's own
 # temporary credentials sent from the computer (they end with their profile's
 # session, unless `mobile_signin` renews them: an IAM Identity Center sign-in
@@ -97,7 +100,6 @@ REMOTE_AGENT_PERMISSIONS = ("edits", "all")
 # `role`, the instances' role, trusted by the cactus role of the sessions'
 # accounts (cactus setup --remote), with no end and no sign-in.
 REMOTE_CREDENTIALS = ("user", "role")
-DEFAULT_REMOTE_AGENT_PERMISSIONS = "edits"
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
 INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-profile/)?[\w+=,.@/-]{1,128}$")
@@ -465,7 +467,7 @@ class RemoteConfig:
     volume_gb: int = DEFAULT_REMOTE_VOLUME_GB
     max_hours: int = DEFAULT_REMOTE_MAX_HOURS
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
-    agent_permissions: str = DEFAULT_REMOTE_AGENT_PERMISSIONS
+    agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
     credentials: str = "user"
     mobile_signin: Optional[bool] = None
