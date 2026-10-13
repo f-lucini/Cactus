@@ -48,7 +48,7 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
   In a setup file: `remote: my-sandbox=CactusRemoteHost`. When the role exists already, `--remote` also takes its ARN.
 - **For cactus roles deployed before:** `cactus setup remote --remote PROFILE=ROLE --roles-in <profile>` deploys the instances' role, finds the cactus roles that profile deployed (stacks and StackSets), and asks before updating each one's trust.
 
-*Check with your organisation first:* from an account outside it (a personal one, say), the sessions assume the cactus roles from another organisation, which its audits readily spot as external access. Set it up only where its guidelines allow it; the responsibility is yours. An organisation that wants to rule this out can block access from other organisations to its roles with a resource control policy (RCP).
+*Check with your organisation first:* from an account outside it (a personal one, say), the sessions assume the cactus roles from another organisation, which its audits readily spot. Set it up only where its guidelines allow it, at your own responsibility. An organisation can rule this out with a resource control policy (RCP) that blocks access from other organisations.
 
 Then set `remote.credentials: role`. The trust admits only sessions named `claude-*` that carry a source identity; the session policy still applies, within the role's ceiling. Anyone allowed to launch an instance with that role in the instances' account (`ec2:RunInstances` and `iam:PassRole` on it) could assume the cactus roles that trust it, as any user: keep that account to cactus and to the people who may.
 
