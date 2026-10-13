@@ -2,6 +2,8 @@
 
 A remote session runs on an EC2 instance, so the agent keeps working while your computer is off. You follow it on your mobile device, in Telegram: its replies, your next instruction, its permission requests. Back at your computer, you bring its work into your folder.
 
+*Before using it for work:* a remote session takes your folder and AWS access (your credentials, or a role's) to an instance in another account, possibly in another region and country, and its AWS calls come from that instance's network, not from your computer. Check that this fits your organisation's guidelines and internal standards first: which accounts may hold its code and credentials, from where its accounts may be reached, and how cross-account access is to be set up. Cactus is provided as is, with no warranty (MIT license); using it within those rules is up to you, and its authors take no responsibility for its misuse.
+
 ## Setting it up
 
 In the Web UI's Settings, section *Remote*, or in the config:
@@ -12,8 +14,8 @@ remote:
   subnet: subnet-0123456789abcdef0       # with a way out to the internet (a NAT gateway)
 ```
 
-- **The account:** best a personal sandbox account, so that nobody else can act on your instances.
-- **The subnet:** cactus creates no network. The instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused.
+- **The account:** best a personal sandbox account, so that nobody else can act on your instances, provided your organisation allows its code and credentials there (see above).
+- **The subnet:** cactus creates no network. The instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused. The session's AWS calls (CloudTrail's source address) and its other traffic come from that NAT gateway's public address, an AWS address of the subnet's region: monitoring, or a policy limited to your company's addresses, may flag or refuse them, unlike the same calls from your computer.
 - **The instance:** a spot `t3.large` running Debian by default (`instance_type`, `spot`).
 - **On this computer:** the AWS CLI v2, version 2.12 or later.
 
@@ -45,6 +47,8 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
 
   In a setup file: `remote: my-sandbox=CactusRemoteHost`. When the role exists already, `--remote` also takes its ARN.
 - **For cactus roles deployed before:** `cactus setup remote --remote PROFILE=ROLE --roles-in <profile>` deploys the instances' role, finds the cactus roles that profile deployed (stacks and StackSets), and asks before updating each one's trust.
+
+*Check with your organisation first:* when the instances' account is not one of the sessions' accounts, every session assumes their cactus role from another account, and from another organisation when the instances' account is outside yours (a personal account, say). That trust is reported as external access (IAM Access Analyzer, for instance), may be refused by the organisation's policies, and stands out in its audits. Set it up only where your organisation's guidelines allow it; the responsibility for how it is used is yours, as above.
 
 Then set `remote.credentials: role`. The trust admits only sessions named `claude-*` that carry a source identity; the session policy still applies, within the role's ceiling. Anyone allowed to launch an instance with that role in the instances' account (`ec2:RunInstances` and `iam:PassRole` on it) could assume the cactus roles that trust it, as any user: keep that account to cactus and to the people who may.
 

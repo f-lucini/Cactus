@@ -842,7 +842,8 @@ function ConfigForm({ config, data, org, set, changed }: {
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
           Sessions on an EC2 instance that go on while this computer is off. A profile and a private subnet with
-          a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint. With Cursor or Kiro and no agent, their own
+          a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
+          Your folder and AWS access go to that account and region: check first that this fits your organisation's guidelines. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
         </div>
         <div style={GRID}>
