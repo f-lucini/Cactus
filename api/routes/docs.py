@@ -242,7 +242,7 @@ def search(query: str, limit: int = MAX_HITS) -> list["DocHit"]:
     counts = [{w: (len(p.findall(s.heading)), len(p.findall(s.text))) for w, p in patterns.items()} for s in sections]
     df = {w: sum(1 for c in counts if sum(c[w])) for w in words}
     scored = []
-    for s, c in zip(sections, counts):
+    for s, c in zip(sections, counts, strict=True):
         if not all(sum(c[w]) for w in words):
             continue
         score = sum(math.log(1 + len(sections) / df[w]) * (4 * c[w][0] + math.log(1 + c[w][1])) for w in words)

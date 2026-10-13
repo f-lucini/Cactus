@@ -1,0 +1,120 @@
+# The checks every push and pull request gets, on GitHub's Linux runner
+# (docs/contributing.md, "Tests for a change"; all five jobs are required).
+# From the platform runs (tests/infra) it takes what Linux alone can tell and
+# needs no AWS account and no desktop: the end-to-end set with real Docker,
+# the Web UI in a browser, live session included, and the extension in a real
+# VS Code. The desktop checks, Cursor and Kiro, WSL, macOS and the AWS
+# scenarios stay with tests/infra, for changes that need them.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  unit:
+    name: Unit tests and type checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pip install -e '.[dev,ui]'
+      - run: python -m pytest -q -p no:cacheprovider
+      - run: npm ci --no-audit --no-fund && npx tsc --noEmit -p . && npm run build
+        working-directory: ui/web
+      - run: npm ci --no-audit --no-fund && npx tsc --noEmit -p .
+        working-directory: ui/vscode-extension
+
+  lint:
+    name: Static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      # In a virtual environment of their own, as docs/contributing.md says.
+      - run: python -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit cfn-lint shellcheck-py hadolint-py
+      - name: ruff, bandit, cfn-lint, shellcheck, hadolint
+        run: |
+          export PATH=~/venv-lint/bin:$PATH
+          ruff check .
+          bandit -q -c pyproject.toml -r src api
+          cfn-lint templates/*.yaml
+          shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd
+          shellcheck -s bash -S warning tests/infra/scripts/*.sh
+          git ls-files '*Dockerfile' | xargs hadolint
+
+  e2e:
+    name: End-to-end, real Docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pip install -e '.[dev,ui]' && npm install -g @devcontainers/cli
+      - run: CACTUS_E2E=1 python -m pytest tests/e2e -m "not aws" -q -rs -p no:cacheprovider
+
+  ui:
+    name: Web UI in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pip install -e '.[dev,ui]' playwright && python -m playwright install --with-deps chromium
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: ui/web
+      - run: CACTUS_UI_TESTS=1 CACTUS_E2E=1 CACTUS_UI_ARTIFACTS=$RUNNER_TEMP/ui python -m pytest tests/ui -q -rs -p no:cacheprovider
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-artifacts
+          path: ${{ runner.temp }}/ui
+
+  extension:
+    name: VS Code extension in VS Code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pip install -e '.[ui]'
+      # A display, and Electron's sandbox: Ubuntu 24.04 lets only AppArmor-profiled programs use user namespaces.
+      - run: sudo apt-get install -y -qq xvfb && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm ci --no-audit --no-fund && CACTUS_EXT_TESTS=1 CACTUS_PYTHON="$(command -v python)" xvfb-run -a npm test
+        working-directory: ui/vscode-extension

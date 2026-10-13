@@ -114,9 +114,11 @@ On Windows (VS Code on Windows, Cactus in WSL), also set `CACTUS_WSL_DISTRO` to 
 
 ## Platform test runs
 
-These suites (the extension's in VS Code, Cursor and Kiro), the end-to-end set and the desktop checks (every agent in every editor, no agent in Cursor and Kiro, both agents in VS Code) run on throwaway AWS Spot machines, not on a developer's machine: native Ubuntu, Windows with Cactus in WSL, and macOS on request. [`tests/infra/`](../tests/infra/README.md) creates the machines, reached through SSM only. Its `full-run.sh` runs everything and collects JUnit results and coverage.
+GitHub's Linux runner runs, at every push and pull request, what Linux alone can tell without AWS or a desktop: the unit tests, the type checks, the static analysis, the end-to-end set on real Docker, the Web UI's browser tests and the extension's tests in VS Code (`.github/workflows/tests.yml`).
 
-It costs money: run it on purpose, with a profile you choose, after looking up the cost. A Mac (EC2, or the cheaper Scaleway) is billed 24 hours at least.
+Everything else (the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS) runs on throwaway machines: native Ubuntu and Windows with Cactus in WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them, and its `full-run.sh` runs everything and collects JUnit results and coverage. These runs are not needed for a contribution: they are for changes to what differs between platforms and devices, and before a release.
+
+They cost money: run them on purpose, with a profile you choose, after looking up the cost. A Mac (EC2, or the cheaper Scaleway, whose availability is limited and which does not accept prepaid cards) is billed 24 hours at least.
 
 ## Working on the Web UI and the extension
 
@@ -187,9 +189,9 @@ Never move or delete a published tag: `cactus update` refuses a release tag that
 
 ## Handling a vulnerability report
 
-Reports arrive privately on the repository's **Security** tab: turn on **Settings → Code security → Private vulnerability reporting** when the repository is published. [SECURITY.md](../SECURITY.md) is what reporters are promised.
+Reports arrive privately on the repository's **Security** tab: turn on **Settings → Code security → Private vulnerability reporting**. [SECURITY.md](../SECURITY.md) is what reporters are promised.
 
-1. Acknowledge within 7 days; agree on the severity with the reporter.
+1. Acknowledge the report as soon as possible; agree on the severity with the reporter.
 2. Fix it in the advisory's temporary private fork, with its tests. Commit messages and the fix's pull request say what changed, not how to exploit it.
 3. Release it (above) with a `## Security` section in the notes, then publish the advisory the same day, with a CVE from GitHub when the impact warrants one, and the reporter's credit unless they declined.
 4. A vulnerability reported in a public issue: edit the issue down to a pointer to SECURITY.md (or delete it), and carry on privately.

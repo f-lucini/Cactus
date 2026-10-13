@@ -28,9 +28,9 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 
 ## Tests for a change
 
-- **Unit tests** for every change: they run in seconds with no Docker, AWS or model ([Unit tests](development.md#unit-tests)).
-- **An end-to-end test** for anything that touches the container, an agent, an editor or a platform, run on the platforms you have, listed in the pull request ([End-to-end tests](development.md#end-to-end-tests)).
-- **The type checks** for the Web UI and the extension, and the [static analysis](#static-analysis).
+- **On your own platform**: the unit tests for every change (seconds, no Docker, AWS or model: [Unit tests](development.md#unit-tests)), and an end-to-end test for anything that touches the container, an agent, an editor or a platform ([End-to-end tests](development.md#end-to-end-tests)). Say in the pull request which platform you ran them on.
+- **On GitHub's Linux runner**, at every push and pull request, and all required to merge (`.github/workflows/tests.yml`): the unit tests and the type checks, the [static analysis](#static-analysis), the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
+- **The platform runs** ([tests/infra](../tests/infra/README.md): Ubuntu and WSL on AWS, macOS on a Scaleway Mac mini) are not needed for a contribution. They are worth their cost for a change to what differs from one platform or device to another (the container engine, how an editor attaches and closes, the host's paths, processes and desktop), and the maintainer runs them before a release.
 - Tests that need AWS create nothing and use only `sts:GetCallerIdentity` and `sts:AssumeRole`; tests on paid infrastructure run only on purpose.
 
 ## Static analysis
@@ -42,7 +42,7 @@ python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit
 export PATH=~/venv-lint/bin:$PATH
 ```
 
-Then, from the repository's root, each should report nothing:
+Then, from the repository's root, each should report nothing (GitHub's runner checks all but the audits and semgrep, whose findings change with each day's advisories):
 
 | What | Command |
 |---|---|

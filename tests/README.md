@@ -111,6 +111,10 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
   - the SSH key in `~/.ssh/cactus-scaleway`.
 
   The key's narrow scope and its expiry are what make a plain file acceptable. The script refuses a key path inside any git repository, `.gitignore` names the key files, and `tests/test_no_secrets.py` scans the tree for real-looking keys. A fixture's fake key must look fake to pass: `EXAMPLE`, `TEST` or six zeros in an id, a few characters in a private key's body. The secret never goes on a command line: it is written with `printf`, a builtin, and sent to curl as a header on stdin.
-- A Mac mini cannot be deleted before 24 hours. The script flags it for automatic deletion at creation (`schedule_deletion`), so nothing needs remembering.
+- **Availability is limited**: every macOS type can be out of stock for hours (`no_stock` in the server types), and the order then fails. Poll the server types rather than retrying orders. Scaleway does not accept prepaid or reloadable cards for the account.
+- A Mac mini cannot be deleted before 24 hours. The script flags it for automatic deletion once it is ready (`schedule_deletion`, refused with 409 while it starts), so nothing needs remembering.
+- A policy with no principal gives the key nothing: reads answer with empty lists, an order fails with `403 permissions_denied`.
+- A new Mac mini ignores the project's SSH keys and takes only its user's password: `setup` logs in once with it (`SSH_ASKPASS`, from the API) and installs the key.
+- Scaleway's macOS images have no Homebrew (`mac-install.sh` installs it), and Kiro's command in its app is `bin/code`.
 - The setup gives the Mac's user passwordless sudo and autologin. The Mac is disposable, and the editors and the extension host need a desktop session.
-- **Not yet through a real run**: the API field names come from Scaleway's API reference of October 2026. Check them if a call is refused.
+- A Unix socket's path is limited to 104 bytes on macOS, and `$TMPDIR` there is long: tests that bind one use the `socket_dir` fixture.
