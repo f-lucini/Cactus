@@ -38,6 +38,7 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 ## Issues and pull requests
 
 - **An issue** says the platform, container engine, agent and editor, what you ran, and what you expected. Logs help: `~/.cactus/api.log` for the Web UI, the session's terminal output, the editor's Dev Containers log. Remove account ids, user names and tokens first.
+- **Each commit is signed off** (`git commit -s`): its `Signed-off-by:` line, with the commit's author name and email, certifies the [Developer Certificate of Origin](https://developercert.org/), that you wrote the change or otherwise have the right to submit it under the project's license, the [Apache License 2.0](../LICENSE). A check on the pull request refuses a commit without it; `git rebase --signoff main` adds it to the commits you already made.
 - **A pull request** does one thing, says why in its description, and keeps the user guide, the design pages and the tests in step with the code. Commits use conventional prefixes (`feat(area): …`, `fix(area): …`, `docs(area): …`).
 - **Security first.** A change must keep the [security invariants](design/overview.md#security-invariants): your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you.
 - **Simple, but secure.** The simplest design that keeps the invariants wins. A change that needs a new listener, service, daemon or dependency says what needs it, and a design that needs more complexity is proposed in an issue, with its options, before it is built.
@@ -47,7 +48,7 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 ## Tests for a change
 
 - **On your own platform**: the unit tests for every change (seconds, no Docker, AWS or model: [Unit tests](development.md#unit-tests)), and an end-to-end test for anything that touches the container, an agent, an editor or a platform ([End-to-end tests](development.md#end-to-end-tests)). Say in the pull request which platform you ran them on.
-- **On GitHub's Linux runner**, at every push and pull request, and all required to merge (`.github/workflows/tests.yml`): the unit tests and the type checks, the [static analysis](#static-analysis), the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
+- **On GitHub's Linux runner**, at every push and pull request, and all required to merge (`.github/workflows/tests.yml`): the unit tests and the type checks, the [static analysis](#static-analysis), CodeQL and the review of the dependencies it adds, the sign-off of its commits, the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
 - **The platform runs** ([tests/infra](../tests/infra/README.md): Ubuntu and WSL on AWS, macOS on a Scaleway Mac mini) are not needed for a contribution. They are worth their cost for a change to what differs from one platform or device to another (the container engine, how an editor attaches and closes, the host's paths, processes and desktop), and the maintainer runs them before a release.
 - Tests that need AWS create nothing and use only `sts:GetCallerIdentity` and `sts:AssumeRole`; tests on paid infrastructure run only on purpose.
 
@@ -73,6 +74,8 @@ Then, from the repository's root, each should report nothing (GitHub's runner ch
 | Dockerfiles | `hadolint` on each `Dockerfile` (`git ls-files '*Dockerfile'`) |
 | npm dependencies | `npm audit` in `ui/web` and `ui/vscode-extension` |
 | GitHub workflows | `zizmor --offline .github` |
+
+A pull request that fails the runner's checks cannot be merged. On GitHub, the lines it adds that silence a check, and its changes to the workflows or to the analysers' configuration, are marked on its diff for the review: they are allowed, but each needs its reason.
 
 A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck), `# zizmor: ignore[<audit>]` (zizmor). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
 

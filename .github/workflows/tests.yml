@@ -1,5 +1,5 @@
 # The checks every push and pull request gets, on GitHub's Linux runner
-# (docs/contributing.md, "Tests for a change"; all five jobs are required).
+# (docs/contributing.md, "Tests for a change"; all its jobs are required).
 # From the platform runs (tests/infra) it takes what Linux alone can tell and
 # needs no AWS account and no desktop: the end-to-end set with real Docker,
 # the Web UI in a browser, live session included, and the extension in a real
@@ -61,6 +61,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2  # a pull request's merge commit and its base, for the step below
+      # What a pull request adds that silences an analyser, or changes what the
+      # checks run, as warnings on its diff for the review: they pass the checks
+      # by design (docs/development.md, "CI security").
+      - name: Suppressions and check changes for review
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --no-color -U0 HEAD^1 HEAD -- . ':!docs' ':!.github/workflows/tests.yml' | awk '
+            /^\+\+\+ / { file = substr($0, 7); next }
+            /^@@/ { split($3, at, ","); line = substr(at[1], 2) + 0; next }
+            /^\+/ {
+              if ($0 ~ /nosec|nosemgrep|noqa|shellcheck disable|hadolint ignore|zizmor: ignore|eslint-disable|@ts-ignore|@ts-expect-error/)
+                printf "::warning file=%s,line=%d::Silences a check: is its reason right?\n", file, line
+              line++
+            }'
+          git diff --name-only HEAD^1 HEAD -- .github pyproject.toml .hadolint.yaml | while read -r file; do
+            echo "::warning file=$file::Changes what the checks run or who must approve them"
+          done
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -78,6 +96,29 @@ jobs:
           shellcheck -s bash -S warning tests/infra/scripts/*.sh
           git ls-files '*Dockerfile' | xargs hadolint
           zizmor --offline .github
+
+  dco:
+    name: Commits signed off (DCO)
+    # A contribution's commits each carry their author's Signed-off-by
+    # (docs/contributing.md, "Issues and pull requests"); the owner's need none.
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the pull request's commits, between its base and its head
+      - run: |
+          missing=0
+          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
+            author=$(git log -1 --format='%an <%ae>' "$commit")
+            if ! git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$commit" | grep -qxF "$author"; then
+              echo "::error::Commit ${commit:0:12} has no 'Signed-off-by:' with its author's name and email (git commit -s)"
+              missing=1
+            fi
+          done
+          exit $missing
 
   e2e:
     name: End-to-end, real Docker
