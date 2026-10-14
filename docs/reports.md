@@ -166,6 +166,7 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer) and 
 - **Not set**: the session's own agent (Claude Code if it has both), whatever `auth` is; Nova if you set `analysis.profile`. With no agent (the editor's own AI), the configuration's `agent:`, else Claude Code. `claude` or `codex` only chooses when a session has both agents.
 - **On Bedrock**, the sandbox gets the agent profile's temporary credentials, read-only and for the run only, as every session container does, and its network is always limited to Bedrock's endpoints in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)). The quick checks (request reviews, monitoring) ask for Claude Haiku: the agent's profile needs access to it too.
 - **For one report**: `--engine claude|codex|bedrock`. The analysis names its engine.
+- **How long**: in the sandbox, a report takes about half a minute with Claude (a minute or more for a busy session), almost all of it the model writing its answer: the container starts in a second or two. On Nova, a few seconds.
 
 ```yaml
 analysis:

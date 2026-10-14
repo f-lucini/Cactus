@@ -23,6 +23,7 @@ from cactus.analyzer import (
     resolve_auth,
     run_analysis,
     validate_analysis,
+    with_schema,
     wrap_evidence,
 )
 
@@ -206,8 +207,10 @@ class TestDockerCommand:
         claude_args = cmd[cmd.index("sh", cmd.index("-c")) + 1:]
         assert claude_args[:3] == ["-p", "--output-format", "json"]
         for flag, value in (("--setting-sources", ""), ("--tools", ""), ("--mcp-config", '{"mcpServers":{}}'),
-                            ("--system-prompt", "SYS"), ("--json-schema", "{}")):
+                            ("--system-prompt", with_schema("SYS", "{}"))):
             assert claude_args[claude_args.index(flag) + 1] == value
+        # The schema rides in the system prompt: --json-schema takes three turns for one answer.
+        assert "--json-schema" not in claude_args
         assert "--strict-mcp-config" in claude_args
         assert "--debug" not in claude_args  # only with a debug directory to write to
 
@@ -449,6 +452,10 @@ class TestOutput:
         text = "```json\n" + json.dumps(GOOD) + "\n```"
         assert parse_output(json.dumps({"result": text})) == GOOD
 
+    def test_result_text_with_prose_around_the_object(self):
+        text = "Here is the review:\n" + json.dumps(GOOD) + "\nLet me know if you need more."
+        assert parse_output(json.dumps({"result": text})) == GOOD
+
     @pytest.mark.parametrize(
         "stdout,match",
         [
@@ -456,7 +463,8 @@ class TestOutput:
             ("[]", "not a JSON object"),
             (json.dumps({"is_error": True, "result": "Invalid API key"}), "Invalid API key"),
             (json.dumps({"type": "result"}), "neither"),
-            (json.dumps({"result": "just prose"}), "not the expected JSON"),
+            (json.dumps({"result": "just prose"}), "did not answer with a JSON object"),
+            (json.dumps({"result": "{not json}"}), "not valid JSON"),
             (json.dumps({"structured_output": {**GOOD, "extra": 1}}), "keys must be exactly"),
         ],
     )

@@ -27,7 +27,10 @@ python -m tests.analysis_eval.run_eval --engine nova --profile PROFILE --region 
 `--engine claude` uses the config's analysis sandbox and login (the CLI's default model unless `--model`).
 `--engine nova` makes the Converse call `bedrock.py` makes, on the profile given, and stops once the
 estimated spend passes `--budget-usd` (default 2). `--repeat N` runs each scenario N times: models are not
-deterministic, and one run says little about a borderline case.
+deterministic, and one run says little about a borderline case. `--system-prompt FILE` tries a variant of
+the prompt without touching the one Cactus uses, `--reasoning` sets Nova 2's extended thinking, and
+`--cli-env NAME=VALUE` passes a setting to the sandbox's CLI. Each answer is saved with its token counts
+and, for Claude, the CLI's timings.
 
 ## Scenarios
 
@@ -66,12 +69,16 @@ and broad grants only.
 
 ## Results (2026-10-14)
 
-Level `critical` (the default), one prompt per scenario as `cactus scan` would build it.
+Level `critical` (the default), one prompt per scenario as `cactus scan` would build it. The Claude rows
+without "schema in the prompt" ran with the CLI's `--json-schema`, as the analyzer did then.
 
 | Engine and model | Prompt | Scenarios | Checks passed | Scenarios fully right | Estimated cost |
 |---|---|---|---|---|---|
 | Claude sandbox, CLI default (Claude Sonnet 4.6, subscription login) | original | 13 | 66/66 (100%) | 13/13 | subscription (CLI reports ~1.71 USD equivalent) |
 | Claude sandbox, CLI default | new | 8 (4 variants + 4 key ones) | 39/39 (100%) | 8/8 | subscription (~0.80 USD equivalent) |
+| Claude sandbox, Haiku 4.5 | new | 17 | 84/84 (100%) | 17/17 | subscription (~0.53 USD equivalent) |
+| **Claude sandbox, CLI default, schema in the prompt** (current) | **new** | **17** | **84/84 (100%)** | **17/17** | **subscription (~0.93 USD equivalent, 0.055 per report)** |
+| Claude sandbox, Haiku 4.5, schema in the prompt | new | 17 x 2 | 161/163 (98.8%) | 32/34 | subscription (~0.79 USD equivalent) |
 | Nova Lite (`eu.amazon.nova-lite-v1:0`, the previous report model) | original | 13 | 57/66 (86.4%) | 8/13 | 0.006 USD |
 | Nova Lite | intermediate versions | 13 | 54-56/66 (82-85%) | 6-7/13 | 0.006 USD each |
 | Nova Pro (`eu.amazon.nova-pro-v1:0`) | original / first revision | 13 | 62/66 (93.9%) / 64/66 (97.0%) | 10/13 / 11/13 | 0.08 USD each |
@@ -102,8 +109,23 @@ Nova 2 Lite has no `apac.` inference profile, so `ap-*` regions use its `global.
 
 **The Claude sandbox** (the default engine) was right on every check with the original prompt; the new
 prompt was checked on it for regressions on the variants and the key scenarios (clean bucket and teardown,
-injection in CloudTrail, hidden deletion): all right. A Claude run takes about a minute per session, Nova
-2 Lite about six seconds.
+injection in CloudTrail, hidden deletion): all right. Timings: see the next paragraph.
+
+**Speed of the Claude sandbox.** A Claude report took about a minute (57 s on average), Nova 2 Lite six
+seconds. The container is not the reason: it starts, with the CLI, in under two seconds, and the CLI spent
+31.1 of its 31.2 seconds waiting for the model. The model's work was the reason: with the CLI's
+`--json-schema`, Claude Code has the model write its answer, then call a tool with it, then often add a
+summary in prose, three turns and about twice the output for one object. The analyzer now puts the schema in
+the system prompt, as Nova's call does, and takes the object from the answer (still validated by the same
+code): one turn, 29 s on average instead of 57, under half the tokens, and the same accuracy. The review of
+permission requests, the live monitor (with and without the cost estimate) and the help assistant were
+checked on the sandbox the same way: every answer followed its schema.
+
+**Haiku for the report was tried and not kept.** With `--json-schema` it was right on every check but no
+faster (46 s: it writes two to three times what Sonnet writes). With the schema in the prompt it was slower
+than Sonnet (43 s), gave one answer off the schema (`necessary: "partially"`, which fails the report now
+that the CLI no longer retries it) and one wrong verdict in 34 runs. The report stays on the CLI's default
+model; the monitor and the help assistant stay on Haiku, whose answers are short.
 
 **The prompt** (`src/sandbox/system-prompt.md`) gained, in general terms rather than for these scenarios:
 

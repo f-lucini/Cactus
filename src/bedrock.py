@@ -23,11 +23,10 @@ who would rather not spend Claude or OpenAI tokens on analyses. Naming
 `analysis.profile` chooses it.
 """
 
-import json
 from pathlib import Path
 from typing import Any, Callable
 
-from .analyzer import AnalysisError
+from .analyzer import AnalysisError, json_object_in, with_schema
 
 # Nova text models are served through cross-region inference profiles: the id
 # gets the region's geography as a prefix (`eu.amazon.nova-micro-v1:0`).
@@ -46,11 +45,6 @@ class BedrockError(Exception):
     """The Bedrock analysis could not run or produced nothing usable."""
 
 
-def _clip(value: Any, limit: int) -> str:
-    text = "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in str(value or "")).strip()
-    return text[:limit]
-
-
 def response_object(body: dict[str, Any]) -> dict[str, Any]:
     """
     The JSON object a Converse response carries.
@@ -63,19 +57,10 @@ def response_object(body: dict[str, Any]) -> dict[str, Any]:
         text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict)).strip()
     except (KeyError, TypeError) as e:
         raise BedrockError(f"unexpected Bedrock response shape: {e}") from e
-    if text.startswith("```"):
-        text = text.strip("`").split("\n", 1)[-1].rsplit("```", 1)[0]
-    # Small models like to add a sentence before the object; take the object.
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        raise BedrockError(f"the model did not answer with a JSON object: {_clip(text, 300)}")
     try:
-        data = json.loads(text[start:end + 1])
-    except ValueError as e:
-        raise BedrockError(f"the model's answer is not valid JSON: {e}") from e
-    if not isinstance(data, dict):
-        raise BedrockError("the model's answer is not a JSON object")
-    return data
+        return json_object_in(text)
+    except AnalysisError as e:
+        raise BedrockError(str(e)) from e
 
 
 def inference_profile(model: str, region: str) -> str:
@@ -116,9 +101,7 @@ def analyse_with_schema(client: Any, model_id: str, system_prompt_file: Path, sc
     Raises:
         BedrockError: the call failed, or the answer is not the object asked for.
     """
-    system = (system_prompt_file.read_text(encoding="utf-8")
-              + "\n\nAnswer with ONE JSON object that follows this JSON schema, and nothing else "
-                "(no prose, no code fences):\n" + schema_file.read_text(encoding="utf-8"))
+    system = with_schema(system_prompt_file.read_text(encoding="utf-8"), schema_file.read_text(encoding="utf-8"))
     if len(prompt) > MAX_PROMPT_CHARS:
         prompt = prompt[:MAX_PROMPT_CHARS] + "\n... [evidence truncated for the Bedrock analysis]"
     request: dict[str, Any] = {

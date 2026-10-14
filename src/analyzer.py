@@ -423,7 +423,13 @@ def docker_run_command(
     the only place an API error is visible when the CLI keeps retrying it
     (a revoked login) until the timeout. `network` and `env` put the run
     behind an egress proxy (egress.analysis); `model` picks a cheaper model
-    than the CLI's default (the monitor's quick checks).
+    than the CLI's default.
+
+    The schema goes in the system prompt, as on Bedrock, not in the CLI's
+    `--json-schema`: that one has the model write the answer, then call a
+    tool with it, then often add a summary, three turns and twice the output
+    for the same object (measured in tests/analysis_eval). The answer is
+    validated here either way.
     """
     if bedrock is not None:
         env = {**(env or {}), **bedrock_env(bedrock.profile, bedrock.region, bedrock.model)}  # names, not secrets
@@ -447,8 +453,7 @@ def docker_run_command(
         "--strict-mcp-config",
         "--mcp-config", '{"mcpServers":{}}',
         "--tools", "",
-        "--system-prompt", system_prompt,
-        "--json-schema", schema,
+        "--system-prompt", with_schema(system_prompt, schema),
         *(["--model", model] if model else []),
         *(["--debug"] if debug_dir is not None else []),
     ]
@@ -801,6 +806,37 @@ def _network(egress: Optional[dict[str, Any]], key: str, work_dir: Path):
         shutil.rmtree(work_dir / "analysis-egress", ignore_errors=True)
 
 
+def with_schema(system_prompt: str, schema: str) -> str:
+    """A sandbox prompt with the JSON schema its answer must follow (the Claude CLI and Nova alike)."""
+    return (system_prompt + "\n\nAnswer with ONE JSON object that follows this JSON schema, and nothing else "
+            "(no prose, no code fences):\n" + schema)
+
+
+def json_object_in(text: str) -> dict[str, Any]:
+    """
+    The JSON object a model answered with. Models like to add a sentence or a
+    code fence around it, so the object is taken from its first `{` to its
+    last `}`.
+
+    Raises:
+        AnalysisError: no JSON object in the text.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise AnalysisError(f"the model did not answer with a JSON object: {_clip_text(text)}")
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError as e:
+        raise AnalysisError(f"the model's answer is not valid JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise AnalysisError("the model's answer is not a JSON object")
+    return data
+
+
+def _clip_text(text: str, limit: int = 300) -> str:
+    return " ".join(text.split())[:limit]
+
+
 def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) -> dict[str, Any]:
     """Claude CLI JSON envelope -> validated analysis object."""
     try:
@@ -814,18 +850,13 @@ def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) 
         error = LoginRefused if is_auth_error(message) else AnalysisError
         raise error(f"analyzer reported an error: {message}{failure_hint(message)}")
 
+    # structured_output: a CLI run with --json-schema (older versions of this module).
     analysis = envelope.get("structured_output")
     if analysis is None:
         text = envelope.get("result")
         if not isinstance(text, str):
             raise AnalysisError("analyzer output has neither structured_output nor result")
-        text = text.strip()
-        if text.startswith("```"):
-            text = text.strip("`").split("\n", 1)[-1].rsplit("```", 1)[0]
-        try:
-            analysis = json.loads(text)
-        except ValueError as e:
-            raise AnalysisError(f"analyzer result is not the expected JSON: {e}") from e
+        analysis = json_object_in(text)
     (validate or validate_analysis)(analysis)
     return analysis
 

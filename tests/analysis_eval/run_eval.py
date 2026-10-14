@@ -105,7 +105,8 @@ def score(s: Scenario, analysis: dict[str, Any]) -> list[tuple[str, bool]]:
     return checks
 
 
-def run_claude(prompt: str, work: Path, model: str, system_prompt: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def run_claude(prompt: str, work: Path, model: str, system_prompt: Path,
+               env: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
     from cactus.analyzer import analysis_sandbox, ensure_image, run_analysis
     from cactus.config import Config, Layout
 
@@ -118,18 +119,29 @@ def run_claude(prompt: str, work: Path, model: str, system_prompt: Path) -> tupl
     def keep_usage(stdout: str, validate=None):  # the CLI's envelope says which model answered and what it cost
         try:
             envelope = json.loads(stdout)
-            usage.update({"cost_usd": envelope.get("total_cost_usd"), "models": list(envelope.get("modelUsage") or {})})
+            usage.update({"cost_usd": envelope.get("total_cost_usd"), "models": list(envelope.get("modelUsage") or {}),
+                          **{k: envelope.get(k) for k in ("duration_ms", "duration_api_ms", "num_turns")},
+                          "result_text": str(envelope.get("result") or "")[:3000],
+                          "tokens": {m: {k: u.get(k) for k in ("inputTokens", "outputTokens", "cacheReadInputTokens",
+                                                               "cacheCreationInputTokens")}
+                                     for m, u in (envelope.get("modelUsage") or {}).items()}})
         except ValueError:
             pass
         return parse(stdout, validate)
 
+    command = analyzer.docker_run_command
+
+    def with_env(*a: Any, **k: Any) -> list[str]:  # --cli-env: an experiment's variables for the CLI
+        return command(*a, **{**k, "env": {**(k.get("env") or {}), **env}})
+
     analyzer.parse_output = keep_usage
+    analyzer.docker_run_command = with_env
     try:
         analysis = run_analysis(prompt, work / "prompt.txt", sandbox.image, sandbox.token_file, sandbox.login_file,
                                 agent=sandbox.agent, bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
                                 model=model or None, system_prompt_file=system_prompt)
     finally:
-        analyzer.parse_output = parse
+        analyzer.parse_output, analyzer.docker_run_command = parse, command
     return analysis, usage
 
 
@@ -171,6 +183,8 @@ def main() -> int:
                         help="a variant of the analysis prompt to try (default: the one cactus uses)")
     parser.add_argument("--reasoning", choices=("none", "low", "medium", "high"),
                         help="nova 2: extended thinking at this effort (default: the report's, with the report's model)")
+    parser.add_argument("--cli-env", nargs="*", default=[], metavar="NAME=VALUE",
+                        help="claude: environment variables for the sandbox's CLI, to try a setting")
     parser.add_argument("--only", nargs="*", help="scenario names")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--out", default="analysis-eval-out", help="where the answers and results.json go")
@@ -211,7 +225,7 @@ def main() -> int:
             began = time.monotonic()
             try:
                 if args.engine == "claude":
-                    analysis, usage = run_claude(prompt, out, args.model, args.system_prompt)
+                    analysis, usage = run_claude(prompt, out, args.model, args.system_prompt, dict(v.split("=", 1) for v in args.cli_env))
                 else:
                     analysis, usage = run_nova(prompt, client, model_id.split(" ")[0], max_tokens, args.system_prompt, reasoning)
                     usage["cost_usd"] = nova_cost(model_id, usage)
