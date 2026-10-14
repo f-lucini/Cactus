@@ -148,20 +148,28 @@ Design: [Sessions side by side](design/container.md#sessions-side-by-side).
 
 **Recommended: sign in with IAM Identity Center and assume a [deployed cactus role](aws-setup.md).** Its policy is a ceiling no session can go beyond, whatever the agent asks for, and its trust names who may use it.
 
-If you have administrator access from the management account and do not want to deploy a role, a session can instead assume the role a profile **switches to**, the `role_arn` of a profile such as:
+If you have administrator access from the management account and do not want to deploy a role, a session can instead assume an administrator role of each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`), two ways:
 
-```ini
-[profile acme-dev-admin]
-role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole   # or AWSControlTowerExecution
-source_profile = acme-management
-```
+- **[From a management profile](#from-a-management-profile)**, with no change to your AWS configuration: you name the role and the profile that assumes it on the command line.
 
-```bash
-cactus ~/proj -p acme-dev-admin=readonly/n     # this profile only
-cactus ~/proj -p acme-dev-admin -p acme-test-admin -n     # every profile
-```
+  ```bash
+  cactus ~/proj -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
+  ```
 
-Cactus makes the same AssumeRole the profile makes, from its `source_profile`, with the session policy added. This is not recommended, though technically possible:
+- **The role a profile switches to**, the `role_arn` of a profile such as:
+
+  ```ini
+  [profile acme-dev-admin]
+  role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole   # or AWSControlTowerExecution
+  source_profile = acme-management
+  ```
+
+  ```bash
+  cactus ~/proj -p acme-dev-admin=readonly/n     # this profile only
+  cactus ~/proj -p acme-dev-admin -p acme-test-admin -n     # every profile
+  ```
+
+Cactus makes the same AssumeRole such a profile makes, from its source profile, with the session policy added. Either way, this is not recommended, though technically possible:
 
 - **There is no ceiling** but that role's own policy, usually administrator: what the session may do is the session policy alone, and an approved [permission request](permission-requests.md) can grant anything the role can do.
 - The session policy always denies `sts:AssumeRole*`, whatever the [escalation guard](session-policies.md#escalation-guard), so the agent cannot leave it behind by assuming another role. When the role can rewrite IAM, Cactus offers the `medium` guard before the start.
