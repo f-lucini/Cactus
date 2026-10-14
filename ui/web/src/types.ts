@@ -256,6 +256,8 @@ export interface ReportSummary {
   ide?: string | null;
   has_report: boolean;
   report_generated_at?: string | null;
+  /** The report's verdict: consistent, partially consistent, inconsistent, no aws activity, analysis failed, not analysed. */
+  verdict?: string | null;
   scan?: ScanStatus | null;
 }
 

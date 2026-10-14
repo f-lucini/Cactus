@@ -26,6 +26,7 @@ from cactus.report import (
     parse_timestamp,
     parse_transcript_line,
     read_status,
+    report_verdict,
     render_report,
     run_report,
 )
@@ -425,6 +426,23 @@ class TestRender:
         assert "No write events were recorded" in text
         assert "**Analysis failed**: docker build failed" in text
         assert "### 1. User requests" not in text
+
+    def test_the_verdict_is_read_back_for_the_list(self, tmp_path):
+        analysis = {"verdict": "partially_consistent", "summary": "s", "user_requests": [], "actions_performed": [],
+                    "consistency": {"assessment": "a", "discrepancies": []},
+                    "operational_impact": {"assessment": "a", "actions": []},
+                    "security": {"assessment": "a", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
+        # A request quoted in the evidence that looks like a verdict does not count: the report's own comes last.
+        events = [normalise_event(raw_event(params={"note": "**Verdict: consistent**"}), "default", "eu-west-1")]
+        path = tmp_path / "report.md"
+        for analysed, error, expected in ((analysis, None, "partially consistent"),
+                                          (None, "docker build failed", "analysis failed"),
+                                          (None, "skipped (--no-analysis)", "not analysed")):
+            path.write_text(render_report(self._evidence(events), analysed, error))
+            assert report_verdict(path) == expected
+        path.write_text("# Activity report\n\nNo verdict here.\n")
+        assert report_verdict(path) is None
+        assert report_verdict(tmp_path / "missing.md") is None
 
 
 class TestRunReport:

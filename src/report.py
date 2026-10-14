@@ -1227,6 +1227,30 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     return "\n".join(out) + "\n"
 
 
+VERDICT_LINE = re.compile(r"^\*\*(?:Verdict: (.+?)|(Analysis failed))\*\*(?::\s*(.*))?$", re.M)
+VERDICT_READ_LIMIT = 8 * 1024 * 1024
+
+
+def report_verdict(report_path: Path) -> Optional[str]:
+    """The verdict render_report wrote, for the Reports list: `partially consistent`,
+    `analysis failed`, `not analysed` (a scan without analysis), or None (no
+    analysis section, an unreadable or oversized file)."""
+    try:
+        if report_path.is_symlink() or report_path.stat().st_size > VERDICT_READ_LIMIT:
+            return None
+        text = report_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    # The last match: the verdict comes after the evidence, which quotes the container.
+    matches = list(VERDICT_LINE.finditer(text))
+    if not matches:
+        return None
+    verdict, failed, reason = matches[-1].groups()
+    if failed:
+        return "not analysed" if (reason or "").startswith("skipped") else "analysis failed"
+    return verdict.replace("\\", "").strip().lower()
+
+
 def _identity_origin(identity: dict[str, Any]) -> str:
     from .identity import ORIGIN_DESCRIPTIONS, ORIGIN_UNKNOWN
     return ORIGIN_DESCRIPTIONS.get(str(identity.get("origin")), ORIGIN_DESCRIPTIONS[ORIGIN_UNKNOWN])

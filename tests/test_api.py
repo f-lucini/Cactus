@@ -1224,6 +1224,19 @@ class TestOriginAndHost:
         assert "has expired" in client.get(f"/api/sessions/{sid}/timeline").json()["scan_error"]
         assert not (layout.session_dir(sid) / ".report-generating").exists()
 
+    def test_the_list_shows_each_report_s_verdict(self, client, layout):
+        from cactus.session import SessionMetadata, save_metadata
+
+        for sid, report in (("cactus-00000000000000c1", "## Analysis (Claude, sandboxed)\n\n**Verdict: inconsistent**\n"),
+                            ("cactus-00000000000000c2", None)):
+            save_metadata(SessionMetadata(session_id=sid, start_time="2026-09-01T10:00:00+00:00",
+                                          end_time="2026-09-01T11:00:00+00:00"), layout.session_dir(sid))
+            if report:
+                (layout.session_dir(sid) / "report.md").write_text(report)
+        verdicts = {r["session_id"]: r["verdict"] for r in client.get("/api/reports").json()}
+        assert verdicts["cactus-00000000000000c1"] == "inconsistent"
+        assert verdicts["cactus-00000000000000c2"] is None
+
     def test_session_id_format_is_enforced(self, client):
         assert client.get("/api/sessions/../etc").status_code in (400, 404)
         assert client.get("/api/sessions/claude-%2e%2e").status_code == 400

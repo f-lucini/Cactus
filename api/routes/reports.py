@@ -69,6 +69,7 @@ def _validate_session_id(session_id: str) -> str:
     description="Returns sessions that have ended and may have reports.",
 )
 def list_reports() -> list[ReportSummary]:
+    from cactus.report import report_verdict
     layout = _get_layout()
     result: list[ReportSummary] = []
 
@@ -89,6 +90,7 @@ def list_reports() -> list[ReportSummary]:
             ide=meta.ide,
             has_report=has_report,
             report_generated_at=generated_at,
+            verdict=report_verdict(report_path) if has_report else None,
             scan=scan_status(session_dir),
         ))
     

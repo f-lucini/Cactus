@@ -77,6 +77,8 @@ The report, the review of a request and live monitoring run only when you turn t
 
 Session data is wrapped in markers made of a random value (a copy planted in the data is removed, and raises an alert), instructions in it are reported and never followed, and the answer must match a fixed schema. Cactus, not the model, finds high-impact actions, denied access and identity conflicts. Monitoring skips quiet windows, and the final report reuses earlier verdicts.
 
+The report is one Markdown file, `report.md`: the record, readable anywhere. The Web UI reads that same file back into a page to scan (verdict, counts, what to review, sections, filterable tables) instead of keeping a second, structured copy that could disagree with it; a report it cannot fully read is still shown, section by section. The text the container wrote stays escaped and is only ever rendered as text.
+
 ## The budget
 
 Counted on the host, like everything that decides something. Tokens come from the journal's copy of the transcripts, not from the agent's own files, which the container could rewrite. The AWS spend cannot be read from any log in time (AWS's billing data comes hours later), so it is built from CloudTrail:

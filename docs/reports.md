@@ -51,6 +51,17 @@ A session without AWS credentials (`-p none`) can be scanned too: CloudTrail has
 
 Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy).
 
+### Reading a report in the Web UI
+
+**Reports** lists the sessions with each report's verdict (filter them by workspace, profile or verdict). A report opens on what matters first:
+
+- **Verdict**: the model's verdict and its summary, or why the analysis did not run.
+- **The counts**: write events, `AccessDenied`, high-impact actions, permission requests and the like; a count that needs a look is coloured, and a click goes to its table.
+- **To review**: the warnings and the analysis's findings, the most severe first, each a link to where the report explains it.
+- **The session**: workspace, user, start and end in your time zone, profiles and their accounts.
+
+Below them, the report's sections, with links that stay at the top while you scroll. A long table shows its first 15 rows, with a filter (`DeleteBucket`, a bucket name, `AccessDenied`) and **Show all**; long resources and request parameters fold, with **more** to unfold them. **Markdown** shows the file as written; **Copy** and **Download .md** take it as it is. The address (`#/reports/<session id>`) opens the same report again.
+
 Session data can carry instructions meant for the reviewing model, so the model gets it as marked-off data with no tools, and reports such instructions instead of following them. A clean analysis is still not proof: read the deterministic findings too.
 
 ## Automatic scans and live monitoring
