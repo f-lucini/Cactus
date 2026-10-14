@@ -202,7 +202,7 @@ Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac 
 
 In the [Scaleway console](https://console.scaleway.com):
 
-1. **Account and billing.** Create the account, add a payment method (Scaleway does not accept prepaid or reloadable cards), and agree to the Bare Metal and macOS licence conditions.
+1. **Account and billing.** Create the account, add a payment method (Scaleway does not accept prepaid or reloadable cards), and agree to the Bare Metal and macOS licence conditions. This is a new supplier: check with procurement first.
 2. **Project.** Create a project `cactus-tests`. Note its ID (*Project settings*).
 3. **IAM application**, a robot identity that is not you. Under *IAM > Applications*, create `cactus-tests-runner`.
 4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else. Check that the policy's **principal** is the application: a policy without one gives the key nothing, and ordering fails with `403 permissions_denied`.
