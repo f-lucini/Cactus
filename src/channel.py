@@ -171,6 +171,7 @@ class Event:
     data: str = ""
     message_id: Optional[str] = None
     callback_id: Optional[str] = None
+    reply_to: Optional[str] = None  # the id of the host's message this one answers (a reply in the app)
 
 
 def clean_input(text: str) -> str:

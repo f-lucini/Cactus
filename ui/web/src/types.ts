@@ -156,7 +156,8 @@ export interface ChannelConfig {
   type: string | null;
   notify: boolean;
   agent_replies: boolean;
-  totp: boolean;
+  /** null: on when an authenticator app is set up. */
+  totp: boolean | null;
   voice: boolean;
   /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.mobile_signin. */
   companion: string | null;
@@ -695,6 +696,8 @@ export interface RemoteRow {
   error?: string | null;
   session_id?: string | null;
   job: RemoteJob | null;
+  /** The instance's EC2 state (running, stopped...), looked up at most once a minute; null when unknown. */
+  instance_state?: string | null;
 }
 
 /** A release newer than the one running (api/routes/updates.py). */

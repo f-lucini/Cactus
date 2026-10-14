@@ -353,6 +353,17 @@ export async function destroyRemote(remoteId: string): Promise<{ status: string 
   return apiFetch(`/remote/${encodeURIComponent(remoteId)}/destroy`, { method: 'POST' });
 }
 
+/** Something cactus keeps for remote sessions in the remote account (src/remote.py, Leftover). */
+export interface RemoteLeftover { kind: string; id: string; detail: string; cost: string; removable: boolean; why_kept: string; vpc: string }
+
+export async function getRemoteLeftovers(): Promise<{ profile: string; region: string; items: RemoteLeftover[] }> {
+  return apiFetch('/remote/leftovers');
+}
+
+export async function cleanUpRemote(): Promise<{ done: string[]; kept: RemoteLeftover[] }> {
+  return apiFetch('/remote/cleanup', { method: 'POST' });
+}
+
 export async function continueRemote(sessionId: string, task: string): Promise<SessionStarted> {
   return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/continue-remote`, { method: 'POST', body: JSON.stringify({ task }) });
 }

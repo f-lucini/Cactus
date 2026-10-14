@@ -400,6 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="setup remote: host the companion (the Telegram Mini App of the mobile sign-in) in the "
                             "remote profile's account: a private bucket behind CloudFront; prints its address")
     setup.add_argument("--remove-companion", action="store_true", help="setup remote: delete the companion's hosting")
+    setup.add_argument("--cleanup", action="store_true",
+                       help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
+                            "(endpoint, security groups, disk key, leftovers) and remove what no session needs")
     setup.add_argument("--roles-in", action="append", metavar="PROFILE",
                        help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
                             "to trust the instances' role; the remote profile's own are always looked for")
@@ -581,6 +584,8 @@ def cmd_channel(args: argparse.Namespace) -> int:
             print("\nAdd this to your authenticator app (scan it, or type the key):")
             if shutil.which("qrencode"):  # on stdin: the seed stays out of the process list
                 subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=uri.encode(), check=False)
+            else:
+                print("  (no QR code: install qrencode to scan one, apt install qrencode or brew install qrencode)")
             print(f"  key: {seed}\n  link: {uri}")
             code = input("Then the code it shows, to check: ").strip()
             if totp.verify(seed, code) is None:
@@ -588,7 +593,8 @@ def cmd_channel(args: argparse.Namespace) -> int:
                       "again.", file=sys.stderr)
                 return 1
             store.save_totp_seed(seed)
-            print("Authenticator saved. Turn it on with channel.totp: true.")
+            print("Authenticator saved: high-risk requests from your mobile device now need a code from it "
+                  "(channel.totp; false turns it off).")
         print(f"\nIn the config (or the Web UI's Settings): channel.type: {service.type}.")
         return 0
     except ChannelError as e:
@@ -825,6 +831,8 @@ def setup_remote(args: argparse.Namespace) -> int:
     region = args.region or (remote.region if profile == remote.profile else None)
     if args.companion or args.remove_companion:
         return setup_companion(profile, region, remove=args.remove_companion, assume_yes=args.yes)
+    if args.cleanup:
+        return setup_cleanup(profile, region, assume_yes=args.yes)
     try:
         session = aws_session(profile, region)
         sessions = {profile: session}
@@ -883,6 +891,40 @@ def setup_remote(args: argparse.Namespace) -> int:
     print(f"\nRoles deployed elsewhere: cactus setup remote --roles-in <the profile that deployed them>, or, "
           f"when deploying them, cactus setup ... --remote {arn}. Then set remote.credentials: role.")
     return 1 if failed else 0
+
+
+def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
+    """`cactus setup remote --cleanup`: what cactus keeps for remote sessions in that account, removed once asked."""
+    from .remote import RemoteError, aws_session, clean_up, leftovers
+
+    layout = Layout()
+    try:
+        session = aws_session(profile, region)
+        found = leftovers(layout, session)
+        print(f"Profile {profile} ({session.region_name}): what cactus keeps for remote sessions.")
+        if not found:
+            print("Nothing.")
+            return 0
+        for item in found:
+            cost = f"; {item.cost}" if item.cost else "; free"
+            kept = f"  [kept: {item.why_kept}]" if not item.removable else ""
+            print(f"  {item.kind} {item.id}: {item.detail}{cost}{kept}")
+        if not any(item.removable for item in found):
+            print("Nothing can go now.")
+            return 0
+        if not assume_yes and input("Remove what can go? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing removed.")
+            return 1
+        kept = clean_up(layout, session)
+    except RemoteError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    for item in kept:
+        print(f"Kept: {item.kind} {item.id} ({item.why_kept})")
+    return 0
 
 
 def setup_companion(profile: str, region: Optional[str], remove: bool, assume_yes: bool) -> int:

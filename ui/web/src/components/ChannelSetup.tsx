@@ -96,9 +96,14 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
             In your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password…), add an account
             {seed.qr_svg ? ' by scanning this code, or' : ''} with this key, then type the code it shows.
           </div>
-          {seed.qr_svg && (
+          {seed.qr_svg ? (
             <img alt="QR code of the authenticator key" style={{ width: 180, height: 180, background: '#fff', padding: 6, marginTop: 6 }}
               src={`data:image/svg+xml;utf8,${encodeURIComponent(seed.qr_svg)}`} />
+          ) : (
+            <div style={s.hint}>
+              To scan it as a QR code instead, install qrencode on this computer (<code>apt install qrencode</code>,
+              {' '}<code>brew install qrencode</code>) and choose <b>Cancel</b>, then <b>Set it up</b> again.
+            </div>
           )}
           <div style={{ ...s.mono, fontSize: 15, letterSpacing: 1, margin: '6px 0' }}>{seed.key}</div>
           <div style={s.row}>
@@ -109,7 +114,7 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
                 await api.verifyAuthenticator(code);
                 setSeed(null);
                 setAuthenticator(true);
-                setNote('Authenticator saved. Turn it on with channel.totp.');
+                setNote('Authenticator saved: high-risk requests now need a code from it (channel.totp).');
               })}>Check and save</Button>
             <Button kind="link" small disabled={busy} onClick={() => setSeed(null)}>Cancel</Button>
           </div>

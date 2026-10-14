@@ -17,6 +17,7 @@ import * as api from '../api';
 import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, DefaultSelect, Field, PageHeader, colors, s } from '../ui';
 import { ChannelSetup } from '../components/ChannelSetup';
+import { RemoteCleanup } from '../components/RemoteCleanup';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { BuiltInList, ListEditor } from '../components/ListEditor';
@@ -843,12 +844,13 @@ function ConfigForm({ config, data, org, set, changed }: {
           a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
           Your folder and AWS access go to that account and region: check first that this fits your organisation's guidelines. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
+          {config.remote.profile && <> What cactus keeps in that account, and what it costs: <RemoteCleanup label="Clean up…" /></>}
         </div>
         <div style={GRID}>
           <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
             {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}
           </Field>
-          <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only. A public subnet (no NAT) needs remote.public_subnet.">
+          <Field label="remote.subnet" hint="A subnet with a way out to the internet: a NAT gateway, where the instance gets a private address only, or, with remote.public_subnet, an internet gateway, where it gets a public one.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
           <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote), no end.">
@@ -937,8 +939,8 @@ function ConfigForm({ config, data, org, set, changed }: {
           <Field label="channel.agent_replies" hint="The agent's reply at each turn's end; it is told to keep secrets out, and credentials are masked. Off: only that the turn ended.">
             {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
           </Field>
-          <Field label="channel.totp" hint="High-risk requests approved only with an authenticator code.">
-            {bool(['channel', 'totp'], config.channel.totp)}
+          <Field label="channel.totp" hint="High-risk requests approved only with an authenticator code. Unset: on once an authenticator app is set up.">
+            {bool(['channel', 'totp'], config.channel.totp ?? !!config.channel.authenticator)}
           </Field>
           <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
             {bool(['channel', 'voice'], config.channel.voice)}

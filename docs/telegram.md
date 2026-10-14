@@ -13,14 +13,14 @@
 
 From then on only your account, in its private chat with the bot, is read. The token and the pairing are kept in `~/.cactus/channel/`, never in the config file.
 
-**The authenticator** is recommended for remote sessions. *Set it up* (or `cactus channel setup --totp`) shows a key for your authenticator app, kept once a code from the app matches. Then turn on `channel.totp`: a high-risk permission request is approved only with a code from the app.
+**The authenticator** is recommended for remote sessions. *Set it up* (or `cactus channel setup --totp`) shows a QR code and a key for your authenticator app, kept once a code from the app matches. From then on a high-risk permission request is approved only with a code from the app (`channel.totp: false` turns it off). The QR code needs `qrencode` on your computer: `./install.sh` installs it (or `apt install qrencode`, `brew install qrencode`); without it, type the key in the app.
 
 | Setting | Default | |
 |---|---|---|
 | `channel.type` | none | `telegram`: on |
 | `channel.notify` | `true` | Local sessions' notifications too |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end; `false`: only that it ended |
-| `channel.totp` | `false` | High-risk requests approved only with an authenticator code |
+| `channel.totp` | on once an authenticator is set up | High-risk requests approved only with an authenticator code |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.companion` | none | The companion's link, `https://t.me/<bot>/<app>` |
 
@@ -33,7 +33,7 @@ A remote session with your credentials has them until your profiles' session end
 **What you need:**
 
 - Session profiles that sign in with IAM Identity Center (`sso_start_url`, or an `sso-session`), all on one portal for a session.
-- `qrencode` on your computer (`apt install qrencode`, `brew install qrencode`), to show the pairing code.
+- `qrencode` on your computer, to show the pairing code (`./install.sh` installs it).
 - A second Telegram bot, used only for the companion.
 
 ### 1. Host it

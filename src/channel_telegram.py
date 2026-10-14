@@ -149,7 +149,8 @@ def parse_update(update: dict[str, Any], pairing: Pairing) -> Optional[Event]:
     text = msg.get("text")
     if not isinstance(text, str) or not text.strip():
         return None
-    return Event(kind="text", text=clean_input(text), message_id=_id(msg.get("message_id")))
+    return Event(kind="text", text=clean_input(text), message_id=_id(msg.get("message_id")),
+                 reply_to=_id((msg.get("reply_to_message") or {}).get("message_id")))
 
 
 def _id(value: Any) -> Optional[str]:

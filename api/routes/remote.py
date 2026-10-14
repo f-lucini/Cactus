@@ -1,7 +1,8 @@
 """
 Remote sessions from the Web UI (remote.py): the plan of a start (what it
 would send, checked before anything leaves), the start itself, a local
-session carried on remotely, and bringing one back.
+session carried on remotely, bringing one back, and Clean up (what cactus
+keeps in the remote account, removed once no session needs it).
 
 Starting and bringing back take minutes (an instance boots, an image is
 built), so each runs as a job in a thread of this server: the page polls
@@ -10,6 +11,7 @@ are the same text `cactus start --remote` and `cactus stop` print.
 """
 
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -19,13 +21,19 @@ from pydantic import BaseModel, Field
 
 from cactus.config import Config, Layout
 from cactus.remote import (
+    OPEN_STATUSES,
     REMOTE_ID_PATTERN,
+    STATUS_FETCHED,
     RemoteError,
     StillRunning,
+    Leftover,
     apply_result,
+    aws_session,
+    clean_up,
     destroy,
     find_handoff,
     launch,
+    leftovers,
     list_states,
     load_state,
     new_remote_id,
@@ -138,13 +146,47 @@ def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
     return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles}
 
 
+# What the instances are doing (running, stopped...), looked up at most once a minute each: the list is
+# polled, and the buttons follow the instance's state.
+LIVE_SECONDS = 60
+_live: dict[str, tuple[float, Optional[str]]] = {}
+
+
+def _instance_state(state: Any) -> Optional[str]:
+    """The instance's EC2 state, or None when it cannot be read (a login expired: the buttons still work)."""
+    if state.status not in OPEN_STATUSES + (STATUS_FETCHED,) or not state.instance_id or not state.region:
+        return None
+    with _lock:
+        cached = _live.get(state.id)
+    if cached and time.monotonic() - cached[0] < LIVE_SECONDS:
+        return cached[1]
+    found: Optional[str] = None
+    try:
+        import boto3
+        from botocore.config import Config as BotoConfig
+
+        client = boto3.Session(profile_name=state.profile, region_name=state.region).client(
+            "ec2", config=BotoConfig(connect_timeout=5, read_timeout=10, retries={"max_attempts": 1}))
+        reservations = client.describe_instances(InstanceIds=[state.instance_id]).get("Reservations", [])
+        found = reservations[0]["Instances"][0]["State"]["Name"] if reservations else "terminated"
+    except Exception:  # botocore's errors, an expired login: unknown
+        found = None
+    with _lock:
+        _live[state.id] = (time.monotonic(), found)
+    return found
+
+
 @router.get("", summary="The remote sessions of this computer, with what their jobs said")
 def list_remote() -> list[dict[str, Any]]:
     states = list_states(_layout())
     known = {s.id for s in states}
     with _lock:
         jobs = {k: asdict(v) for k, v in _jobs.items()}
-    rows = [{**asdict(s), "job": jobs.get(s.id)} for s in states]
+        running = {k for k, v in _jobs.items() if v.running}
+        for k in running:
+            _live.pop(k, None)  # a job changes the instance's state: looked up again once it is done
+    rows = [{**asdict(s), "job": jobs.get(s.id),
+             "instance_state": None if s.id in running else _instance_state(s)} for s in states]
     # A start whose state is not written yet (it is still checking the folder).
     rows += [{"id": k, "status": "launching", "workspace": "", "job": j} for k, j in jobs.items() if k not in known]
     return rows
@@ -202,3 +244,43 @@ def destroy_remote(remote_id: str) -> dict[str, Any]:
     _checked(remote_id)
     _run(remote_id, "destroy", lambda say: destroy(layout, remote_id, say=say) or {})
     return {"remote_id": remote_id, "status": "destroying"}
+
+
+def _remote_session() -> Any:
+    """The remote profile's session (remote.profile and remote.region of the config)."""
+    remote = Config.load().remote
+    if not remote.enabled:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="set remote.profile first")
+    try:
+        return aws_session(remote.profile, remote.region)
+    except RemoteError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+
+def _rows(items: list[Leftover]) -> list[dict[str, Any]]:
+    return [asdict(item) for item in items]
+
+
+@router.get("/leftovers", summary="What cactus keeps for remote sessions in the remote account, and what can go")
+def list_leftovers() -> dict[str, Any]:
+    session = _remote_session()
+    try:
+        found = leftovers(_layout(), session)
+    except Exception as e:  # botocore's errors: an expired login, a permission missing
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS: {e}") from e
+    return {"profile": Config.load().remote.profile, "region": session.region_name, "items": _rows(found)}
+
+
+@router.post("/cleanup", summary="Remove what no remote session needs (never an instance with work not brought back)")
+def cleanup() -> dict[str, Any]:
+    session = _remote_session()
+    with _lock:
+        if any(job.running for job in _jobs.values()):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="a remote session is busy: clean up once it is done")
+    lines: list[str] = []
+    try:
+        kept = clean_up(_layout(), session, say=lines.append)
+    except Exception as e:  # botocore's errors
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS: {e}") from e
+    return {"done": lines, "kept": _rows(kept)}

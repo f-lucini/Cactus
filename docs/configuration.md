@@ -155,7 +155,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/` (Settings, or `cactus channel setup`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answers stay on the computer) |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
-| `channel.totp` | `false` | High-risk requests approved only with an authenticator code |
+| `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code; `false` turns it off |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.mobile_signin`) |
 

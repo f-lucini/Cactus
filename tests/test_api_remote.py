@@ -18,6 +18,8 @@ def client(monkeypatch, layout, tmp_path):
     monkeypatch.setattr(sm_module, "_manager", SessionManager(layout=layout))
     monkeypatch.setattr(routes, "_layout", lambda: layout)
     monkeypatch.setattr(routes, "_jobs", {})
+    monkeypatch.setattr(routes, "_live", {})
+    monkeypatch.setattr(routes, "_instance_state", lambda state: None)  # never EC2 from a test
     from api.main import app
 
     with TestClient(app, base_url="http://127.0.0.1:8420") as client:
@@ -107,3 +109,47 @@ def test_fetch_asks_before_stopping_then_applies(client, monkeypatch, layout):
 def test_ids_are_checked(client):
     assert client.post("/api/remote/not-an-id/apply").status_code == 400
     assert client.post("/api/remote/r20300101-000000-ffffff/destroy").status_code == 404
+
+
+def test_the_list_says_what_the_instance_is_doing(client, monkeypatch, layout):
+    remote_id = saved_state(layout)
+    monkeypatch.setattr(routes, "_instance_state", lambda state: "running")
+    assert {r["id"]: r for r in client.get("/api/remote").json()}[remote_id]["instance_state"] == "running"
+
+
+def test_the_instance_state_is_looked_up_once_a_minute(monkeypatch, layout):
+    import sys
+    from types import SimpleNamespace
+
+    from cactus.remote import load_state
+
+    monkeypatch.setattr(routes, "_live", {})
+    looked = []
+    fake = SimpleNamespace(Session=lambda **kw: SimpleNamespace(client=lambda name, config=None: SimpleNamespace(
+        describe_instances=lambda **kw: looked.append(kw) or {"Reservations": [{"Instances": [
+            {"State": {"Name": "stopped"}}]}]})))
+    monkeypatch.setitem(sys.modules, "boto3", fake)
+    state = load_state(layout, saved_state(layout))
+    assert routes._instance_state(state) == "stopped" and routes._instance_state(state) == "stopped"
+    assert len(looked) == 1
+
+
+def test_clean_up_lists_then_removes(client, monkeypatch):
+    from cactus.remote import Leftover
+
+    monkeypatch.setattr(routes.Config, "load", classmethod(lambda cls, **kw: cls._from_dict(
+        {"remote": {"profile": "sandbox", "region": "eu-west-1"}})))
+    monkeypatch.setattr(routes, "aws_session", lambda profile, region: type("S", (), {"region_name": region})())
+    items = [Leftover("endpoint", "eice-0123456789abcdef0", "the endpoint"),
+             Leftover("disk-key", "alias/cactus-remote/jane-doe", "a key", cost="about 1 USD a month",
+                      removable=False, why_kept="1 disk(s) still use it")]
+    monkeypatch.setattr(routes, "leftovers", lambda layout, session: items)
+    listed = client.get("/api/remote/leftovers").json()
+    assert listed["region"] == "eu-west-1" and [i["removable"] for i in listed["items"]] == [True, False]
+
+    def fake_clean_up(layout, session, say):
+        say("eice-0123456789abcdef0: deleting")
+        return items[1:]
+    monkeypatch.setattr(routes, "clean_up", fake_clean_up)
+    done = client.post("/api/remote/cleanup").json()
+    assert done["done"] == ["eice-0123456789abcdef0: deleting"] and done["kept"][0]["kind"] == "disk-key"

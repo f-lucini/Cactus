@@ -491,7 +491,8 @@ class ChannelConfig:
     what the agent read and wrote to a service outside the company; off, the
     user gets only that the turn ended. `totp`: approving a high-risk request
     from the mobile device also needs a code from an authenticator app,
-    so the channel's account alone cannot approve one. `voice`: a remote
+    so the channel's account alone cannot approve one; unset, it is on as
+    soon as an authenticator is set up (`totp_on`). `voice`: a remote
     session takes voice messages, transcribed on its instance and confirmed
     by the user before they reach the agent. `companion`: the link of the
     Telegram Mini App a remote session asks for an AWS sign-in on
@@ -501,7 +502,7 @@ class ChannelConfig:
     type: Optional[str] = None
     notify: bool = True
     agent_replies: bool = True
-    totp: bool = False
+    totp: Optional[bool] = None  # None: on when an authenticator is set up
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
     # and sent to the agent once the user confirms the text.
     voice: bool = False
@@ -510,6 +511,10 @@ class ChannelConfig:
     @property
     def enabled(self) -> bool:
         return self.type is not None
+
+    def totp_on(self, authenticator: bool) -> bool:
+        """`totp` as set, else whether an authenticator was set up (its seed in the channel's store)."""
+        return authenticator if self.totp is None else self.totp
 
 
 @dataclass
@@ -2223,7 +2228,7 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.type = kind
     channel.notify = _bool_key(value, "notify", "channel", True)
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
-    channel.totp = _bool_key(value, "totp", "channel", False)
+    channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
     companion = value.get("companion")
     if companion is not None and (not isinstance(companion, str) or not COMPANION_LINK_PATTERN.match(companion)):

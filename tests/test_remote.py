@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from botocore.stub import Stubber
 
 from cactus import remote as remote_module
-from cactus.config import Config, ChannelConfig, OwnRole, RemoteConfig, parse_channel, parse_remote
+from cactus.config import Config, ChannelConfig, Layout, OwnRole, RemoteConfig, parse_channel, parse_remote
 from cactus.remote import (
     OPEN_STATUSES,
     STATUS_LAUNCHED,
@@ -428,6 +429,59 @@ class TestResources:
             "subnet-0123abcd", "sg-0123456789abcdef0", "eice-0123456789abcdef0")
         assert found.instance_profile is None  # the user way: no role at all
 
+    def endpoint_lets_out(self, stub, egress=None):
+        """The user's endpoint's group: by default AWS's own way out, everything to everywhere."""
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd",
+                                                            "CidrBlock": "10.0.1.0/24"}]})
+        everywhere = [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]
+        stub.add_response("describe_security_groups", {"SecurityGroups": [
+            {"GroupId": "sg-0eee1111", "IpPermissionsEgress": everywhere if egress is None else egress}]})
+
+    def test_a_users_endpoint_that_cannot_reach_the_instances_gets_a_rule_for_the_session(self):
+        ec2 = self.ec2()
+        existing = {"InstanceConnectEndpoints": [{"InstanceConnectEndpointId": "eice-0123456789abcdef0",
+                                                  "State": "create-complete", "SecurityGroupIds": ["sg-0eee1111"]}]}
+        for egress, added in (
+                ([{"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}], True),
+                ([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "10.0.0.0/16"}]}], False),
+                ([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "10.0.2.0/24"}]}], True),
+                ([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                   "UserIdGroupPairs": [{"GroupId": "sg-0123456789abcdef0"}]}], False)):
+            stub = Stubber(ec2)
+            stub.add_response("describe_instance_connect_endpoints", existing)
+            stub.add_response("describe_security_groups", {"SecurityGroups": []})  # not cactus's
+            self.endpoint_lets_out(stub, egress)
+            if added:
+                rule = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                        "UserIdGroupPairs": [{"GroupId": "sg-0123456789abcdef0"}]}
+                stub.add_response("authorize_security_group_egress", {"Return": True},
+                                  {"GroupId": "sg-0eee1111", "IpPermissions": [rule]})
+            stub.add_response("describe_instance_connect_endpoints", existing)
+            with stub:
+                found = remote_module.instance_connect_endpoint(ec2, "vpc-0123abcd", "subnet-0123abcd",
+                                                                "sg-0123456789abcdef0", say=lambda _: None)
+            stub.assert_no_pending_responses()
+            assert found[3] == ("sg-0eee1111" if added else None), egress
+
+    def test_the_endpoint_rule_goes_with_the_last_session_that_needs_it(self, tmp_path):
+        layout = Layout(base=tmp_path / ".cactus")
+        rule = ["sg-0eee1111", "sg-0123456789abcdef0"]
+        for name, status in (("r20260101-100000-aaaaaa", "launched"), ("r20260101-110000-bbbbbb", "destroyed")):
+            RemoteState(id=name, workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1", status=status,
+                        endpoint_rule=list(rule)).save(layout)
+        revoked = []
+        ec2 = SimpleNamespace(revoke_security_group_egress=lambda **kw: revoked.append(kw))
+        session = SimpleNamespace(client=lambda name: ec2)
+        second = remote_module.load_state(layout, "r20260101-110000-bbbbbb")
+        assert remote_module.release_endpoint_rule(layout, second, session) is False and revoked == []
+        first = remote_module.load_state(layout, "r20260101-100000-aaaaaa")
+        first.status = "destroyed"
+        first.save(layout)
+        assert remote_module.release_endpoint_rule(layout, first, session) is True
+        assert revoked == [{"GroupId": "sg-0eee1111", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22,
+                                                                         "ToPort": 22, "UserIdGroupPairs": [
+                                                                             {"GroupId": "sg-0123456789abcdef0"}]}]}]
+
     def test_a_group_of_the_users_lets_in_the_endpoint_only(self):
         ec2 = self.ec2()
         config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
@@ -444,6 +498,7 @@ class TestResources:
             self.subnet_answers(stub)
             stub.add_response("describe_instance_connect_endpoints", existing)
             stub.add_response("describe_security_groups", {"SecurityGroups": []})  # the endpoint is not cactus's
+            self.endpoint_lets_out(stub)
             stub.add_response("describe_instance_connect_endpoints", existing)
             stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0123abcd",
                                                                                "IpPermissions": rules}]})
@@ -809,3 +864,131 @@ def test_the_agent_asks_on_the_mobile_device_when_there_is_one():
     chosen = Config._from_dict({"agent": "claude-code", "channel": {"type": "telegram"},
                                 "remote": {"profile": "sandbox", "agent_permissions": "edits"}})
     assert agent_permissions_of(chosen) == "edits"
+
+
+class FakePaginator:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def paginate(self, **_kw):
+        return self.pages
+
+
+class TestCleanUp:
+    """What cactus keeps in the instances' account, and removing what no session needs."""
+
+    KEY_ARN = "arn:aws:kms:eu-west-1:123456789012:key/k1"
+    ALIAS = "alias/cactus-remote/jane-doe"
+
+    def account(self, tmp_path, instances=(), volumes=(), states=(), remembered=True):
+        layout = Layout(base=tmp_path / ".cactus")
+        for state in states:
+            state.save(layout)
+        if remembered:
+            layout.ensure_dirs(layout.remote)
+            (layout.remote / "disk-keys.json").write_text(json.dumps(
+                {f"123456789012/eu-west-1/{self.ALIAS}": self.KEY_ARN}))
+        calls = []
+
+        def record(name, answer=None):
+            return lambda **kw: calls.append((name, kw)) or (answer if answer is not None else {})
+
+        ec2 = SimpleNamespace(
+            get_paginator=lambda name: FakePaginator(
+                [{"Reservations": [{"Instances": list(instances)}]}] if name == "describe_instances"
+                else [{"Volumes": list(volumes)}]),
+            describe_instance_connect_endpoints=lambda **kw: {"InstanceConnectEndpoints": [
+                {"InstanceConnectEndpointId": "eice-0123456789abcdef0", "State": "create-complete", "VpcId": "vpc-1"}]},
+            describe_security_groups=lambda **kw: (
+                {"SecurityGroups": [{"GroupId": "sg-0aaa", "GroupName": "cactus-remote-vpc-1", "VpcId": "vpc-1",
+                                     "IpPermissions": [{"IpProtocol": "tcp"}]}]}
+                if kw.get("GroupIds") == ["sg-0aaa"] or (kw.get("Filters") and kw["Filters"][0]["Values"] == [
+                    remote_module.SG_TAG]) else {"SecurityGroups": []}),
+            terminate_instances=record("terminate"), cancel_spot_instance_requests=record("cancel"),
+            delete_instance_connect_endpoint=record("delete-endpoint"), delete_security_group=record("delete-group"),
+            revoke_security_group_ingress=record("revoke-in"), revoke_security_group_egress=record("revoke-out"),
+            describe_instances=lambda **kw: {"Reservations": []})
+        kms = SimpleNamespace(describe_key=lambda **kw: {"KeyMetadata": {"KeyId": "k1", "Arn": self.KEY_ARN,
+                                                                         "KeyState": "Enabled"}},
+                              delete_alias=record("delete-alias"), schedule_key_deletion=record("schedule-deletion"))
+        sts = SimpleNamespace(get_caller_identity=lambda: {
+            "Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/jane.doe"})
+        clients = {"ec2": ec2, "kms": kms, "sts": sts}
+        session = SimpleNamespace(region_name="eu-west-1", client=lambda name: clients[name])
+        return layout, session, calls
+
+    def instance(self, instance_id="i-0123456789abcdef0", state="stopped"):
+        return {"InstanceId": instance_id, "State": {"Name": state}, "InstanceType": "t3.large", "VpcId": "vpc-1"}
+
+    def test_nothing_goes_while_a_session_has_work_on_the_instance(self, tmp_path):
+        state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
+                            region="eu-west-1", status="launched", instance_id="i-0123456789abcdef0")
+        layout, session, calls = self.account(tmp_path, [self.instance()], [
+            {"VolumeId": "vol-1", "KmsKeyId": self.KEY_ARN, "State": "in-use"}], [state])
+        found = {item.kind: item for item in remote_module.leftovers(layout, session)}
+        assert not found["instance"].removable and "not brought back" in found["instance"].why_kept
+        assert not found["endpoint"].removable and not found["security-group"].removable
+        assert not found["disk-key"].removable and "vol-1" in found["disk-key"].why_kept
+        kept = remote_module.clean_up(layout, session, say=lambda _: None)
+        assert calls == [] and len(kept) == 4
+
+    def test_an_instance_this_computer_did_not_start_stays(self, tmp_path):
+        layout, session, calls = self.account(tmp_path, [self.instance("i-0fff000000000000f")])
+        found = {item.kind: item for item in remote_module.leftovers(layout, session)}
+        assert not found["instance"].removable and found["instance"].why_kept == "not started from this computer"
+        assert not found["endpoint"].removable  # its VPC still has an instance
+
+    def test_with_no_session_left_everything_goes(self, tmp_path):
+        state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
+                            region="eu-west-1", status="destroyed", instance_id="i-0123456789abcdef0",
+                            endpoint_rule=["sg-0eee1111", "sg-0aaa"])
+        layout, session, calls = self.account(tmp_path, [], [], [state])
+        said = []
+        kept = remote_module.clean_up(layout, session, say=said.append)
+        done = [name for name, _ in calls]
+        assert kept == []
+        assert done == ["revoke-out", "delete-endpoint", "revoke-in", "delete-group", "delete-alias",
+                        "schedule-deletion"], done
+        assert dict(calls)["schedule-deletion"] == {"KeyId": "k1", "PendingWindowInDays": 7}
+        assert remote_module.load_state(layout, state.id).endpoint_rule is None
+
+    def test_a_key_this_computer_did_not_make_stays(self, tmp_path):
+        layout, session, calls = self.account(tmp_path, remembered=False)
+        found = {item.kind: item for item in remote_module.leftovers(layout, session)}
+        assert not found["disk-key"].removable and found["disk-key"].cost == "about 1 USD a month"
+
+    def test_after_the_last_session_what_remains_is_said(self, tmp_path):
+        layout = Layout(base=tmp_path / ".cactus")
+        last = RemoteState(id="r20300101-000000-abcdef", workspace="/w", ws_hash="h", profile="sandbox",
+                           region="eu-west-1", status="destroyed", instance_id="i-0123456789abcdef0")
+        last.save(layout)
+        assert "Clean up" in remote_module.what_remains(layout, last)
+        RemoteState(id="r20300101-000001-abcdef", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
+                    status="fetched", instance_id="i-0123456789abcdef1").save(layout)
+        assert remote_module.what_remains(layout, last) is None
+
+
+class TestPlanAndBundleDetails:
+    def test_the_address_said_follows_the_subnet(self, monkeypatch):
+        remote = RemoteConfig(profile="sandbox", subnet="subnet-0123abcd")
+        assert remote_module.instance_address(remote) == "private address only"
+        remote.public_subnet = True
+        monkeypatch.setattr(remote_module, "aws_session", lambda *a: SimpleNamespace(client=lambda name: None))
+        monkeypatch.setattr(remote_module, "check_subnet", lambda ec2, subnet, allowed: ("vpc-1", True))
+        assert remote_module.instance_address(remote).startswith("a public address (a public subnet)")
+        monkeypatch.setattr(remote_module, "check_subnet", lambda ec2, subnet, allowed: ("vpc-1", False))
+        assert remote_module.instance_address(remote) == "private address only"
+
+    def test_the_computers_time_zone(self, monkeypatch):
+        monkeypatch.setenv("TZ", "Europe/Rome")
+        assert remote_module.local_zone() == "Europe/Rome"
+        monkeypatch.setenv("TZ", "../../etc/passwd")
+        monkeypatch.setattr(remote_module.os.path, "realpath", lambda path: "/etc/localtime")
+        assert re.fullmatch(r"[+-]\d{2}:\d{2}", remote_module.local_zone())
+
+    def test_totp_is_on_once_an_authenticator_is_set_up(self):
+        assert parse_channel({"type": "telegram"}).totp is None
+        assert parse_channel({"type": "telegram"}).totp_on(True) and not parse_channel({}).totp_on(False)
+        assert parse_channel({"totp": False}).totp_on(True) is False
+        assert parse_channel({"totp": True}).totp_on(False) is True

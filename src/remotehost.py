@@ -21,15 +21,17 @@ instance, as a systemd unit, from start to shutdown:
    `codex exec resume`). At the end of a turn the channel gets the agent's
    last message (`channel.agent_replies`) or only that it finished;
 4. permission requests on the channel, by risk: low (no warning, the checks
-   found nothing) with a button; high only with `/approve <id> <code>` and a
-   code from the authenticator app (`channel.totp`), never by a button and
-   never without the code. Without a channel nobody can answer, and a request
+   found nothing) with a button; high only with a code from the
+   authenticator app (`channel.totp`), sent in reply to the request's message
+   or as `/approve r<n> <code>`, never by a button and never without the code.
+   Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
 5. the session ends at /stop, after `remote.idle_minutes` with no new input,
    or at `remote.max_hours` (also when its credentials end, with
    `remote.end_with_credentials`); then the folder is committed on top of
    its snapshot, the secrets are deleted, the channel told, and the
-   instance shuts down (it stops: `cactus stop <workspace>` brings the work back).
+   instance shuts down (it stops: `cactus stop <workspace>` brings the work back),
+   except when the computer stopped it, which stops it once the work is back.
 
 """
 
@@ -72,6 +74,9 @@ SIGN_IN_CHECK_SECONDS = 60
 SIGN_IN_ASK_AGAIN_SECONDS = 30 * 60
 # A permission request's id is its number (permissions.py: req-<n>.json); typed with or without "req-".
 REQUEST_ID = re.compile(r"^(?:req-)?(\d{1,20})$")
+# What the chat calls a request: r1, r2... in the order shown, never reused in a session (typed on a phone).
+REQUEST_ALIAS = re.compile(r"^r(\d{1,6})$")
+CODE = re.compile(r"^\d{6}$")
 # Wrong authenticator codes a session takes before it stops taking any: whoever holds the chat could
 # otherwise try codes until one matches.
 MAX_CODE_FAILURES = 5
@@ -85,7 +90,8 @@ ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 SAFE_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit",
               "TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "BashOutput", "KillShell",
               "apply_patch", "update_plan", "view_image"}
-# Commands: "always" means this exact command, never every command that starts the same way (`cd x && ...`).
+# The shell tools, whose command is what the user is shown. "Always" allows the tool (every command) for the
+# rest of the session: asking about each exact command again was more than anyone answers on a phone.
 SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
 # What the hook prints when the user allowed a call: Claude Code's decision, which skips its own prompt (a
 # prompt nobody can answer is a refusal). Codex never asks in the container: it needs nothing.
@@ -95,14 +101,12 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
 ASK_SHOWN_CHARS = 1500
 ASK_ID = re.compile(r"^t(\d{1,6})$")
 
-HELP = ("Reply with text to give the agent its next instruction.\n"
-        "/status: the session now\n"
-        "/stop: end the session (its work waits on the instance until you bring it back)\n"
-        "/revoke: take the session's AWS credentials away for good (and log out your mobile sign-in)\n"
-        "/signin: the companion's link, to sign in to AWS from your mobile device\n"
-        "/approve <request> [code], /deny <request>: answer a permission request\n"
-        "/allow t<n>, /always t<n>, /deny t<n>: answer a tool call the agent asks to make\n"
-        "A voice message (with channel.voice): its text comes back, and /y sends it to the agent\n\n"
+HELP = ("Text: the agent's next instruction.\n"
+        "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
+        "Request r1: its buttons; high risk: reply to it with a code from your authenticator app "
+        "(or /approve r1 <code>, /deny r1)\n"
+        "Tool call t1: its buttons (or /allow t1, /always t1, /deny t1)\n"
+        "Voice (channel.voice): /y sends its text\n\n"
         + CHAT_RULES)
 
 
@@ -110,8 +114,30 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _hhmm(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%H:%M UTC")
+def zone_of(name: Any) -> Any:
+    """
+    The computer's time zone, as the bundle names it (an IANA name, else a
+    UTC offset like +02:00), so the times on the mobile device are the
+    user's; UTC when it names none this instance knows.
+    """
+    from zoneinfo import ZoneInfo
+
+    text = str(name or "")
+    offset = re.fullmatch(r"([+-])(\d{2}):(\d{2})", text)
+    if offset:
+        minutes = int(offset.group(2)) * 60 + int(offset.group(3))
+        return timezone(timedelta(minutes=minutes if offset.group(1) == "+" else -minutes))
+    if re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", text):
+        try:
+            return ZoneInfo(text)
+        except (KeyError, ValueError, OSError):  # no such zone here, or no tzdata (ZoneInfoNotFoundError: a KeyError)
+            pass
+    return timezone.utc
+
+
+def _hhmm(moment: datetime, zone: Any = timezone.utc) -> str:
+    local = moment.astimezone(zone)
+    return local.strftime("%H:%M ") + (local.tzname() or "UTC")
 
 
 # --- the agent's CLI ----------------------------------------------------------------
@@ -253,13 +279,13 @@ class ToolAsk:
     record_id: str
     tool: str
     shown: str
-    always: str  # what "always" allows: this exact command, or this tool
+    always: str  # what "always" allows: the tool
     since: float = 0.0
     message_id: Optional[str] = None
 
 
 def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
-    """What a tool call shows the user, and what "always" would allow for the rest of the session."""
+    """What a tool call shows the user (a shell tool's command), and what "always" allows: the tool."""
     tool = str(event.get("tool_name", ""))
     raw = str(event.get("tool_input", ""))
     try:
@@ -270,8 +296,43 @@ def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     if tool in SHELL_TOOLS and isinstance(command, str):
-        return command, f"{tool}\0{command}"
+        return command, tool
     return raw, tool
+
+
+def tool_label(tool: str) -> str:
+    """A tool's name on a button: the container chose it, so letters, digits and _.:- only."""
+    return re.sub(r"[^\w.:-]", "", tool)[:30] or "this tool"
+
+
+def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str], removing: list[str]) -> str:
+    """
+    A permission request as a phone shows it: the whole request (what an
+    answer applies to), one statement per line, without the terminal's
+    frame. All of it is the agent's text, shown as such by the caller.
+    """
+    lines = [f"Profile {request.profile} (account {account})", f"Why: {request.reason}"]
+    if request.expected_calls:
+        lines.append("Calls: " + "; ".join(request.expected_calls))
+    def listed(statement: dict[str, Any], key: str) -> str:
+        value = statement.get(key, statement.get("Not" + key, ""))
+        return ", ".join(value) if isinstance(value, list) else str(value)
+
+    for statement in request.statements:
+        line = f"{statement.get('Effect', 'Allow')} {listed(statement, 'Action')} on {listed(statement, 'Resource')}"
+        if statement.get("Condition"):
+            line += " if " + json.dumps(statement["Condition"], separators=(",", ":"))
+        lines.append(line)
+    lines += [f"Gives back: {r}" for r in removing] + [f"! {w}" for w in warnings] + [f"* {a}" for a in analyzer]
+    return "\n".join(lines)
+
+
+def phone_network_summary(request: Any, warnings: list[str]) -> str:
+    """A network request as a phone shows it: why, and the hosts (HTTPS)."""
+    lines = [f"Why: {request.reason}", "Hosts (HTTPS): " + ", ".join(request.hosts)]
+    if request.expected_calls:
+        lines.append("Calls: " + "; ".join(request.expected_calls))
+    return "\n".join(lines + [f"! {w}" for w in warnings])
 
 
 @dataclass
@@ -286,6 +347,7 @@ class Pending:
     message_id: Optional[str] = None
     reason: str = ""
     digest: str = ""
+    alias: str = ""  # r<n>: what the chat calls it
 
 
 def _eof(_prompt: str) -> str:
@@ -311,6 +373,7 @@ class RemoteHost:
         self.ends_by = datetime.fromisoformat(data["ends_by"])
         self.idle = timedelta(minutes=int(data["idle_minutes"]))
         self.permissions = str(data.get("agent_permissions", "edits"))
+        self.zone = zone_of(data.get("timezone"))
         # Claude Code or Codex, or the editor's own AI as its CLI (Kiro's, Cursor's): remote.py chose.
         self.agent: str = data.get("agent") or (self.config.agents[0] if self.config.agents else "claude-code")
         self.native = self.agent in ("kiro", "cursor")
@@ -325,6 +388,7 @@ class RemoteHost:
         self.turns = 0
         self.idle_since: Optional[datetime] = None
         self.sent: dict[str, Pending] = {}
+        self._request_count = 0
         self.buttons = Buttons()
         self.store = ChannelStore(self.secrets / "channel")
         self.messenger: Optional[Messenger] = None
@@ -385,6 +449,20 @@ class RemoteHost:
             action()
         except ChannelError as e:
             print(f"channel: {e}", flush=True)
+
+    def _hhmm(self, moment: datetime) -> str:
+        """A time as the user reads it: their computer's zone."""
+        return _hhmm(moment, self.zone)
+
+    @property
+    def buttons_shown(self) -> bool:
+        """Whether the service shows the buttons: without them, every message names its text commands."""
+        return self.messenger is not None and self.messenger.supports_buttons
+
+    @property
+    def totp_on(self) -> bool:
+        """`channel.totp`, or with it unset, whether the computer sent an authenticator's seed."""
+        return self.config.channel.totp_on(self.store.totp_seed() is not None)
 
     @property
     def channel_user(self) -> Optional[str]:
@@ -573,12 +651,11 @@ class RemoteHost:
         end = self.source_end()
         ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
         self.send(message(
-            f"cactus · remote session {self.id} started on {self.workspace.name}.",
-            f"It ends {int(self.idle.total_seconds() // 60)} min after the agent's last turn without a reply, or by "
-            f"{_hhmm(self.ends_by)}" + (f", or when its AWS credentials end ({_hhmm(end)})" if ends_with else "")
-            + (f". Its AWS credentials last until {_hhmm(end)}." if end and not ends_with and end < self.ends_by
-               else "."),
-            HELP))
+            f"cactus · {self.workspace.name}: remote session started.",
+            f"Ends {int(self.idle.total_seconds() // 60)} min after a turn with no reply, or at "
+            f"{self._hhmm(self.ends_by)}" + (f" (or {self._hhmm(end)}, when its AWS access ends)" if ends_with else "")
+            + (f". AWS access until {self._hhmm(end)}." if end and not ends_with and end < self.ends_by else ".")
+            + " /help: the commands."))
         self.start_polling()
         self.start_turn(self.data["task"])
 
@@ -613,6 +690,8 @@ class RemoteHost:
         if self.mobile and text.lstrip().startswith(REPLY_PREFIX):
             self.on_signin(event)
             return
+        if event.reply_to and self.on_request_reply(event):
+            return
         if not text.startswith("/"):
             self.heard = None  # a typed message replaces a voice one not confirmed
             self.give_input(text)
@@ -642,6 +721,26 @@ class RemoteHost:
                         message_id=event.message_id)
         else:
             self.send(f"Unknown command.\n\n{HELP}")
+
+    def on_request_reply(self, event: Event) -> bool:
+        """
+        A reply to a permission request's own message: a code approves that
+        request (and no other), "deny" or "no" denies it. The request is the
+        one the reply points at, so a request shown later cannot take the code.
+        False when the reply is to another message (it goes to the agent).
+        """
+        request_id = next((rid for rid, p in self.sent.items() if p.message_id == event.reply_to), None)
+        if request_id is None:
+            return False
+        answer = event.text.strip()
+        if CODE.match(answer):
+            self.answer(request_id, approve=True, code=answer, message_id=event.message_id)
+        elif answer.lower().lstrip("/") in ("deny", "no", "n"):
+            self.answer(request_id, approve=False, code=None)
+        else:
+            self.send(f"{self.sent[request_id].alias}: reply with a code from your authenticator app to approve it, "
+                      f"or deny it.")
+        return True
 
     # --- voice messages -------------------------------------------------------------
 
@@ -731,13 +830,13 @@ class RemoteHost:
         self.asks[ask.number] = ask
         label = f"t{ask.number}"
         buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
-                   ("Always this command" if tool in SHELL_TOOLS else f"Always {tool[:30]}",
-                    self.buttons.issue("tool-always", str(ask.number))),
+                   (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))),
                    ("Deny", self.buttons.issue("tool-deny", str(ask.number)))]
+        commands = "" if self.buttons_shown else \
+            f"/allow {label}, /always {label} (every {tool_label(tool)} call), /deny {label}. "
         ask.message_id = self.send(message(
-            f"The agent asks to use {untrusted(tool, 80)[2:]} ({label}):", untrusted(shown, ASK_SHOWN_CHARS),
-            f"/allow {label}, /always {label} (for the rest of the session), /deny {label}. "
-            f"Without an answer in {ASK_SECONDS // 60} minutes it is denied."), buttons)
+            f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS),
+            f"{commands}No answer in {ASK_SECONDS // 60} min: denied."), buttons)
 
     def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
         ask = self.asks.pop(number, None)
@@ -759,7 +858,8 @@ class RemoteHost:
             return
         self.log_decision(action=f"tool-{verdict}", tool=ask.tool, shown=ask.shown[:500],
                           channel_user=self.channel_user)
-        self.send(f"t{number}: " + {"allow": "allowed", "always": "allowed, and from now on for this session",
+        self.send(f"t{number}: " + {"allow": "allowed",
+                                     "always": f"allowed, as is every {tool_label(ask.tool)} call from now on",
                                      "deny": "denied"}[verdict] + ".")
 
     def expire_asks(self) -> None:
@@ -778,11 +878,10 @@ class RemoteHost:
         """The companion's link for this session (it carries no secret: only the shared key makes it valid)."""
         self.signin_asked = time.monotonic()
         link = self.data["signin"]["link"]
-        self.send(message(f"cactus · remote session {self.id} on {self.workspace.name}: {why}.",
+        self.send(message(f"cactus · {self.workspace.name}: {why}.",
                           f"Open the companion: {link}",
-                          "It shows the phrase you chose when you paired it: if it does not, close it. Sign in "
-                          "there, then send here the text it gives you (it starts with cactus-signin:). Never send "
-                          "here the address of the page that does not load (127.0.0.1), a password or a code.",
+                          "No phrase of yours there: close it. Sign in, then send here the text it gives you "
+                          "(cactus-signin:...), never the address that does not load (127.0.0.1).",
                           CHAT_RULES))
 
     def misplaced(self, event: Event) -> bool:
@@ -881,21 +980,23 @@ class RemoteHost:
         if had:
             self.ask_signin("your AWS sign-in ended; the agent goes on without AWS until you sign in again")
         elif end is not None and end > now:
-            self.ask_signin(f"its AWS credentials end at {_hhmm(end)}: sign in on your mobile device to renew them")
+            self.ask_signin(f"its AWS credentials end at {self._hhmm(end)}: sign in on your mobile device to renew "
+                            f"them")
         else:
             self.ask_signin("its AWS credentials ended; the agent goes on without AWS until you sign in")
 
     def status_text(self) -> str:
         end = self.source_end()
-        waiting = ", ".join(sorted(self.sent)) or "none"
+        waiting = ", ".join(p.alias for p in self.sent.values()) or "none"
         state = "working on a turn" if self.busy else "waiting for your reply"
         idle = ""
         if not self.busy and self.idle_since:
-            idle = f" (ends at {_hhmm(self.idle_since + self.idle)} without one)"
+            idle = f" (ends at {self._hhmm(self.idle_since + self.idle)} without one)"
         aws = "; AWS: renewed by your mobile sign-in" if self.signed_in else ""
-        return message(f"Remote session {self.id} on {self.workspace.name}: {state}{idle}.",
+        return message(f"{self.workspace.name}: {state}{idle}.",
                        f"Turns: {self.turns}. Requests waiting: {waiting}.",
-                       f"Ends by {_hhmm(self.ends_by)}" + (f"; AWS credentials until {_hhmm(end)}" if end else "")
+                       f"Ends by {self._hhmm(self.ends_by)}"
+                       + (f"; AWS credentials until {self._hhmm(end)}" if end else "")
                        + aws
                        + (". AWS credentials revoked." if self.session and self.session.credentials_revoked else "."))
 
@@ -920,9 +1021,9 @@ class RemoteHost:
                 self.send("The agent is working and already has messages queued; this one is dropped.")
                 return
             self.inputs.append(text)
-            self.send("The agent is working: your message is its next instruction.")
+            self.send("Queued: the agent is working.")
             return
-        self.send("Sent to the agent.")
+        self.send("Sent.")
         self.start_turn(text)
 
     def start_turn(self, text: str) -> None:
@@ -994,20 +1095,20 @@ class RemoteHost:
         minutes = int(turn.seconds // 60)
         if self.inputs:
             self.start_turn(self.inputs.pop(0))
-            head = f"The agent finished turn {self.turns} ({minutes} min); your next message is on its way."
+            head = f"Turn {self.turns} done ({minutes} min): your next message is on its way."
         else:
             self.idle_since = _now()
-            head = (f"The agent finished turn {self.turns} ({minutes} min). Reply to go on; without a reply the "
-                    f"session ends at {_hhmm(self.idle_since + self.idle)}.")
+            head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "
+                    f"{self._hhmm(self.idle_since + self.idle)}.")
         if not turn.ok:
             # The detail is the CLI's own output, so the container's: shown as such.
             detail = untrusted(turn.detail or "no detail", 300)
-            head = f"The agent's turn {self.turns} ended with a problem:\n{detail}\n" + head
+            head = f"Turn {self.turns} ended with a problem:\n{detail}\n" + head
         body = ""
         if self.config.channel.agent_replies and turn.reply:
-            body = "The agent's reply (its own words, shown as text):\n" + untrusted(turn.reply)
+            body = "The agent:\n" + untrusted(turn.reply)
         stop = self.buttons.issue("stop", "")
-        self.send(message(head, body, "Reply with text to go on, or /stop."), [("End the session", stop)])
+        self.send(message(head, body), [("End the session", stop)])
         self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
 
     # --- permission requests ---------------------------------------------------------
@@ -1030,8 +1131,8 @@ class RemoteHost:
     def classify(self, incoming: Any) -> Optional[Pending]:
         """What the request is and how risky; None when the session answered it at once (unreadable, git push)."""
         from .permissions import (TYPE_GIT_PUSH, TYPE_NETWORK, RequestError, check_network_request, check_request,
-                                  format_network_request, format_request, request_type)
-        from .policies import INLINE_POLICY_MAX_CHARS, PolicyError
+                                  request_type)
+        from .policies import PolicyError
         from .session import describe_grant
 
         session = self.session
@@ -1044,9 +1145,9 @@ class RemoteHost:
                 request = session.prepare_network_request(incoming)
                 warnings = check_network_request(request)
                 return Pending(incoming, "network", "high" if warnings else "low",
-                               format_network_request(request, warnings),
+                               phone_network_summary(request, warnings),
                                reason=warnings[0] if warnings else "", digest=digest)
-            request, state, removed, candidate = session.prepare_request(incoming)
+            request, state, removed, _candidate = session.prepare_request(incoming)
         except (RequestError, PolicyError):
             session._handle_request(incoming, _eof)  # returned to the agent as it cannot be applied
             return None
@@ -1060,31 +1161,33 @@ class RemoteHost:
             reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
         else:
             reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
-        summary = format_request(request, state.account_id, warnings, len(candidate.inline_document),
-                                 INLINE_POLICY_MAX_CHARS, checks.describe(), [describe_grant(g) for g in removed])
+        summary = phone_summary(request, state.account_id, warnings, checks.describe(),
+                                [describe_grant(g) for g in removed])
         return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
                        digest=digest)
 
     def show(self, pending: Pending) -> None:
         request_id = pending.incoming.id
-        what = "AWS permission" if pending.kind == "aws" else "network access"
+        self._request_count += 1
+        pending.alias = f"r{self._request_count}"
+        what = "AWS access" if pending.kind == "aws" else "network access"
         deny = self.buttons.issue("deny", request_id)
         if pending.tier == "low":
-            head = (f"Permission request {request_id} ({what}), low risk: no warning, and the checks found nothing.\n"
-                    f"Approve: /approve {request_id}. Deny: /deny {request_id}.")
+            head = f"{pending.alias} · {what}, low risk (no warning; the checks found nothing)."
+            if not self.buttons_shown:
+                head += f"\n/approve {pending.alias}, /deny {pending.alias}"
             buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
-        elif self.config.channel.totp:
-            head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"To approve, send: /approve {request_id} <code from the \"cactus\" entry of your authenticator app>. "
-                    f"Deny: /deny {request_id}.")
+        elif self.totp_on:
+            head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
+                    f"To approve, reply to this message with a code from your authenticator app (cactus).")
             buttons = [("Deny", deny)]
         else:
-            head = (f"Permission request {request_id} ({what}), HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"It cannot be approved from the mobile device (channel.totp is off): /deny {request_id}, or leave it "
-                    "waiting.")
+            head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
+                    "No authenticator app is set up, so it cannot be approved from here: deny it, or leave it waiting.")
             buttons = [("Deny", deny)]
-        pending.message_id = self.send(message(head, "The request (written by the agent):\n" +
-                                               untrusted(pending.summary)), buttons)
+        if pending.tier == "high" and not self.buttons_shown:
+            head += f"\n/deny {pending.alias}"
+        pending.message_id = self.send(message(head, "Asked by the agent:\n" + untrusted(pending.summary)), buttons)
 
     def check_code(self, code: Optional[str], message_id: Optional[str]) -> bool:
         seed = self.store.totp_seed()
@@ -1099,20 +1202,27 @@ class RemoteHost:
         self.store.save_totp_step(step)
         return True
 
-    def answer(self, request_id: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
-        found = REQUEST_ID.match(request_id)
-        if not found or found.group(1) not in self.sent:
-            self.send(f"No request {untrusted(request_id, 30)[2:]} is waiting.")
+    def request_of(self, name: str) -> Optional[str]:
+        """The waiting request a name means: its alias (r1), or its own id (with or without req-)."""
+        alias = REQUEST_ALIAS.match(name.lower())
+        if alias:
+            return next((rid for rid, p in self.sent.items() if p.alias == f"r{alias.group(1)}"), None)
+        found = REQUEST_ID.match(name)
+        return found.group(1) if found and found.group(1) in self.sent else None
+
+    def answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
+        request_id = self.request_of(name)
+        if request_id is None:
+            self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
             return
-        request_id = found.group(1)
         pending = self.sent[request_id]
         used_code = False
         if approve and pending.tier == "high":
-            if not self.config.channel.totp:
-                self.send(f"{request_id} is high risk: it cannot be approved from the mobile device.")
+            if not self.totp_on:
+                self.send(f"{pending.alias} is high risk: it cannot be approved from the mobile device.")
                 return
             if self.code_failures >= MAX_CODE_FAILURES:
-                self.send(f"{request_id} is high risk, and this session takes no more codes after "
+                self.send(f"{pending.alias} is high risk, and this session takes no more codes after "
                           f"{MAX_CODE_FAILURES} wrong ones: /deny it, or answer it at your computer.")
                 return
             if not self.check_code(code, message_id):
@@ -1137,7 +1247,7 @@ class RemoteHost:
             self._quietly(lambda: messenger.clear_buttons(pending.message_id))
         self.log_decision(action="approve" if approve else "deny", request=request_id, tier=pending.tier,
                           kind=pending.kind, digest=pending.digest, code=used_code, channel_user=self.channel_user)
-        self.send(f"{request_id}: {'approved for this session' if approve else 'denied'}.")
+        self.send(f"{pending.alias}: {'approved for this session' if approve else 'denied'}.")
 
     def forward_alerts(self) -> None:
         for alert in self.session.drain_alerts():
@@ -1152,20 +1262,21 @@ class RemoteHost:
     def check_limits(self) -> None:
         now = _now()
         if (self.root / "stop").exists():
-            self.finish("stopped from your computer")
+            # The computer is bringing the work back: it stops the instance once it has it.
+            self.finish("stopped from your computer", shutdown=False)
         elif now >= self.ends_by:
             self.finish("the time limit (remote.max_hours)")
         elif (end := self.source_end()) and now >= end - END_MARGIN and self.config.remote.end_with_credentials:
             self.finish("the session's AWS credentials ended")
         elif end and now >= end and not self.said_ended:
             self.said_ended = True
-            self.send(f"The session's AWS credentials ended at {_hhmm(end)}: the agent goes on without AWS access "
+            self.send(f"The session's AWS credentials ended at {self._hhmm(end)}: the agent goes on without AWS access "
                       f"until the session ends.")
         elif end and now >= end - WARN_BEFORE_END and not self.warned_end and not self.mobile:
             self.warned_end = True
             after = ("and the session with them" if self.config.remote.end_with_credentials
                      else "and the agent goes on without AWS access")
-            self.send(f"The session's AWS credentials end at {_hhmm(end)}, {after}.")
+            self.send(f"The session's AWS credentials end at {self._hhmm(end)}, {after}.")
         elif not self.busy and self.idle_since and now - self.idle_since >= self.idle:
             self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
 
@@ -1216,7 +1327,7 @@ class RemoteHost:
             self.tokens.logout()  # the mobile sign-in ends with the session
         shutil.rmtree(self.secrets, ignore_errors=True)
 
-    def finish(self, reason: str) -> None:
+    def finish(self, reason: str, shutdown: bool = True) -> None:
         if self.finished:
             return
         self.finished = True
@@ -1232,10 +1343,11 @@ class RemoteHost:
         self.wipe_secrets()
         self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                          last_reply=self.last_reply[:4000])
-        self.send(message(f"Remote session {self.id} ended: {reason}.",
-                          "Its work stays on the instance, which stops now. Back at your computer: Bring back in "
-                          f"the Web UI's Sessions, or cactus stop on the folder ({self.workspace.name})."))
-        self.shutdown()
+        self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
+                  + ("Its work is on its way to your computer." if not shutdown else
+                     "Its work waits on the instance, stopped: Bring back from your computer."))
+        if shutdown:
+            self.shutdown()
 
     def fail(self, error: str) -> None:
         self._stop_polling.set()
@@ -1249,7 +1361,8 @@ class RemoteHost:
         result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
         self.wipe_secrets()
         self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])
-        self.send(f"Remote session {self.id} failed: {error[:300]}. The instance stops now.")
+        self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance stops; what was done "
+                  f"comes back with Bring back.")
         self.shutdown()
 
     def shutdown(self) -> None:

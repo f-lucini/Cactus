@@ -16,8 +16,10 @@ out: the instance gets a private address only, behind a NAT; a public
 address only in a public subnet the user allows, `remote.public_subnet`,
 never reachable from the internet), with a security group and
 the VPC's EC2 Instance Connect Endpoint made at the first start when there
-are none. No instance role, except for the role way. Its disk is encrypted
-with a KMS key only the user may use (`remote.disk_key`, diskkey.py).
+are none, and kept (they cost nothing; `clean_up` removes them, and the
+disk key, once no session needs them). No instance role, except for the
+role way. Its disk is encrypted with a KMS key only the user may use
+(`remote.disk_key`, diskkey.py).
 
 How the computer reaches it: SSH with a key made on this computer for this
 session, through the VPC's EC2 Instance Connect Endpoint (an IAM-authorized
@@ -60,7 +62,8 @@ volume. Back at the computer, `cactus stop <workspace>` (or Bring back in the
 Web UI) starts it again if needed, brings the work back (applied to the
 folder where it changed nothing of the user's; otherwise to a new folder)
 together with the session's records (journal, requests, meta.json: `cactus
-scan` works on them), and terminates it.
+scan` works on them), stops it, and terminates it once asked. A session the
+computer stops leaves its instance up until the work is back.
 """
 
 import base64
@@ -201,6 +204,7 @@ class RemoteState:
     channel: bool = False
     spot_request: Optional[str] = None
     endpoint: Optional[str] = None  # the VPC's EC2 Instance Connect Endpoint
+    endpoint_rule: Optional[list[str]] = None  # Resources.endpoint_rule: removed with the instance
     user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
@@ -353,6 +357,8 @@ class Resources:
     # A public subnet only: the instance gets a public address, and its firewall lets in SSH from this
     # range alone (the endpoint's subnet), whatever its security group comes to allow.
     ssh_from: Optional[str] = None
+    # The rule added to a group of the user's endpoint for this session: [that group, the instances' group].
+    endpoint_rule: Optional[list[str]] = None
 
 
 def _tagged_group(ec2: Any, vpc: str, tag: str) -> Optional[str]:
@@ -438,28 +444,67 @@ def _allow_out(ec2: Any, endpoint_group: str, instance_group: str) -> None:
             raise
 
 
+def _lets_out_ssh(ec2: Any, groups: list[str], instance_group: str, subnet: str) -> bool:
+    """
+    Whether one of the endpoint's security groups already lets SSH out to the
+    instances: to their group, or to a range that holds their whole subnet.
+    """
+    import ipaddress
+
+    if not groups:
+        return False
+    cidr = ipaddress.ip_network(ec2.describe_subnets(SubnetIds=[subnet])["Subnets"][0]["CidrBlock"])
+    for described in ec2.describe_security_groups(GroupIds=groups).get("SecurityGroups", []):
+        for rule in described.get("IpPermissionsEgress") or []:
+            protocol = str(rule.get("IpProtocol"))
+            if not (protocol == "-1" or (protocol == "tcp" and rule.get("FromPort", 0) <= 22 <= rule.get("ToPort", 0))):
+                continue
+            if any(pair.get("GroupId") == instance_group for pair in rule.get("UserIdGroupPairs") or []):
+                return True
+            for found in rule.get("IpRanges") or []:
+                try:
+                    if cidr.subnet_of(ipaddress.ip_network(found.get("CidrIp", ""))):
+                        return True
+                except ValueError:
+                    continue
+    return False
+
+
 def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: str, say: Callable[[str], None],
-                              sleep: Callable[[float], None] = time.sleep) -> tuple[str, list[str], str]:
+                              sleep: Callable[[float], None] = time.sleep) -> tuple[str, list[str], str, Optional[str]]:
     """
     The VPC's EC2 Instance Connect Endpoint (one per VPC, no charge): the one
     it has, else one made in the session's subnet, kept for later sessions,
-    whose security group lets out only SSH to the instances' group. Returns
-    its id, its security groups and its subnet.
+    whose security group lets out only SSH to the instances' group. An
+    endpoint of the user's whose groups do not let SSH out to the instances
+    gets that one rule, for this session only: the group it was added to is
+    returned last (else None), and `remove_endpoint_rule` takes it away when
+    no session needs it any more. Returns its id, its security groups, its
+    subnet and that group.
     """
     endpoints = [e for e in ec2.describe_instance_connect_endpoints(
         Filters=[{"Name": "vpc-id", "Values": [vpc]}]).get("InstanceConnectEndpoints", [])
         if e.get("State") in ("create-in-progress", "create-complete")]
     ours = _tagged_group(ec2, vpc, ENDPOINT_SG_TAG)
+    added: Optional[str] = None
     if endpoints:
         endpoint = endpoints[0]
-        if ours in (endpoint.get("SecurityGroupIds") or []):
+        groups = list(endpoint.get("SecurityGroupIds") or [])
+        say(f"  Using the EC2 Instance Connect Endpoint of {vpc} ({endpoint['InstanceConnectEndpointId']}).")
+        if ours in groups:
             _allow_out(ec2, ours, instance_group)  # the instances' group may be another of the user's
+        elif groups and not _lets_out_ssh(ec2, groups, instance_group, subnet):
+            added = groups[0]
+            say(f"  Its security group {added} does not let SSH out to the instances: a rule is added for this "
+                f"session, and removed when its instance is terminated.")
+            _allow_out(ec2, added, instance_group)
     else:
         group = ours or _new_group(
             ec2, vpc, f"cactus-remote-eice-{vpc}", "cactus remote host - EC2 Instance Connect Endpoint - out: SSH to "
             "the cactus instances only", ENDPOINT_SG_TAG)
         _allow_out(ec2, group, instance_group)
-        say(f"  Making the EC2 Instance Connect Endpoint of {vpc} (once; a few minutes)...")
+        say(f"  Making the EC2 Instance Connect Endpoint of {vpc}: a few minutes, this once. It costs nothing, so it "
+            f"is kept for the next sessions (Clean up in Settings › Remote removes it)...")
         endpoint = ec2.create_instance_connect_endpoint(
             SubnetId=subnet, SecurityGroupIds=[group], PreserveClientIp=False,
             TagSpecifications=[{"ResourceType": "instance-connect-endpoint", "Tags": [
@@ -476,7 +521,20 @@ def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: s
         return endpoint.get("State") == "create-complete"
 
     wait_for(ready, ENDPOINT_TIMEOUT, f"the EC2 Instance Connect Endpoint {endpoint_id}", sleep, every=15)
-    return endpoint_id, list(endpoint.get("SecurityGroupIds") or []), str(endpoint.get("SubnetId") or subnet)
+    return endpoint_id, list(endpoint.get("SecurityGroupIds") or []), str(endpoint.get("SubnetId") or subnet), added
+
+
+def remove_endpoint_rule(ec2: Any, rule: Optional[list[str]]) -> None:
+    """The SSH rule `instance_connect_endpoint` added to a group of the user's endpoint, [its group, the instances']."""
+    from botocore.exceptions import ClientError
+
+    if not rule or len(rule) != 2:
+        return
+    try:
+        ec2.revoke_security_group_egress(GroupId=rule[0], IpPermissions=[_ssh_from([rule[1]])])
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") not in ("InvalidPermission.NotFound", "InvalidGroup.NotFound"):
+            raise
 
 
 def resources(session: Any, config: Config, say: Callable[[str], None] = print) -> Resources:
@@ -506,7 +564,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print) 
                                   "remote.instance_profile)")
             profile = {"Arn": outputs["InstanceProfileArn"]}
     group = remote.security_group or security_group_for(ec2, vpc)
-    endpoint, endpoint_groups, endpoint_subnet = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
+    endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
     allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
     ssh_from = None
     if public:
@@ -515,7 +573,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print) 
         say(f"  {remote.subnet} is public (remote.public_subnet): the instance gets a public address, closed to the "
             f"internet by its security group and by its own firewall (SSH from {ssh_from} only).")
     return Resources(subnet=remote.subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
-                     ssh_from=ssh_from)
+                     ssh_from=ssh_from, endpoint_rule=[added, group] if added else None)
 
 
 def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None) -> str:
@@ -1226,6 +1284,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
         "idle_minutes": remote.idle_minutes,
         "agent_permissions": agent_permissions_of(config),
+        # The times said on the mobile device are the user's own.
+        "timezone": local_zone(),
     }
     if handoff:
         for rel, content in handoff.files:
@@ -1234,6 +1294,25 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
             _write_bytes(target, content)
     atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
     return bundle
+
+
+def local_zone() -> str:
+    """
+    This computer's time zone, for the times the instance writes to the
+    mobile device: its IANA name (TZ, else /etc/localtime's target, on Linux,
+    WSL and macOS alike), else its current UTC offset.
+    """
+    name = os.environ.get("TZ", "").lstrip(":")
+    if not re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", name):
+        try:
+            name = os.path.realpath("/etc/localtime").split("/zoneinfo/", 1)[1]
+        except (IndexError, OSError):
+            name = ""
+    if re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", name) and name not in ("localtime", "UTC"):
+        return name
+    offset = datetime.now().astimezone().utcoffset() or timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    return f"{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
 def agent_permissions_of(config: Config) -> str:
@@ -1479,6 +1558,22 @@ class Plan:
     agent: str = ""
 
 
+def instance_address(remote: Any) -> str:
+    """
+    What the plan says of the instance's address: private behind a NAT, or,
+    where `remote.public_subnet` allows it, public when the subnet is (one
+    look at its routes, as the start makes).
+    """
+    if not remote.public_subnet or not remote.subnet:
+        return "private address only"
+    try:
+        _vpc, public = check_subnet(aws_session(remote.profile, remote.region).client("ec2"), remote.subnet, True)
+    except Exception:  # botocore's errors, a login expired: the start checks it again
+        return "a public address if its subnet is public (remote.public_subnet), closed to the internet"
+    return ("a public address (a public subnet), closed to the internet: SSH from the endpoint only" if public
+            else "private address only")
+
+
 def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     """The checks a remote start makes, and what it would send (the folder's files, minus what is left out)."""
     from .devcontainer import workspace_hash
@@ -1509,8 +1604,8 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
                               f"back first (cactus stop {busy[0].workspace})")
     check_tools()
     ws_hash = workspace_hash(str(workspace))
-    lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, private "
-             f"address only, at most "
+    lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, "
+             f"{instance_address(remote)}, at most "
              f"{remote.max_hours} h, stops after {remote.idle_minutes} min without new input",
              "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
              "Systems Manager agent, no other key; disk: " + {
@@ -1586,13 +1681,14 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
         found = resources(session, config, say)
+        state.endpoint, state.endpoint_rule = found.endpoint, found.endpoint_rule
+        state.save(layout)
         from .diskkey import DiskKeyError, disk_key
         try:
             key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json")
         except DiskKeyError as e:
             raise RemoteError(str(e)) from e
         public_key = session_key(layout.remote_dir(remote_id))
-        state.endpoint = found.endpoint
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
         identities = profile_identities(profiles)
@@ -1664,6 +1760,11 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.error = "interrupted on the computer" if interrupted else str(e)[:500]
         if state.instance_id is None:
             state.status = STATUS_FAILED
+            try:
+                release_endpoint_rule(layout, state)
+            except Exception as cleanup_error:  # botocore's errors: Clean up removes it later
+                say(f"The SSH rule added to the endpoint's group stays for now ({type(cleanup_error).__name__}): "
+                    f"Clean up removes it.")
         state.save(layout)
         if state.instance_id:
             what = "goes on by itself" if interrupted and state.status == STATUS_LAUNCHED else "is left as it is"
@@ -1812,7 +1913,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         elif not stop_running:
             raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
         else:
-            say("Stopping the session on the instance...")
+            say("Stopping the session on the instance (it stays up until its work is here)...")
             connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
             status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
     found = Retrieved(status=str(status.get("status")), reason=str(status.get("reason") or status.get("error") or ""),
@@ -1853,6 +1954,13 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     state.status = STATUS_FETCHED
     state.fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
+    # Everything is here: the instance stops at once rather than at the fetch's time limit (its disk stays,
+    # with the work, until Terminate).
+    try:
+        connection.ssh("sudo -n systemctl poweroff --no-block", check=False, timeout=60)
+        say(f"{state.instance_id}: stopping (its disk is kept until you terminate it).")
+    except (RemoteError, subprocess.TimeoutExpired):
+        say(f"{state.instance_id} stops by itself within the hour.")
     return found
 
 
@@ -1903,12 +2011,33 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
     if assume_yes or confirm(f"Terminate the instance {state.instance_id} now?", prompt_input, True):
         destroy(layout, remote_id, say=say)
     else:
-        say(f"It stops by itself within the hour. Later: cactus stop --discard {remote_id}")
+        say(f"It is stopped, and its disk kept (billed until it is deleted). Later: cactus stop --discard {remote_id}")
     return load_state(layout, remote_id)
 
 
+def release_endpoint_rule(layout: Layout, state: RemoteState, session: Any = None) -> bool:
+    """
+    The SSH rule this session added to the user's endpoint, removed unless
+    another session of this computer still needs it (it is the same rule).
+    True when it was removed.
+    """
+    rule = state.endpoint_rule
+    if not rule:
+        return False
+    if any(s.id != state.id and s.status in OPEN_STATUSES + (STATUS_FETCHED,) and s.endpoint_rule == rule
+           for s in list_states(layout)):
+        state.endpoint_rule = None  # the other session's, from now on
+        return False
+    remove_endpoint_rule((session or aws_session(state.profile, state.region)).client("ec2"), rule)
+    state.endpoint_rule = None  # only once it is gone: until then Clean up finds it in this state
+    return True
+
+
 def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = print) -> None:
-    """Terminate the instance (its volume goes with it), its spot request, and forget the session's key."""
+    """
+    Terminate the instance (its volume goes with it) and its spot request,
+    remove the endpoint's rule made for it, and forget the session's key.
+    """
     state = load_state(layout, remote_id)
     if state.instance_id and state.status != STATUS_DESTROYED:
         from botocore.exceptions import ClientError
@@ -1922,7 +2051,198 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
             if "NotFound" not in str(e):
                 raise
         say(f"{state.instance_id}: terminating (its volume is deleted with it).")
+    try:
+        if release_endpoint_rule(layout, state, session):
+            say("The SSH rule added to the endpoint's security group for this session: removed.")
+    except Exception as e:  # botocore's errors: the instance is gone all the same, and Clean up finds the rule
+        say(f"The SSH rule added to the endpoint's security group stays for now ({type(e).__name__}): Clean up "
+            f"removes it.")
     shutil.rmtree(layout.remote_dir(remote_id) / "ssh", ignore_errors=True)
     state.status = STATUS_DESTROYED
     state.destroyed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
+    remains = what_remains(layout, state) if state.instance_id else None
+    if remains:
+        say(remains)
+
+
+# --- clean up ------------------------------------------------------------------------
+
+
+@dataclass
+class Leftover:
+    """Something cactus made in the instances' account and keeps: what it is, what it costs, whether it can go now."""
+
+    kind: str  # "instance", "endpoint-rule", "endpoint", "security-group", "disk-key"
+    id: str
+    detail: str
+    cost: str = ""  # "" when it costs nothing
+    removable: bool = True
+    why_kept: str = ""
+    vpc: str = ""
+
+
+def _tagged_instances(ec2: Any) -> list[dict[str, Any]]:
+    found = []
+    for page in ec2.get_paginator("describe_instances").paginate(Filters=[
+            {"Name": "tag-key", "Values": [REMOTE_TAG]},
+            {"Name": "instance-state-name", "Values": ["pending", "running", "stopping", "stopped"]}]):
+        found += [i for r in page.get("Reservations", []) for i in r.get("Instances", [])]
+    return found
+
+
+def leftovers(layout: Layout, session: Any) -> list[Leftover]:
+    """
+    What cactus keeps for remote sessions in the account and region of
+    `session`, and whether each can go now. An instance this computer has
+    work on, or did not start, is never removable; the endpoint and the
+    security groups go only once no instance of cactus's is left in their VPC;
+    the disk key only once no volume uses it (a stopped instance of another
+    computer of yours may hold work encrypted with it).
+    """
+    from botocore.exceptions import ClientError
+
+    from .diskkey import _remembered, alias_for, owner
+
+    ec2 = session.client("ec2")
+    states = {s.instance_id: s for s in list_states(layout) if s.instance_id}
+    found: list[Leftover] = []
+    instances = _tagged_instances(ec2)
+    busy_vpcs = set()
+    for instance in instances:
+        state = states.get(instance["InstanceId"])
+        item = Leftover("instance", instance["InstanceId"], f"{instance['State']['Name']}, "
+                        f"{instance.get('InstanceType', '')} in {instance.get('VpcId', '')}",
+                        cost="its hourly price while it runs; its disk while it exists", vpc=instance.get("VpcId", ""))
+        if state is None:
+            item.removable, item.why_kept = False, "not started from this computer"
+        elif state.status in OPEN_STATUSES:
+            item.removable, item.why_kept = False, f"its work is not brought back yet ({state.workspace})"
+        elif state.status == STATUS_FETCHED:
+            item.removable, item.why_kept = False, f"brought back: terminate it in Sessions ({state.workspace})"
+        if not item.removable:
+            busy_vpcs.add(item.vpc)
+        found.append(item)
+    for state in list_states(layout):
+        if state.endpoint_rule and state.status in (STATUS_DESTROYED, STATUS_FAILED):
+            found.append(Leftover("endpoint-rule", state.endpoint_rule[0],
+                                  f"SSH out to {state.endpoint_rule[1]}, added for session {state.id}"))
+    for endpoint in ec2.describe_instance_connect_endpoints(Filters=[{"Name": "tag-key", "Values": [REMOTE_TAG]}]).get(
+            "InstanceConnectEndpoints", []):
+        if endpoint.get("State") not in ("create-in-progress", "create-complete"):
+            continue
+        vpc = endpoint.get("VpcId", "")
+        found.append(Leftover("endpoint", endpoint["InstanceConnectEndpointId"],
+                              f"EC2 Instance Connect Endpoint of {vpc}",
+                              removable=vpc not in busy_vpcs, why_kept="an instance in its VPC still needs it",
+                              vpc=vpc))
+    for tag in (SG_TAG, ENDPOINT_SG_TAG):
+        for group in ec2.describe_security_groups(Filters=[{"Name": "tag-key", "Values": [tag]}]).get(
+                "SecurityGroups", []):
+            vpc = group.get("VpcId", "")
+            found.append(Leftover("security-group", group["GroupId"], f"{group.get('GroupName', '')} in {vpc}",
+                                  removable=vpc not in busy_vpcs, why_kept="an instance in its VPC still needs it",
+                                  vpc=vpc))
+    identity = session.client("sts").get_caller_identity()
+    try:
+        alias = alias_for(owner(identity["Arn"], identity["UserId"]))
+    except Exception:  # not a caller a disk key is made for
+        alias = None
+    if alias:
+        kms = session.client("kms")
+        try:
+            key = kms.describe_key(KeyId=alias)["KeyMetadata"]
+        except ClientError:
+            key = None
+        if key and key.get("KeyState") == "Enabled":
+            where = f"{identity['Account']}/{session.region_name}/{alias}"
+            used = [v["VolumeId"] for page in ec2.get_paginator("describe_volumes").paginate(
+                Filters=[{"Name": "encrypted", "Values": ["true"]}]) for v in page.get("Volumes", [])
+                if v.get("KmsKeyId") == key["Arn"] and v.get("State") != "deleting"]
+            item = Leftover("disk-key", alias, f"KMS key {key['KeyId']}", cost="about 1 USD a month")
+            if _remembered(layout.remote / "disk-keys.json").get(where) != key["Arn"]:
+                item.removable, item.why_kept = False, "this computer did not make it"
+            elif used:
+                item.removable, item.why_kept = False, f"{len(used)} disk(s) still use it ({', '.join(used[:3])})"
+            found.append(item)
+    return found
+
+
+def clean_up(layout: Layout, session: Any, say: Say = print) -> list[Leftover]:
+    """
+    Remove what `leftovers` says can go: instances this computer terminated
+    already but which are still there, the endpoint rules added for ended
+    sessions, the endpoint and the security groups (free, but nobody's once
+    the sessions are over), and the disk key, scheduled for deletion in 7
+    days (its alias deleted, so the next session makes a new one). Returns
+    what stays.
+    """
+    from botocore.exceptions import ClientError
+
+    ec2 = session.client("ec2")
+    found = leftovers(layout, session)
+    kept = [item for item in found if not item.removable]
+
+    def attempt(item: Leftover, action: Callable[[], Any], done: str) -> None:
+        try:
+            action()
+            say(f"{item.id}: {done}")
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            item.why_kept = ("still in use: Clean up again in a few minutes" if code == "DependencyViolation"
+                             else f"{code or 'refused'}: {e.response.get('Error', {}).get('Message', '')[:200]}")
+            kept.append(item)
+
+    for item in [i for i in found if i.removable and i.kind == "instance"]:
+        state = next((s for s in list_states(layout) if s.instance_id == item.id), None)
+        if state is not None:
+            cancel_spot_request(ec2, state)
+        attempt(item, lambda i=item: ec2.terminate_instances(InstanceIds=[i.id]), "terminating")
+    for state in list_states(layout):
+        if state.endpoint_rule and state.status in (STATUS_DESTROYED, STATUS_FAILED):
+            item = next(i for i in found if i.kind == "endpoint-rule" and i.id == state.endpoint_rule[0])
+            attempt(item, lambda s=state: remove_endpoint_rule(ec2, s.endpoint_rule), "its SSH rule removed")
+            state.endpoint_rule = None
+            state.save(layout)
+    for item in [i for i in found if i.removable and i.kind == "endpoint"]:
+        attempt(item, lambda i=item: ec2.delete_instance_connect_endpoint(InstanceConnectEndpointId=i.id),
+                "deleting (a few minutes)")
+    groups = [i for i in found if i.removable and i.kind == "security-group"]
+    # The groups name each other (the endpoint's lets SSH out to the instances', which lets it in): those
+    # rules go first, or neither group could be deleted.
+    for item in groups:
+        try:
+            described = ec2.describe_security_groups(GroupIds=[item.id])["SecurityGroups"][0]
+            if described.get("IpPermissions"):
+                ec2.revoke_security_group_ingress(GroupId=item.id, IpPermissions=described["IpPermissions"])
+            if described.get("IpPermissionsEgress"):
+                ec2.revoke_security_group_egress(GroupId=item.id, IpPermissions=described["IpPermissionsEgress"])
+        except ClientError:
+            pass  # its deletion says why
+    for item in groups:
+        attempt(item, lambda i=item: ec2.delete_security_group(GroupId=i.id), "deleted")
+    kms = session.client("kms")
+
+    def forget(item: Leftover) -> None:
+        key = kms.describe_key(KeyId=item.id)["KeyMetadata"]
+        kms.delete_alias(AliasName=item.id)
+        kms.schedule_key_deletion(KeyId=key["KeyId"], PendingWindowInDays=7)
+
+    for item in [i for i in found if i.removable and i.kind == "disk-key"]:
+        attempt(item, lambda i=item: forget(i), "deleted in 7 days (no charge while it waits); the next session "
+                "makes a new key")
+    return kept
+
+
+def what_remains(layout: Layout, state: RemoteState) -> Optional[str]:
+    """
+    Said after the last session of this computer in an account ends: what
+    cactus still keeps there and what it costs, for Clean up.
+    """
+    others = [s for s in list_states(layout) if s.id != state.id and s.status in OPEN_STATUSES + (STATUS_FETCHED,)
+              and s.profile == state.profile and s.region == state.region]
+    if others:
+        return None
+    return (f"No other remote session of this computer in {state.profile} ({state.region}). Cactus still keeps "
+            f"there your disk key (about 1 USD a month), and the endpoint and security groups (free) for the next "
+            f"sessions: Clean up removes them (Settings › Remote, or cactus setup remote --cleanup).")

@@ -269,7 +269,7 @@ budget:
 #   type: telegram
 #   notify: true                 # local sessions' notifications, sent only
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
-#   totp: false                  # high-risk approvals need an authenticator code
+#   totp: false                  # high-risk approvals need an authenticator code (unset: on once one is set up)
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
 #   companion: https://t.me/acme_cactus_companion_bot/signin   # remote.mobile_signin (docs/telegram.md)
 

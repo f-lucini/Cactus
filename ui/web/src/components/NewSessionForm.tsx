@@ -155,7 +155,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [profileDetails, setProfileDetails] = useState(false);
   const [tab, setTab] = useState<Tab>('aws');
 
-  const [confirmCreate, setConfirmCreate] = useState<string | null>(null);
+  // A missing workspace, confirmed before it is created: then the session starts, or the remote start is checked.
+  const [confirmCreate, setConfirmCreate] = useState<{ path: string; then: 'start' | 'plan' } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -372,10 +373,31 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       return;
     }
     if (!stat.exists) {
-      setConfirmCreate(stat.path); // a missing directory is always confirmed first
+      setConfirmCreate({ path: stat.path, then: 'start' }); // a missing directory is always confirmed first
       return;
     }
     await start(false);
+  };
+
+  const checkPlan = async (createWorkspace: boolean) => {
+    setPlanning(true);
+    setError(null);
+    try {
+      if (!createWorkspace) {
+        const stat = await api.statPath(options.workspace);
+        if (stat.exists && !stat.is_dir) throw new Error(`${stat.path} exists and is not a directory.`);
+        if (!stat.exists) {
+          setConfirmCreate({ path: stat.path, then: 'plan' });
+          return;
+        }
+      }
+      setPlan(await api.planRemote({ ...options, create_workspace: createWorkspace }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check the remote start');
+    } finally {
+      setPlanning(false);
+      if (createWorkspace) setConfirmCreate(null);
+    }
   };
 
   const copyCommand = () => {
@@ -593,17 +615,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           )}
           {remote && (
             <div style={{ marginBottom: 12 }}>
-              <Button kind="outline" small disabled={planning || !options.workspace} onClick={async () => {
-                setPlanning(true);
-                setError(null);
-                try {
-                  setPlan(await api.planRemote(options));
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : 'Failed to check the remote start');
-                } finally {
-                  setPlanning(false);
-                }
-              }}>{planning ? 'Checking…' : 'Check what is sent'}</Button>
+              <Button kind="outline" small disabled={planning || !options.workspace} onClick={() => checkPlan(false)}>
+                {planning ? 'Checking…' : 'Check what is sent'}
+              </Button>
               {plan && (
                 <div style={{ ...styles.note, marginTop: 8 }}>
                   {plan.lines.map((line) => <div key={line}>{line}</div>)}
@@ -962,14 +976,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       {confirmCreate && (
         <Modal title="Create the workspace directory?" onClose={() => setConfirmCreate(null)} width={520}>
           <p style={{ fontSize: 14, marginBottom: 8 }}>
-            <code style={{ ...s.mono, wordBreak: 'break-all' }}>{confirmCreate}</code> does not exist.
+            <code style={{ ...s.mono, wordBreak: 'break-all' }}>{confirmCreate.path}</code> does not exist.
           </p>
           <p style={{ ...s.muted, marginBottom: 16 }}>
-            It will be created, and the session starts on it.
+            {confirmCreate.then === 'plan' ? 'It will be created, empty, and the remote start checked on it.'
+              : 'It will be created, and the session starts on it.'}
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end' }}>
-            <Button onClick={() => setConfirmCreate(null)} disabled={submitting}>Cancel</Button>
-            <Button kind="primary" onClick={() => start(true)} disabled={submitting}>{submitting ? 'Starting…' : 'Create and start'}</Button>
+            <Button onClick={() => setConfirmCreate(null)} disabled={submitting || planning}>Cancel</Button>
+            {confirmCreate.then === 'plan' ? (
+              <Button kind="primary" onClick={() => checkPlan(true)} disabled={planning}>{planning ? 'Checking…' : 'Create and check'}</Button>
+            ) : (
+              <Button kind="primary" onClick={() => start(true)} disabled={submitting}>{submitting ? 'Starting…' : 'Create and start'}</Button>
+            )}
           </div>
         </Modal>
       )}

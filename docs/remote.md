@@ -21,6 +21,8 @@ remote:
 
 At the first start, cactus makes what it needs and keeps it for later sessions: a security group, the VPC's EC2 Instance Connect Endpoint (through which your computer reaches the instance), and a KMS key for the instance's disk that only you may use. They are listed, with their costs, in [what stays in the account](#what-stays-in-the-account).
 
+**The endpoint** takes a few minutes to make, once: it costs nothing, so it stays for the next sessions. A VPC that has one already keeps its own, which cactus uses: when its security group does not let SSH out to the instances, cactus adds that one rule for the session and removes it when the instance is terminated.
+
 For the agent's replies on your mobile device, pair Telegram: [Telegram](telegram.md).
 
 ### A public subnet
@@ -86,7 +88,7 @@ The model and effort each one starts with are set in `models:` (Settings, sectio
 
 | Setting | File edits | Any other tool call (a command, a web fetch, an MCP tool) |
 |---|---|---|
-| `ask` (default with Telegram set up) | Without asking | Asked on your mobile device: *Allow*, *Always* (this exact command, or this tool, for the rest of the session) or *Deny*. Without an answer in 15 minutes, denied, and the agent goes on without it |
+| `ask` (default with Telegram set up) | Without asking | Asked on your mobile device: *Allow*, *Always* (this tool, every call of it, for example every command, for the rest of the session) or *Deny*. Without an answer in 15 minutes, denied, and the agent goes on without it |
 | `edits` (default without Telegram) | Without asking | Refused |
 | `all` | Without asking | Without asking |
 
@@ -96,7 +98,7 @@ Reading files and `cactus-perm`, which asks you for AWS access, never need an an
 
 ## From your mobile device
 
-At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it.
+At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
 
 | Command | What it does |
 |---|---|
@@ -104,16 +106,24 @@ At the end of each turn the agent's reply comes to the chat, as text: links defa
 | `/stop` | End the session |
 | `/revoke` | Take its AWS credentials away, for good, and log out the mobile sign-in |
 | `/signin` | The companion's link, to sign in on your mobile device |
-| `/approve <request> [code]`, `/deny <request>` | Answer a permission request |
+| `/approve r<n> [code]`, `/deny r<n>` | Answer a permission request (`r1`, `r2`... as the chat numbers them) |
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer a tool call the agent asks to make (`ask`); the message's buttons do the same |
 
-A permission request with no warning, whose checks (on with `analysis.auto_minutes`) found nothing, is approved with a button or `/approve`. Any other only with `/approve <request> <code>` and your authenticator app (`channel.totp`).
+A permission request with no warning, whose checks (on with `analysis.auto_minutes`) found nothing, is approved with its button. Any other only with a code from your authenticator app (`channel.totp`): reply to the request's message with the code (or `/approve r1 123456`). The code approves the request you replied to and no other, and is deleted from the chat.
 
 ## When it ends, and bringing the work back
 
 A session ends `remote.idle_minutes` (15) after the agent's last turn with no reply, at `remote.max_hours` (8, held at every boot), or with `/stop`. The instance then commits the folder, deletes everything secret, tells you, and stops.
 
-To bring the work back: in Sessions, under *Remote*, *Bring back* then *Apply*; on a terminal, `cactus stop ~/proj` (`--discard` drops it). Until then cactus reminds you at every command. The changes go into your folder when you changed none of the same files since the start; otherwise they go to a new folder next to it (`proj.cactus-<id>`). The session's records come back too, so `cactus scan` reports on it. `cactus stop` then terminates the instance; in the Web UI, choose *Terminate* once applied (until then its disk is kept, the instance stopped).
+To bring the work back, in Sessions, under *Remote*, each session offers the step its state calls for:
+
+| The session | Its button | What happens |
+|---|---|---|
+| Running on its instance | *Stop and bring back* | The agent stops, its work and records come back, the instance stops |
+| Ended (the instance stopped) | *Bring back* | The instance starts, its work and records come back, it stops again |
+| Brought back | *Apply*, then *Terminate* | The changes go into your folder; the instance and its disk are deleted |
+
+On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops the work). Until then cactus reminds you at every command. The changes go into your folder when you changed none of the same files since the start; otherwise they go to a new folder next to it (`proj.cactus-<id>`). The session's records come back too, so `cactus scan` reports on it. *Terminate* on a session not brought back asks first, and offers to bring it back.
 
 ## Security
 
@@ -173,11 +183,14 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 | What | Made | Cost | Removing it |
 |---|---|---|---|
 | The instance and its disk | At each start; until Terminate, `cactus stop` or `cactus stop --discard` | Its hourly price while it runs; its disk while it exists | Terminate (cancel its spot request first) |
-| Security group `cactus-remote-<vpc>` | First start in a VPC | None | Delete when no instance uses it |
-| EC2 Instance Connect Endpoint, its group `cactus-remote-eice-<vpc>` | First start in a VPC with none (an existing one is reused) | None | Delete the endpoint, then its group |
-| Disk key `alias/cactus-remote/<you>` | First start with `disk_key: cactus` | About 1 USD a month | Delete the alias, schedule the key's deletion |
+| Security group `cactus-remote-<vpc>` | First start in a VPC | None | Clean up, once no instance uses it |
+| EC2 Instance Connect Endpoint, its group `cactus-remote-eice-<vpc>` | First start in a VPC with none (an existing one is reused) | None | Clean up, once no instance uses it |
+| A rule on your own endpoint's group (SSH out to the instances) | A start whose endpoint's group did not let SSH out | None | With the instance (Terminate), when no other session needs it |
+| Disk key `alias/cactus-remote/<you>` | First start with `disk_key: cactus` | About 1 USD a month | Clean up, once no disk uses it: its deletion is scheduled in 7 days |
 | Stack `cactus-remote` (the instances' role) | `cactus setup remote`, or `cactus setup --remote PROFILE=ROLE` | None | Delete the stack |
 | Stack `cactus-companion` (the companion's hosting) | `cactus setup remote --companion` | Cents | `cactus setup remote --remove-companion` |
+
+**Clean up** (*Settings › Remote*, the *Remote* group in Sessions, or `cactus setup remote --cleanup`) lists what cactus keeps in the account of `remote.profile` and its region, with what it costs, then removes what no session needs. It never terminates an instance whose work was not brought back, or one this computer did not start, and never schedules the deletion of the disk key while a disk uses it (a stopped instance of another computer of yours, say). The next session makes again what it needs: the endpoint takes a few minutes, the key a moment. After the last session in an account ends, cactus says what remains there.
 
 ## Permissions your profile needs
 
@@ -187,9 +200,10 @@ In the account of `remote.profile`:
   - `RunInstances`, `CreateTags`, `DescribeInstances`, `DescribeInstanceTypes`, `DescribeImages`, `DescribeInstanceAttribute` (the user data, checked before every restart);
   - `StartInstances`, `TerminateInstances`, `CancelSpotInstanceRequests`;
   - `DescribeSubnets`, `DescribeRouteTables`;
-  - `DescribeSecurityGroups`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress`.
+  - `DescribeSecurityGroups`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress`;
+  - Clean up only: `DescribeVolumes`, `DeleteSecurityGroup`, `RevokeSecurityGroupIngress`, `DeleteInstanceConnectEndpoint`.
 - **EC2 Instance Connect Endpoint:** `ec2:CreateInstanceConnectEndpoint`, `ec2:CreateNetworkInterface`, `ec2:DescribeInstanceConnectEndpoints`, `ec2-instance-connect:OpenTunnel` (it can be limited to port 22 with `ec2-instance-connect:remotePort`). The first endpoint of the account also needs `iam:CreateServiceLinkedRole`.
-- **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias`, `DescribeKey`. The key's own policy gives you the rest on it.
+- **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias`, `DescribeKey`; Clean up: `DeleteAlias` on the alias. The key's own policy gives you the rest on it.
 - **The image:** `ssm:GetParameter` on the public parameter of Debian's images (Parameter Store, read only: nothing of Systems Manager runs on the instance).
 - **The role way:** `cloudformation:DescribeStacks`, and `iam:PassRole` on the instances' role.
 - **The companion's hosting** (`cactus setup remote --companion`, once): CloudFormation on the stack `cactus-companion`, S3 (the bucket, its policy, its objects and their versions) and CloudFront (a distribution, an origin access control, a response headers policy).
@@ -216,5 +230,6 @@ Prices: the AWS pricing pages for your region.
 | *… needs one inbound rule: TCP 22 from …* | `remote.security_group` must let in SSH from the endpoint's group, and nothing else. |
 | Bring back fails with `Client.InvalidKMSKey` | The disk key is disabled, scheduled for deletion, or you are not its owner (another user, another role). |
 | The endpoint cannot be made | A VPC takes one EC2 Instance Connect Endpoint, an account five per region: reuse the VPC's, or free one. |
+| Clean up: *still in use* | An instance is still terminating, or the endpoint still deleting: Clean up again in a few minutes. |
 
 How it works inside: [design/remote.md](design/remote.md).

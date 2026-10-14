@@ -139,7 +139,8 @@ need() {  # need "what": record it as missing; true when it may be installed now
 # --- prerequisites --------------------------------------------------------
 
 say "Base tools"
-for tool in git curl; do
+# qrencode: the QR codes the authenticator app and the Telegram companion scan (Settings › Mobile).
+for tool in git curl qrencode; do
   if have "$tool"; then ok "$tool"
   elif need "$tool"; then
     if [ "$PLATFORM" = macos ]; then brew_install "$tool"; else apt_install "$tool"; fi
