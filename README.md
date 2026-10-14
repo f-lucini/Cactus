@@ -20,7 +20,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🛡️ **Hardened**: tighten the container to what the task needs, from the network it reaches to the agent's tools and what git can do.
 - 💰 **Budgeted**: optionally, a limit per session on the agent's tokens and the estimated AWS spend, with an alert or an automatic stop.
 
-Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes.
+Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes. Experimental features also run a session on an EC2 instance while your computer is off and keep you posted on Telegram: [Remote sessions](docs/remote.md) and [Telegram](docs/telegram.md).
 
 ## Where to start
 
@@ -30,7 +30,6 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 - [Using the terminal](docs/cli.md): every command and option, or [the Web UI and VS Code](docs/ui.md).
 - [Session policies](docs/session-policies.md): what a session may do, and [how the agent asks for more](docs/permission-requests.md).
 - [Reports and monitoring](docs/reports.md): what a session did, live alerts and the budget.
-- [Remote sessions](docs/remote.md) (experimental): the agent on an EC2 instance while your computer is off, followed and answered from your mobile device on [Telegram](docs/telegram.md) (experimental).
 - [Updating](docs/updating.md): how you learn of a release, and `cactus update`, which checks its signature and asks first.
 
 In the Web UI, the help assistant at the bottom of the sidebar answers questions about Cactus from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
