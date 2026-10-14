@@ -61,7 +61,7 @@ You can still sign in from your mobile device before they end. About 20 minutes 
 
 *Check with your organisation first:* from an account outside it (a personal one, say), the sessions assume the cactus roles from another organisation, which its audits readily spot. Set it up only where its guidelines allow it, at your own responsibility. An organisation can rule this out with a resource control policy (RCP) that blocks access from other organisations.
 
-Then set `remote.credentials: role`. The trust admits only sessions named `claude-*` that carry a source identity; the session policy still applies, within the role's ceiling. Anyone allowed to launch an instance with that role in the instances' account (`ec2:RunInstances` and `iam:PassRole` on it) could assume the cactus roles that trust it, as any user: keep that account to cactus and to the people who may.
+Then set `remote.credentials: role`. The trust admits only sessions named `session-*` that carry a source identity; the session policy still applies, within the role's ceiling. Anyone allowed to launch an instance with that role in the instances' account (`ec2:RunInstances` and `iam:PassRole` on it) could assume the cactus roles that trust it, as any user: keep that account to cactus and to the people who may.
 
 ## Starting one
 

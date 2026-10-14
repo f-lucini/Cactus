@@ -44,7 +44,7 @@ from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
 from .pricing import costly_calls, extract
-from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, session_agents, session_role_name
+from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, recorded_role_name, session_agents
 
 
 EVIDENCE_SCHEMA = "cactus-evidence/1"
@@ -545,7 +545,7 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
     """One LookupEvents record -> compact event, or None if it cannot be parsed.
 
     Args:
-        session_name: this session's RoleSessionName (`claude-<session-id>`),
+        session_name: this session's RoleSessionName (`session-<session-id>`),
             used to tell this session's events from those of another session
             sharing the same role. It identifies the *session*, never the user:
             see identity.py for where the user comes from.
@@ -668,8 +668,8 @@ def collect_cloudtrail(
     events: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
 
-    # `claude-<session-id>`: the name this session assumed the roles with.
-    session_name = session_role_name(meta.session_id) if meta.session_id else None
+    # `session-<session-id>` (`claude-` before): the name this session assumed the roles with.
+    session_name = recorded_role_name(meta)
     filtered_out_count = 0
 
     for profile, keys in keys_by_profile(meta).items():
@@ -737,7 +737,7 @@ def collect_athena(
     lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
     window = {"start": lookup_start.isoformat(timespec="seconds"), "end": lookup_end.isoformat(timespec="seconds")}
     warnings: list[str] = []
-    session_name = session_role_name(meta.session_id) if meta.session_id else None
+    session_name = recorded_role_name(meta)
     accounts = [a for a in meta.accounts if a]
     keys = meta.access_key_ids
 
@@ -1397,7 +1397,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         pairs += [(p, CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
         assume_role_records, identity_warnings = collect_assume_role_events(
             cloudtrail_client, list(dict.fromkeys(pairs)), set(meta.access_key_ids),
-            session_role_name(meta.session_id) if meta.session_id else None,
+            recorded_role_name(meta),
             start_window, end_window, sleep=time.sleep, min_interval=CLOUDTRAIL_MIN_INTERVAL,
         )
         warnings += identity_warnings

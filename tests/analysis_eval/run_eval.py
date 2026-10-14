@@ -45,7 +45,7 @@ def build_prompt(s: Scenario, level: str = "critical") -> tuple[str, dict[str, A
     wide_start, wide_end = START - timedelta(days=1), end + timedelta(days=1)
     messages = [e for line in transcript_lines(s.chat) for e in parse_transcript_line(line, wide_start, wide_end)]
     chat = _capped_chat([m["text"] for m in messages if m["role"] == "user"], messages, [TRANSCRIPT])
-    events = [normalise_event(raw, "dev", REGION, f"claude-{SESSION_ID}") for raw in s.events]
+    events = [normalise_event(raw, "dev", REGION, f"session-{SESSION_ID}") for raw in s.events]
     egress = None
     if s.egress is not None:
         egress = summarize([{"host": h, "decision": d, "reason": "not in the allowlist" if d == "denied" else ""}

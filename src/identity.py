@@ -31,6 +31,7 @@ rendered.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
@@ -46,12 +47,15 @@ MAX_IDENTITY_CHARS = 256
 ORIGIN_SOURCE_IDENTITY = "source_identity"
 ORIGIN_ASSUME_ROLE_EVENT = "assume_role_event"
 ORIGIN_HOST_RECORD = "host_record"
+ORIGIN_STATED_BY_INSTANCE = "stated_by_instance"
 ORIGIN_UNKNOWN = "unknown"
 
 ORIGIN_DESCRIPTIONS = {
     ORIGIN_SOURCE_IDENTITY: "sts:SourceIdentity, stamped by STS on every event of the session",
     ORIGIN_ASSUME_ROLE_EVENT: "the AssumeRole event CloudTrail recorded when the session's credentials were issued",
     ORIGIN_HOST_RECORD: "the host tool's own record (meta.json); CloudTrail showed nothing to confirm it",
+    ORIGIN_STATED_BY_INSTANCE: ("the source identity a remote instance's role stated (remote sessions, the role "
+                                "way): whatever runs with that role could state another, so AWS proves nothing"),
     ORIGIN_UNKNOWN: "nothing in CloudTrail or the session record identifies the user",
 }
 
@@ -59,6 +63,10 @@ ORIGIN_DESCRIPTIONS = {
 def _clip(value: Any) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in str(value or "")).strip()
     return text[:MAX_IDENTITY_CHARS]
+
+
+# The session name of an EC2 instance's role credentials: the instance's id.
+INSTANCE_SESSION = re.compile(r"^i-[0-9a-f]{8,17}$")
 
 
 @dataclass
@@ -116,7 +124,7 @@ def session_name_from_arn(arn: Any) -> str:
     """
     The RoleSessionName out of an assumed-role ARN, or "".
 
-        arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-abc123 -> claude-abc123
+        arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-abc123 -> session-abc123
 
     Note the separator is `:assumed-role/`, not `/assumed-role/`: the segment
     before it ends with the account id and a colon.
@@ -294,6 +302,11 @@ def resolve_identity(
             f"CloudTrail stamped the source identity {identity.source_identity}, but the session record "
             f"names {', '.join(sorted(recorded_source))}")
 
+    if identity.origin == ORIGIN_SOURCE_IDENTITY and identity.caller_arn and \
+            INSTANCE_SESSION.match(identity.caller_arn.rsplit("/", 1)[-1]):
+        # The caller is an EC2 instance's role (its session is the instance's id): no person signed in to
+        # state that source identity, the instance did, so it is a claim (remote sessions, the role way).
+        identity.origin = ORIGIN_STATED_BY_INSTANCE
     if identity.origin == ORIGIN_UNKNOWN and (recorded_source or recorded_callers):
         # Nothing in CloudTrail - most likely it has not caught up yet. Fall
         # back to the host's record, and say so.

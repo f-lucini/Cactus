@@ -10,7 +10,7 @@ before a point in time (`aws:TokenIssueTime`).
 
 Unlike the console's version, the deny is scoped to one session: `aws:userid`
 of a role session is `<role id>:<session name>`, and the session name is
-`claude-<session-id>`, so other sessions of the same role - other users, other
+`session-<session-id>`, so other sessions of the same role - other users, other
 workspaces - are not touched. Credentials issued after the cutoff (the ones
 the session was just given) are not touched either.
 

@@ -5,7 +5,7 @@ Description: |
   names). Every session is restricted by a session policy
   (ReadOnlyAccess by default, or the policies mapped to the profile).
 
-  In CloudTrail a session appears as RoleSessionName = claude-<session-id>,
+  In CloudTrail a session appears as RoleSessionName = session-<session-id>,
   which identifies the SESSION and deliberately carries no user name: a
   RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves
   nothing. WHO the session was for comes from sts:SourceIdentity when the trust
@@ -47,7 +47,7 @@ Parameters:
     Description: |
       Remote sessions, the role way (docs/remote.md): the role of the remote
       instances (cactus setup --remote, in the account that runs them), trusted
-      to assume this role for a session (claude-*, with a source identity)
+      to assume this role for a session (session-*, with a source identity)
       with no user sign-in, for as long as this trust stays. Dedicated to
       cactus: any instance with that role could then assume this one. Empty:
       remote sessions use the user's own temporary credentials.
@@ -154,16 +154,16 @@ Resources:
                   # or the principals TrustedPrincipalArn names.
                   aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
                 StringLike:
-                  # claude-<session-id>. The prefix is kept so roles deployed
-                  # before the rename keep working.
-                  sts:RoleSessionName: 'claude-*'
+                  # session-<session-id>: whichever agent runs, the name says
+                  # which session, never who (that is the source identity).
+                  sts:RoleSessionName: 'session-*'
                 # The session cannot be created at all without a source identity.
                 'Null':
                   sts:SourceIdentity: 'false'
               - ArnLike:
                   aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
                 StringLike:
-                  sts:RoleSessionName: 'claude-*'
+                  sts:RoleSessionName: 'session-*'
 
           # Lets the tool stamp the caller's identity on the session. Unlike the
           # RoleSessionName - which whoever calls AssumeRole picks freely - a
@@ -193,7 +193,7 @@ Resources:
                   aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
 
           # Remote sessions, the role way: the remote instances' role, from the
-          # account that runs them. A session only (claude-*), never without a
+          # account that runs them. A session only (session-*), never without a
           # source identity; SetSourceIdentity in its own statement, for the
           # reason above. The identity is the one the user's computer wrote
           # when it started the session: CloudTrail shows the instance too.
@@ -204,7 +204,7 @@ Resources:
               Principal: {AWS: !Ref RemoteTrustedRoleArn}
               Action: sts:AssumeRole
               Condition:
-                StringLike: {sts:RoleSessionName: 'claude-*'}
+                StringLike: {sts:RoleSessionName: 'session-*'}
                 'Null': {sts:SourceIdentity: 'false'}
             - !Ref AWS::NoValue
           - !If

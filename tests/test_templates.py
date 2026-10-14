@@ -255,7 +255,7 @@ class TestRemoteTrust:
         remote = [st for st in statements(agent_role, remote=True) if st.get("Sid", "").endswith("RemoteInstances")]
         assume = next(st for st in remote if st["Action"] == "sts:AssumeRole")
         assert assume["Principal"] == {"AWS": {"Ref": "RemoteTrustedRoleArn"}}
-        assert assume["Condition"]["StringLike"] == {"sts:RoleSessionName": "claude-*"}
+        assert assume["Condition"]["StringLike"] == {"sts:RoleSessionName": "session-*"}
         assert assume["Condition"]["Null"] == {"sts:SourceIdentity": "false"}
         identity = next(st for st in remote if st["Action"] == "sts:SetSourceIdentity")
         assert "Condition" not in identity  # never on RoleSessionName (see the test above)

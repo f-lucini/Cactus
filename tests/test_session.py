@@ -242,7 +242,7 @@ class TestLifecycle:
         # the claude- prefix the trust policy requires, and carries no user name
         # (anyone able to assume the role could have put one there). The user
         # travels as the source identity instead.
-        assert params.session_name == f"claude-{session.session_id.removeprefix('cactus-')}"
+        assert params.session_name == f"session-{session.session_id.removeprefix('cactus-')}"
         assert "jane.doe" not in params.session_name
         assert params.source_identity == "jane.doe"
         assert meta.source_identities == {"default": "jane.doe"}

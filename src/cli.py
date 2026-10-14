@@ -867,7 +867,7 @@ def setup_remote(args: argparse.Namespace) -> int:
         if role.remote_trust == arn:
             print(f"{role.describe()}: already trusts it.")
     if pending:
-        print("\nThe role way: these cactus roles can trust the instances' role, for sessions named claude-* that "
+        print("\nThe role way: these cactus roles can trust the instances' role, for sessions named session-* that "
               "carry a source identity (the computer's user).")
     for role in pending:
         replaced = f"; it trusts {role.remote_trust} now, which this replaces" if role.remote_trust else ""

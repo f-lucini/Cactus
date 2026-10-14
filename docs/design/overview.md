@@ -36,7 +36,7 @@ A session policy narrows credentials only when they are issued by `AssumeRole`. 
 
 ### Your user name on the agent's role
 
-The session name in CloudTrail (`claude-<session id>`) is chosen by whoever calls `AssumeRole`, so it proves nothing. Who started a session comes from the **source identity**: Cactus passes your user name to `AssumeRole`, STS stamps it on every event of the session, and it cannot be changed afterwards, not even by a further role assumption.
+The session name in CloudTrail (`session-<session id>`) is chosen by whoever calls `AssumeRole`, so it proves nothing. Who started a session comes from the **source identity**: Cactus passes your user name to `AssumeRole`, STS stamps it on every event of the session, and it cannot be changed afterwards, not even by a further role assumption.
 
 The role's trust policy decides who may set it. By default it allows a source identity only when it equals the caller's own user name: an Identity Center session's `aws:userid` ends with `:<user name>`, and the trust policy compares it with `${sts:SourceIdentity}`, so a session cannot claim to be someone else. `sts:SetSourceIdentity` sits in a statement of its own, because the `sts:RoleSessionName` key the other statement checks is not present when AWS authorizes it. Without a source identity, the report falls back to the `AssumeRole` event that issued the session's keys; `require_source_identity` refuses such sessions altogether.
 

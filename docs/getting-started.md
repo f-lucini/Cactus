@@ -121,7 +121,7 @@ The first time, click the Claude icon in the sidebar. Sign in with your claude.a
 Check the session from the container's terminal:
 
 ```bash
-aws sts get-caller-identity          # assumed-role/CactusAgentRole/claude-<session id>
+aws sts get-caller-identity          # assumed-role/CactusAgentRole/session-<session id>
 aws s3 ls                            # works: reads are allowed
 aws s3 mb s3://cactus-test-$RANDOM   # AccessDenied: the session is read-only
 ```

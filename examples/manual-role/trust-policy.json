@@ -10,7 +10,7 @@
         "ArnLike": {
           "aws:PrincipalArn": "arn:aws:iam::<ACCOUNT_ID>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<PERMISSION_SET>_*"
         },
-        "StringLike": { "sts:RoleSessionName": "claude-*" }
+        "StringLike": { "sts:RoleSessionName": "session-*" }
       }
     },
     {

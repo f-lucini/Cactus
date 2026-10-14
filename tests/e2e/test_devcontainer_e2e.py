@@ -58,9 +58,9 @@ def session(aws_env, tmp_path_factory):
 class TestCredentialsInsideContainer:
     def test_identity_is_the_session_role(self, session):
         identity = json.loads(session["container"].sh("aws sts get-caller-identity --output json").stdout)
-        session_hex = session["session_id"].removeprefix("cactus-")  # the role session is claude-<hex>
+        session_hex = session["session_id"].removeprefix("cactus-")  # the role session is session-<hex>
         assert identity["Account"] == session["host_identity"]["Account"]
-        assert f":assumed-role/{ROLE_NAME}/claude-" in identity["Arn"]
+        assert f":assumed-role/{ROLE_NAME}/session-" in identity["Arn"]
         assert identity["Arn"].endswith(f"-{session_hex}"), identity["Arn"]
 
     def test_metadata_records_the_resolved_policy(self, session):
@@ -77,7 +77,7 @@ class TestCredentialsInsideContainer:
         """The inline session deny (I4) and the role deny both block sts:AssumeRole."""
         account = session["host_identity"]["Account"]
         result = session["container"].sh(
-            f"aws sts assume-role --role-arn arn:aws:iam::{account}:role/{ROLE_NAME} --role-session-name claude-hop",
+            f"aws sts assume-role --role-arn arn:aws:iam::{account}:role/{ROLE_NAME} --role-session-name session-hop",
             check=False,
         )
         assert result.returncode != 0

@@ -147,6 +147,9 @@ from .policies import (
 
 
 SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
+# Every RoleSessionName starts so: the cactus role's trust policy admits only `session-*` (templates/).
+ROLE_SESSION_PREFIX = "session-"
+LEGACY_ROLE_SESSION_PREFIX = "claude-"  # the records, and the roles deployed, before
 
 
 class SessionError(Exception):
@@ -210,6 +213,9 @@ class SessionMetadata:
     # egress: allowlist - the proxy, the host patterns it let through and its
     # decision log (egress.py). Empty for an open session.
     egress: dict[str, Any] = field(default_factory=dict)
+    # The RoleSessionName the roles were assumed with (`session_role_name`); empty in the records from
+    # before it was kept, whose name was `claude-<id>` (`recorded_role_name`).
+    role_session_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -364,7 +370,7 @@ def source_identity_for(caller_arn: str) -> Optional[str]:
 
 def session_role_name(session_id: str) -> str:
     """
-    The RoleSessionName for a session: `claude-<session-id>`, and nothing else.
+    The RoleSessionName for a session: `session-<session-id>`, and nothing else.
 
     It deliberately carries no user name. A RoleSessionName is chosen by
     whoever calls AssumeRole, so a name in it proves nothing about who ran the
@@ -374,10 +380,19 @@ def session_role_name(session_id: str) -> str:
     who the session belongs to comes from the source identity STS attached, or
     from the AssumeRole event CloudTrail recorded (identity.py).
 
-    The `claude-` prefix is kept because deployed roles require
-    `sts:RoleSessionName` like `claude-*` in their trust policy.
+    The prefix is what the cactus role's trust policy requires
+    (`sts:RoleSessionName` like `session-*`): it names no agent, since any
+    of them runs under it. Records from before it say `claude-`
+    (`recorded_role_name`).
     """
-    return f"claude-{session_id.removeprefix('cactus-')}"
+    return f"{ROLE_SESSION_PREFIX}{session_id.removeprefix('cactus-')}"
+
+
+def recorded_role_name(meta: "SessionMetadata") -> Optional[str]:
+    """The RoleSessionName a recorded session used: kept in its record, else the `claude-` of the records before."""
+    if meta.role_session_name:
+        return meta.role_session_name
+    return f"{LEGACY_ROLE_SESSION_PREFIX}{meta.session_id.removeprefix('cactus-')}" if meta.session_id else None
 
 
 def build_role_arn(account_id: str, role_name: str) -> str:
@@ -752,6 +767,7 @@ class Session:
 
         self.metadata = SessionMetadata(
             session_id=self.session_id,
+            role_session_name=session_role_name(self.session_id),
             start_time=_now(),
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
@@ -881,7 +897,10 @@ class Session:
                     f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
                     f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
                     f"(templates/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
-                    f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or `policies:`."
+                    f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or "
+                    f"`policies:`.\n"
+                    f"A role deployed before sessions were named {ROLE_SESSION_PREFIX}* trusts only "
+                    f"{LEGACY_ROLE_SESSION_PREFIX}*: deploy it again (cactus setup) to update its trust."
                 ) from e
 
         self._build_image()

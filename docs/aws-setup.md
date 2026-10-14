@@ -245,7 +245,7 @@ See [Configuration](configuration.md).
 
 ## Remote sessions, the role way
 
-[Remote sessions](remote.md) can use the instances' own role instead of your credentials. Add `--remote PROFILE=ROLE` (the instances' account and their role's name, default `CactusRemoteHost`; or `remote:` in a setup file) and setup deploys that role there first, then the cactus roles trusting it. For roles deployed before, `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` finds their stacks and StackSets and, after asking, updates only their trust. The trust admits sessions named `claude-*` that carry a source identity. Without it, remote sessions use your own temporary credentials.
+[Remote sessions](remote.md) can use the instances' own role instead of your credentials. Add `--remote PROFILE=ROLE` (the instances' account and their role's name, default `CactusRemoteHost`; or `remote:` in a setup file) and setup deploys that role there first, then the cactus roles trusting it. For roles deployed before, `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` finds their stacks and StackSets and, after asking, updates only their trust. The trust admits sessions named `session-*` that carry a source identity. Without it, remote sessions use your own temporary credentials.
 
 ## How it works
 

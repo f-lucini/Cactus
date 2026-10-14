@@ -76,7 +76,7 @@ def ct(minute: float, source: str, name: str, params: Optional[dict[str, Any]] =
         "eventVersion": "1.10",
         "userIdentity": {
             "type": "AssumedRole", "accessKeyId": KEY,
-            "arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/claude-{SESSION_ID}",
+            "arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/session-{SESSION_ID}",
             "sessionContext": {"sourceIdentity": "jane.doe",
                                "sessionIssuer": {"type": "Role", "arn": f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"}},
         },
@@ -91,7 +91,7 @@ def ct(minute: float, source: str, name: str, params: Optional[dict[str, Any]] =
         detail["errorCode"], detail["errorMessage"] = error, f"User is not authorized to perform: {name}"
     return {
         "EventId": f"ev-{name}-{int(minute * 60)}", "EventName": name, "EventTime": when, "EventSource": source,
-        "AccessKeyId": KEY, "Username": f"claude-{SESSION_ID}",
+        "AccessKeyId": KEY, "Username": f"session-{SESSION_ID}",
         "Resources": [{"ResourceType": "", "ResourceName": r} for r in resources],
         "CloudTrailEvent": json.dumps(detail),
     }

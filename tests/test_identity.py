@@ -158,6 +158,14 @@ class TestResolveIdentity:
         assert identity.origin == ORIGIN_ASSUME_ROLE_EVENT
         assert identity.trusted
 
+    def test_a_source_identity_stated_by_an_instances_role_is_only_a_claim(self):
+        """Remote sessions, the role way: the instance, not a person, called AssumeRole and named the user."""
+        instance = "arn:aws:sts::123456789012:assumed-role/CactusRemoteHost/i-0123456789abcdef0"
+        records = [AssumeRoleRecord(instance, "AROA2:i-0123456789abcdef0", "jane.doe", "session-abc123", "ASIA1")]
+        identity = resolve_identity([event("jane.doe")], records)
+        assert identity.user == "jane.doe" and identity.origin == "stated_by_instance"
+        assert not identity.trusted and "proves nothing" in identity.describe()
+
     def test_the_host_record_is_the_last_resort_and_says_so(self):
         """CloudTrail has not caught up: the answer is the host's, and it is not 'trusted'."""
         identity = resolve_identity([], [], {"default": "jane.doe"}, {"default": SSO_ARN})
