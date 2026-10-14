@@ -1270,15 +1270,15 @@ def _bullets(items: list[str]) -> list[str]:
 
 def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any], str]:
     """
-    analysis.engine `bedrock`: the analysis on Amazon Nova Lite, one tool-less
+    analysis.engine `bedrock`: the analysis on Amazon Nova 2 Lite, one tool-less
     Converse call with the sandbox's prompt and schema (bedrock.py). Returns
     the analysis and the model that made it.
 
     Raises:
         AnalysisError: the call failed or the answer is unusable.
     """
-    from .bedrock import (REPORT_MAX_TOKENS, REPORT_MODEL, BedrockError, analyse_with_schema, analysis_client,
-                          inference_profile)
+    from .bedrock import (REPORT_MAX_TOKENS, REPORT_MODEL, REPORT_REASONING, BedrockError, analyse_with_schema,
+                          analysis_client, inference_profile)
     from .analyzer import SCHEMA_FILE, SYSTEM_PROMPT_FILE, validate_analysis
 
     try:
@@ -1286,7 +1286,7 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
         model = inference_profile(REPORT_MODEL, region)
         print(f"Running the analysis on Amazon Bedrock ({model}, profile {config.analysis.profile})...")
         return analyse_with_schema(client, model, SYSTEM_PROMPT_FILE, SCHEMA_FILE, prompt_text,
-                                   validate_analysis, REPORT_MAX_TOKENS), model
+                                   validate_analysis, REPORT_MAX_TOKENS, REPORT_REASONING), model
     except (BedrockError, ClientError, BotoCoreError) as e:
         problem = sign_in_problem(e, config.analysis.profile or "default")
         raise AnalysisError(f"analysis.profile: {problem}" if problem else str(e)) from e
@@ -1445,7 +1445,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         write_status(session_dir, "running", stage="analysis")
         try:
             if config.analysis.bedrock:
-                engine = "Amazon Bedrock, Nova Lite"
+                engine = "Amazon Bedrock, Nova 2 Lite"
                 analysis, model = _analyse_on_bedrock(prompt_text, config)
                 engine = f"Amazon Bedrock, {model}"
             else:

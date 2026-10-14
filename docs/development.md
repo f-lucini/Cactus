@@ -114,6 +114,10 @@ CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/
 
 On Windows (VS Code on Windows, Cactus in WSL), also set `CACTUS_WSL_DISTRO` to the distribution, and `CACTUS_PYTHON` to the Python path inside it. To run the same tests in Cursor or Kiro, set `CACTUS_EXT_EDITOR` to the editor's executable. Without `CACTUS_EXT_TESTS=1`, `npm test` only compiles. The test runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
 
+## Evaluating the AI analysis
+
+The report's analysis prompt (`src/sandbox/system-prompt.md`) and the model each engine runs are checked against made-up sessions, clean ones and ones with destructive, insecure, hidden or injected content, in [`tests/analysis_eval/`](../tests/analysis_eval/README.md). It is not a test suite: run it only after changing the prompt, its schema, the evidence or a model, and compare with the results recorded in its README. The Claude engine runs on your login; Nova costs a few US cents on a Bedrock profile you choose.
+
 ## Platform test runs
 
 GitHub's Linux runner runs, at every push and pull request, what Linux alone can tell without AWS or a desktop: the unit tests, the type checks, the static analysis, the end-to-end set on real Docker, the Web UI's browser tests and the extension's tests in VS Code (`.github/workflows/tests.yml`).

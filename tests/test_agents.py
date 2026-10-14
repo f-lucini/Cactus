@@ -141,7 +141,7 @@ class TestAnalysisEngine:
         config = Config._from_dict({"analysis": {"engine": "bedrock", "profile": "ai"}})
 
         assert report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config) == ({"ok": True},
-                                                                                    "eu.amazon.nova-lite-v1:0")
+                                                                                    "eu.amazon.nova-2-lite-v1:0")
 
         class Session:
             pass
@@ -150,7 +150,7 @@ class TestAnalysisEngine:
         review = monitor.Monitor.__new__(monitor.Monitor)
         review.session = session
         assert review._review("<evidence-1>{}</evidence-1>", 1) == ({"ok": True}, "eu.amazon.nova-micro-v1:0")
-        assert calls == ["eu.amazon.nova-lite-v1:0", "eu.amazon.nova-micro-v1:0"]
+        assert calls == ["eu.amazon.nova-2-lite-v1:0", "eu.amazon.nova-micro-v1:0"]
 
 
 class TestContainer:
@@ -196,8 +196,9 @@ class TestNovaAnalyses:
     def test_inference_profile_by_region(self):
         from cactus.bedrock import REPORT_MODEL, REVIEW_MODEL, inference_profile
         assert inference_profile(REVIEW_MODEL, "eu-west-1") == "eu.amazon.nova-micro-v1:0"
-        assert inference_profile(REPORT_MODEL, "us-east-1") == "us.amazon.nova-lite-v1:0"
+        assert inference_profile(REPORT_MODEL, "us-east-1") == "us.amazon.nova-2-lite-v1:0"
         assert inference_profile(REVIEW_MODEL, "ap-southeast-2").startswith("apac.")
+        assert inference_profile(REPORT_MODEL, "ap-southeast-2") == "global.amazon.nova-2-lite-v1:0"  # Nova 2 has no apac.
 
     def test_review_on_nova_micro_with_the_sandbox_prompt_and_schema(self):
         from cactus.review import run_review_on_bedrock
@@ -206,6 +207,7 @@ class TestNovaAnalyses:
         [call] = client.calls
         assert call["modelId"] == "eu.amazon.nova-micro-v1:0"
         assert "toolConfig" not in call  # tool-less: it can only answer
+        assert call["inferenceConfig"]["temperature"] == 0.0 and "additionalModelRequestFields" not in call
         system = call["system"][0]["text"]
         assert "asking its user for an extra AWS permission" in system and '"coherence"' in system
         assert "<evidence-" in call["messages"][0]["content"][0]["text"]
@@ -216,7 +218,7 @@ class TestNovaAnalyses:
         with pytest.raises(BedrockError, match="not as asked"):
             run_review_on_bedrock({}, self.Client({**self.REVIEW, "risk": "fine"}), "us-east-1")
 
-    def test_report_on_nova_lite(self, monkeypatch):
+    def test_report_on_nova_2_lite_with_reasoning(self, monkeypatch):
         from cactus import bedrock, report
         client = self.Client("{}")
         monkeypatch.setattr(bedrock, "analysis_client", lambda config: (client, "us-west-2"))
@@ -224,7 +226,11 @@ class TestNovaAnalyses:
         from cactus.analyzer import AnalysisError
         with pytest.raises(AnalysisError, match="not as asked"):  # "{}" is not a report
             report._analyse_on_bedrock("<evidence-1>{}</evidence-1>", config)
-        assert client.calls[0]["modelId"] == "us.amazon.nova-lite-v1:0"
+        [call] = client.calls
+        assert call["modelId"] == "us.amazon.nova-2-lite-v1:0"
+        # Extended thinking at the model's default temperature, as evaluated; the review keeps temperature 0.
+        assert call["additionalModelRequestFields"] == {"reasoningConfig": {"type": "enabled", "maxReasoningEffort": "low"}}
+        assert "temperature" not in call["inferenceConfig"]
 
 
 class TestSession:

@@ -174,7 +174,7 @@ analysis:
   region: eu-west-1      # optional: default `region`, then the profile's
 ```
 
-On Nova, analyses use none of your Claude or OpenAI tokens and cost far less per token: **Nova Lite** writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); no Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
+On Nova, analyses use none of your Claude or OpenAI tokens and cost far less per token (a report is about half a US cent on the sessions of `tests/analysis_eval`): **Nova 2 Lite**, with low-effort reasoning, writes reports, **Nova Micro** reviews requests and monitoring windows. The profile needs only `bedrock:InvokeModel` on those models through their `us.`, `eu.` or `apac.` inference profiles (picked from the region); Nova 2 Lite has no `apac.` profile, so in an `ap-*` region the report uses its `global.` one, which may serve the request from a region outside Asia-Pacific. No Marketplace subscription, no model access request and no Athena. Nova is smaller than Claude; the deterministic findings do not depend on it.
 
 **With `codex`**, sign in to Codex once in a session's container: the sandbox reuses that login. To limit the sandbox's network: [The analysis sandbox](egress.md#the-analysis-sandbox).
 
