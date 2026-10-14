@@ -40,4 +40,4 @@ Coding agents write the code; architectural choices and design reviews are not l
 
 ## License
 
-MIT
+[Apache License 2.0](LICENSE).

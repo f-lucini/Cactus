@@ -7,16 +7,16 @@ name = "cactus"
 version = "0.1.0"
 description = "Cactus (Coding Agents Cloud Temporary User Session): run Claude Code in a devcontainer with temporary AWS credentials"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
 authors = [
-    {name = "Your Name", email = "you@example.com"}
+    {name = "f-lucini"}
 ]
 keywords = ["aws", "claude", "devcontainer", "security", "iam"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -50,10 +50,10 @@ cactus-api = "api.main:run"
 cactus-ui = "api.launcher:main"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/cactus"
-Documentation = "https://github.com/yourusername/cactus#readme"
-Repository = "https://github.com/yourusername/cactus"
-Issues = "https://github.com/yourusername/cactus/issues"
+Homepage = "https://github.com/f-lucini/Cactus"
+Documentation = "https://f-lucini.github.io/Cactus/"
+Repository = "https://github.com/f-lucini/Cactus"
+Issues = "https://github.com/f-lucini/Cactus/issues"
 
 # The host tool's package `cactus` (and the `cactus` command) lives in src/,
 # without a nested src/cactus: setuptools maps the package to the directory, so

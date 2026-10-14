@@ -60,6 +60,9 @@ class FakeSession:
     def chat_sources(self):
         return [(self.home, CLAUDE_CODE)]
 
+    def agent_homes(self):
+        return [(self.home, CLAUDE_CODE)]
+
     def request_stop(self):
         self.stopped += 1
 

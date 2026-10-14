@@ -1,12 +1,14 @@
 /**
- * Reports page: a scan per session (`cactus scan`) and the report it wrote.
+ * Reports page: a scan per session (`cactus scan`) and the report it wrote,
+ * laid out by ReportView (the verdict, the counts, what to review, sections).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import type { ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
 import { Button, PageHeader, baseName, colors, formatDate, s } from '../ui';
-import { Markdown } from '../components/Markdown';
+import { ReportView } from '../components/ReportView';
+import { verdictTone } from '../report';
 import { agentsAndEditor } from '../cli';
 
 type Level = ReportLevel | 'off';
@@ -18,16 +20,29 @@ const LEVELS: { value: Level; label: string }[] = [
   { value: 'off', label: 'off: evidence only, no analysis' },
 ];
 
+/** `#/reports/<session id>`: the report open in the page, so a reload or a link keeps it. */
+function idFromHash(): string | null {
+  const m = /^#\/?reports\/([\w-]+)/.exec(window.location.hash);
+  return m ? m[1] : null;
+}
+
 export function ReportsPage() {
   const [reports, setReports] = useState<ReportSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedIdState] = useState<string | null>(idFromHash);
   const [content, setContent] = useState<ReportContent | null>(null);
   const [loading, setLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
   const [generating, setGenerating] = useState<string | null>(null);
   const [level, setLevel] = useState<Level>('critical');
+  const [filter, setFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const setSelectedId = (id: string) => {
+    setSelectedIdState(id);
+    // The address follows the selection without a history entry per click.
+    window.history.replaceState(null, '', `#/reports/${id}`);
+  };
 
   // Load reports list on mount and periodically; more often while a scan runs, to show how it ends.
   const busy = reports.some((r) => r.scan && ['queued', 'running'].includes(r.scan.status));
@@ -76,6 +91,11 @@ export function ReportsPage() {
 
   if (loading) return <div style={s.empty}>Loading…</div>;
 
+  const query = filter.trim().toLowerCase();
+  const shown = query
+    ? reports.filter((r) => [r.workspace, r.session_id, r.verdict, ...r.profiles].some((v) => v?.toLowerCase().includes(query)))
+    : reports;
+
   return (
     <div>
       <PageHeader title="Reports" subtitle="What each session did in AWS, next to what you asked for.">
@@ -95,59 +115,33 @@ export function ReportsPage() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 16 }}>
-        <div>
+      <div className="reports-layout">
+        <div className="reports-list">
+          {reports.length > 5 && (
+            <input type="search" aria-label="Filter sessions" placeholder="Filter by workspace, profile, verdict…" value={filter}
+              onChange={(e) => setFilter(e.target.value)} style={{ ...s.input, marginBottom: 10, fontSize: 13 }} />
+          )}
           {reports.length === 0 ? (
             <div style={s.empty}>No finished sessions yet.</div>
+          ) : shown.length === 0 ? (
+            <div style={s.empty}>No session matches.</div>
           ) : (
-            reports.map((report) => (
-              <div
-                key={report.session_id}
-                onClick={() => setSelectedId(report.session_id)}
-                style={{ ...s.card, cursor: 'pointer', marginBottom: 8, padding: 12, borderColor: report.session_id === selectedId ? colors.primary : colors.border, backgroundColor: report.session_id === selectedId ? colors.primaryBg : colors.surface }}
-              >
-                <div style={{ ...s.row, justifyContent: 'space-between' }}>
-                  <strong style={{ fontSize: 14 }}>{report.has_report ? '📄' : '📋'} {baseName(report.workspace)}</strong>
-                  <Button
-                    small
-                    kind={report.has_report ? 'secondary' : 'primary'}
-                    disabled={generating === report.session_id}
-                    onClick={(e) => { e.stopPropagation(); handleGenerate(report.session_id); }}
-                  >
-                    {generating === report.session_id ? '…' : report.has_report ? 'Scan again' : 'Scan'}
-                  </Button>
-                </div>
-                <div style={{ ...s.muted, fontSize: 11 }}>
-                  {report.session_id}{agentsAndEditor(report.agents, report.ide) ? ` · ${agentsAndEditor(report.agents, report.ide)}` : ''}
-                </div>
-                <div style={{ ...s.muted, fontSize: 11 }}>
-                  {formatDate(report.start_time)}{report.end_time ? ` → ${formatDate(report.end_time)}` : ' (running)'} · {report.profiles.join(', ')}
-                </div>
-                {report.scan && ['queued', 'running', 'failed', 'stale'].includes(report.scan.status) ? (
-                  <ScanLine scan={report.scan} />
-                ) : report.has_report && report.report_generated_at && (
-                  <div style={{ fontSize: 11, color: report.scan?.analysis_error ? colors.warning : colors.success, marginTop: 2 }}>
-                    {report.scan?.analysis_error ? '⚠️' : '✅'} generated {formatDate(report.report_generated_at)}
-                    {report.scan?.analysis_error && ', the analysis failed'}
-                  </div>
-                )}
-              </div>
-            ))
+            <ul aria-label="Sessions" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {shown.map((report) => (
+                <SessionItem key={report.session_id} report={report} selected={report.session_id === selectedId}
+                  onSelect={() => setSelectedId(report.session_id)} generating={generating === report.session_id}
+                  onScan={() => handleGenerate(report.session_id)} />
+              ))}
+            </ul>
           )}
         </div>
 
-        <div style={{ ...s.card, minHeight: 400, overflow: 'auto' }}>
+        <div style={{ ...s.card, minHeight: 400, minWidth: 0 }} aria-live="polite" aria-busy={contentLoading}>
           {selected?.scan && <ScanProblem scan={selected.scan} />}
-          {contentLoading ? (
+          {contentLoading && !content ? (
             <div style={s.empty}>Loading report…</div>
-          ) : content ? (
-            <>
-              <div style={{ ...s.row, justifyContent: 'space-between', ...s.muted, paddingBottom: 10, borderBottom: `1px solid ${colors.border}`, marginBottom: 12 }}>
-                <span>Session {content.session_id}</span>
-                {content.generated_at && <span>Generated {formatDate(content.generated_at)}</span>}
-              </div>
-              <Markdown text={content.markdown} />
-            </>
+          ) : content && content.session_id === selectedId ? (
+            <ReportView content={content} title={selected ? baseName(selected.workspace) : undefined} />
           ) : selected ? (
             <div style={s.empty}>
               <p>No report for this session yet.</p>
@@ -164,15 +158,67 @@ export function ReportsPage() {
   );
 }
 
+/** A session in the list: its workspace and verdict, when it ran, and its scan. */
+function SessionItem({ report, selected, onSelect, generating, onScan }: {
+  report: ReportSummary; selected: boolean; onSelect: () => void; generating: boolean; onScan: () => void;
+}) {
+  const who = agentsAndEditor(report.agents, report.ide);
+  return (
+    <li style={{ ...s.card, padding: 0, marginBottom: 8, overflow: 'hidden', borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primaryBg : colors.surface }}>
+      <button type="button" className="report-item" onClick={onSelect} aria-current={selected ? 'true' : undefined} style={styles.item}>
+        <span style={{ ...s.row, justifyContent: 'space-between', width: '100%', alignItems: 'flex-start' }}>
+          <strong style={{ fontSize: 14, minWidth: 0, overflowWrap: 'anywhere' }}>{baseName(report.workspace)}</strong>
+          {report.has_report ? <VerdictPill verdict={report.verdict} /> : <span style={{ ...styles.pill, color: colors.faint, borderColor: colors.border }}>no report</span>}
+        </span>
+        <span style={{ ...s.muted, fontSize: 12 }}>
+          {formatDate(report.start_time)}{report.end_time ? '' : ' (running)'}{who ? ` · ${who}` : ''}
+        </span>
+        <span style={{ ...s.mono, fontSize: 11, color: colors.faint }}>
+          {report.session_id}{report.profiles.length ? ` · ${report.profiles.join(', ')}` : ''}
+        </span>
+      </button>
+      <div style={{ ...s.row, justifyContent: 'space-between', padding: '0 12px 10px', gap: 8 }}>
+        {report.scan && ['queued', 'running', 'failed', 'stale'].includes(report.scan.status) ? (
+          <ScanLine scan={report.scan} />
+        ) : report.has_report && report.report_generated_at ? (
+          <span style={{ fontSize: 11, color: report.scan?.analysis_error ? colors.warning : colors.faint }}>
+            {report.scan?.analysis_error ? '⚠️ ' : ''}Scanned {formatDate(report.report_generated_at)}{report.scan?.analysis_error ? ', the analysis failed' : ''}
+          </span>
+        ) : <span />}
+        <Button small kind={report.has_report ? 'secondary' : 'outline'} disabled={generating} onClick={onScan}
+          aria-label={`${report.has_report ? 'Scan again' : 'Scan'} ${baseName(report.workspace)}`}>
+          {generating ? '…' : report.has_report ? 'Scan again' : 'Scan'}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+/** The report's verdict, in the list: the same words and colours as the report's own. */
+function VerdictPill({ verdict }: { verdict?: string | null }) {
+  const label = verdict || 'no verdict';
+  const tone = verdictTone(verdict);
+  const color = { success: colors.success, warning: colors.warning, danger: colors.danger, neutral: colors.muted }[tone];
+  return <span style={{ ...styles.pill, color, borderColor: tone === 'neutral' ? colors.border : color }}>{label}</span>;
+}
+
+const styles: Record<string, CSSProperties> = {
+  item: {
+    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, width: '100%', padding: '11px 12px 8px',
+    border: 'none', background: 'transparent', color: colors.text, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
+  },
+  pill: { flexShrink: 0, fontSize: 11, fontWeight: 650, lineHeight: '16px', padding: '1px 8px', borderRadius: 999, border: '1px solid', whiteSpace: 'nowrap' },
+};
+
 /** A scan that has not ended well, or not ended yet, on a session's card. */
 function ScanLine({ scan }: { scan: ScanStatus }) {
   if (scan.status === 'failed') {
-    return <div style={{ fontSize: 11, color: colors.danger, marginTop: 2 }}>❌ scan failed: see the report pane</div>;
+    return <div style={{ fontSize: 11, color: colors.danger }}>❌ scan failed: see the report pane</div>;
   }
   if (scan.status === 'stale') {
-    return <div style={{ fontSize: 11, color: colors.warning, marginTop: 2 }}>⚠️ the last scan stopped without finishing</div>;
+    return <div style={{ fontSize: 11, color: colors.warning }}>⚠️ the last scan stopped without finishing</div>;
   }
-  return <div style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>⏳ {scan.status === 'queued' ? 'scan starting…' : `scanning: ${scan.stage || 'running'}…`}</div>;
+  return <div style={{ fontSize: 11, color: colors.muted }}>⏳ {scan.status === 'queued' ? 'scan starting…' : `scanning: ${scan.stage || 'running'}…`}</div>;
 }
 
 /** Why the last scan failed, or why its analysis did: above the report, so it is never missed. */

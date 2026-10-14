@@ -1,7 +1,12 @@
 # The documentation as a static site on GitHub Pages: the Web UI's
 # Documentation page on its own, built by `python -m api.docs_site`
-# (docs/development.md, "Documentation site"). Runs once the repository is on
-# GitHub with Settings → Pages → Source set to "GitHub Actions".
+# (docs/development.md, "Documentation site"). Runs once Settings → Pages →
+# Source is set to "GitHub Actions".
+#
+# The build gets a read-only token and no cache (a cache another branch could
+# fill would end up on the site); only the deploy job may write to Pages, from
+# the github-pages environment, which accepts main alone (docs/development.md,
+# "CI security").
 name: Documentation site
 
 on:
@@ -18,7 +23,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: read  # checkout only
 
 # One deployment at a time; a newer push replaces one still waiting.
 concurrency:
@@ -27,35 +32,40 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: ui/web/package-lock.json
+          node-version: "22"
+          package-manager-cache: false
       - run: pip install -e '.[ui]'
-      - run: npm ci
+      - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: ui/web
       # Links to repository files open them at this commit (GITHUB_REPOSITORY, GITHUB_SHA).
       - run: python -m api.docs_site --out _site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: _site
 
   deploy:
+    name: Deploy
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
+      pages: write     # publish the site
+      id-token: write  # prove to Pages that this run is the deployment
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

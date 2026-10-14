@@ -28,10 +28,14 @@ the host could not price (`aws_cost`: the monitor's prompt and schema get a
 section for it). No extra model call, and none for a window without AWS
 activity.
 
-Between the windows' reviews, every wake-up also runs the git review of the
-session's end (gitguard.py) on the workspace, without a model: a hook, a risky
-setting or a `commondir` the session planted, which the host's git would run,
-alerts at once instead of only at stop. Each finding alerts once.
+Between the windows' reviews, every wake-up also runs the review of the
+session's end (gitguard.py) on the workspace and the agent's home, without a
+model: a hook, a risky setting or a `commondir` the session planted, which the
+host's git would run, alerts at once instead of only at stop (high); so does a
+change to what an agent or editor opened on the folder on the host runs
+(`.claude/`, `.vscode/`...), or to what the next session on the workspace
+starts with (the agent home's hooks, MCP servers, permissions), as medium.
+Each finding alerts once.
 
 A window that looks anomalous raises an alert: a notification (notify.py), the
 terminal's offer to revoke the session's AWS credentials, the Web UI's Revoke
@@ -58,7 +62,7 @@ from .analyzer import (ANALYZER_DIR, AnalysisError, _check_objects, analysis_san
                        run_analysis, wrap_evidence)
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
-from .gitguard import describe_findings, snapshot_git_state
+from .gitguard import describe_findings, is_git_finding, snapshot_agent_homes, snapshot_state
 from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
 from .permissions import read_log
 
@@ -318,25 +322,38 @@ class Monitor:
 
     def _git_alert(self) -> Optional[Notification]:
         """
-        The git review of the session's end, now: what the session added that
-        the host's git would run. A new repository alone is not alerted on (a
-        `git init` is ordinary work); its hooks and settings are. In clone
-        mode the workspace is not mounted, so there is nothing to look at.
+        The review of the session's end, now: what the session added that runs
+        outside its container. A new repository alone is not alerted on (a
+        `git init` is ordinary work), nor a remote branch that moved (a push or
+        a fetch: the stop's review lists them); a repository's hooks and
+        settings are. In clone mode the workspace is not mounted, so only the
+        agent's home is looked at.
         """
         session = self.session
-        if getattr(session, "clone", None) is not None:
-            return None
+        clone = getattr(session, "clone", None) is not None
+        homes = session.agent_homes()
         start = set(session.metadata.git_state_at_start or [])
-        new = snapshot_git_state(Path(session.workspace_path)) - start - self.git_reported
-        risky = {token for token in new if not token.startswith("repo:")}
+        now = snapshot_agent_homes(homes) if clone else snapshot_state(Path(session.workspace_path), homes)
+        new = now - start - self.git_reported
+        risky = {token for token in new if not token.startswith(("repo:", "remote:"))}
         if not risky:
             return None
         self.git_reported |= new
-        return Notification(session_id=session.session_id, severity="high", kind="monitor",
-                            title="Git files changed in a running cactus session",
-                            reasons=[line.strip() for line in describe_findings(risky)]
-                            + ["Your machine's git would run these: do not run git in this workspace on your "
-                               "machine before you have reviewed them."],
+        git = any(is_git_finding(token) for token in risky)
+        advice = []
+        if git:
+            advice.append("Your machine's git would run the git files: do not run git in this workspace on your "
+                          "machine before you have reviewed them.")
+        if any(token.startswith("tool:") for token in risky):
+            advice.append("An agent or editor you open on this folder on your machine would run or obey the "
+                          "other files, with your machine's access: review them first.")
+        if any(token.startswith(("agentkey:", "agentfile:")) for token in risky):
+            advice.append("The agent's settings run in every later session on this workspace, whatever its "
+                          "AWS access.")
+        return Notification(session_id=session.session_id, severity="high" if git else "medium", kind="monitor",
+                            title=("Git files" if git else "Files that run outside the container")
+                            + " changed in a running cactus session",
+                            reasons=[line.strip() for line in describe_findings(risky)] + advice,
                             report_path=str(self.path), workspace=session.workspace_path)
 
     def _transcript_changes(self, agents: Any) -> list[dict[str, Any]]:
@@ -438,7 +455,7 @@ class Monitor:
                                   system_prompt_file=self.prompt_file, schema_file=self.schema_file,
                                   validate=validate, timeout=MONITOR_TIMEOUT,
                                   egress=analysis_policy(config), agent=sandbox.agent, bedrock=sandbox.bedrock,
-                                  **quick)
+                                  other_logins_from=sandbox.other_logins, **quick)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return review, f"codex ({CODEX_EFFORT} effort)" if sandbox.codex else SANDBOX_MODEL

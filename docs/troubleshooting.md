@@ -40,6 +40,8 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 **"session … is already active on this workspace"**: `cactus stop <workspace>` ends the other session, or cleans up if its process is gone.
 
+**"session … is running on …, which contains this workspace"** (or *is inside this workspace*): Nested workspaces never run at the same time ([Several sessions at once](cli.md#several-sessions-at-once)). Stop the other session, or work in a separate clone of the repository.
+
 **The first start is slow**: It builds the tools image (a few minutes, about 1.8 GB), once.
 
 **"could not build the tools image"**: The build needs `awscli.amazonaws.com`, a GPG key server and `apt.releases.hashicorp.com`. With `agent_cli`, also `deb.nodesource.com` and npm. See the error with `docker build -t cactus-devcontainer src/devcontainer-image/`. Behind a proxy, add your CA or an `HTTPS_PROXY` build argument to that Dockerfile.
@@ -99,6 +101,10 @@ Kiro's log: *Output → Remote - SSH*.
 **`403` from the proxy, "not on this session's allowlist"**: If the task needs the host, add it to `egress.allow` ([Network access](egress.md)).
 
 **"egress allowlist: cannot create the internal network"**: Docker is not reachable, or an earlier session's container still uses the network: `cactus stop <workspace>`, then start again.
+
+**"could not create a Docker network: the container uses Docker's default bridge"**: Other containers on that network, other sessions' included, can reach this one. Stop the session; `docker network ls` shows whether Docker ran out of address pools (remove unused networks with `docker network prune`), then start again.
+
+**"session … can push to the same repositories"**: Another running session has a token for the same repositories. A warning: what one of them pushes, the other can fetch and run with its own AWS access ([Several sessions at once](cli.md#several-sessions-at-once)).
 
 **VS Code extensions fail to install with the allowlist**: Add the host from the error to `egress.allow`, or list the extension in `extensions`.
 

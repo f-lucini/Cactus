@@ -83,6 +83,8 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 The analyses on the agent run in a sandbox signed in as your sessions are: on their shared login with `auth: login` (picked up from your machine as at a session's start, so `cactus scan` works before any session), on the agent's profile with `auth: bedrock` ([Which model runs the analyses](reports.md#which-model-runs-the-analyses)).
 
+If the API refuses that Claude login (revoked, or not allowed by its organization), the analysis tries up to three other valid logins on your machine (`~/.claude`, the workspaces' copies), and the first that works becomes the shared login.
+
 For Claude on another account, put the output of `claude setup-token`, or an Anthropic API key, in `~/.cactus/analyzer-token` (mode `0600`). The file wins when it exists. Codex uses only its shared login. To spend no Claude or OpenAI tokens, use `analysis.engine: bedrock`.
 
 ## How it works

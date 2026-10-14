@@ -1,5 +1,6 @@
 """Session lifecycle: assume the roles, deliver credentials, rotate, clean up."""
 
+import fnmatch
 import functools
 import json
 import os
@@ -15,7 +16,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import boto3
 import botocore.session
@@ -83,7 +84,7 @@ from .gitclone import (
     remove as gitclone_remove,
     valid_branch,
 )
-from .gitguard import describe_findings, snapshot_git_state
+from .gitguard import describe_findings, snapshot_state
 from .host import detached, process_alive
 from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
@@ -508,12 +509,45 @@ def migrate_shared_auth(auth_dir: Path) -> list[str]:
 
 
 def read_active(active_file: Path) -> Optional[dict[str, Any]]:
-    """The {session_id, pid} record of a running session, or None."""
+    """The {session_id, pid, workspace} record of a running session, or None."""
     try:
         data = json.loads(active_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and "pid" in data else None
+
+
+def live_sessions(layout: Layout, exclude: Optional[str] = None) -> list[tuple[dict[str, Any], Optional["SessionMetadata"]]]:
+    """
+    The sessions running on the other workspaces (`exclude`: this one's hash):
+    each one's active.json record and its meta.json, which a session starting
+    at this very moment may not have written yet. Both are written by the
+    tool on the host, never mounted.
+    """
+    found = []
+    try:
+        directories = sorted(layout.workspaces.iterdir())
+    except OSError:
+        return []
+    for directory in directories:
+        if directory.name == exclude or directory.is_symlink() or not directory.is_dir():
+            continue
+        active = read_active(layout.active_file(directory.name))
+        try:
+            alive = active is not None and process_alive(int(active["pid"]))
+        except (TypeError, ValueError):
+            alive = False
+        if not alive:
+            continue
+        session_id = active.get("session_id")
+        meta = load_metadata(layout.session_dir(session_id)) if isinstance(session_id, str) and session_id else None
+        found.append((active, meta))
+    return found
+
+
+def _globs_overlap(mine: list[str], theirs: list[str]) -> bool:
+    """Whether two lists of owner/repo globs can name one repository (one glob matching the other)."""
+    return any(a == b or fnmatch.fnmatchcase(a, b) or fnmatch.fnmatchcase(b, a) for a in mine for b in theirs)
 
 
 def _one_change_at_a_time(method: Callable) -> Callable:
@@ -711,8 +745,10 @@ class Session:
         self.profile_accounts: dict[str, str] = {}
         self.profile_identities: dict[str, Optional[str]] = {}
 
-        # Snapshot of everything git would execute on the host, diffed at stop.
-        self._git_state_at_start = snapshot_git_state(Path(self.workspace_path))
+        # Snapshot of everything that runs outside the container (git on the
+        # host, agents and editors opened on the folder there, the next
+        # session's agent home), diffed at stop.
+        self._git_state_at_start = snapshot_state(Path(self.workspace_path), self.agent_homes())
 
         self.metadata = SessionMetadata(
             session_id=self.session_id,
@@ -744,10 +780,12 @@ class Session:
                 f"session {active['session_id']} is already active on this workspace (pid {active['pid']}).\n"
                 f"Stop it with: cactus stop {self.workspace_path}"
             )
+        self._refuse_nested_workspace()
         self._owns_workspace = True
 
         print(f"Starting session {self.session_id}")
         print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
+        self._note_inherited_agent_settings()
         if self.config.git.clone:
             self._prepare_clone()
 
@@ -960,9 +998,90 @@ class Session:
     def _mark_active(self) -> None:
         atomic_write(
             self.layout.active_file(self.ws_hash),
-            json.dumps({"session_id": self.session_id, "pid": os.getpid(), "api": self.api_owned}),
+            json.dumps({"session_id": self.session_id, "pid": os.getpid(), "api": self.api_owned,
+                        "workspace": self.workspace_path}),
             0o600,
         )
+
+    def agent_homes(self) -> list[tuple[Path, Agent]]:
+        """The workspace's agent homes on the host, each with its agent: what the next session here starts with."""
+        return [(self.layout.agent_data_dir(self.ws_hash, agent), agent) for agent in self.agents]
+
+    def _refuse_nested_workspace(self) -> None:
+        """
+        No session on a workspace that holds, or is inside, the workspace of a
+        running one. The outer container can write every file of the inner
+        workspace, the ones its own mounts keep read-only included (`.git/hooks`,
+        `.git/config`, `.devcontainer`): a hook planted there would run in the
+        inner container with the inner session's AWS access, or on the host
+        when it runs git there (git.clone included). Two separate clones of the
+        repository are the way to work on it side by side.
+        """
+        here = Path(self.workspace_path)
+        for active, meta in live_sessions(self.layout, exclude=self.ws_hash):
+            other = active.get("workspace") or (meta.workspace_path if meta else None)
+            if not isinstance(other, str) or not other:
+                continue
+            there = Path(other)
+            if there in here.parents or here in there.parents:
+                where = "contains this workspace" if there in here.parents else "is inside this workspace"
+                raise SessionError(
+                    f"session {active.get('session_id')} is running on {other}, which {where}. Its container "
+                    f"could change files this session runs (git hooks included) and the other way round, each "
+                    f"with the other's AWS access, so nested workspaces never run at the same time.\n"
+                    f"Stop it first (cactus stop {other}), or work in a separate clone of the repository.")
+
+    def _note_inherited_agent_settings(self) -> None:
+        """
+        Agent settings an earlier session on this workspace left in the agent's
+        home (hooks, MCP servers, permissions, instructions): they run in this
+        session too, with its AWS access, which may be broader. Said, not
+        removed: they may be the user's own.
+        """
+        inherited = {t for t in self._git_state_at_start if t.startswith(("agentkey:", "agentfile:"))}
+        if not inherited:
+            return
+        lines = describe_findings(inherited)
+        print("Agent settings kept in this workspace from earlier sessions, which run in this one too, "
+              "with its AWS access:")
+        for line in lines[:20]:
+            print(line)
+        publish(Notification(session_id=self.session_id, severity="low", kind="workspace",
+                             title="Agent settings from earlier sessions run in this one",
+                             reasons=[line.strip() for line in lines[:6]]
+                             + ["An earlier session on this workspace left them in the agent's home; review them "
+                                "if that session was less trusted than this one."],
+                             workspace=self.workspace_path),
+                self.layout.notifications)
+
+    def _warn_shared_remotes(self) -> None:
+        """
+        Another running session whose git can push to the same repositories:
+        what one of them pushes, the other can fetch and run with its own AWS
+        access. A warning, not a refusal: two sessions on one repository are
+        ordinary work, and the token's scope and branch protection are the
+        boundary (gitaccess.py).
+        """
+        for active, meta in live_sessions(self.layout, exclude=self.ws_hash):
+            theirs = (meta.git if meta else None) or {}
+            remotes = theirs.get("remotes") if isinstance(theirs.get("remotes"), dict) else {}
+            shared = [f"{host} ({', '.join(globs)})" for host, globs in sorted(self.git.remotes.items())
+                      if isinstance(remotes.get(host), list) and _globs_overlap(globs, remotes[host])]
+            if self.git.ssh_key and theirs.get("ssh_key"):
+                shared.append("an SSH key each (git.ssh_key)")
+            if not shared:
+                continue
+            other = active.get("workspace") or (meta.workspace_path if meta else "") or "another workspace"
+            message = (f"session {active.get('session_id')} on {other} can push to the same repositories: "
+                       f"{'; '.join(shared)}. What one session pushes, the other can fetch and run with its own "
+                       f"AWS access.")
+            print(f"Warning: {message}")
+            publish(Notification(session_id=self.session_id, severity="medium", kind="git",
+                                 title="Another running session can push to the same repositories",
+                                 reasons=[message, "Review what you fetch from the other session, or give each "
+                                          "session a token for different repositories, or use git.clone."],
+                                 workspace=self.workspace_path),
+                    self.layout.notifications)
 
     def _open_editor(self, banner: str) -> None:
         """
@@ -1762,8 +1881,17 @@ class Session:
                 f"egress allowlist: cannot create the internal network {self.network}. Is Docker running? "
                 f"A container of an earlier session may still be attached: cactus stop {self.workspace_path}")
         else:
-            self.network = None
-            print("Warning: could not create a Docker network; the container will use the default bridge.")
+            wanted, self.network = self.network, None
+            message = ("could not create a Docker network: the container uses Docker's default bridge, where "
+                       "the other containers on it, other sessions' included, can reach its ports (the "
+                       "editor's server and the agent's IDE connection among them).")
+            print(f"Warning: {message}")
+            publish(Notification(session_id=self.session_id, severity="medium", kind="network",
+                                 title="The session runs on Docker's shared network",
+                                 reasons=[message, f"Stop the session and start it again once {wanted} can be created "
+                                          f"(docker network ls: Docker may have run out of address pools)."],
+                                 workspace=self.workspace_path),
+                    self.layout.notifications)
             return
         if not allowlist:
             return
@@ -1836,6 +1964,7 @@ class Session:
             raise SessionError(f"git: {e}") from e
         self.metadata.git = {**self.git.to_dict(), **({"clone": self.clone.to_dict()} if self.clone else {})}
         print(self.git.describe())
+        self._warn_shared_remotes()
         self._note_extensions()
 
     def _note_extensions(self) -> None:
@@ -2501,7 +2630,8 @@ class Session:
             sandbox = analysis_sandbox(self.config, self.layout)
             return run_review(evidence, self.session_dir / f"review-{request.id}", sandbox.image,
                               sandbox.token_file, sandbox.login_file, egress=analysis_policy(self.config),
-                              agent=sandbox.agent, bedrock=sandbox.bedrock), None
+                              agent=sandbox.agent, bedrock=sandbox.bedrock,
+                              other_logins_from=sandbox.other_logins), None
         except (AnalysisError, BedrockError) as e:
             return None, str(e)
         except Exception as e:  # advisory: never in the way of the answer
@@ -2578,27 +2708,33 @@ class Session:
               f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:
-        self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start)
+        self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
+                                                      self.agent_homes())
 
 
-def review_git_state(workspace_path: str, state_at_start: set[str] | list[str]) -> list[str]:
+def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],
+                     agent_homes: Sequence[tuple[Path, Agent]] = ()) -> list[str]:
     """
-    Diff the git state against the session start, print what is new and return it.
+    Diff what runs outside the container against the session start (gitguard.py),
+    print what is new and return it.
 
     Nothing is moved or deleted: a legitimate `git init` plus `git remote add`
-    looks the same as a malicious one. The user gets the list and decides.
-    Shared by the normal stop and by `cactus stop` after a crashed session,
-    whose container wrote to the workspace just the same.
+    looks the same as a malicious one, and a task may well call for a
+    `.vscode/tasks.json`. The user gets the list and decides. Shared by the
+    normal stop and by `cactus stop` after a crashed session, whose container
+    wrote to the workspace just the same.
     """
-    findings = snapshot_git_state(Path(workspace_path)) - set(state_at_start)
+    findings = snapshot_state(Path(workspace_path), agent_homes) - set(state_at_start)
     if findings:
         print("\n" + "=" * 60)
-        print("GIT REVIEW: this session added or changed files that git runs on")
-        print("YOUR HOST, outside the container:")
+        print("GIT REVIEW: this session added or changed files that run")
+        print("OUTSIDE ITS CONTAINER: git on your host, an agent or editor")
+        print("you open on this folder there, the next session here:")
         print("=" * 60)
         for line in describe_findings(findings):
             print(line)
-        print("\nReview them before running git in this workspace on the host.")
+        print("\nReview them before running git, an agent or an editor on this workspace on your host,")
+        print("and before the next session here.")
     return sorted(findings)
 
 
@@ -2722,7 +2858,8 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
             # normal stop runs. Advice only, so a failure does not stop the
             # clean-up.
             try:
-                metadata.git_findings = review_git_state(workspace_path, metadata.git_state_at_start)
+                homes = [(layout.agent_data_dir(ws_hash, agent), agent) for agent in session_agents(metadata)]
+                metadata.git_findings = review_git_state(workspace_path, metadata.git_state_at_start, homes)
             except Exception as e:
                 print(f"Warning: the git review failed ({e}); check this workspace's .git before running git here.")
             metadata.end_time = _now()

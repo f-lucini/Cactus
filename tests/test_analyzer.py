@@ -327,6 +327,82 @@ class TestDockerCommand:
         assert "sign in again" in message and "claude setup-token" in message
         assert not (work / "analysis-debug").exists()
 
+    @staticmethod
+    def refusing_runner(work, refused, tried):
+        """The CLI on each login copy: logins whose access token is in `refused` get the API's 403."""
+        envelope = {"type": "result", "is_error": False, "result": "done", "structured_output": GOOD}
+
+        def runner(command, env, timeout):
+            token = json.loads((work / "analysis-login" / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+            tried.append(token)
+            if token not in refused:
+                return ok(json.dumps(envelope))
+            (work / "analysis-debug" / "log.txt").write_text(
+                '[ERROR] Error in API request: 403 {"type":"error","error":{"type":"permission_error","message":'
+                '"OAuth authentication is currently not allowed for this organization.","details":{"error_code":'
+                '"oauth_not_allowed_for_organization"}}}\n')
+            return fail("aborted")
+        return runner
+
+    @staticmethod
+    def claude_login(path, token, hours):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        expires = int(time.time() * 1000) + int(hours * 3600 * 1000)
+        path.write_text(json.dumps({"claudeAiOauth": {"accessToken": token, "refreshToken": "r", "expiresAt": expires}}))
+        return path
+
+    def test_a_refused_login_is_replaced_by_another_valid_one(self, tmp_path):
+        """The shared login expires last but its account is refused: the next valid login that works replaces it."""
+        login = self.claude_login(tmp_path / "claude-auth" / ".credentials.json", "pro", 8)
+        expired = self.claude_login(tmp_path / "ws1" / ".credentials.json", "old", -1)
+        refused = self.claude_login(tmp_path / "ws2" / ".credentials.json", "pro-copy", 5)
+        team = self.claude_login(tmp_path / "host" / ".credentials.json", "team", 3)
+        work = tmp_path / "session"
+        work.mkdir()
+        tried = []
+        runner = self.refusing_runner(work, {"pro", "pro-copy"}, tried)
+        result = run_analysis("P", work / "p.txt", "img", tmp_path / "no-token", login, runner=runner,
+                              other_logins_from=(expired, refused, team))
+        assert result == GOOD
+        assert tried == ["pro", "pro-copy", "team"]
+        assert json.loads(login.read_text())["claudeAiOauth"]["accessToken"] == "team"
+        assert json.loads(refused.read_text())["claudeAiOauth"]["accessToken"] == "pro-copy"  # never written to
+        assert not (work / "analysis-login").exists()
+
+    def test_at_most_three_other_logins_then_a_short_message(self, tmp_path):
+        login = self.claude_login(tmp_path / "claude-auth" / ".credentials.json", "shared", 8)
+        others = [self.claude_login(tmp_path / f"ws{i}" / ".credentials.json", f"t{i}", 1 + i) for i in range(5)]
+        work = tmp_path / "session"
+        work.mkdir()
+        tried = []
+        runner = self.refusing_runner(work, {"shared", *(f"t{i}" for i in range(5))}, tried)
+        with pytest.raises(AnalysisError) as info:
+            run_analysis("P", work / "p.txt", "img", tmp_path / "no-token", login, runner=runner,
+                         other_logins_from=tuple(others))
+        assert tried == ["shared", "t4", "t3", "t2"]
+        assert "does not allow this Claude account" in str(info.value)
+        assert "other 3 valid Claude login(s) on this machine were refused too" in str(info.value)
+        assert json.loads(login.read_text())["claudeAiOauth"]["accessToken"] == "shared"
+
+    def test_no_other_login_with_the_token_file(self, tmp_path):
+        token = tmp_path / "tok"
+        token.write_text("sk-ant-oat01-k")
+        os.chmod(token, 0o600)
+        other = self.claude_login(tmp_path / "host" / ".credentials.json", "team", 3)
+        work = tmp_path / "session"
+        work.mkdir()
+        calls = []
+
+        def runner(command, env, timeout):
+            calls.append(command)
+            (work / "analysis-debug" / "log.txt").write_text("[ERROR] 403 oauth_not_allowed_for_organization\n")
+            return fail("aborted")
+
+        with pytest.raises(AnalysisError, match="does not allow"):
+            run_analysis("P", work / "p.txt", "img", token, tmp_path / "claude-auth" / ".credentials.json",
+                         runner=runner, other_logins_from=(other,))
+        assert len(calls) == 1
+
     def test_default_runner_stops_early_on_an_auth_error(self, monkeypatch):
         from cactus import analyzer
 
@@ -357,6 +433,10 @@ class TestDockerCommand:
         (tmp_path / "new.txt").write_text("[ERROR] first\n[ERROR] last one\n")
         assert last_cli_error(tmp_path) == "last one"
         assert "sign in again" in failure_hint("401 revoked")
+        refused = ('Error in API request: 403 {"type":"error","error":{"type":"permission_error","message":"OAuth '
+                   'authentication is currently not allowed for this organization.","details":{"error_code":'
+                   '"oauth_not_allowed_for_organization"}}}')
+        assert "another one" in failure_hint(refused) and "expired" not in failure_hint(refused)
         assert "Rate limited" in failure_hint("429 rate_limit_error")
         assert failure_hint("something else") == "" and failure_hint(None) == ""
 

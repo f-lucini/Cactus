@@ -1,6 +1,6 @@
 # Development
 
-For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where things are, and [PROMPT.md](../PROMPT.md), the stories, decisions and security invariants. Each module's docstring explains its design.
+For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where things are, [Architecture and design](design/overview.md), the decisions and the [security invariants](design/overview.md#security-invariants), and [Contributing](contributing.md), what a change needs and the work still open. Each module's docstring explains its design.
 
 **Topics**
 
@@ -10,6 +10,8 @@ For people working on Cactus itself. Start with [AGENTS.md](../AGENTS.md), where
 - [Web UI and extension tests](#web-ui-and-extension-tests)
 - [Platform test runs](#platform-test-runs)
 - [Working on the Web UI and the extension](#working-on-the-web-ui-and-the-extension)
+- [Documentation site](#documentation-site)
+- [CI security](#ci-security)
 - [Releases](#releases)
 - [Handling a vulnerability report](#handling-a-vulnerability-report)
 - [Adding an agent, an editor or a platform](#adding-an-agent-an-editor-or-a-platform)
@@ -167,6 +169,27 @@ The pages and the search come from the same code as the API's (`api/routes/docs.
 
 To publish: in the GitHub repository, **Settings → Pages → Source: GitHub Actions**. `.github/workflows/docs-site.yml` then builds and deploys the site at every push to `main` that touches the documentation or the Web UI. Run it manually from the Actions tab.
 
+## CI security
+
+The workflows in `.github/workflows` run code from pull requests, so they hold nothing worth stealing, and what they run is pinned:
+
+- **No secrets and a read-only token.** `tests.yml` and `security.yml` get `contents: read` and no secrets, and `actions/checkout` does not leave the token in `.git/config`, where the code under test could read it. Only CodeQL's job may write, to code scanning (it reads the code and runs none of it), and the documentation site's deploy job, to Pages, from the `github-pages` environment. A step that needs a secret or a write permission goes in a workflow of its own that never runs a pull request's code: never `pull_request_target` or `workflow_run` with a checkout of the pull request.
+- **No cache.** A cache written by one run is read by the next, on other branches too; the installs take a minute without one.
+- **Pinned.** Actions by full commit SHA, with the release in a comment; Dependabot (`.github/dependabot.yml`) proposes the updates once a month, for releases at least a week old: read the actions' release notes before merging. The analysers, Playwright and the Dev Containers CLI by version; npm packages from the lock files, with `--ignore-scripts` (no package's install script is needed to build or test). Cactus's own Python dependencies are installed from `pyproject.toml`'s ranges, as users install them, so the runner tests what users get.
+- **Checked.** The static analysis job runs `zizmor` on the workflows. Change a workflow only with it clean. `security.yml` adds CodeQL (Python, TypeScript, the workflows; not the tests) at every pull request, every push to `main` and weekly, and, on a pull request, the dependency review: a dependency it adds or changes with a known vulnerability of high severity or more fails it. CodeQL's alerts are in the **Security** tab; one that is a false positive is dismissed there with its reason, as `# nosec` marks bandit's.
+- **Not removed unnoticed.** A pull request runs its own copy of the workflows, so it can change what they check. Three things keep that visible: the required checks are named jobs, so one that disappears or is renamed leaves the pull request waiting (and CodeQL's results are required by their own rule); `.github/CODEOWNERS` makes the maintainer's approval required for a change to the workflows, the release signers or an analyser's configuration (`pyproject.toml`, `.hadolint.yaml`); and the static analysis job marks, on the pull request's diff, every line that silences a check (`nosec`, `nosemgrep`, `noqa`, …) and every change to those files.
+
+Once, in the repository's settings on GitHub:
+
+| Where | What |
+|---|---|
+| Actions → General | Workflow permissions: **Read repository contents**, and **Allow GitHub Actions to create and approve pull requests** off. Fork pull request workflows: approval required for every outside contributor. Actions allowed: GitHub's own, pinned to a full-length commit SHA. |
+| Rules → Rulesets | Two on `main`. **Checks**, with nobody on the bypass list: pull requests only; every job of `tests.yml` and the dependency review of `security.yml` required as status checks from GitHub Actions, the branch up to date before merging; **Require code scanning results** for CodeQL (security alerts high or higher, all alerts errors); no force push or deletion. **Review**: one approval, **Require review from Code Owners**, stale approvals dismissed on a new push, with the repository admin allowed to bypass it for pull requests only (nobody can approve their own pull request). On tags `v*`: no update or deletion ([Releases](#releases)). |
+| Environments → `github-pages` | Deployment branches: `main` only. |
+| Code security | The dependency graph, Dependabot alerts and security updates, secret scanning with push protection, CodeQL's default setup **off** (`security.yml` is its advanced setup), and private vulnerability reporting ([below](#handling-a-vulnerability-report)). |
+
+The settings' names change from time to time on GitHub's side: what matters is what each row asks for.
+
 ## Releases
 
 A release is a signed tag `vX.Y.Z` on `main` and a GitHub release for it. `cactus update` installs only a tag signed by a key in `.github/release-signers` of the version the user already has, so that file must list the release key before the first signed release goes out.
@@ -181,7 +204,7 @@ git add .github/release-signers && git commit -m "chore(release): the release si
 
 Each release:
 
-1. Set the version in `pyproject.toml` and `src/__init__.py`, update the statuses in `PROMPT.md`, commit.
+1. Set the version in `pyproject.toml` and `src/__init__.py`, update [Where help is most useful](contributing.md#where-help-is-most-useful) for what the release does, commit.
 2. Tag it, signed: `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/cactus-release" tag -s v0.3.0 -m "Cactus 0.3.0"`, check it with `git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag v0.3.0`, push `main` and the tag.
 3. On GitHub, make a release from the tag. Its notes **start with the main changes as bullets**: the Web UI's banner and Updates page show the first six, as plain text, so each bullet stands alone. A release that fixes a vulnerability has a `## Security` heading, which marks it as a security fix everywhere; say there what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
 

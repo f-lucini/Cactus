@@ -66,7 +66,7 @@ A newer configuration file still loads in an older release: keys it does not kno
 
 ## What the check sends
 
-One anonymous HTTPS request to `api.github.com` for the releases of the repository your checkout was cloned from (a fork checks its own). It carries no version, no identifier and nothing about your accounts or sessions; your network sees that you contacted GitHub. Your machine's `HTTPS_PROXY` applies. The answer is shown as plain text, and the links on the Updates page are built by Cactus from the repository and the release, never taken from the answer. When Cactus cannot tell which GitHub repository it comes from, nothing is sent, and `cactus update --check` says so.
+One anonymous HTTPS request to `api.github.com` for the releases of the repository your checkout was cloned from (a fork checks its own), or of the project's, [f-lucini/Cactus](https://github.com/f-lucini/Cactus), when it was not cloned from GitHub. It carries no version, no identifier and nothing about your accounts or sessions; your network sees that you contacted GitHub. Your machine's `HTTPS_PROXY` applies. The answer is shown as plain text, and the links on the Updates page are built by Cactus from the repository and the release, never taken from the answer.
 
 ## How it works
 

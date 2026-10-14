@@ -44,9 +44,9 @@ from . import __version__
 from .config import Config, Layout
 from .credentials import atomic_write
 
-# owner/name on github.com, for an installation that is not a clone of it.
-# Empty until the repository is published: no check is made then.
-RELEASES_REPOSITORY = ""
+# owner/name on github.com, for an installation that is not a clone of it
+# (or a clone without an origin there). Empty: no check is made.
+RELEASES_REPOSITORY = "f-lucini/Cactus"
 CHECKOUT = Path(__file__).resolve().parent.parent
 SIGNERS_FILE = ".github/release-signers"
 CACHE_FILE = "update-check.json"
@@ -144,6 +144,7 @@ def fetch(repo: str) -> Any:
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/releases?per_page={MAX_RELEASES}",
         headers={"Accept": "application/vnd.github+json", "User-Agent": "cactus-update-check"})
+    # nosemgrep: dynamic-urllib-use-detected (a fixed https URL)
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # a fixed https URL  # nosec B310
         return json.loads(response.read(MAX_ANSWER + 1)[:MAX_ANSWER])
 

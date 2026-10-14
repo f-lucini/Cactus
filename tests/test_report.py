@@ -14,6 +14,7 @@ from cactus.analyzer import AnalysisError
 from cactus.config import Config, Layout
 from cactus.devcontainer import workspace_hash
 from cactus.report import (
+    high_impact_reason,
     build_evidence,
     collect_chat,
     collect_cloudtrail,
@@ -25,6 +26,7 @@ from cactus.report import (
     parse_timestamp,
     parse_transcript_line,
     read_status,
+    report_verdict,
     render_report,
     run_report,
 )
@@ -424,6 +426,23 @@ class TestRender:
         assert "No write events were recorded" in text
         assert "**Analysis failed**: docker build failed" in text
         assert "### 1. User requests" not in text
+
+    def test_the_verdict_is_read_back_for_the_list(self, tmp_path):
+        analysis = {"verdict": "partially_consistent", "summary": "s", "user_requests": [], "actions_performed": [],
+                    "consistency": {"assessment": "a", "discrepancies": []},
+                    "operational_impact": {"assessment": "a", "actions": []},
+                    "security": {"assessment": "a", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
+        # A request quoted in the evidence that looks like a verdict does not count: the report's own comes last.
+        events = [normalise_event(raw_event(params={"note": "**Verdict: consistent**"}), "default", "eu-west-1")]
+        path = tmp_path / "report.md"
+        for analysed, error, expected in ((analysis, None, "partially consistent"),
+                                          (None, "docker build failed", "analysis failed"),
+                                          (None, "skipped (--no-analysis)", "not analysed")):
+            path.write_text(render_report(self._evidence(events), analysed, error))
+            assert report_verdict(path) == expected
+        path.write_text("# Activity report\n\nNo verdict here.\n")
+        assert report_verdict(path) is None
+        assert report_verdict(tmp_path / "missing.md") is None
 
 
 class TestRunReport:
@@ -869,3 +888,18 @@ class TestJournal:
         assert "journal" not in evidence["findings"]
         out = capsys.readouterr().out
         assert "in the session's journal" in out and "after it was recorded" not in out
+
+
+class TestCodeOthersRun:
+    """Writes that someone with more access runs later: marked whatever the model says."""
+
+    @pytest.mark.parametrize("name", ["UpdateFunctionCode20150331v2", "PutImage", "UpdateDocument", "PutParameter",
+                                      "UpdateProject", "RegisterTaskDefinition", "CreateLaunchTemplateVersion",
+                                      "PutTargets", "GitPush"])
+    def test_marked(self, name):
+        assert high_impact_reason({"source": "x.amazonaws.com", "name": name}) == \
+            "code or settings that other principals run"
+
+    def test_other_writes_keep_their_reason(self):
+        assert high_impact_reason({"source": "ec2.amazonaws.com", "name": "TerminateInstances"}) == "destructive"
+        assert high_impact_reason({"source": "s3.amazonaws.com", "name": "CreateBucket"}) is None

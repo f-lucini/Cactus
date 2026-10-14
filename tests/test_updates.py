@@ -103,7 +103,8 @@ class TestCheck:
         (root / "pyproject.toml").write_text("")
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         subprocess.run(["git", "-C", str(root), "remote", "add", "origin", url], check=True)
-        assert updates.repository(root) == repo
+        # An origin elsewhere is not a fork on GitHub: the project's own releases.
+        assert updates.repository(root) == (repo or updates.RELEASES_REPOSITORY)
 
 
 # --- cactus update ----------------------------------------------------------

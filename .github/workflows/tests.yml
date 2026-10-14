@@ -1,10 +1,16 @@
 # The checks every push and pull request gets, on GitHub's Linux runner
-# (docs/contributing.md, "Tests for a change"; all five jobs are required).
+# (docs/contributing.md, "Tests for a change"; all its jobs are required).
 # From the platform runs (tests/infra) it takes what Linux alone can tell and
 # needs no AWS account and no desktop: the end-to-end set with real Docker,
 # the Web UI in a browser, live session included, and the extension in a real
 # VS Code. The desktop checks, Cursor and Kiro, WSL, macOS and the AWS
 # scenarios stay with tests/infra, for changes that need them.
+#
+# It runs the pull request's code, so it gets nothing worth stealing
+# (docs/development.md, "CI security"): a read-only token, kept out of
+# .git/config; no secrets, no cache, no `pull_request_target`; actions pinned
+# to a commit (Dependabot moves them) and every tool to a version; npm without
+# its packages' install scripts.
 name: Tests
 
 on:
@@ -13,15 +19,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: read  # checkout only
 
 concurrency:
-  group: tests-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
+  # No credentials from the runner's metadata service, whatever boto3 looks for.
+  AWS_EC2_METADATA_DISABLED: "true"
 
 jobs:
   unit:
@@ -29,18 +37,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: pip install -e '.[dev,ui]'
       - run: python -m pytest -q -p no:cacheprovider
-      - run: npm ci --no-audit --no-fund && npx tsc --noEmit -p . && npm run build
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npx tsc --noEmit -p . && npm run build
         working-directory: ui/web
-      - run: npm ci --no-audit --no-fund && npx tsc --noEmit -p .
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npx tsc --noEmit -p .
         working-directory: ui/vscode-extension
 
   lint:
@@ -48,13 +58,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # a pull request's merge commit and its base, for the step below
+      # What a pull request adds that silences an analyser, or changes what the
+      # checks run, as warnings on its diff for the review: they pass the checks
+      # by design (docs/development.md, "CI security").
+      - name: Suppressions and check changes for review
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --no-color -U0 HEAD^1 HEAD -- . ':!docs' ':!.github/workflows/tests.yml' | awk '
+            /^\+\+\+ / { file = substr($0, 7); next }
+            /^@@/ { split($3, at, ","); line = substr(at[1], 2) + 0; next }
+            /^\+/ {
+              if ($0 ~ /nosec|nosemgrep|noqa|shellcheck disable|hadolint ignore|zizmor: ignore|eslint-disable|@ts-ignore|@ts-expect-error/)
+                printf "::warning file=%s,line=%d::Silences a check: is its reason right?\n", file, line
+              line++
+            }'
+          git diff --name-only HEAD^1 HEAD -- .github pyproject.toml .hadolint.yaml | while read -r file; do
+            echo "::warning file=$file::Changes what the checks run or who must approve them"
+          done
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       # In a virtual environment of their own, as docs/contributing.md says.
-      - run: python -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit cfn-lint shellcheck-py hadolint-py
-      - name: ruff, bandit, cfn-lint, shellcheck, hadolint
+      - run: >-
+          python -m venv ~/venv-lint && ~/venv-lint/bin/pip install
+          ruff==0.17.0 bandit==1.9.4 cfn-lint==1.57.2 shellcheck-py==0.11.0.1 hadolint-py==2.15.1.2 zizmor==1.30.1
+      - name: ruff, bandit, cfn-lint, shellcheck, hadolint, zizmor
         run: |
           export PATH=~/venv-lint/bin:$PATH
           ruff check .
@@ -63,20 +95,47 @@ jobs:
           shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd
           shellcheck -s bash -S warning tests/infra/scripts/*.sh
           git ls-files '*Dockerfile' | xargs hadolint
+          zizmor --offline .github
+
+  dco:
+    name: Commits signed off (DCO)
+    # A contribution's commits each carry their author's Signed-off-by
+    # (docs/contributing.md, "Issues and pull requests"); the owner's need none.
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the pull request's commits, between its base and its head
+      - run: |
+          missing=0
+          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
+            author=$(git log -1 --format='%an <%ae>' "$commit")
+            if ! git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$commit" | grep -qxF "$author"; then
+              echo "::error::Commit ${commit:0:12} has no 'Signed-off-by:' with its author's name and email (git commit -s)"
+              missing=1
+            fi
+          done
+          exit $missing
 
   e2e:
     name: End-to-end, real Docker
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: pip install -e '.[dev,ui]' && npm install -g @devcontainers/cli
+      # The Dev Containers CLI at the release src/sshremote.py pins: no lock file needed, it has no dependencies.
+      - run: pip install -e '.[dev,ui]' && npm install -g --ignore-scripts @devcontainers/cli@0.89.0  # zizmor: ignore[adhoc-packages]
       - run: CACTUS_E2E=1 python -m pytest tests/e2e -m "not aws" -q -rs -p no:cacheprovider
 
   ui:
@@ -84,37 +143,45 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: pip install -e '.[dev,ui]' playwright && python -m playwright install --with-deps chromium
-      - run: npm ci --no-audit --no-fund && npm run build
+      - run: pip install -e '.[dev,ui]' playwright==1.63.0 && python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
         working-directory: ui/web
       - run: CACTUS_UI_TESTS=1 CACTUS_E2E=1 CACTUS_UI_ARTIFACTS=$RUNNER_TEMP/ui python -m pytest tests/ui -q -rs -p no:cacheprovider
+      # Screenshots and the test servers' logs, for a failure only, kept a week.
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ui-artifacts
           path: ${{ runner.temp }}/ui
+          retention-days: 7
+          if-no-files-found: ignore
 
   extension:
     name: VS Code extension in VS Code
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: pip install -e '.[ui]'
-      # A display, and Electron's sandbox: Ubuntu 24.04 lets only AppArmor-profiled programs use user namespaces.
+      # A display, and Electron's sandbox kept on: Ubuntu 24.04 lets only AppArmor-profiled
+      # programs use user namespaces, and this runner is thrown away after the job.
       - run: sudo apt-get install -y -qq xvfb && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: npm ci --no-audit --no-fund && CACTUS_EXT_TESTS=1 CACTUS_PYTHON="$(command -v python)" xvfb-run -a npm test
+      - run: npm ci --ignore-scripts --no-audit --no-fund && CACTUS_EXT_TESTS=1 CACTUS_PYTHON="$(command -v python)" xvfb-run -a npm test
         working-directory: ui/vscode-extension

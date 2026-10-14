@@ -482,6 +482,9 @@ class ReportSummary(BaseModel):
     ide: Optional[str] = None
     has_report: bool = False
     report_generated_at: Optional[str] = None
+    # The report's verdict (consistent, partially consistent, inconsistent, no aws activity,
+    # analysis failed, not analysed), shown next to the session in the list.
+    verdict: Optional[str] = None
     scan: Optional[ScanStatus] = None
 
 

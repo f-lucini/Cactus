@@ -23,6 +23,8 @@ function words(query: string, stopwords: Set<string>): string[] {
 
 /** `word` at the start of a word, in any case. */
 function wordStart(word: string, flags = 'i'): RegExp {
+  // Every special character escaped: the word matches as plain text.
+  // nosemgrep: detect-non-literal-regexp
   return new RegExp('\\b' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
 }
 

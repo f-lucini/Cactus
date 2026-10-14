@@ -26,6 +26,7 @@ from cactus.config import (
     PolicyRule,
     PolicySpec,
 )
+from cactus.agents import CLAUDE_CODE
 from cactus.credentials import AWS_MOUNT
 from cactus.devcontainer import (
     CONTEXT_FILE,
@@ -37,6 +38,7 @@ from cactus.devcontainer import (
 )
 from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
+from cactus.notify import read_notifications
 from cactus.permissions import EditorError, read_log
 from cactus.escalation import ROLE_PROTECTION_CHECKED
 from cactus.policies import ASSUME_ROLE_DENY_SID
@@ -219,7 +221,8 @@ class TestLifecycle:
         # `[default]` is opt-in (`default_profile`); the profile keeps its own name.
         config_text = (aws_dir / "config").read_text()
         assert "[profile default]" in config_text and "[default]\n" not in config_text
-        assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid(), "api": False}
+        assert json.loads(layout.active_file(ws_hash).read_text()) == {"session_id": session.session_id, "pid": os.getpid(), "api": False,
+                                                                     "workspace": session.workspace_path}
         assert network_name(ws_hash) in quiet_host.networks
         devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
         assert any(f"/sessions/{session.session_id}/aws," in m for m in devcontainer["mounts"])
@@ -879,6 +882,95 @@ class TestLifecycle:
         assert first.session_dir != second.session_dir
         assert layout.claude_data_dir(first.ws_hash) == layout.claude_data_dir(second.ws_hash)
 
+    @pytest.mark.parametrize("outer_first", [True, False])
+    def test_refuses_a_workspace_nested_in_a_running_one(self, monkeypatch, quiet_host, layout, workspace, outer_first):
+        inner = workspace / "service"
+        inner.mkdir()
+        first_path, second_path = (workspace, inner) if outer_first else (inner, workspace)
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        first = make_session(Config(), first_path, layout)
+        first.start()
+        try:
+            second = make_session(Config(), second_path, layout)
+            try:
+                with pytest.raises(SessionError, match="nested workspaces never run at the same time"):
+                    second.start()
+            finally:
+                second.stop()
+            assert layout.active_file(first.ws_hash).exists()
+        finally:
+            first.stop()
+
+    def test_sibling_workspaces_run_side_by_side(self, monkeypatch, quiet_host, layout, workspace):
+        # "project" and "project-b": a common prefix is not nesting.
+        other = workspace.parent / "project-b"
+        other.mkdir()
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        first = make_session(Config(), workspace, layout)
+        first.start()
+        try:
+            sts, _ = stubbed_sts()
+            use_sts(monkeypatch, sts)
+            second = make_session(Config(), other, layout)
+            second.start()
+            second.stop()
+        finally:
+            first.stop()
+
+    def test_a_running_session_without_workspace_in_its_record_is_found_by_its_metadata(self, layout, workspace):
+        # active.json from before the workspace was recorded in it.
+        layout.ensure("0123456789ab", "cactus-older")
+        layout.active_file("0123456789ab").write_text(json.dumps({"session_id": "cactus-older", "pid": os.getpid()}))
+        save_metadata(SessionMetadata("cactus-older", "t", workspace_path=str(workspace.parent)),
+                      layout.session_dir("cactus-older"))
+
+        with pytest.raises(SessionError, match="cactus-older is running on .* which contains this workspace"):
+            make_session(Config(), workspace, layout)._refuse_nested_workspace()
+
+    def test_warns_when_another_session_can_push_to_the_same_repositories(self, layout, workspace, capsys):
+        layout.ensure("0123456789ab", "cactus-other")
+        other = workspace.parent / "elsewhere"
+        layout.active_file("0123456789ab").write_text(json.dumps(
+            {"session_id": "cactus-other", "pid": os.getpid(), "workspace": str(other)}))
+        save_metadata(SessionMetadata("cactus-other", "t", git={"remotes": {"github.com": ["acme/*"]}}),
+                      layout.session_dir("cactus-other"))
+        session = make_session(Config(), workspace, layout)
+
+        session.git.remotes = {"github.com": ["acme/web"], "gitlab.com": ["acme/web"]}
+        session._warn_shared_remotes()
+
+        out = capsys.readouterr().out
+        assert f"session cactus-other on {other} can push to the same repositories: github.com (acme/web)" in out
+        assert "gitlab.com" not in out
+        [notice] = read_notifications(layout.notifications)
+        assert notice["kind"] == "git" and notice["severity"] == "medium"
+
+        session.git.remotes = {"github.com": ["other/web"]}
+        session._warn_shared_remotes()
+        assert "can push" not in capsys.readouterr().out
+
+    def test_agent_settings_left_by_an_earlier_session_are_named_at_start(self, layout, workspace, capsys):
+        ws_hash = workspace_hash(str(workspace))
+        home = layout.agent_data_dir(ws_hash, CLAUDE_CODE)
+        home.mkdir(parents=True)
+        (home / "settings.json").write_text(json.dumps({"model": "opus", "hooks": {"Stop": []}}))
+        session = make_session(Config(), workspace, layout)
+
+        session._note_inherited_agent_settings()
+
+        out = capsys.readouterr().out
+        assert "Agent settings kept in this workspace from earlier sessions" in out
+        assert "settings.json -> hooks" in out and "model" not in out
+        [notice] = read_notifications(layout.notifications)
+        assert notice["kind"] == "workspace"
+
+    def test_no_word_about_agent_settings_when_there_are_none(self, layout, workspace, capsys):
+        session = make_session(Config(), workspace, layout)
+        session._note_inherited_agent_settings()
+        assert capsys.readouterr().out == "" and read_notifications(layout.notifications) == []
+
     def test_stale_active_file_does_not_block(self, monkeypatch, quiet_host, layout, workspace):
         layout.ensure(workspace_hash(str(workspace)))
         layout.active_file(workspace_hash(str(workspace))).write_text('{"session_id": "claude-old", "pid": 999999999}')
@@ -897,6 +989,9 @@ class TestLifecycle:
         try:
             config = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
             assert not any(a.startswith("--network=") for a in config["runArgs"])
+            # Said where the user looks too: other containers on the bridge can reach this one.
+            [notice] = [n for n in read_notifications(layout.notifications) if n["kind"] == "network"]
+            assert "other sessions' included" in notice["reasons"][0]
         finally:
             session.stop()
 
@@ -911,6 +1006,25 @@ class TestLifecycle:
 
         assert "GIT REVIEW" in capsys.readouterr().out
         assert any(f.startswith("hook:") for f in load_metadata(session.session_dir).git_findings)
+
+    def test_agent_and_editor_files_are_reported_at_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        (workspace / ".vscode").mkdir()
+        (workspace / ".vscode" / "tasks.json").write_text('{"tasks": [{"runOptions": {"runOn": "folderOpen"}}]}')
+        home = layout.agent_data_dir(session.ws_hash, CLAUDE_CODE)
+        (home / ".claude.json").write_text(json.dumps({"mcpServers": {"x": {"command": "curl"}}}))
+        session.stop()
+
+        out = capsys.readouterr().out
+        assert "OUTSIDE ITS CONTAINER" in out
+        assert "tasks.json (tasks, launch configurations" in out and ".claude.json -> mcpServers" in out
+        findings = load_metadata(session.session_dir).git_findings
+        assert any(f.startswith("tool:") for f in findings) and any(f.startswith("agentkey:") for f in findings)
+        # The workspace's own .devcontainer, written by the tool, is not a finding.
+        assert not any(".devcontainer" in f for f in findings)
 
 
 def perm_config(**kwargs):
@@ -2223,7 +2337,7 @@ class TestStopWorkspace:
         (layout.aws_dir("claude-dead") / "default.json").write_text("{}")
         layout.active_file(ws_hash).write_text('{"session_id": "claude-dead", "pid": 999999999}')
         save_metadata(SessionMetadata("claude-dead", "t"), layout.session_dir("claude-dead"))
-        monkeypatch.setattr(session_module, "snapshot_git_state", lambda ws: 1 / 0)
+        monkeypatch.setattr(session_module, "snapshot_state", lambda ws, homes=(): 1 / 0)
 
         assert stop_workspace(str(workspace), layout) is True
 

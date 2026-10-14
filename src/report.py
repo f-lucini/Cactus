@@ -116,6 +116,15 @@ CLAUDE_USER_AGENT_PATTERNS = [
 
 # (event name pattern, reason). Deterministic: reported whatever the model says.
 HIGH_IMPACT_PATTERNS: list[tuple[re.Pattern, str]] = [
+    # First: code or settings that someone else runs later with their own
+    # access (a function's role, a pipeline, an instance, another session),
+    # the way a session gets something done beyond its own permissions.
+    (re.compile(r"^(UpdateFunctionCode|UpdateFunctionConfiguration|PublishLayerVersion|PutImage|"
+                r"(Create|Update)Document|UpdateDocumentDefaultVersion|PutParameter|(Create|Update)Association|"
+                r"(Create|Update)Project|(Create|Update)Pipeline|UpdateStateMachine|RegisterTaskDefinition|"
+                r"CreateLaunchTemplateVersion|ModifyLaunchTemplate|PutTargets|(Create|Update)Schedule|"
+                r"(Create|Execute)ChangeSet|PutSecretValue|UpdateSecret|GitPush|CreateCommit|PutFile)"),
+     "code or settings that other principals run"),
     (re.compile(r"^(Delete|Terminate|Purge|Release)"), "destructive"),
     (re.compile(r"^(Stop|Reboot|Disable|Deregister|Detach|Remove|Revoke)"), "service disruption"),
     (re.compile(r"^(Put|Delete)Bucket(Policy|Acl|PublicAccessBlock|Encryption|Lifecycle|Versioning|Logging)"), "S3 exposure or data protection"),
@@ -1132,7 +1141,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out.append(f"- Network (egress allowlist): **{sum(d['count'] for d in denied)}** refused connection(s)"
                    + (f" to {escape_md(', '.join(d['host'] for d in denied[:10]))}" if denied else ""))
     if s["git_findings"]:
-        out.append(f"- Git findings at stop: {escape_md('; '.join(s['git_findings']))}")
+        out.append(f"- Files that run outside the container, changed (review at stop): {escape_md('; '.join(s['git_findings']))}")
     for conflict in identity.get("conflicts") or []:
         out.append(f"- **Identity conflict**: {escape_md(conflict)}")
     if identity.get("user") and not identity.get("trusted"):
@@ -1216,6 +1225,30 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     out += [f"- {escape_md(p['location'])}: {escape_md(p['excerpt'])}" for p in analysis["prompt_injection"]] or ["- none found"]
     out += ["", "*The analysis is advisory. The deterministic findings above come from CloudTrail and the tool's own records.*"]
     return "\n".join(out) + "\n"
+
+
+VERDICT_LINE = re.compile(r"^\*\*(?:Verdict: (.+?)|(Analysis failed))\*\*(?::\s*(.*))?$", re.M)
+VERDICT_READ_LIMIT = 8 * 1024 * 1024
+
+
+def report_verdict(report_path: Path) -> Optional[str]:
+    """The verdict render_report wrote, for the Reports list: `partially consistent`,
+    `analysis failed`, `not analysed` (a scan without analysis), or None (no
+    analysis section, an unreadable or oversized file)."""
+    try:
+        if report_path.is_symlink() or report_path.stat().st_size > VERDICT_READ_LIMIT:
+            return None
+        text = report_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    # The last match: the verdict comes after the evidence, which quotes the container.
+    matches = list(VERDICT_LINE.finditer(text))
+    if not matches:
+        return None
+    verdict, failed, reason = matches[-1].groups()
+    if failed:
+        return "not analysed" if (reason or "").startswith("skipped") else "analysis failed"
+    return verdict.replace("\\", "").strip().lower()
 
 
 def _identity_origin(identity: dict[str, Any]) -> str:
@@ -1422,7 +1455,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                 analysis = run_analysis(
                     prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,
                     sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
-                    bedrock=sandbox.bedrock,
+                    bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
                 )
         except AnalysisError as e:
             error = str(e)

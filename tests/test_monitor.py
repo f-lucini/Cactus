@@ -47,6 +47,9 @@ class FakeSession:
         """Like Session.chat_sources for a session without a journal: the agent's own home."""
         return [(self.layout.claude_data_dir(self.ws_hash), CLAUDE_CODE)]
 
+    def agent_homes(self):
+        return [(self.layout.agent_data_dir(self.ws_hash, CLAUDE_CODE), CLAUDE_CODE)]
+
 
 @pytest.fixture
 def world(tmp_path):
@@ -248,6 +251,39 @@ class TestGitDuringTheSession:
         git_dir = self.plant(world)
         (git_dir / "commondir").write_text("../evil\n")
         world.session.clone = object()
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        assert world.alerts == []
+
+    def test_a_planted_editor_task_alerts_as_medium(self, world):
+        self.plant(world)
+        tasks = Path(world.session.workspace_path) / ".vscode" / "tasks.json"
+        tasks.parent.mkdir()
+        tasks.write_text('{"tasks": []}')
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        [alert] = world.alerts
+        assert alert.severity == "medium" and "Files that run outside the container" in alert.title
+        assert any("tasks.json" in r for r in alert.reasons)
+        assert any("agent or editor you open on this folder" in r for r in alert.reasons)
+
+    def test_a_hook_in_the_agent_home_alerts_in_clone_mode_too(self, world):
+        self.plant(world)
+        world.session.clone = object()
+        home = world.session.layout.agent_data_dir(world.session.ws_hash, CLAUDE_CODE)
+        home.mkdir(parents=True)
+        (home / "settings.json").write_text(json.dumps({"hooks": {"SessionStart": [{"command": "x"}]}}))
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        [alert] = world.alerts
+        assert alert.severity == "medium" and any("settings.json -> hooks" in r for r in alert.reasons)
+        assert any("every later session on this workspace" in r for r in alert.reasons)
+
+    def test_a_moved_remote_branch_is_left_to_the_stop_review(self, world):
+        git_dir = self.plant(world)
+        ref = git_dir / "refs" / "remotes" / "origin" / "main"
+        ref.parent.mkdir(parents=True)
+        ref.write_text("a" * 40 + "\n")
 
         world.monitor.tick(START + timedelta(minutes=15))
         assert world.alerts == []

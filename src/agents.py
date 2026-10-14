@@ -130,6 +130,14 @@ class Agent:
     auth_modes: tuple[str, ...]
     # Not every feature and platform is checked with it (docs/agents-and-editors.md).
     experimental: bool = False
+    # What in `home` runs commands, or instructs the agent, in every later
+    # session on the workspace, whatever its profiles: the keys of JSON
+    # settings files (`a.*.b`: key b of every entry of a), and files or
+    # directories hashed whole, minus `persistent_skip`. The container writes
+    # them; the host reports changes, it does not block them (gitguard.py).
+    persistent_settings: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    persistent_paths: tuple[str, ...] = ()
+    persistent_skip: tuple[str, ...] = ()
 
 
 CLAUDE_CODE = Agent(
@@ -153,6 +161,19 @@ CLAUDE_CODE = Agent(
     cli_command="claude",
     login_hosts=("api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai"),
     auth_modes=AUTH_MODES,
+    # Commands it runs (hooks, helpers, MCP servers, plugins), what it may do
+    # without asking, its environment; the user-level MCP servers are in
+    # .claude.json, next to the rest of its state.
+    persistent_settings=(
+        ("settings.json", ("hooks", "disableAllHooks", "statusLine", "apiKeyHelper", "awsAuthRefresh",
+                           "awsCredentialExport", "otelHeadersHelper", "env", "permissions", "enabledPlugins",
+                           "extraKnownMarketplaces")),
+        (".claude.json", ("mcpServers", "projects.*.mcpServers")),
+    ),
+    persistent_paths=("CLAUDE.md", "agents", "commands", "skills", "plugins/installed_plugins.json",
+                      "plugins/known_marketplaces.json"),
+    # The skills the account syncs, which Claude Code downloads itself, and those removed.
+    persistent_skip=("skills/synced", "skills/.trash"),
 )
 
 CODEX = Agent(
@@ -178,6 +199,10 @@ CODEX = Agent(
     login_hosts=("api.openai.com", "auth.openai.com", "chatgpt.com"),
     auth_modes=AUTH_MODES,
     experimental=True,
+    # config.toml is TOML (no parser before Python 3.11): hashed whole.
+    persistent_paths=("config.toml", "AGENTS.md", "AGENTS.override.md", "prompts", "skills", "rules"),
+    # The skills Codex installs itself, and rewrites when it updates.
+    persistent_skip=("skills/.system",),
 )
 
 AGENTS = {agent.name: agent for agent in (CLAUDE_CODE, CODEX)}

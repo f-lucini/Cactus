@@ -485,7 +485,7 @@ function SessionDetailView({
 
       {detail.git_findings.length > 0 && (
         <>
-          <h4 style={s.h4}>Git findings</h4>
+          <h4 style={s.h4}>Changed files that run outside the container</h4>
           <ul style={{ fontSize: 13, marginLeft: 20 }}>
             {detail.git_findings.map((f, i) => (
               <li key={i} style={s.mono}>{f}</li>

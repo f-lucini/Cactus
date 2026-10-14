@@ -1,0 +1,7 @@
+# Whose approval a change to what checks the code needs (docs/development.md,
+# "CI security"). With "Require review from Code Owners" on main, a pull request
+# that changes a workflow, the release signers, an analyser's configuration or
+# this file cannot be merged without it.
+/.github/        @f-lucini
+/pyproject.toml  @f-lucini
+/.hadolint.yaml  @f-lucini

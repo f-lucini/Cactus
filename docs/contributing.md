@@ -5,6 +5,7 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 **Topics**
 
 - [What is tested where](#what-is-tested-where)
+- [Where help is most useful](#where-help-is-most-useful)
 - [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Issues and pull requests](#issues-and-pull-requests)
 - [Tests for a change](#tests-for-a-change)
@@ -16,6 +17,21 @@ Issues and pull requests are welcome. Setup, tests and conventions are in [Devel
 
 Claude Code in VS Code is tested with every feature on every platform: WSL, Ubuntu and macOS with colima. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, but not with every feature on every platform ([Support status](agents-and-editors.md#support-status)). A report of what works or fails on a combination not listed there is a useful issue in itself.
 
+## Where help is most useful
+
+What Cactus does not do yet, or has not been checked on yet. Each is a pull request of its own; for a large one, open an issue first to agree on the design.
+
+- **Agents, editors and sign-in**: Gemini CLI; JetBrains Gateway; the sign-in modes listed [below](#adding-a-sign-in-mode-an-agent-or-an-editor), and Claude on Bedrock's Mantle endpoint.
+- **Closing the window at stop** outside WSL, with Cursor signed in and Kiro's workspace trusted ([Support status](agents-and-editors.md#support-status)); Kiro's own AI signed in inside the container, and Cursor's hooks in its window, checked in the editor rather than only in the end-to-end suite.
+- **The container**: further hardening against reaching the host.
+- **Live monitoring**: alerts outside the Web UI, VS Code and the terminal (e-mail, chat).
+- **Sessions side by side**: telling a push from a fetch in the review at stop; finding two sessions that share a git token by the token, not by its `remotes`; following code another session wrote to AWS into the session that runs it ([Sessions side by side](design/container.md#sessions-side-by-side)).
+- **The journal**: telling a record the agent forged from a real one (today it can add records, not remove them).
+- **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
+- **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
+- **The VS Code extension**: the update banner the Web UI has, and an update that rebuilds it.
+- **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram and the companion on a real mobile device; answers from the mobile device for local sessions ([How remote sessions work](design/remote.md)).
+
 ## Reporting a vulnerability
 
 Not in an issue: report it privately, on the repository's **Security** tab (**Report a vulnerability**). [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. A fix for a reported vulnerability is prepared in the advisory's private fork, not in a public pull request.
@@ -23,13 +39,17 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 ## Issues and pull requests
 
 - **An issue** says the platform, container engine, agent and editor, what you ran, and what you expected. Logs help: `~/.cactus/api.log` for the Web UI, the session's terminal output, the editor's Dev Containers log. Remove account ids, user names and tokens first.
+- **Each commit is signed off** (`git commit -s`): its `Signed-off-by:` line, with the commit's author name and email, certifies the [Developer Certificate of Origin](https://developercert.org/), that you wrote the change or otherwise have the right to submit it under the project's license, the [Apache License 2.0](../LICENSE). A check on the pull request refuses a commit without it; `git rebase --signoff main` adds it to the commits you already made.
 - **A pull request** does one thing, says why in its description, and keeps the user guide, the design pages and the tests in step with the code. Commits use conventional prefixes (`feat(area): …`, `fix(area): …`, `docs(area): …`).
-- **Security first.** A change must keep the security invariants: your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you. A change that needs a new listener, service or dependency says what needs it.
+- **Security first.** A change must keep the [security invariants](design/overview.md#security-invariants): your credentials and configuration never reach the container, whatever the container writes is hostile input to the host, and only you approve a wider policy. Checks warn; they never decide for you.
+- **Simple, but secure.** The simplest design that keeps the invariants wins. A change that needs a new listener, service, daemon or dependency says what needs it, and a design that needs more complexity is proposed in an issue, with its options, before it is built.
+- **Design decisions** ([Architecture and design](design/overview.md), including [what Cactus does not do](design/overview.md#what-cactus-does-not-do)) change on purpose, not along the way: a pull request that finds one wrong or impossible says why, and what it proposes instead.
+- **Done** means: the tests below pass, the user guide and the design pages say what the code does, and the pull request says what was built, how it was tested and its known limits.
 
 ## Tests for a change
 
 - **On your own platform**: the unit tests for every change (seconds, no Docker, AWS or model: [Unit tests](development.md#unit-tests)), and an end-to-end test for anything that touches the container, an agent, an editor or a platform ([End-to-end tests](development.md#end-to-end-tests)). Say in the pull request which platform you ran them on.
-- **On GitHub's Linux runner**, at every push and pull request, and all required to merge (`.github/workflows/tests.yml`): the unit tests and the type checks, the [static analysis](#static-analysis), the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
+- **On GitHub's Linux runner**, at every push and pull request, and all required to merge (`.github/workflows/tests.yml`): the unit tests and the type checks, the [static analysis](#static-analysis), CodeQL and the review of the dependencies it adds, the sign-off of its commits, the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
 - **The platform runs** ([tests/infra](../tests/infra/README.md): Ubuntu and WSL on AWS, macOS on a Scaleway Mac mini) are not needed for a contribution. They are worth their cost for a change to what differs from one platform or device to another (the container engine, how an editor attaches and closes, the host's paths, processes and desktop), and the maintainer runs them before a release.
 - Tests that need AWS create nothing and use only `sts:GetCallerIdentity` and `sts:AssumeRole`; tests on paid infrastructure run only on purpose.
 
@@ -38,7 +58,7 @@ Not in an issue: report it privately, on the repository's **Security** tab (**Re
 Standard open-source analysers, configured in the repository (`pyproject.toml`, `.hadolint.yaml`). Install them in a virtual environment of their own, apart from Cactus's (semgrep pins libraries the Web UI's server also uses):
 
 ```bash
-python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit semgrep cfn-lint shellcheck-py hadolint-py
+python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit semgrep cfn-lint shellcheck-py hadolint-py zizmor
 export PATH=~/venv-lint/bin:$PATH
 ```
 
@@ -54,8 +74,11 @@ Then, from the repository's root, each should report nothing (GitHub's runner ch
 | Shell scripts | `shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd` and `shellcheck -s bash -S warning tests/infra/scripts/*.sh` |
 | Dockerfiles | `hadolint` on each `Dockerfile` (`git ls-files '*Dockerfile'`) |
 | npm dependencies | `npm audit` in `ui/web` and `ui/vscode-extension` |
+| GitHub workflows | `zizmor --offline .github` |
 
-A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
+A pull request that fails the runner's checks cannot be merged. On GitHub, the lines it adds that silence a check, and its changes to the workflows or to the analysers' configuration, are marked on its diff for the review: they are allowed, but each needs its reason.
+
+A finding is fixed, or, when it is a false positive, marked on its line with the reason first: `# <reason>  # nosec B108` (bandit), `# nosemgrep: <rule>` on the line above (semgrep), `# shellcheck disable=SC2016` (shellcheck), `# zizmor: ignore[<audit>]` (zizmor). Bandit's notices about `subprocess` are skipped in `pyproject.toml`: Cactus runs docker, git and the editors with argument lists, never through a shell. Packaging the extension (`npx vsce package`) needs Node.js 22 or later.
 
 ## Adding a sign-in mode, an agent or an editor
 

@@ -96,7 +96,7 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
   - colima shares only the home directory with containers, so pytest gets `--basetemp` under it.
   - The desktop cannot be captured (screen recording needs a permission nobody can give): check windows with `code --status`.
   - Scripts must run on bash 3.2: no associative arrays, no `${var,,}`.
-- **Kiro and Cursor** are installed from their own packages and not signed in. Some of their behaviour (extension hosts, closing the window) differs when signed in: see PROMPT.md, L10.
+- **Kiro and Cursor** are installed from their own packages and not signed in. Some of their behaviour (extension hosts, closing the window) differs when signed in: see [Support status](../docs/agents-and-editors.md#support-status) and [Where help is most useful](../docs/contributing.md#where-help-is-most-useful).
 
 ## Results
 
