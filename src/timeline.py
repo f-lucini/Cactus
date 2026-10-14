@@ -191,7 +191,9 @@ def _request_title(request: dict[str, Any]) -> str:
         hosts = [_text(h) for h in request.get("hosts") or [] if isinstance(h, str)]
         return "Hosts: " + (", ".join(hosts[:5]) + (f" and {len(hosts) - 5} more" if len(hosts) > 5 else "") or "?")
     if kind == "git-push":
+        # nosemgrep: directly-returned-format-string (a timeline title, not a web route: the UI shows it as text)
         return f"Push of {_text(request.get('branch')) or '?'}"
+    # nosemgrep: directly-returned-format-string (a timeline title, shown as text)
     return f"AWS permission for {_text(request.get('profile')) or '?'}"
 
 
@@ -205,6 +207,7 @@ def _actions(request: dict[str, Any]) -> str:
     if not actions:
         return ""
     more = f" and {len(actions) - MAX_ACTIONS_SHOWN} more" if len(actions) > MAX_ACTIONS_SHOWN else ""
+    # nosemgrep: directly-returned-format-string (a timeline line, shown as text)
     return "Actions: " + ", ".join(actions[:MAX_ACTIONS_SHOWN]) + more
 
 

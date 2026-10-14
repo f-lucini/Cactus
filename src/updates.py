@@ -144,6 +144,7 @@ def fetch(repo: str) -> Any:
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/releases?per_page={MAX_RELEASES}",
         headers={"Accept": "application/vnd.github+json", "User-Agent": "cactus-update-check"})
+    # nosemgrep: dynamic-urllib-use-detected (a fixed https URL)
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # a fixed https URL  # nosec B310
         return json.loads(response.read(MAX_ANSWER + 1)[:MAX_ANSWER])
 
