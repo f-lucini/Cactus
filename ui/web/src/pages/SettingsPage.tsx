@@ -848,7 +848,7 @@ function ConfigForm({ config, data, org, set, changed }: {
           <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
             {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}
           </Field>
-          <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only.">
+          <Field label="remote.subnet" hint="A subnet with a way out to the internet (a NAT gateway): the instance gets a private address only. A public subnet (no NAT) needs remote.public_subnet.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
           <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote), no end.">
@@ -898,6 +898,9 @@ function ConfigForm({ config, data, org, set, changed }: {
             </Field>
             <Field label="remote.security_group" hint="Empty: made at the first start, letting in only SSH from the VPC's EC2 Instance Connect Endpoint.">
               {text(['remote', 'security_group'], config.remote.security_group || 'made by cactus', { mono: true })}
+            </Field>
+            <Field label="remote.public_subnet" hint="Allow a public subnet (its way out an internet gateway, no NAT): the instance gets a public address, still closed to the internet by its security group and its own firewall. Off: a private subnet with a NAT gateway only.">
+              {bool(['remote', 'public_subnet'], config.remote.public_subnet)}
             </Field>
             <Field label="remote.volume_gb" hint="The encrypted disk.">
               {text(['remote', 'volume_gb'], config.remote.volume_gb, { type: 'number' })}

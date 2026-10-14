@@ -12,7 +12,9 @@ policies the user confirms) and sends only what this one session needs.
 
 Where it runs: an account of its own (`remote.profile`), best one only the
 user can reach, in the subnet the user names (`remote.subnet`, with a way
-out: the instance gets a private address only), with a security group and
+out: the instance gets a private address only, behind a NAT; a public
+address only in a public subnet the user allows, `remote.public_subnet`,
+never reachable from the internet), with a security group and
 the VPC's EC2 Instance Connect Endpoint made at the first start when there
 are none. No instance role, except for the role way. Its disk is encrypted
 with a KMS key only the user may use (`remote.disk_key`, diskkey.py).
@@ -282,11 +284,15 @@ def aws_session(profile: str, region: Optional[str]) -> Any:
     return session
 
 
-def check_private_subnet(ec2: Any, subnet: str) -> str:
+def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False) -> tuple[str, bool]:
     """
-    A subnet of the user's for the instance: it must exist and be private (no
-    route to an internet gateway: the instance never gets a public address, so
-    its way out is a NAT). Returns its VPC.
+    A subnet of the user's for the instance: it must exist and have a way
+    out. Private by default (its way out a NAT: no inbound route at all). A
+    public one (its default route to an internet gateway) only with
+    `remote.public_subnet`: the instance then needs a public address to get
+    out, and its security group is what keeps the internet out, with the
+    instance's own firewall behind it (`bootstrap_script`). Returns its VPC
+    and whether it is public.
     """
     found = ec2.describe_subnets(SubnetIds=[subnet]).get("Subnets", [])
     if not found:
@@ -297,14 +303,16 @@ def check_private_subnet(ec2: Any, subnet: str) -> str:
                                                                 {"Name": "association.main", "Values": ["true"]}]
                                                        ).get("RouteTables", [])
     routes = [r for t in tables for r in t.get("Routes", []) if r.get("DestinationCidrBlock") == "0.0.0.0/0"]
-    if any(str(r.get("GatewayId", "")).startswith("igw-") for r in routes):
-        raise RemoteError(f"{subnet} is a public subnet (its default route goes to an internet gateway): the "
-                          f"instance never gets a public address, so it needs a private subnet with a NAT gateway. "
-                          f"Name a private subnet whose way out is a NAT gateway.")
+    public = any(str(r.get("GatewayId", "")).startswith("igw-") for r in routes)
+    if public and not public_allowed:
+        raise RemoteError(f"{subnet} is a public subnet (its default route goes to an internet gateway): by default "
+                          f"the instance gets a private address only, so it needs a private subnet with a NAT "
+                          f"gateway. Name one, or set remote.public_subnet to give the instance a public address "
+                          f"(still closed to the internet: see Remote sessions, the subnet).")
     if not routes:
         raise RemoteError(f"{subnet} has no way out to the internet (no default route): the agent needs its model, "
                           f"the packages and AWS. Give it a NAT gateway, or name another subnet.")
-    return vpc
+    return vpc, public
 
 
 def setup(profile: str, region: Optional[str], role_names: list[str], role_name: Optional[str] = None,
@@ -342,6 +350,9 @@ class Resources:
     security_group: str
     endpoint: str
     instance_profile: Optional[dict[str, str]] = None  # {"Name": ...} or {"Arn": ...}, the role way only
+    # A public subnet only: the instance gets a public address, and its firewall lets in SSH from this
+    # range alone (the endpoint's subnet), whatever its security group comes to allow.
+    ssh_from: Optional[str] = None
 
 
 def _tagged_group(ec2: Any, vpc: str, tag: str) -> Optional[str]:
@@ -428,12 +439,12 @@ def _allow_out(ec2: Any, endpoint_group: str, instance_group: str) -> None:
 
 
 def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: str, say: Callable[[str], None],
-                              sleep: Callable[[float], None] = time.sleep) -> tuple[str, list[str]]:
+                              sleep: Callable[[float], None] = time.sleep) -> tuple[str, list[str], str]:
     """
     The VPC's EC2 Instance Connect Endpoint (one per VPC, no charge): the one
     it has, else one made in the session's subnet, kept for later sessions,
     whose security group lets out only SSH to the instances' group. Returns
-    its id and its security groups.
+    its id, its security groups and its subnet.
     """
     endpoints = [e for e in ec2.describe_instance_connect_endpoints(
         Filters=[{"Name": "vpc-id", "Values": [vpc]}]).get("InstanceConnectEndpoints", [])
@@ -465,12 +476,13 @@ def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: s
         return endpoint.get("State") == "create-complete"
 
     wait_for(ready, ENDPOINT_TIMEOUT, f"the EC2 Instance Connect Endpoint {endpoint_id}", sleep, every=15)
-    return endpoint_id, list(endpoint.get("SecurityGroupIds") or [])
+    return endpoint_id, list(endpoint.get("SecurityGroupIds") or []), str(endpoint.get("SubnetId") or subnet)
 
 
 def resources(session: Any, config: Config, say: Callable[[str], None] = print) -> Resources:
     """
-    The subnet (the config's: it must have a way out to the internet), the
+    The subnet (the config's: it must have a way out to the internet; a
+    public one only when the config allows it), the
     security group (the config's, else made now), the VPC's EC2 Instance
     Connect Endpoint (made now when it has none), and, the role way only,
     the instance profile (the config's, or the one `cactus setup remote`
@@ -481,7 +493,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print) 
     if not remote.subnet:
         raise RemoteError("set remote.subnet: a subnet with a way out to the internet (a NAT gateway), where the "
                           "instance gets a private address only")
-    vpc = check_private_subnet(ec2, remote.subnet)
+    vpc, public = check_subnet(ec2, remote.subnet, remote.public_subnet)
     profile = None
     if remote.credentials == "role":
         if remote.instance_profile:
@@ -494,24 +506,38 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print) 
                                   "remote.instance_profile)")
             profile = {"Arn": outputs["InstanceProfileArn"]}
     group = remote.security_group or security_group_for(ec2, vpc)
-    endpoint, endpoint_groups = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
+    endpoint, endpoint_groups, endpoint_subnet = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
     allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
-    return Resources(subnet=remote.subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile)
+    ssh_from = None
+    if public:
+        # The endpoint reaches the instance from its own private address (PreserveClientIp off): its subnet's range.
+        ssh_from = ec2.describe_subnets(SubnetIds=[endpoint_subnet])["Subnets"][0]["CidrBlock"]
+        say(f"  {remote.subnet} is public (remote.public_subnet): the instance gets a public address, closed to the "
+            f"internet by its security group and by its own firewall (SSH from {ssh_from} only).")
+    return Resources(subnet=remote.subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
+                     ssh_from=ssh_from)
 
 
-def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "") -> str:
+def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None) -> str:
     """
     The instance's user data: first its only way in (this session's key, no
     Systems Manager agent, no EC2 Instance Connect key lookup), then the
     packages, the memory-only directory, the hard time limit (and the voice
     model). It holds a public key only: user data is readable by whoever
-    may describe the instance.
+    may describe the instance. `ssh_from` (a public subnet only): the range
+    the instance's firewall takes SSH from, at every boot, so that a security
+    group someone opens later still does not let the internet reach sshd.
     """
     from .sshremote import DEVCONTAINER_CLI
     from .transcribe import bootstrap_lines
 
     voice_lines = "\n".join(["# Voice messages, transcribed here (transcribe.py).", *bootstrap_lines()]) + "\n" \
         if voice else ""
+    if ssh_from and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}/\d{1,2}", ssh_from):
+        raise RemoteError(f"not an IPv4 range: {ssh_from!r}")
+    # A public address: SSH from the endpoint's subnet only, whatever the security group comes to allow.
+    firewall = (f"iptables -C INPUT -p tcp --dport 22 ! -s {ssh_from} -j DROP 2>/dev/null "
+                f"|| iptables -I INPUT -p tcp --dport 22 ! -s {ssh_from} -j DROP\n") if ssh_from else ""
 
     return f"""#!/bin/bash
 # cactus remote host (remote.py): what the session needs, once, at the first boot.
@@ -574,7 +600,7 @@ install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
 cat > /usr/local/sbin/cactus-boot <<'BOOT'
 #!/bin/bash
 iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP
-left=$(( ($(cat /etc/cactus-deadline) - $(date +%s)) / 60 ))
+{firewall}left=$(( ($(cat /etc/cactus-deadline) - $(date +%s)) / 60 ))
 if [ "$left" -lt 10 ]; then left=10; fi
 shutdown -h +"$left" "cactus: the remote session's time limit"
 BOOT
@@ -611,9 +637,9 @@ def instance_architecture(ec2: Any, instance_type: str) -> str:
     raise RemoteError(f"{instance_type}: neither x86_64 nor arm64")
 
 
-def user_data_of(config: Config, public_key: str) -> str:
+def user_data_of(config: Config, public_key: str, ssh_from: Optional[str] = None) -> str:
     return bootstrap_script(config.remote.max_hours * 60, voice=config.channel.enabled and config.channel.voice,
-                            public_key=public_key)
+                            public_key=public_key, ssh_from=ssh_from)
 
 
 def digest(text: str) -> str:
@@ -643,7 +669,8 @@ def check_user_data(ec2: Any, state: "RemoteState") -> None:
 def launch_instance(session: Any, config: Config, found: Resources, remote_id: str, ws_hash: str,
                     public_key: str, disk_key: Optional[str] = None, public_address: bool = False) -> str:
     """
-    RunInstances: Debian 13, a private address only, IMDSv2 out of the
+    RunInstances: Debian 13, a private address only (a public one in a
+    public subnet the user allows), IMDSv2 out of the
     containers' reach, the volume encrypted (with `disk_key`, the user's own,
     when there is one), this session's public key in the user data, no
     instance role except the role way's. Spot by default, as a persistent
@@ -662,16 +689,18 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         "SpotInstanceType": "persistent", "InstanceInterruptionBehavior": "stop"}}} if remote.spot else {}
     response = ec2.run_instances(
         ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
-        UserData=user_data_of(config, public_key),
+        UserData=user_data_of(config, public_key, found.ssh_from),
         **({"IamInstanceProfile": found.instance_profile} if found.instance_profile else {}),
         MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
         BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {
             "VolumeSize": remote.volume_gb, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True,
             **({"KmsKeyId": disk_key} if disk_key else {})}}],
         InstanceInitiatedShutdownBehavior="stop",
-        # The way out is the subnet's NAT, the way in SSH from the VPC's EC2 Instance Connect Endpoint.
+        # The way out is the subnet's NAT (or, in a public subnet, its own public address), the way in SSH from
+        # the VPC's EC2 Instance Connect Endpoint. No IPv6 address: nothing the firewall would have to cover.
         NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": found.subnet, "Groups": [found.security_group],
-                            "AssociatePublicIpAddress": public_address, "Ipv6AddressCount": 0}],
+                            "AssociatePublicIpAddress": public_address or bool(found.ssh_from),
+                            "Ipv6AddressCount": 0}],
         TagSpecifications=[{"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume", "network-interface")],
         **spot,
     )
@@ -1564,7 +1593,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
             raise RemoteError(str(e)) from e
         public_key = session_key(layout.remote_dir(remote_id))
         state.endpoint = found.endpoint
-        state.user_data = digest(user_data_of(config, public_key))
+        state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
         identities = profile_identities(profiles)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,

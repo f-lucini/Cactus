@@ -245,6 +245,8 @@ budget:
 # remote:
 #   profile: my-sandbox                     # the account that runs the instances: best, one only you reach
 #   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
+#   public_subnet: false                    # true: a subnet with an internet gateway and no NAT is accepted;
+#                                           # the instance gets a public address, closed to the internet
 #   credentials: user                       # user (yours) or role (cactus setup --remote)
 #   mobile_signin: false                    # user only: renewed on your mobile device (the companion)
 #   instance_profile: null                  # role only (cactus setup remote)

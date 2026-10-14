@@ -443,7 +443,8 @@ class RemoteConfig:
     `remote:` - where and how remote sessions run (remote.py). Nothing needs
     deploying first: `profile` is any profile of the account that runs the
     instances (normally a sandbox account of the user's own) allowed to start
-    them, `subnet` a private subnet with a way out (its NAT); the security
+    them, `subnet` a private subnet with a way out (its NAT), or a public one
+    with `public_subnet` (a public address, closed to the internet); the security
     group and the VPC's EC2 Instance Connect Endpoint are made at the first
     start when there are none. `instance_profile` is only for the role way
     (`cactus setup remote` deploys one). `disk_key` encrypts the instance's
@@ -462,6 +463,7 @@ class RemoteConfig:
     subnet: Optional[str] = None
     instance_profile: Optional[str] = None
     security_group: Optional[str] = None
+    public_subnet: bool = False
     instance_type: str = DEFAULT_REMOTE_INSTANCE_TYPE
     spot: bool = True
     volume_gb: int = DEFAULT_REMOTE_VOLUME_GB
@@ -2139,7 +2141,7 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "mobile_signin", "disk_key"}
+             "credentials", "mobile_signin", "disk_key", "public_subnet"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2154,6 +2156,7 @@ def parse_remote(value: Any) -> RemoteConfig:
     remote.profile = text("profile", PROFILE_PATTERN, "a profile name")
     remote.region = text("region", REGION_PATTERN, "an AWS region name")
     remote.subnet = text("subnet", SUBNET_PATTERN, "the id of a private subnet (subnet-...)")
+    remote.public_subnet = _bool_key(value, "public_subnet", "remote", False)
     remote.instance_profile = text("instance_profile", INSTANCE_PROFILE_PATTERN, "an instance profile's name or ARN")
     remote.security_group = text("security_group", SECURITY_GROUP_PATTERN, "a security group id (sg-...)")
     remote.instance_type = text("instance_type", INSTANCE_TYPE_PATTERN, "an EC2 instance type (t3.large)") \

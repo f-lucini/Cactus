@@ -132,6 +132,8 @@ export interface RemoteConfig {
   subnet: string | null;
   instance_profile: string | null;
   security_group: string | null;
+  /** A subnet whose way out is an internet gateway: the instance gets a public address (closed to the internet). */
+  public_subnet: boolean;
   instance_type: string;
   spot: boolean;
   volume_gb: number;

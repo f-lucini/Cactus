@@ -15,13 +15,22 @@ remote:
 ```
 
 - **The account:** best a personal sandbox account, so that nobody else can act on your instances, provided your organisation allows its code and credentials there (see above).
-- **The subnet:** cactus creates no network. The instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused. The session's AWS calls (CloudTrail's source address) and its other traffic come from that NAT gateway's public address, an AWS address of the subnet's region: monitoring, or a policy limited to your company's addresses, may flag or refuse them, unlike the same calls from your computer.
+- **The subnet:** cactus creates no network. The instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused, unless you allow it ([a public subnet](#a-public-subnet)). The session's AWS calls (CloudTrail's source address) and its other traffic come from that NAT gateway's public address, an AWS address of the subnet's region: monitoring, or a policy limited to your company's addresses, may flag or refuse them, unlike the same calls from your computer.
 - **The instance:** a spot `t3.large` running Debian by default (`instance_type`, `spot`).
 - **On this computer:** the AWS CLI v2, version 2.12 or later.
 
 At the first start, cactus makes what it needs and keeps it for later sessions: a security group, the VPC's EC2 Instance Connect Endpoint (through which your computer reaches the instance), and a KMS key for the instance's disk that only you may use. They are listed, with their costs, in [what stays in the account](#what-stays-in-the-account).
 
 For the agent's replies on your mobile device, pair Telegram: [Telegram](telegram.md).
+
+### A public subnet
+
+Without a NAT gateway, `remote.public_subnet: true` (Settings › Remote; off by default) accepts a subnet whose way out is an internet gateway. The instance then gets a public IPv4 address, which it needs to go out, but nothing comes in from the internet: its security group still lets in only SSH from the VPC's EC2 Instance Connect Endpoint (cactus refuses a group with any other inbound rule), and the instance's own firewall, set again at every boot, takes SSH only from the endpoint's subnet. Before you turn it on:
+
+- **One barrier less.** Behind a NAT gateway nothing on the internet can reach the instance, whatever its security group says. With a public address, the security group is what keeps the internet out: anyone allowed to change it in that account could open it. The firewall still keeps SSH to the endpoint, and SSH takes only your session's key, but it is one more reason to keep the account to yourself.
+- **A new address at every start.** The session's AWS calls (CloudTrail's source address) come from the instance's own public address, a different one each time it starts: a policy or an alert limited to known addresses cannot name it, as it can a NAT gateway's.
+- **Your organisation's checks.** A service control policy may refuse instances with a public address, and security posture tools commonly flag them.
+- **Cost.** A public IPv4 address is billed by the hour, far less than a NAT gateway: see the Amazon VPC pricing page.
 
 ## The session's AWS credentials
 
@@ -192,7 +201,7 @@ In the account of `remote.profile`:
 | The instance | Its spot (or on-demand) hourly price while it runs |
 | Its disk | While it exists |
 | Your disk key | About 1 USD a month, prorated |
-| Your subnet's NAT gateway | As usual |
+| Your subnet's NAT gateway, or the instance's public address in a [public subnet](#a-public-subnet) | As usual; the address while the instance runs |
 | The endpoint, the security groups | Nothing (traffic between availability zones aside) |
 
 Prices: the AWS pricing pages for your region.

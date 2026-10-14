@@ -42,21 +42,22 @@ class TestSettings:
         assert not config.remote.enabled and not config.channel.enabled
         assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.credentials) == (8, 15, "user")
         assert config.remote.agent_permissions is None and config.remote.spot is True  # ask with a channel
-        assert config.remote.end_with_credentials is False
+        assert config.remote.end_with_credentials is False and config.remote.public_subnet is False
 
     def test_parsed(self):
         config = Config._from_dict({
             "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
                        "idle_minutes": 30, "agent_permissions": "all", "credentials": "role", "subnet": "subnet-0123abcd",
                        "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
-                       "end_with_credentials": True},
+                       "end_with_credentials": True, "public_subnet": True},
             "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True,
                         "companion": "https://t.me/acme_companion_bot/signin"},
         })
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
                                              subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
-                                             agent_permissions="all", end_with_credentials=True, credentials="role")
+                                             agent_permissions="all", end_with_credentials=True, credentials="role",
+                                             public_subnet=True)
         assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True,
                                                 voice=True, companion="https://t.me/acme_companion_bot/signin")
 
@@ -208,7 +209,17 @@ class TestInstance:
         assert "KeyName" not in captured
         interface = captured["NetworkInterfaces"][0]
         assert interface["Groups"] == ["sg-0123456789abcdef0"] and interface["SubnetId"] == "subnet-0123abcd"
-        assert interface["AssociatePublicIpAddress"] is False  # never a public address
+        assert interface["AssociatePublicIpAddress"] is False  # never a public address, unless in a public subnet
+        assert interface["Ipv6AddressCount"] == 0
+        found.ssh_from = "10.0.1.0/24"
+        stub_ec2.add_response("describe_instance_types", {"InstanceTypes": [
+            {"InstanceType": "t3.large", "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]}}]})
+        stub_ssm.add_response("get_parameter", {"Parameter": {"Value": "ami-0123456789abcdef0"}})
+        stub_ec2.add_response("describe_images", {"Images": [{"RootDeviceName": "/dev/sda1"}]})
+        with stub_ec2, stub_ssm:
+            launch_instance(fake, config, found, "r1", "abc", "ssh-ed25519 AAAA x", key)
+        assert captured["NetworkInterfaces"][0]["AssociatePublicIpAddress"] is True
+        assert "--dport 22 ! -s 10.0.1.0/24 -j DROP" in captured["UserData"]
         assert "shutdown -h +240" in captured["UserData"] and "faster-whisper" not in captured["UserData"]
         assert "IamInstanceProfile" not in captured  # no role, except the role way's
         assert "ssh-ed25519 AAAA x" in captured["UserData"]
@@ -230,9 +241,26 @@ class TestInstance:
             with stub:
                 if outcome:
                     with pytest.raises(RemoteError, match=outcome):
-                        remote_module.check_private_subnet(ec2, "subnet-0123abcd")
+                        remote_module.check_subnet(ec2, "subnet-0123abcd")
                 else:
-                    assert remote_module.check_private_subnet(ec2, "subnet-0123abcd") == "vpc-0123abcd"
+                    assert remote_module.check_subnet(ec2, "subnet-0123abcd") == ("vpc-0123abcd", False)
+
+    def test_a_public_subnet_only_when_the_user_allows_it(self):
+        ec2 = boto3.client("ec2", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+        stub = Stubber(ec2)
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
+            {"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-0123abcd"}]}]})
+        with stub:
+            assert remote_module.check_subnet(ec2, "subnet-0123abcd", public_allowed=True) == ("vpc-0123abcd", True)
+
+    def test_a_public_address_comes_with_a_firewall_that_lets_in_the_endpoint_only(self):
+        script = bootstrap_script(60, public_key="ssh-ed25519 AAAA k", ssh_from="10.0.1.0/24")
+        boot = script.split("<<'BOOT'")[1].split("\nBOOT\n")[0]
+        assert "iptables -I INPUT -p tcp --dport 22 ! -s 10.0.1.0/24 -j DROP" in boot  # at every boot
+        assert "--dport 22" not in bootstrap_script(60, public_key="ssh-ed25519 AAAA k")
+        with pytest.raises(RemoteError):
+            bootstrap_script(60, ssh_from="10.0.1.0/24; curl x")
 
     def test_ssh_config_refuses_every_forwarding(self, tmp_path):
         def run(command, **kwargs):
@@ -445,6 +473,31 @@ class TestResources:
                 "SecurityGroupIds": ["sg-1"]}]}]))
         remote_module.instance_connect_endpoint(ec2, "vpc-0123abcd", "subnet-0123abcd", "sg-1", say=lambda _: None)
         assert len(made) == 2 and all(remote_module.GROUP_DESCRIPTION.match(d) for d in made), made
+
+    def test_a_public_subnet_takes_ssh_from_the_endpoints_subnet_only(self):
+        ec2 = self.ec2()
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd", "public_subnet": True}})
+        existing = {"InstanceConnectEndpoints": [{"InstanceConnectEndpointId": "eice-0123456789abcdef0",
+                                                  "State": "create-complete", "SecurityGroupIds": ["sg-0eee1111"],
+                                                  "SubnetId": "subnet-0eee2222"}]}
+        stub = Stubber(ec2)
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0123abcd", "VpcId": "vpc-0123abcd"}]})
+        stub.add_response("describe_route_tables", {"RouteTables": [{"Routes": [
+            {"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-0123abcd"}]}]})
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222"}]})  # by its tag
+        stub.add_response("describe_instance_connect_endpoints", existing)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0eee1111"}]})  # cactus's
+        stub.add_response("authorize_security_group_egress", {"Return": True})
+        stub.add_response("describe_instance_connect_endpoints", existing)
+        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "UserIdGroupPairs": [{"GroupId": "sg-0eee1111"}]}]}]})
+        stub.add_response("describe_subnets", {"Subnets": [{"SubnetId": "subnet-0eee2222", "CidrBlock": "10.0.9.0/24"}]},
+                          {"SubnetIds": ["subnet-0eee2222"]})
+        said = []
+        with stub:
+            found = remote_module.resources(self.session(ec2), config, say=said.append)
+        stub.assert_no_pending_responses()
+        assert found.ssh_from == "10.0.9.0/24" and any("public address" in line for line in said)
 
     def test_the_role_way_takes_the_stacks_instance_profile(self):
         ec2 = self.ec2()

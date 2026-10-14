@@ -135,6 +135,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your mobile device renews them ([the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) |
 | `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
 | `remote.security_group` | made at the first start | One that lets in only SSH from the VPC's EC2 Instance Connect Endpoint |
+| `remote.public_subnet` | `false` | Accept a public subnet (an internet gateway, no NAT): the instance gets a public address, closed to the internet ([the subnet](remote.md#a-public-subnet)) |
 | `remote.disk_key` | `cactus` | What encrypts the instance's disk: `cactus` (a KMS key of yours that only you may use, made once), `account` (the account's default EBS key), or a KMS key's ARN or alias |
 | `remote.region` | the profile's | |
 | `remote.instance_type` | `t3.large` | |
