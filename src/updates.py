@@ -44,9 +44,9 @@ from . import __version__
 from .config import Config, Layout
 from .credentials import atomic_write
 
-# owner/name on github.com, for an installation that is not a clone of it.
-# Empty until the repository is published: no check is made then.
-RELEASES_REPOSITORY = ""
+# owner/name on github.com, for an installation that is not a clone of it
+# (or a clone without an origin there). Empty: no check is made.
+RELEASES_REPOSITORY = "f-lucini/Cactus"
 CHECKOUT = Path(__file__).resolve().parent.parent
 SIGNERS_FILE = ".github/release-signers"
 CACHE_FILE = "update-check.json"

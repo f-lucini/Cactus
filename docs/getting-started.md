@@ -18,7 +18,7 @@ From nothing to a working session in one AWS account in about 5 minutes, plus th
 **The install script** checks every prerequisite below, installs what is missing (it asks first) and then installs Cactus (Step 1). From a clone of this repository, on Linux, macOS or, on Windows, in a WSL shell:
 
 ```bash
-git clone <this repository> cactus && cd cactus
+git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
 ./install.sh                     # VS Code
 # ./install.sh --ide cursor      # or Cursor, or Kiro (--ide kiro)
 # ./install.sh --check           # only say what is missing
@@ -50,7 +50,7 @@ On Windows, all of these but the editor go inside WSL, and so does Cactus: it do
 On Linux, macOS and, on Windows, in a WSL shell:
 
 ```bash
-git clone <this repository> cactus
+git clone https://github.com/f-lucini/Cactus.git cactus
 cd cactus
 python3 -m venv venv
 venv/bin/pip install -e '.[ui]'

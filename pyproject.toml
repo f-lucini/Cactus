@@ -10,7 +10,7 @@ readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
 authors = [
-    {name = "Your Name", email = "you@example.com"}
+    {name = "f-lucini"}
 ]
 keywords = ["aws", "claude", "devcontainer", "security", "iam"]
 classifiers = [
@@ -49,10 +49,10 @@ cactus-api = "api.main:run"
 cactus-ui = "api.launcher:main"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/cactus"
-Documentation = "https://github.com/yourusername/cactus#readme"
-Repository = "https://github.com/yourusername/cactus"
-Issues = "https://github.com/yourusername/cactus/issues"
+Homepage = "https://github.com/f-lucini/Cactus"
+Documentation = "https://f-lucini.github.io/Cactus/"
+Repository = "https://github.com/f-lucini/Cactus"
+Issues = "https://github.com/f-lucini/Cactus/issues"
 
 # The host tool's package `cactus` (and the `cactus` command) lives in src/,
 # without a nested src/cactus: setuptools maps the package to the directory, so
