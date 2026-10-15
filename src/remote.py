@@ -561,7 +561,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
         raise RemoteError("set remote.subnet (a subnet with a way out to the internet), or make a network of "
                           "cactus's: Set up in Settings › Remote, or cactus setup remote --prepare")
     vpc, public = check_subnet(ec2, subnet, remote.public_subnet or bool(network),
-                               way_out_later=not remote.subnet and bool(network))
+                               way_out_later=bool(network) and network.get("kind") == "private")
     profile = None
     if remote.credentials == "role":
         if remote.instance_profile:
@@ -1613,11 +1613,11 @@ def _region_of(remote: Any) -> str:
 
 def network_line(remote: Any, record: dict[str, Any]) -> str:
     """Where the instance goes and how it gets out, as the settings and Set up's record say."""
-    from .remotesetup import network_of
+    from .remotesetup import cactus_network
 
-    if remote.subnet:
+    network = cactus_network(remote, record)
+    if network is None and remote.subnet:
         return f"Network: your subnet {remote.subnet}, {instance_address(remote)}"
-    network = network_of(record)
     if network is None:
         raise RemoteError("no subnet for the instances: set remote.subnet, or make a network of cactus's with Set up "
                           "(Settings › Remote, or cactus setup remote --prepare)")
@@ -1784,13 +1784,13 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
     try:
-        from .remotesetup import load_record, nat_up, network_of, usable_image
+        from .remotesetup import cactus_network, load_record, nat_up, usable_image
 
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
         ec2 = session.client("ec2")
         record = load_record(layout, remote.profile, state.region)
-        network = None if remote.subnet else network_of(record)
+        network = cactus_network(remote, record)
         found = resources(session, config, say, network=network)
         state.endpoint, state.endpoint_rule = found.endpoint, found.endpoint_rule
         state.save(layout)

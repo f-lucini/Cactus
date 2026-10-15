@@ -70,7 +70,10 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div style={{ marginBottom: 16 }}>
-      <GroupLabel hint={<>on an EC2 instance; bring the work back when you are here · <RemoteCleanup label="Clean up the account…" /></>}>Remote</GroupLabel>
+      <div style={{ ...s.row, justifyContent: 'space-between' }}>
+        <GroupLabel hint="on an EC2 instance; bring the work back when you are here">Remote</GroupLabel>
+        <RemoteCleanup label="Clean up the account…" />
+      </div>
       {error && <div style={s.error}>{error}</div>}
       {shown.map((row) => {
         const job = row.job;

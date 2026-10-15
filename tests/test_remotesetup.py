@@ -35,8 +35,8 @@ class FakeEC2:
         def call(**kw):
             self.calls.append((name, kw))
             if name == "create_subnet":
-                return {"Subnet": {"SubnetId": "subnet-public" if kw["CidrBlock"] == remotesetup.PUBLIC_CIDR
-                                   else "subnet-private"}}
+                return {"Subnet": {"SubnetId": "subnet-0aaa0001" if kw["CidrBlock"] == remotesetup.PUBLIC_CIDR
+                                   else "subnet-0bbb0002"}}
             return answers.get(name, {})
         return call
 
@@ -50,7 +50,7 @@ class FakeEC2:
 def test_a_public_network_has_no_nat():
     ec2 = FakeEC2()
     made = remotesetup.make_network(ec2, "public", "t3.large", say=lambda _: None)
-    assert made["zone"] == "eu-west-1a" and made["subnet"] == made["public_subnet"] == "subnet-public"
+    assert made["zone"] == "eu-west-1a" and made["subnet"] == made["public_subnet"] == "subnet-0aaa0001"
     assert "private_route_table" not in made and "allocate_address" not in ec2.names()
     route = dict(ec2.calls)["create_route"]
     assert route["GatewayId"] == "igw-1" and route["DestinationCidrBlock"] == "0.0.0.0/0"
@@ -60,14 +60,14 @@ def test_a_public_network_has_no_nat():
 def test_a_private_network_gets_its_nat_only_when_asked():
     ec2 = FakeEC2()
     made = remotesetup.make_network(ec2, "private", "t3.large", say=lambda _: None)
-    assert made["subnet"] == "subnet-private" and made["private_route_table"]
+    assert made["subnet"] == "subnet-0bbb0002" and made["private_route_table"]
     assert "create_nat_gateway" not in ec2.names()  # nothing that costs until a start, or a kept NAT, asks for it
     assert remotesetup.nat_up(ec2, made, say=lambda _: None) == "nat-1"
     assert dict(ec2.calls)["create_nat_gateway"]["TagSpecifications"][0]["Tags"][0]["Value"] == "nat"
 
 
 def test_nat_down_leaves_a_kept_one():
-    network = {"kind": "private", "public_subnet": "subnet-public", "private_route_table": "rtb-2"}
+    network = {"kind": "private", "public_subnet": "subnet-0aaa0001", "private_route_table": "rtb-2"}
     kept = FakeEC2(nats=[{"NatGatewayId": "nat-1", "Tags": [{"Key": "cactus:remote", "Value": "nat-kept"}]}])
     assert remotesetup.nat_down(kept, network, say=lambda _: None) is False and "delete_nat_gateway" not in kept.names()
     ours = FakeEC2(nats=[{"NatGatewayId": "nat-1", "Tags": [{"Key": "cactus:remote", "Value": "nat"}],
@@ -105,7 +105,9 @@ def test_the_window_starts_from_the_settings(tmp_path):
     config = Config._from_dict({"agent": "codex", "tools": ["jq"], "remote": {"profile": "sandbox",
                                                                                "public_subnet": True}})
     found = remotesetup.describe(layout, config, "eu-west-1")
-    assert found["defaults"] == {"network": "public", "agents": ["codex"], "tools": ["jq"]}
+    # No network unless asked for: the advanced part only preselects the kind remote.public_subnet says.
+    assert found["defaults"] == {"network": "config", "agents": ["codex"], "tools": ["jq"]}
+    assert found["suggested_network"] == "public"
     config = Config._from_dict({"ide": "kiro", "agent": [], "remote": {"profile": "sandbox",
                                                                        "subnet": "subnet-0123abcd"}})
     found = remotesetup.describe(layout, config, "eu-west-1")
@@ -161,11 +163,11 @@ class TestThePlanSaysWhatIsSet:
         assert "a KMS key of this session's own" in text and "Debian's latest" in text
 
     def test_cactus_network_and_image(self, tmp_path, monkeypatch):
-        record = {"network": {"kind": "private", "vpc": "vpc-1", "subnet": "subnet-p"}, "disk_key": "arn:k",
+        record = {"network": {"kind": "private", "vpc": "vpc-1", "subnet": "subnet-0aaa0001"}, "disk_key": "arn:k",
                   "image": {"id": "ami-1", "built_at": "2030-01-01", "sets": [["codex"]], "tools": [],
                             "dockerfile": "old"}}
-        text = self.lines(tmp_path, monkeypatch, {}, record)
-        assert "cactus's private network (subnet-p)" in text and "deleted once the work is back" in text
+        text = self.lines(tmp_path, monkeypatch, {"subnet": "subnet-0aaa0001"}, record)
+        assert "cactus's private network (subnet-0aaa0001)" in text and "deleted once the work is back" in text
         assert "cactus's ami-1" in text and "built at the start" in text  # Claude Code's tools image is not in it
         assert "your own KMS key, kept" in text
 
@@ -245,3 +247,43 @@ def test_the_builder_is_terminated_whatever_happens(tmp_path, monkeypatch):
     launched = dict(ec2.calls)["run_instances"]
     assert "KmsKeyId" not in launched["BlockDeviceMappings"][0]["Ebs"]  # the account's EBS key: it holds no secret
     assert "cloud-init.disabled" not in launched["UserData"]
+
+
+def test_a_network_made_goes_into_the_settings(tmp_path, monkeypatch):
+    layout = Layout(base=tmp_path / ".cactus")
+    path = tmp_path / "cactus.yaml"
+    path.write_text("profiles: [dev]\nremote:\n  profile: sandbox\n  max_hours: 2\n")
+    ec2 = FakeEC2()
+    session = SimpleNamespace(region_name="eu-west-1", client=lambda name: ec2 if name == "ec2" else SimpleNamespace(
+        get_caller_identity=lambda: {"Account": "123456789012"}))
+    monkeypatch.setattr(remote_module, "aws_session", lambda profile, region: session)
+    made = []
+    monkeypatch.setattr(remotesetup, "network_resources", lambda session, config, network, say: made.append(network))
+    config = Config._from_dict({"remote": {"profile": "sandbox"}})
+    remotesetup.prepare(layout, config, remotesetup.Choice(network="public"), say=lambda _: None, config_path=path)
+    import yaml
+    written = yaml.safe_load(path.read_text())
+    assert written["remote"] == {"profile": "sandbox", "max_hours": 2, "subnet": "subnet-0aaa0001",
+                                 "public_subnet": True}
+    assert written["profiles"] == ["dev"] and made[0]["kind"] == "public"
+    # Later starts find it as cactus's, by the subnet the settings name.
+    record = remotesetup.load_record(layout, "sandbox", "eu-west-1")
+    assert remotesetup.cactus_network(Config._from_dict({"remote": {"subnet": "subnet-0aaa0001"}}).remote, record)
+    assert remotesetup.cactus_network(Config._from_dict({"remote": {"subnet": "subnet-0ccc0001"}}).remote,
+                                      record) is None
+
+
+def test_by_default_no_network_is_made(tmp_path, monkeypatch):
+    layout = Layout(base=tmp_path / ".cactus")
+    ec2 = FakeEC2()
+    session = SimpleNamespace(region_name="eu-west-1", client=lambda name: ec2 if name == "ec2" else SimpleNamespace(
+        get_caller_identity=lambda: {"Account": "123456789012"}))
+    monkeypatch.setattr(remote_module, "aws_session", lambda profile, region: session)
+    said = []
+    remotesetup.prepare(layout, Config._from_dict({"remote": {"profile": "sandbox"}}), remotesetup.Choice(),
+                        say=said.append, config_path=tmp_path / "never.yaml")
+    assert "create_vpc" not in ec2.names() and not (tmp_path / "never.yaml").exists()
+    assert any("No subnet yet" in line for line in said)
+    with pytest.raises(remotesetup.SetupError, match="image"):
+        remotesetup.prepare(layout, Config._from_dict({"remote": {"profile": "sandbox"}}),
+                            remotesetup.Choice(image=True, agents=["codex"]), say=lambda _: None)

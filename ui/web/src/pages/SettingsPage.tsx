@@ -315,7 +315,12 @@ export function SettingsPage() {
           <div style={s.hint}>Validated like the file is on load before it is written. Known keys: {config.defaults.known_keys.join(', ')}.</div>
         </div>
       ) : (
-        <ConfigForm config={config} data={data} org={org} set={set} changed={changed} />
+        <ConfigForm config={config} data={data} org={org} set={set} changed={changed} onRemoteNetwork={(subnet, isPublic) => {
+          // Set up wrote them to the main config: read it again, or, with changes not saved, keep them in the form.
+          if (!dirty && !org) { void load(org); return; }
+          set(['remote', 'subnet'], subnet);
+          set(['remote', 'public_subnet'], isPublic);
+        }} />
       )}
 
       {/* Save and Discard stay in reach at the bottom of the window, with what is not saved yet. */}
@@ -337,8 +342,10 @@ export function SettingsPage() {
   );
 }
 
-function ConfigForm({ config, data, org, set, changed }: {
+function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
   config: ConfigResponse;
+  /** Set up made a network: its subnet, and whether it is public. */
+  onRemoteNetwork: (subnet: string, isPublic: boolean) => void;
   data: Data;
   org: string | null;
   set: (path: string[], value: unknown) => void;
@@ -845,8 +852,22 @@ function ConfigForm({ config, data, org, set, changed }: {
           (yours, or one Set up makes) are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
           Your folder and AWS access go to that account and region: check first that this fits your organisation's guidelines. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
-          {config.remote.profile && <> Made once in that account, with what costs only if you choose it: <RemoteSetup />. What cactus keeps there, and what it costs: <RemoteCleanup label="Clean up…" /></>}
         </div>
+        {config.remote.profile && (
+          <div style={{ ...s.card, padding: '12px 14px', marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+            <div style={{ minWidth: 0, flex: '1 1 320px' }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>The remote account <code style={s.mono}>{config.remote.profile}</code></div>
+              <div style={{ ...s.hint, marginTop: 2 }}>
+                Set up makes once what the sessions need there (free, unless you choose to keep what costs).
+                Clean up lists what cactus keeps there, with its cost, and removes it.
+              </div>
+            </div>
+            <div style={s.row}>
+              <RemoteSetup onNetwork={onRemoteNetwork} />
+              <RemoteCleanup />
+            </div>
+          </div>
+        )}
         <div style={GRID}>
           <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
             {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}

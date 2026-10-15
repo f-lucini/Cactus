@@ -12,7 +12,7 @@ import { useState } from 'react';
 import * as api from '../api';
 import { Button, Modal, colors, s } from '../ui';
 
-export function RemoteCleanup({ label = 'Clean up…' }: { label?: string }) {
+export function RemoteCleanup({ label = 'Clean up…', kind = 'outline' }: { label?: string; kind?: 'outline' | 'link' }) {
   const [open, setOpen] = useState(false);
   const [found, setFound] = useState<Awaited<ReturnType<typeof api.getRemoteLeftovers>> | null>(null);
   const [done, setDone] = useState<string[] | null>(null);
@@ -51,7 +51,7 @@ export function RemoteCleanup({ label = 'Clean up…' }: { label?: string }) {
   const removable = found?.items.filter((i) => i.removable) ?? [];
   return (
     <>
-      <Button kind="link" small onClick={look}>{label}</Button>
+      <Button kind={kind} small onClick={look}>{label}</Button>
       {open && (
         <Modal title="What cactus keeps for remote sessions" onClose={() => setOpen(false)} width={640}>
           {found && <p style={{ ...s.muted, marginBottom: 8 }}>Profile <code style={s.mono}>{found.profile}</code>, {found.region}.</p>}

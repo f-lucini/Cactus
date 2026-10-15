@@ -163,7 +163,8 @@ def test_set_up_runs_as_a_job_and_is_not_a_session(client, monkeypatch):
     shown = client.get("/api/remote/setup").json()
     assert shown["defaults"]["agents"] == ["codex"] and shown["job"] is None
     chosen = []
-    monkeypatch.setattr(remotesetup, "prepare", lambda layout, config, choice, say: chosen.append(choice) or {})
+    monkeypatch.setattr(remotesetup, "prepare",
+                        lambda layout, config, choice, say, config_path: chosen.append(choice) or {})
     assert client.post("/api/remote/setup", json={"network": "nowhere"}).status_code == 400
     assert client.post("/api/remote/setup", json={"network": "public", "image": True,
                                                   "agents": ["codex"]}).status_code == 200

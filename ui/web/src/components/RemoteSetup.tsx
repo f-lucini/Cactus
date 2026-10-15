@@ -1,8 +1,9 @@
 /**
  * Set up (Settings › Remote): what remote sessions need in the remote
  * account, made once rather than at a first start (src/remotesetup.py). The
- * network, the security group and the EC2 Instance Connect Endpoint cost
- * nothing and are kept. What costs is unticked by default: unticked, the NAT
+ * security group and the EC2 Instance Connect Endpoint cost nothing and are
+ * kept. A network of cactus's is an advanced option, closed by default: made,
+ * its subnet and public_subnet go into the settings (`onNetwork`). What costs is unticked by default: unticked, the NAT
  * gateway and the disk key are made for each session and deleted after it,
  * and each instance installs the tools itself instead of starting from an
  * image. The image's agents and tools start from the settings and can be
@@ -17,12 +18,13 @@ import { Button, Modal, colors, s } from '../ui';
 
 const AGENTS: [string, string][] = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['editor', "The editor's own CLI (Kiro, Cursor)"]];
 
-export function RemoteSetup() {
+export function RemoteSetup({ onNetwork }: { onNetwork?: (subnet: string, isPublic: boolean) => void }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<api.RemoteSetupState | null>(null);
   const [choice, setChoice] = useState<api.RemoteSetupChoice | null>(null);
   const [tools, setTools] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(false);
 
   const load = useCallback(async (fresh: boolean) => {
     try {
@@ -45,12 +47,21 @@ export function RemoteSetup() {
     const timer = window.setInterval(() => { void load(false); }, 3000);
     return () => window.clearInterval(timer);
   }, [open, running, load]);
+  // A network made by this run: the settings take its subnet (the server wrote it to the config file).
+  const [madeNetwork, setMadeNetwork] = useState(false);
+  useEffect(() => {
+    if (madeNetwork && !running && state?.job && !state.job.error && state.network) {
+      setMadeNetwork(false);
+      onNetwork?.(state.network.subnet, state.network.kind === 'public');
+    }
+  }, [madeNetwork, running, state, onNetwork]);
 
   const start = async () => {
     if (!choice) return;
     setError(null);
     try {
       await api.runRemoteSetup({ ...choice, tools: tools.split(',').map((x) => x.trim()).filter(Boolean) });
+      setMadeNetwork(choice.network !== 'config');
       await load(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -73,7 +84,7 @@ export function RemoteSetup() {
 
   return (
     <>
-      <Button kind="link" small onClick={() => { setOpen(true); void load(true); }}>Set up…</Button>
+      <Button kind="outline" small onClick={() => { setOpen(true); setAdvanced(false); void load(true); }}>Set up…</Button>
       {open && (
         <Modal title="Set up the remote account" onClose={() => setOpen(false)} width={680}>
           {!state && !error && <p style={s.hint}>Looking…</p>}
@@ -85,12 +96,20 @@ export function RemoteSetup() {
                 into anything made here: each session brings its own.
               </p>
               <div style={{ fontWeight: 600, margin: '6px 0' }}>Network</div>
-              {state.subnet && radio('config', <>Your subnet <code style={s.mono}>{state.subnet}</code> (config default)</>)}
-              {radio('public', <>A VPC of cactus's, public: the instance gets a public address while it runs, closed to the internet. Free.</>)}
-              {radio('private', <>A VPC of cactus's, private: the instance's way out is a NAT gateway.</>)}
-              {state.network && <div style={s.hint}>cactus's {state.network.kind} network exists: {state.network.vpc} ({state.network.subnet}).</div>}
-              {choice.network === 'private' && box(choice.keep_nat, (v) => set({ keep_nat: v }), 'Keep the NAT gateway',
-                'billed by the hour and by the GB, plus its Elastic IP. Unticked: made at each start, deleted once the work is back.')}
+              <div style={{ marginBottom: 6 }}>
+                {state.subnet ? <>The instances go in <code style={s.mono}>{state.subnet}</code> (remote.subnet).</>
+                  : <span style={{ color: colors.warning }}>No subnet yet: set remote.subnet, or make a network of cactus's below.</span>}
+              </div>
+              <details open={advanced || choice.network !== 'config'} onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>
+                <summary style={{ cursor: 'pointer', color: colors.muted, fontWeight: 600, margin: '2px 0 6px' }}>Advanced: a network of cactus's (optional)</summary>
+                {radio('config', <>None: {state.subnet ? <>your subnet <code style={s.mono}>{state.subnet}</code> (config default)</> : 'remote.subnet, once set (config default)'}</>)}
+                {radio('public', <>A VPC of cactus's, public: the instance gets a public address while it runs, closed to the internet. Free.{state.suggested_network === 'public' ? ' (as remote.public_subnet says)' : ''}</>)}
+                {radio('private', <>A VPC of cactus's, private: the instance's way out is a NAT gateway.{state.suggested_network === 'private' ? ' (as remote.public_subnet says)' : ''}</>)}
+                {state.network && <div style={s.hint}>cactus's {state.network.kind} network exists: {state.network.vpc} ({state.network.subnet}).</div>}
+                {choice.network !== 'config' && <div style={s.hint}>Its subnet and remote.public_subnet go into your settings.</div>}
+                {choice.network === 'private' && box(choice.keep_nat, (v) => set({ keep_nat: v }), 'Keep the NAT gateway',
+                  'billed by the hour and by the GB, plus its Elastic IP. Unticked: made at each start, deleted once the work is back.')}
+              </details>
               <div style={{ fontWeight: 600, margin: '10px 0 6px' }}>What costs (unticked: made for each session, deleted after it)</div>
               {box(choice.keep_disk_key, (v) => set({ keep_disk_key: v }), 'Keep a disk key',
                 'about 1 USD a month. Unticked: each session gets a KMS key of its own, deleted with its instance.')}
@@ -123,7 +142,8 @@ export function RemoteSetup() {
           {error && <div style={{ ...s.hint, color: colors.danger }}>{error}</div>}
           <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 10 }}>
             <Button onClick={() => setOpen(false)}>Close</Button>
-            <Button kind="primary" disabled={!choice || running || (choice.image && choice.agents.length === 0)} onClick={start}>
+            <Button kind="primary" disabled={!choice || running || (choice.image && choice.agents.length === 0)
+              || (choice.image && choice.network === 'config' && !state?.subnet)} onClick={start}>
               {running ? 'Setting up…' : 'Set up'}
             </Button>
           </div>

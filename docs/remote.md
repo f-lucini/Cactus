@@ -27,17 +27,17 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
 
 ### Set up
 
-*Settings › Remote › Set up…* (or `cactus setup remote --prepare`) makes once, before any start, what remote sessions need in the account of `remote.profile`. It shows what it will make, and makes nothing until you confirm.
+*Settings › Remote*, *The remote account › Set up…* (or `cactus setup remote --prepare`) makes once, before any start, what remote sessions need in the account of `remote.profile`. It shows what it will make, and makes nothing until you confirm. *Clean up…*, beside it, lists what is there and removes it.
 
 | What | Cost | By default |
 |---|---|---|
 | The security group and the VPC's EC2 Instance Connect Endpoint | None | Made, kept |
-| A network of cactus's (a VPC, an internet gateway, a subnet), when you name no subnet: public, the instance getting a public address while it runs; or private, the instance going out through a NAT gateway | None | Made, kept (public or private as `remote.public_subnet` says) |
+| A network of cactus's (a VPC, an internet gateway, a subnet): public, the instance getting a public address while it runs; or private, the instance going out through a NAT gateway | None | Not made: only from *Advanced* (`--network public\|private`); once made, kept, and its subnet and `remote.public_subnet` written to your settings |
 | The NAT gateway of a private network | By the hour, and by the GB it carries, with its Elastic IP | Not kept: made at each start, deleted once the session's work is back (or its instance terminated) and no other session needs it |
 | A disk key | About 1 USD a month | Not kept: each session gets its own, scheduled for deletion with its instance |
 | An image (AMI) with Docker, the Dev Containers CLI and the tools images already in it | Its snapshot, by the GB-month | Not built: each instance installs them at its start, some minutes |
 
-The image's tools images are those of the agents and `tools` of your settings, preselected in the window and editable. It holds nothing of yours: no folder, credential, key or login; each session's instance still gets its own SSH key, its checks, the folder and the secrets when it starts. A session whose agent or tools the image does not have, or a newer cactus whose tools image changed, builds it at the start as without an image (the plan says so): *Set up* builds the image again. With `remote.subnet` empty, the instances go in cactus's network. [Clean up](#what-stays-in-the-account) removes all of it.
+The image's tools images are those of the agents and `tools` of your settings, preselected in the window and editable. It holds nothing of yours: no folder, credential, key or login; each session's instance still gets its own SSH key, its checks, the folder and the secrets when it starts. A session whose agent or tools the image does not have, or a newer cactus whose tools image changed, builds it at the start as without an image (the plan says so): *Set up* builds the image again. [Clean up](#what-stays-in-the-account) removes all of it.
 
 ### A public subnet
 

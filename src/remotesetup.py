@@ -5,11 +5,13 @@ would otherwise make or the user would have to bring.
 
 What it makes, in the account and region of `remote.profile`:
 
-- **A network of cactus's**, when the user names no subnet: a VPC with one
-  subnet in a zone that offers the instance type, either public (an internet
-  gateway, the instance gets a public address while it runs: no NAT to pay)
-  or private (the instance's way out a NAT gateway in a public subnet beside
-  it). Free, kept.
+- **A network of cactus's**, only when asked (an advanced option: by default
+  Set up makes no network, and the user's `remote.subnet` is used): a VPC
+  with one subnet in a zone that offers the instance type, either public (an
+  internet gateway, the instance gets a public address while it runs: no NAT
+  to pay) or private (the instance's way out a NAT gateway in a public subnet
+  beside it). Free, kept; its subnet and `public_subnet` are then written to
+  the settings.
 - **The security group and the VPC's EC2 Instance Connect Endpoint**
   (remote.py): free, kept.
 - **What costs, only when the user ticks it** (unticked by default):
@@ -453,6 +455,32 @@ def network_of(record: dict[str, Any]) -> Optional[dict[str, Any]]:
     return network if isinstance(network, dict) and network.get("vpc") else None
 
 
+def cactus_network(remote: Any, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """cactus's network when the settings' subnet is its subnet (Set up writes it there), else None: the user's."""
+    network = network_of(record)
+    return network if network and remote.subnet == network.get("subnet") else None
+
+
+def write_network_settings(config_path: Path, subnet: str, public: bool) -> None:
+    """remote.subnet and remote.public_subnet in the config file, for the network Set up made."""
+    import yaml
+
+    from .config import parse_remote
+
+    data: dict[str, Any] = {}
+    if config_path.is_file() and not config_path.is_symlink():
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise SetupError(f"{config_path} is not a YAML mapping: set remote.subnet to {subnet} yourself")
+    remote = data.get("remote") if isinstance(data.get("remote"), dict) else {}
+    remote.update({"subnet": subnet, "public_subnet": public})
+    parse_remote(remote)
+    data["remote"] = remote
+    config_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write(config_path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True),
+                 0o600)
+
+
 def network_resources(session: Any, config: Config, network: Optional[dict[str, Any]], say: Say) -> Any:
     """The security group and the endpoint (made when missing), for the config's subnet or cactus's network."""
     from . import remote as rm
@@ -469,8 +497,12 @@ def network_resources(session: Any, config: Config, network: Optional[dict[str, 
     return rm.Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, ssh_from=ssh_from)
 
 
-def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print) -> dict[str, Any]:
-    """Set up: the network, the group and the endpoint, then what costs among what the user ticked."""
+def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print,
+            config_path: Optional[Path] = None) -> dict[str, Any]:
+    """
+    Set up: the network when asked (written to the settings in `config_path`),
+    the group and the endpoint, then what costs among what the user ticked.
+    """
     from . import remote as rm
     from .diskkey import DiskKeyError, ensure
 
@@ -484,17 +516,29 @@ def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print) ->
     record = load_record(layout, remote.profile, region)
     record["account"] = session.client("sts").get_caller_identity()["Account"]
     network = network_of(record)
-    if choice.network in NETWORKS and (network is None or network.get("kind") != choice.network):
-        if network is not None:
+    if choice.network in NETWORKS:
+        if network is not None and network.get("kind") != choice.network:
             raise SetupError(f"cactus's network here is {network['kind']} ({network['vpc']}): Clean up removes it "
                              f"before another is made")
-        network = make_network(ec2, choice.network, remote.instance_type, say)
-        record["network"] = network
-        save_record(layout, remote.profile, region, record)
-    elif choice.network == "config":
-        network = None
-    say("  The security group and the EC2 Instance Connect Endpoint (free, kept)...")
-    network_resources(session, config, network, say)
+        if network is None:
+            network = make_network(ec2, choice.network, remote.instance_type, say)
+            record["network"] = network
+            save_record(layout, remote.profile, region, record)
+        remote.subnet, remote.public_subnet = network["subnet"], network["kind"] == "public"
+        if config_path is not None:
+            write_network_settings(config_path, network["subnet"], network["kind"] == "public")
+            say(f"  Settings: remote.subnet {network['subnet']}, remote.public_subnet "
+                f"{str(network['kind'] == 'public').lower()}.")
+    else:
+        network = cactus_network(remote, record)
+    if remote.subnet:
+        say("  The security group and the EC2 Instance Connect Endpoint (free, kept)...")
+        network_resources(session, config, network, say)
+    elif choice.image:
+        raise SetupError("the image is built in a subnet: set remote.subnet, or make a network (Advanced)")
+    else:
+        say("  No subnet yet (remote.subnet): the security group and the endpoint are made at the first start, or "
+            "here once a subnet is set.")
     if network and network.get("kind") == "private":
         network["nat_kept"] = choice.keep_nat
         if choice.keep_nat:
@@ -532,9 +576,9 @@ def describe(layout: Layout, config: Config, region: str) -> dict[str, Any]:
     return {
         "profile": config.remote.profile, "region": region, "subnet": config.remote.subnet,
         "network": network, "image": record.get("image"), "disk_key": record.get("disk_key"),
-        "defaults": {"network": "config" if config.remote.subnet else
-                     (network or {}).get("kind") or ("public" if config.remote.public_subnet else "private"),
-                     "agents": agents, "tools": list(config.tools or [])},
+        # No network is made unless the user opens the advanced part and asks for one.
+        "defaults": {"network": "config", "agents": agents, "tools": list(config.tools or [])},
+        "suggested_network": "public" if config.remote.public_subnet else "private",
     }
 
 

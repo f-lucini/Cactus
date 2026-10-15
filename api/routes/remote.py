@@ -293,7 +293,8 @@ SETUP_JOB = "setup"
 
 
 class SetupRequest(BaseModel):
-    network: str = Field("config", description="config (remote.subnet as it is), public or private: a VPC of cactus's")
+    network: str = Field("config", description="config (remote.subnet as it is, the default), or public or private: "
+                                               "a VPC of cactus's, whose subnet goes into the settings")
     keep_nat: bool = Field(False, description="Keep the private network's NAT gateway (billed by the hour)")
     keep_disk_key: bool = Field(False, description="Keep a disk key (about 1 USD a month)")
     image: bool = Field(False, description="Build an image with the tools preinstalled (its snapshot is billed)")
@@ -330,5 +331,9 @@ def run_setup(request: SetupRequest) -> dict[str, Any]:
         if any(job.running for job in _jobs.values()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="a remote session is busy: set up once "
                                                                              "it is done")
-    _run(SETUP_JOB, "setup", lambda say: {"record": prepare(_layout(), config, choice, say)})
+    from cactus.config import DEFAULT_CONFIG_PATH
+
+    # A network made here goes into the settings: remote.subnet and remote.public_subnet.
+    _run(SETUP_JOB, "setup", lambda say: {"record": prepare(_layout(), config, choice, say,
+                                                            config_path=DEFAULT_CONFIG_PATH)})
     return {"status": "setting up"}

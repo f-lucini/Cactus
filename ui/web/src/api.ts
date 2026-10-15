@@ -373,6 +373,8 @@ export interface RemoteSetupState {
   image: { id: string; built_at: string; sets: string[][]; tools: string[] } | null;
   disk_key: string | null;
   defaults: { network: string; agents: string[]; tools: string[] };
+  /** The kind a network of cactus's would be, from remote.public_subnet (the advanced part's preselection). */
+  suggested_network: string;
   job: { action: string; lines: string[]; running: boolean; error: string | null } | null;
 }
 

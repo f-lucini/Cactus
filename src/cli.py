@@ -405,8 +405,8 @@ def build_parser() -> argparse.ArgumentParser:
                             "network with --network, the endpoint; with --keep-nat, --keep-disk-key, --image what "
                             "costs, kept)")
     setup.add_argument("--network", choices=("config", "public", "private"),
-                       help="setup remote --prepare: remote.subnet as it is, or a VPC of cactus's, public or private "
-                            "(default: what the settings say)")
+                       help="setup remote --prepare: remote.subnet as it is (default), or a VPC of cactus's, public or "
+                            "private, whose subnet is then written to the config")
     setup.add_argument("--keep-nat", action="store_true",
                        help="setup remote --prepare: keep the private network's NAT gateway (else one per start)")
     setup.add_argument("--keep-disk-key", action="store_true",
@@ -919,7 +919,7 @@ def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:
     layout = Layout()
     found = describe(layout, loaded, _region_of(loaded.remote))
     agents = [a.strip() for a in args.image_agents.split(",")] if args.image_agents else found["defaults"]["agents"]
-    choice = Choice(network=args.network or found["defaults"]["network"], keep_nat=args.keep_nat,
+    choice = Choice(network=args.network or "config", keep_nat=args.keep_nat,
                     keep_disk_key=args.keep_disk_key, image=args.image, agents=agents,
                     tools=found["defaults"]["tools"])
     network = {"config": f"your subnet {loaded.remote.subnet or '(none set)'}",
@@ -938,7 +938,8 @@ def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:
         print("Nothing made.")
         return 1
     try:
-        prepare(layout, loaded, choice)
+        from .config import DEFAULT_CONFIG_PATH
+        prepare(layout, loaded, choice, config_path=Path(args.config) if args.config else DEFAULT_CONFIG_PATH)
     except (RemoteError, SetupError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
