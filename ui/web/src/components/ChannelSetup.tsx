@@ -1,10 +1,11 @@
 /**
- * Pairing Telegram, setting up the authenticator app and pairing the companion,
- * from Settings: what `cactus channel setup [--totp]` and `cactus channel
- * companion` do on a terminal. The bot's token is sent once and never shown
- * again; the authenticator's key is shown once and kept only when a code from
- * the app matches it; the companion's code holds the key that makes a sign-in
- * request valid, so it is shown on this screen only, to be scanned.
+ * Pairing Telegram, setting up the authenticator app, the companion's page and
+ * its pairing, from Settings: what `cactus channel setup [--totp]` and `cactus
+ * channel companion [--page]` do on a terminal. The bot's token is sent once
+ * and never shown again; the authenticator's key is shown once and kept only
+ * when a code from the app matches it; the companion's code holds the key that
+ * makes a sign-in request valid, so it is shown on this screen only, to be
+ * scanned.
  */
 
 import { useState } from 'react';
@@ -12,12 +13,14 @@ import { useState } from 'react';
 import * as api from '../api';
 import { Button, colors, s } from '../ui';
 
-export function ChannelSetup({ paired, authenticator, companion, companionPaired }: {
+export function ChannelSetup({ paired, authenticator, companion, companionPaired, sessionBots }: {
   paired: boolean;
   authenticator: boolean;
-  /** channel.companion as it stands (unsaved changes included): the Mini App link. */
+  /** channel.companion as it stands (unsaved changes included): the address of the companion's page. */
   companion: string | null;
   companionPaired: boolean;
+  /** The session bots made so far (one per remote session running at once). */
+  sessionBots: string[];
 }) {
   const [isPaired, setPaired] = useState(paired);
   const [hasAuthenticator, setAuthenticator] = useState(authenticator);
@@ -57,6 +60,19 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
   const showCompanion = (newKey: boolean) => run(async () => {
     setCompanionCode(await api.pairCompanion(newKey));
     setCompanion(true);
+  });
+
+  const getPage = () => run(async () => {
+    const page = await api.companionPage();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([page.html], { type: 'text/html' }));
+    link.download = 'index.html';
+    link.click();
+    URL.revokeObjectURL(link.href);
+    setNote((page.sent ? 'Downloaded, and sent to your cactus chat. ' : 'Downloaded. ')
+      + "In Telegram, open @BotFather's Mini App: make a bot for the page (its token is not needed), open it, "
+      + 'Serverless: turn it on, Mini App Files: upload index.html. Set the address it shows as channel.companion, '
+      + 'save, then Pair the companion.');
   });
 
   return (
@@ -122,8 +138,9 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
       )}
       <div style={{ ...s.row, flexWrap: 'wrap', marginTop: 8 }}>
         <span style={{ fontSize: 13 }}>
-          {hasCompanion ? 'Companion paired.' : 'No companion yet'}{companion ? '' : ' (set channel.companion first)'}
+          {hasCompanion ? 'Companion paired.' : 'No companion yet'}{companion ? '' : ' (host its page, then set channel.companion)'}
         </span>
+        {isPaired && <Button kind="link" small disabled={busy} onClick={getPage}>Get its page</Button>}
         {!companionCode && isPaired && companion && (
           <>
             <Button kind="outline" small disabled={busy} onClick={() => showCompanion(false)}>
@@ -136,7 +153,8 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
       {companionCode && (
         <div style={{ marginTop: 8 }}>
           <div style={s.hint}>
-            In Telegram, open the companion ({companion}), tap <b>Pair</b> and scan this code. It then shows
+            In Telegram, in your cactus chat (@{companionCode.bot}), tap <b>Pair</b> (or <b>Companion</b> in the
+            chat&apos;s menu), then <b>Pair: scan the code</b>, and scan this one. It then shows
             {' '}<b>{companionCode.fingerprint}</b>: the same as here.
             {companionCode.created ? ' A new key: a companion paired before has to scan it again.' : ''}
             {' '}Keep it to yourself: it makes a sign-in request valid.
@@ -144,11 +162,17 @@ export function ChannelSetup({ paired, authenticator, companion, companionPaired
           <img alt="QR code that pairs the companion" style={{ width: 240, height: 240, background: '#fff', padding: 6, marginTop: 6 }}
             src={`data:image/svg+xml;utf8,${encodeURIComponent(companionCode.qr_svg)}`} />
           <div style={s.hint}>
-            Portals: {companionCode.portals.join(', ')}. Replies go to @{companionCode.bot}.
+            Portals: {companionCode.portals.join(', ')}.
           </div>
           <Button kind="link" small onClick={() => setCompanionCode(null)}>Hide it</Button>
         </div>
       )}
+      <div style={s.hint}>
+        {sessionBots.length
+          ? `Session bots: ${sessionBots.map((b) => `@${b}`).join(', ')}. A remote session gets one of its own.`
+          : 'Remote sessions each get a bot of their own, made by your cactus bot (its Bot Management Mode on) the '
+            + 'first time one is needed: you confirm it in Telegram.'}
+      </div>
       {note && <div style={{ ...s.hint, color: colors.success }}>{note}</div>}
       {error && <div style={{ ...s.hint, color: colors.danger }}>{error}</div>}
     </div>

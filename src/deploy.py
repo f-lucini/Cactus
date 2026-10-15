@@ -73,10 +73,9 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
 REMOTE_TEMPLATE = TEMPLATES_DIR / "cactus-remote-host.yaml"
-COMPANION_TEMPLATE = TEMPLATES_DIR / "cactus-companion.yaml"
+# The stack of the companion's AWS hosting, which earlier versions made: only removed now (its page is on
+# Telegram Serverless, docs/design/remote.md).
 COMPANION_STACK = "cactus-companion"
-COMPANION_DIR = Path(__file__).resolve().parents[1] / "companion"
-COMPANION_FILES = {"index.html": "text/html; charset=utf-8", "companion.js": "text/javascript; charset=utf-8"}
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -1287,32 +1286,12 @@ def trust_remote(session: Any, deployed: DeployedRole, arn: str, sleep: Callable
 # --- the companion's hosting ----------------------------------------------------------
 
 
-def deploy_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
-                     stack_name: str = COMPANION_STACK) -> str:
-    """
-    `cactus setup remote --companion`: the companion's two files in a private
-    bucket of the session's account, served by CloudFront only
-    (templates/cactus-companion.yaml); made the first time, the files sent
-    again every time. Returns the address BotFather takes.
-    """
-    from botocore.exceptions import ClientError
-
-    cfn = session.client("cloudformation")
-    deploy_stack(cfn, stack_name, _read(COMPANION_TEMPLATE), {}, sleep)
-    outputs = {o["OutputKey"]: o["OutputValue"] for o in (_stack(cfn, stack_name) or {}).get("Outputs", [])}
-    s3 = session.client("s3")
-    try:
-        for name, kind in COMPANION_FILES.items():
-            s3.put_object(Bucket=outputs["BucketName"], Key=name, Body=_read(COMPANION_DIR / name).encode("utf-8"),
-                          ContentType=kind, CacheControl="no-cache")
-    except (ClientError, KeyError) as e:
-        raise SetupError(f"{stack_name}: the companion's files could not be sent: {e}") from e
-    return outputs["Url"]
-
-
 def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
                      stack_name: str = COMPANION_STACK) -> bool:
-    """The companion's hosting deleted: its bucket emptied (every version), then its stack. False if there was none."""
+    """
+    The companion's AWS hosting of earlier versions deleted: its bucket
+    emptied (every version), then its stack. False if there was none.
+    """
     from botocore.exceptions import ClientError
 
     cfn = session.client("cloudformation")

@@ -946,7 +946,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
         </div>
         <ChannelSetup paired={!!config.channel.paired} authenticator={!!config.channel.authenticator}
           companion={String(getPath(data, ['channel', 'companion']) ?? config.channel.companion ?? '') || null}
-          companionPaired={!!config.channel.companion_paired} />
+          companionPaired={!!config.channel.companion_paired} sessionBots={config.channel.session_bots ?? []} />
         <div style={GRID}>
           <Field label="channel.type" hint="Empty: no channel.">
             {(id) => (
@@ -967,8 +967,8 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
             {bool(['channel', 'voice'], config.channel.voice)}
           </Field>
-          <Field label="channel.companion" hint="The companion's Mini App link, from BotFather (/newapp): where a remote session asks for your AWS sign-in (remote.mobile_signin).">
-            {text(['channel', 'companion'], config.channel.companion || 'https://t.me/<bot>/<app>', { mono: true })}
+          <Field label="channel.companion" hint="The address of the companion's page on Telegram Serverless, as BotFather shows it (Get its page, above): where your cactus bot opens the AWS sign-in a remote session asks for (remote.mobile_signin).">
+            {text(['channel', 'companion'], config.channel.companion || 'https://app<id>.tgcloud.ai/', { mono: true })}
           </Field>
         </div>
       </Section>

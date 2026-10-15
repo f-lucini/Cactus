@@ -128,9 +128,9 @@ CHANNEL_TELEGRAM = "telegram"
 # so the config never accepts one there is no code for.
 CHANNEL_TITLES = {CHANNEL_TELEGRAM: "Telegram"}
 CHANNEL_TYPES = tuple(CHANNEL_TITLES)
-# `channel.companion`: the Mini App link of the companion (companion.py), as
-# BotFather gives it (https://t.me/<bot>/<app>).
-COMPANION_LINK_PATTERN = re.compile(r"^https://t\.me/[A-Za-z][A-Za-z0-9_]{3,31}/[A-Za-z0-9_]{3,64}$")
+# `channel.companion`: the address of the companion's page (companion.py), on Telegram Serverless, as BotFather
+# shows it: Telegram's own hosting, which only the user's Telegram account changes (docs/design/remote.md).
+COMPANION_PAGE_PATTERN = re.compile(r"^https://app[A-Za-z0-9_-]{1,40}\.tgcloud\.ai/$")
 # `update_check:`: once a day the Web UI's server (and `cactus start`, in the
 # background) asks GitHub for the latest release (updates.py): an anonymous
 # GET that sends nothing about the user or the sessions. On by default, since
@@ -494,9 +494,9 @@ class ChannelConfig:
     so the channel's account alone cannot approve one; unset, it is on as
     soon as an authenticator is set up (`totp_on`). `voice`: a remote
     session takes voice messages, transcribed on its instance and confirmed
-    by the user before they reach the agent. `companion`: the link of the
-    Telegram Mini App a remote session asks for an AWS sign-in on
-    (`remote.mobile_signin`).
+    by the user before they reach the agent. `companion`: the address of the
+    companion's page, hosted on Telegram Serverless, which the cactus bot opens
+    for an AWS sign-in a remote session asks for (`remote.mobile_signin`).
     """
 
     type: Optional[str] = None
@@ -2231,9 +2231,9 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
     companion = value.get("companion")
-    if companion is not None and (not isinstance(companion, str) or not COMPANION_LINK_PATTERN.match(companion)):
-        raise ValueError("channel.companion must be the companion's Mini App link, https://t.me/<bot>/<app> "
-                         "(BotFather, /newapp)")
+    if companion is not None and (not isinstance(companion, str) or not COMPANION_PAGE_PATTERN.match(companion)):
+        raise ValueError("channel.companion must be the address of the companion's page on Telegram Serverless, "
+                         "https://app<id>.tgcloud.ai/ (BotFather shows it; docs/telegram.md)")
     channel.companion = companion or None
     return channel
 

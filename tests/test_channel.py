@@ -214,7 +214,7 @@ class TestStore:
         assert store.secret(PROVIDER) == TOKEN and store.pairing(PROVIDER) == PAIRING
         assert store.totp_seed() == RFC_SEED and store.totp_last_step() == 5
         assert (tmp_path / "channel" / "telegram-token").stat().st_mode & 0o777 == 0o600
-        assert sorted(store.files(PROVIDER)) == ["telegram-token", "telegram.json", "totp-seed"]
+        assert store.totp_seed_file() == tmp_path / "channel" / "totp-seed"
         assert store.paired(PROVIDER) and isinstance(connect("telegram", store), TelegramMessenger)
         store.save_totp_seed(totp.new_seed())
         assert store.totp_last_step() is None  # a new seed starts over

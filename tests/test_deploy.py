@@ -719,23 +719,7 @@ class FindCfn:
 
 
 class TestCompanionHosting:
-    def test_made_then_its_files_sent(self):
-        sent = []
-
-        class Cfn(FakeCfn):
-            def describe_stacks(self, StackName):
-                described = super().describe_stacks(StackName)["Stacks"][0]
-                described["Outputs"] = [{"OutputKey": "Url", "OutputValue": "https://d111111abcdef8.cloudfront.net/"},
-                                        {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]
-                return {"Stacks": [described]}
-
-        cfn = Cfn()
-        s3 = SimpleNamespace(put_object=lambda **kw: sent.append((kw["Key"], kw["ContentType"], kw["Body"][:15])))
-        session = SimpleNamespace(client=lambda name: {"cloudformation": cfn, "s3": s3}[name])
-        assert deploy.deploy_companion(session, sleep=lambda _: None) == "https://d111111abcdef8.cloudfront.net/"
-        assert [c[1] for c in cfn.calls if c[0] == "create_stack"] == ["cactus-companion"]
-        assert sent == [("index.html", "text/html; charset=utf-8", b"<!doctype html>"),
-                        ("companion.js", "text/javascript; charset=utf-8", b"/*\n * The cactu")]
+    """The AWS hosting earlier versions made: only removed now."""
 
     def test_removed_with_every_version_of_its_files(self):
         deleted, stacks = [], {"cactus-companion": {"StackStatus": "CREATE_COMPLETE", "Outputs": [

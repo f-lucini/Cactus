@@ -1,8 +1,10 @@
 """
-The companion (companion/index.html) in a real Chromium: pairing, a request,
-the sign-in and the sealed reply, with Telegram's WebApp object and IAM
-Identity Center's OIDC endpoints faked, and the reply opened by companion.py,
-so the two sides are checked to speak the same format. No server, no network.
+The companion (the one file companion.page() makes) in a real Chromium:
+pairing, a request, the sign-in and the sealed reply, with Telegram's WebApp
+object and IAM Identity Center's OIDC endpoints faked, and the reply opened
+by companion.py, so the two sides are checked to speak the same format, and
+the page's own content security policy is the one in force. No server, no
+network.
 """
 
 import base64
@@ -20,9 +22,9 @@ from cactus.companion import Pairing, open_reply, request_payload, session_key
 
 pytestmark = pytest.mark.ui
 
-PAGE_DIR = Path(__file__).resolve().parents[2] / "companion"
 START = "https://d-1234567890.awsapps.com/start"
-ORIGIN = "https://companion.example"
+ORIGIN = "https://app1234.tgcloud.ai"
+SESSION_BOT = "acme_cactus_s1_bot"
 
 # Telegram's WebApp, as much as the companion uses: storage kept in localStorage (it survives a reload).
 FAKE_TELEGRAM = """
@@ -33,9 +35,10 @@ const storage = {
   setItem: (k, v, cb) => { localStorage.setItem('tg:' + k, v); cb(null, true); },
   removeItem: (k, cb) => { localStorage.removeItem('tg:' + k); cb(null, true); },
 };
+const old = params.get('old') === '1';  // a Telegram from before Bot API 9.0: no storage for Mini Apps
 window.Telegram = { WebApp: {
-  initData: 'query_id=x', initDataUnsafe: { start_param: params.get('startapp') || undefined },
-  version: '9.1', platform: 'test', isVersionAtLeast: () => true,
+  initData: 'query_id=x', initDataUnsafe: {},
+  version: old ? '8.0' : '9.1', platform: 'test', isVersionAtLeast: () => !old,
   ready() {}, expand() {}, SecureStorage: storage, DeviceStorage: storage,
   showScanQrPopup(options, callback) { callback(window.__scan); },
   showConfirm(message, callback) { callback(true); },
@@ -55,9 +58,10 @@ def page(browser):
     seen = {"register": [], "token": []}
 
     def page_files(route):
-        name = urllib.parse.urlsplit(route.request.url).path.lstrip("/") or "index.html"
-        kind = "text/html" if name.endswith(".html") else "text/javascript"
-        route.fulfill(body=(PAGE_DIR / name).read_text(), content_type=kind)
+        if urllib.parse.urlsplit(route.request.url).path in ("", "/"):
+            route.fulfill(body=companion.page(), content_type="text/html")
+        else:
+            route.fulfill(status=404, body="")
 
     def oidc(route):
         body = json.loads(route.request.post_data or "{}")
@@ -85,8 +89,8 @@ def page(browser):
 
 
 def pair(page, tmp_path) -> Pairing:
-    pairing = Pairing.create(tmp_path, [(START, "eu-west-1")], "acme_cactus_bot")
-    page.goto(f"{ORIGIN}/index.html")
+    pairing = Pairing.create(tmp_path, [(START, "eu-west-1")])
+    page.goto(f"{ORIGIN}/")
     page.wait_for_selector("#not-paired:not([hidden])")
     page.evaluate("(text) => { window.__scan = text; }", pairing.text())
     page.click("#scan")
@@ -102,10 +106,10 @@ def pair(page, tmp_path) -> Pairing:
 def test_pairing_a_request_and_a_sealed_sign_in(page, tmp_path):
     pairing = pair(page, tmp_path)
     nonce = os.urandom(16)
-    payload = request_payload(pairing.key, nonce, datetime.now(timezone.utc) + timedelta(hours=8), 0)
-    page.goto(f"{ORIGIN}/index.html?startapp={payload}")
+    payload = request_payload(pairing.key, nonce, datetime.now(timezone.utc) + timedelta(hours=8), 0, SESSION_BOT)
+    page.goto(companion.request_url(f"{ORIGIN}/", payload))
     page.wait_for_selector("#request:not([hidden])")
-    assert page.inner_text("#request-phrase") == "green kettle"
+    assert page.inner_text("#request-phrase") == "green kettle" and SESSION_BOT in page.inner_text("#request-detail")
     page.click("#signin")
     page.wait_for_selector("#redirect:not([hidden])")
     registered = page.seen["register"][0]
@@ -130,13 +134,23 @@ def test_pairing_a_request_and_a_sealed_sign_in(page, tmp_path):
     assert len(reply) <= companion.MAX_REPLY_CHARS
     cache = open_reply(session_key(pairing.key, nonce), nonce, reply)
     assert cache["accessToken"] == "access-1" and cache["refreshToken"] == "refresh-1" and cache["startUrl"] == START
+    page.click("#reply-chat")
+    assert page.evaluate("window.__opened").pop() == f"https://t.me/{SESSION_BOT}"  # the session's own chat
     assert page.evaluate("localStorage.getItem('tg:cactus_flow')") is None  # nothing of the sign-in kept
 
 
 def test_a_request_from_elsewhere_opens_nothing(page, tmp_path):
     pair(page, tmp_path)
-    forged = request_payload(os.urandom(32), os.urandom(16), datetime.now(timezone.utc) + timedelta(hours=1), 0)
-    page.goto(f"{ORIGIN}/index.html?startapp={forged}")
+    forged = request_payload(os.urandom(32), os.urandom(16), datetime.now(timezone.utc) + timedelta(hours=1), 0,
+                             SESSION_BOT)
+    page.goto(companion.request_url(f"{ORIGIN}/", forged))
     page.wait_for_selector("#error:not([hidden])")
     assert "did not come from the computer" in page.inner_text("#error")
     assert page.is_hidden("#request") and not page.seen["register"]
+
+
+def test_without_the_bots_storage_nothing_is_kept_in_the_page(page):
+    page.goto(f"{ORIGIN}/?old=1")
+    page.wait_for_selector("#error:not([hidden])")
+    assert "update Telegram" in page.inner_text("#error")
+    assert page.evaluate("localStorage.length") == 0  # never the page's own storage, which other bots share

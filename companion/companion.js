@@ -5,12 +5,15 @@
  * session, which reads it from its own chat. src/companion.py is the other
  * side: the formats here and there are the same.
  *
+ * - It opens only from the cactus bot's buttons, sent by the computer: the
+ *   storage below is the cactus bot's, which no other bot's page can read.
  * - Pairing: a QR code on the computer's screen (scanned with Telegram's own
- *   scanner) gives the shared key, the portals and the session chat's bot. It
- *   is kept in Telegram's SecureStorage (the device's keychain) when there is
- *   one, else in its DeviceStorage.
- * - A request (the link's startapp, 64 characters) is accepted only with a
- *   valid HMAC of that key: a link from anyone else opens nothing.
+ *   scanner) gives the shared key and the portals. It is kept in Telegram's
+ *   SecureStorage (the device's keychain) when there is one, else in its
+ *   DeviceStorage; never in this page's localStorage, which any bot opening
+ *   the same page would share.
+ * - A request (the button's `r`, or pasted) is accepted only with a valid
+ *   HMAC of that key: a request from anyone else opens nothing.
  * - The portal opened is the paired one, never one from a message; the
  *   verifier never leaves this page; the reply is sealed (AES-256-GCM) with
  *   the key derived for that session alone.
@@ -20,7 +23,8 @@
 "use strict";
 
 (() => {
-  const VERSION = 1;
+  const VERSION = 2;
+  const MAC_BYTES = 16;
   const REQUEST_LABEL = "cactus companion request v1";
   const SEAL_INFO = "cactus companion seal v1";
   const PAIR_PREFIX = "cactus-pair:";
@@ -64,7 +68,7 @@
     try { await action(); } catch (e) { fail(e); }
   };
 
-  // --- storage: SecureStorage (keychain), else DeviceStorage, else this page's localStorage ------
+  // --- storage: the bot's SecureStorage (keychain), else its DeviceStorage; never localStorage ------
 
   function store() {
     const ok = (name) => tg && tg[name] && tg.isVersionAtLeast && tg.isVersionAtLeast("9.0");
@@ -75,11 +79,8 @@
     });
     if (ok("SecureStorage")) return wrap(tg.SecureStorage);
     if (ok("DeviceStorage")) return wrap(tg.DeviceStorage);
-    return {
-      get: async (k) => localStorage.getItem(k),
-      set: async (k, v) => localStorage.setItem(k, v),
-      remove: async (k) => localStorage.removeItem(k),
-    };
+    const none = async () => { throw new Error("This Telegram keeps no data for Mini Apps: update Telegram."); };
+    return { get: none, set: none, remove: none };
   }
   const storage = store();
   async function loadPairing() {
@@ -118,12 +119,11 @@
     const data = JSON.parse(text.slice(PAIR_PREFIX.length));
     const key = unb64u(String(data.k || ""));
     const portals = Array.isArray(data.p) ? data.p : [];
-    if (data.v !== VERSION || key.length !== 32 || !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(String(data.b || ""))
-        || !portals.length || portals.length > 32
+    if (data.v !== VERSION || key.length !== 32 || !portals.length || portals.length > 32
         || !portals.every((p) => Array.isArray(p) && /^https:\/\/[^\s/]+\/[^\s]*$/.test(p[0]) && /^[a-z]{2}(-[a-z]+)+-\d$/.test(p[1]))) {
       throw new Error("This code could not be read: show it again on your computer.");
     }
-    return { k: b64u(key), b: data.b, p: portals.map((p) => [String(p[0]), String(p[1])]) };
+    return { k: b64u(key), p: portals.map((p) => [String(p[0]), String(p[1])]) };
   }
 
   function scan() {
@@ -137,8 +137,7 @@
       }
       fingerprint(unb64u(scanned.k)).then((fp) => {
         $("pair-fingerprint").textContent = fp;
-        $("pair-detail").textContent = `Portals: ${scanned.p.map((p) => new URL(p[0]).host).join(", ")}. `
-          + `Sign-ins go to @${scanned.b}.`;
+        $("pair-detail").textContent = `Portals: ${scanned.p.map((p) => new URL(p[0]).host).join(", ")}.`;
         $("pair-phrase").value = "";
         show("pair");
       });
@@ -169,30 +168,36 @@
     if (!pairing) throw new Error("Pair this companion with your computer first.");
     let raw;
     try { raw = unb64u(payload); } catch (e) { raw = new Uint8Array(); }
-    if (raw.length !== 34 || raw[0] !== VERSION) throw new Error("This is not a sign-in request of cactus.");
-    const data = raw.slice(0, 22);
-    const mac = (await hmac(unb64u(pairing.k), concat(enc.encode(REQUEST_LABEL), data))).slice(0, 12);
-    if (!sameBytes(mac, raw.slice(22))) {
+    // version, nonce (16), end (4), portal, the session bot's name (its length first), then the HMAC
+    const size = raw.length > 22 ? 23 + raw[22] : 0;
+    if (!size || raw.length !== size + MAC_BYTES || raw[0] !== VERSION) {
+      throw new Error("This is not a sign-in request of cactus.");
+    }
+    const data = raw.slice(0, size);
+    const mac = (await hmac(unb64u(pairing.k), concat(enc.encode(REQUEST_LABEL), data))).slice(0, MAC_BYTES);
+    if (!sameBytes(mac, raw.slice(size))) {
       throw new Error("This request did not come from the computer this companion is paired with: nothing was opened.");
     }
     const ends = new DataView(data.buffer, data.byteOffset + 17, 4).getUint32(0) * 1000;
     if (ends < Date.now()) throw new Error("This request's session has ended.");
     const portal = pairing.p[data[21]];
     if (!portal) throw new Error("This request names a portal this companion was not paired for: pair it again.");
-    return { pairing, nonce: data.slice(1, 17), ends, startUrl: portal[0], region: portal[1] };
+    const bot = String.fromCharCode(...data.slice(23));
+    if (!/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(bot)) throw new Error("This is not a sign-in request of cactus.");
+    return { pairing, nonce: data.slice(1, 17), ends, startUrl: portal[0], region: portal[1], bot };
   }
 
   async function openRequest(payload) {
     request = await readRequest(payload);
     $("request-phrase").textContent = request.pairing.phrase;
     $("request-detail").textContent = `Portal ${new URL(request.startUrl).host} (${request.region}). `
-      + `The session ends by ${new Date(request.ends).toLocaleString()}.`;
+      + `The session's chat: @${request.bot}. It ends by ${new Date(request.ends).toLocaleString()}.`;
     show("request");
   }
 
   function requestFromText(text) {
     const value = text.trim();
-    const match = value.match(/[?&]startapp=([A-Za-z0-9_-]+)/);
+    const match = value.match(/[?&]r=([A-Za-z0-9_-]+)/);
     return match ? match[1] : value;
   }
 
@@ -217,7 +222,7 @@
       + `&code_challenge=${challenge}&scopes=${encodeURIComponent("sso:account:access")}`;
     // Kept until the user comes back (Telegram may reload the page meanwhile), at most FLOW_MINUTES.
     await storage.set(FLOW_KEY, JSON.stringify({
-      nonce: b64u(r.nonce), startUrl: r.startUrl, region: r.region, ends: r.ends, verifier, state, authorize,
+      nonce: b64u(r.nonce), startUrl: r.startUrl, region: r.region, ends: r.ends, bot: r.bot, verifier, state, authorize,
       clientId: client.clientId, clientSecret: client.clientSecret, clientSecretExpiresAt: client.clientSecretExpiresAt,
       until: Date.now() + FLOW_MINUTES * 60000,
     }));
@@ -276,7 +281,7 @@
       { name: "AES-GCM", iv, additionalData: concat(nonce, new Uint8Array([flag])) },
       await sessionKey(unb64u(pairing.k), nonce), packed || cache));
     $("reply-text").value = REPLY_PREFIX + b64u(concat(new Uint8Array([flag]), iv, sealed));
-    $("reply-chat").dataset.bot = pairing.b;
+    $("reply-chat").dataset.bot = flow.bot;
     show("reply");
   }
 
@@ -301,7 +306,7 @@
     if (pairing) {
       $("home-phrase").textContent = pairing.phrase;
       $("home-detail").textContent = `Paired on ${new Date(pairing.at).toLocaleDateString()}, `
-        + `portals ${pairing.p.map((p) => new URL(p[0]).host).join(", ")}, chat @${pairing.b}.`;
+        + `portals ${pairing.p.map((p) => new URL(p[0]).host).join(", ")}.`;
     }
     $("scan").textContent = pairing ? "Pair again: scan a new code" : "Pair: scan the code on your computer";
     show("home");
@@ -332,7 +337,7 @@
       show("redirect"); // back from the browser after Telegram reloaded the page
       return;
     }
-    const payload = tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+    const payload = new URLSearchParams(location.search).get("r");
     if (payload) {
       try {
         await openRequest(payload);

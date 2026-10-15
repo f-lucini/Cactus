@@ -504,7 +504,8 @@ def mobile_host(host, monkeypatch):
 
     def make(end_in=timedelta(hours=6)):
         h = host(end_in=end_in, bundle_extra={"signin": {
-            "link": "https://t.me/acme_companion_bot/signin?startapp=abc", "nonce": companion.b64u(PHONE_NONCE),
+            "request": "AgEC", "page": "https://app1234.tgcloud.ai/", "chat_bot": "acme_cactus_bot",
+            "nonce": companion.b64u(PHONE_NONCE),
             "start_url": "https://d-1234567890.awsapps.com/start", "region": "eu-west-1",
             "profiles": {"dev": {"account": "111122223333", "role": "Developers"}},
             "identities": {"dev": DEV_ARN}}})
@@ -564,7 +565,9 @@ class TestMobileSignIn:
         assert not far.client.sent  # six hours left: not yet
         near = mobile_host(end_in=timedelta(minutes=10))
         near.check_signin()
-        assert "end at" in near.client.sent[-1][0] and "Open the companion" in near.client.sent[-1][0]
+        asked = near.client.sent[-1][0]
+        assert "end at" in asked and "tap Sign in" in asked and "@acme_cactus_bot" in asked and "AgEC" in asked
+        assert "tgcloud" not in asked  # no link to the page: only the cactus bot's button opens it
         count = len(near.client.sent)
         near._last_signin_check = 0.0
         near.check_signin()

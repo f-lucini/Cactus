@@ -157,7 +157,7 @@ See [Network access](egress.md) and [Git security](git.md).
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code; `false` turns it off |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
-| `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.mobile_signin`) |
+| `channel.companion` | none | The address of the companion's page on Telegram Serverless (`https://app<id>.tgcloud.ai/`, from BotFather): what your cactus bot opens for the AWS sign-in remote sessions ask for (`remote.mobile_signin`) |
 
 ## 9. Advanced
 
@@ -190,5 +190,6 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | The folders' shadow repositories (remote sessions' snapshots and results) | Never |
-| `channel/` | The Telegram bot's token, pairing and authenticator seed; the companion's pairing key | Never (a remote session's instance gets a copy, in memory) |
+| `channel/` | Your cactus bot's token and pairing, the session bots it made (`session-bots.json`), the authenticator seed; the companion's pairing key | Never (a remote session's instance gets its own bot's token and the seed, in memory) |
+| `companion.html` | The companion's page, to upload on Telegram Serverless (`cactus channel companion --page`) | Never |
 | `analyzer-token`, `notifications.jsonl`, `update-check.json` | Optional analysis token; notifications; the last check for a new release | Never |

@@ -883,13 +883,21 @@ class RemoteHost:
     # --- signing in on the mobile device ---------------------------------------------
 
     def ask_signin(self, why: str) -> None:
-        """The companion's link for this session (it carries no secret: only the shared key makes it valid)."""
+        """
+        Where the session's Sign in button is: in the cactus chat, which only
+        the computer writes to (this bot cannot open the companion with the
+        pairing in it), and its request as a code, which carries no secret.
+        """
         self.signin_asked = time.monotonic()
-        link = self.data["signin"]["link"]
+        signin = self.data["signin"]
+        cactus = f"@{signin['chat_bot']}" if signin.get("chat_bot") else "your cactus chat"
         self.send(message(f"cactus · {self.workspace.name}: {why}.",
-                          f"Open the companion: {link}",
-                          "No phrase of yours there: close it. Sign in, then send here the text it gives you "
-                          "(cactus-signin:...), never the address that does not load (127.0.0.1).",
+                          f"In your cactus chat ({cactus}), tap Sign in under this session's message "
+                          f"({self.data['id']}). The companion opens with your phrase; without it, close it.",
+                          "Sign in, then send here the text it gives you (cactus-signin:...), never the address "
+                          "that does not load (127.0.0.1).",
+                          f"No button there? Open Companion from that chat's menu and paste this request: "
+                          f"{signin['request']}",
                           CHAT_RULES))
 
     def misplaced(self, event: Event) -> bool:

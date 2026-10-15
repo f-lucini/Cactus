@@ -62,7 +62,7 @@ There are two ways, `remote.credentials` (Settings › Remote): the instance use
 
 **Renewed from your mobile device** (`remote.mobile_signin`, with yours): off by default. The safer way, for your own sessions, is to sign in (`aws sso login`) before starting one: its credentials then last your permission set's session duration, and if that is too short for your work, your administrator can make it longer in IAM Identity Center (up to 12 hours).
 
-You can still sign in from your mobile device before they end. About 20 minutes before, the session sends a link in its chat. It opens the companion, a Telegram Mini App of your own, paired with your computer, where you sign in to your AWS access portal as usual; you send its reply back in the chat, sealed so that only this session can read it. The session then renews its access by itself while that sign-in lasts, and logs it out at its end. It needs the companion set up ([Telegram › the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) and session profiles that sign in with IAM Identity Center, all on one portal. Why it is off by default: like the AWS CLI's, that sign-in reaches every account and role you have in that Identity Center, and the instance holds it while it lasts.
+You can still sign in from your mobile device before they end. About 20 minutes before, the session asks in its chat, and you tap its *Sign in* button in your cactus chat. It opens the companion, your cactus bot's Mini App, paired with your computer, where you sign in to your AWS access portal as usual; you send its reply back in the chat, sealed so that only this session can read it. The session then renews its access by itself while that sign-in lasts, and logs it out at its end. It needs the companion set up ([Telegram › the companion](telegram.md#the-companion-signing-in-on-your-mobile-device)) and session profiles that sign in with IAM Identity Center, all on one portal. Why it is off by default: like the AWS CLI's, that sign-in reaches every account and role you have in that Identity Center, and the instance holds it while it lasts.
 
 **The instances' role** is set up once, by whoever deploys the cactus role:
 
@@ -112,14 +112,14 @@ Reading files and `cactus-perm`, which asks you for AWS access, never need an an
 
 ## From your mobile device
 
-At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
+Each remote session has a chat of its own, with a bot your cactus bot made for it ([session bots](telegram.md#the-bot-and-the-pairing)), so sessions running at the same time never mix. At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
 
 | Command | What it does |
 |---|---|
 | `/status` | What the session is doing |
 | `/stop` | End the session |
 | `/revoke` | Take its AWS credentials away, for good, and log out the mobile sign-in |
-| `/signin` | The companion's link, to sign in on your mobile device |
+| `/signin` | Where to sign in on your mobile device (the *Sign in* button in your cactus chat) |
 | `/approve r<n> [code]`, `/deny r<n>` | Answer a permission request (`r1`, `r2`... as the chat numbers them) |
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer a tool call the agent asks to make (`ask`); the message's buttons do the same |
 
@@ -145,7 +145,7 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 
 | Where | What | Until |
 |---|---|---|
-| Memory | Your temporary credentials or your mobile sign-in, git tokens, an editor CLI's API key, the Telegram bot's token | The session's end, or the instance's stop |
+| Memory | Your temporary credentials or your mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's) | The session's end, or the instance's stop; the bot's token stops working once the work is back |
 | Its disk, encrypted with your key | Your folder, the session's records, the agent's login | Terminate (`cactus stop` does it once the work is back) |
 | Its user data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 
@@ -186,7 +186,7 @@ The work not brought back is lost: only you could read it.
 - **Whoever administers your identity** (your IAM Identity Center, or the IAM of the account) can sign in as you, and then do what you can.
 - **The instance's software** comes from Debian, npm and PyPI at its first boot, unpinned: the instance is as trustworthy as those sources.
 - **The records brought back** are as trustworthy as the instance: their tamper checks prove nothing about it.
-- **The companion's page** is as trustworthy as its hosting account, and as Telegram's script, which it loads.
+- **The companion's page** is as trustworthy as your Telegram account, which alone can change it on Telegram Serverless, and as Telegram, whose script it loads; your computer checks it before each button that opens it.
 
 ### Telegram
 
@@ -206,7 +206,6 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 | The NAT gateway of cactus's private network, its Elastic IP | Each start, or Set up when kept | By the hour, and by the GB | Once no session needs it; a kept one with Clean up |
 | cactus's image (AMI) and its snapshot | Set up, *Build an image* | The snapshot, by the GB-month | Clean up |
 | Stack `cactus-remote` (the instances' role) | `cactus setup remote`, or `cactus setup --remote PROFILE=ROLE` | None | Delete the stack |
-| Stack `cactus-companion` (the companion's hosting) | `cactus setup remote --companion` | Cents | `cactus setup remote --remove-companion` |
 
 **Clean up** (*Settings › Remote*, the *Remote* group in Sessions, or `cactus setup remote --cleanup`) lists what cactus keeps in the account of `remote.profile` and its region, with what it costs, then removes what no session needs. It never terminates an instance whose work was not brought back, or one this computer did not start, and never schedules the deletion of the disk key while a disk uses it (a stopped instance of another computer of yours, say). The next session makes again what it needs: the endpoint takes a few minutes, the key a moment. After the last session in an account ends, cactus says what remains there.
 
@@ -226,7 +225,6 @@ In the account of `remote.profile`:
 - **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias` (a kept key), `DescribeKey`; Clean up: `DeleteAlias` on the alias. The key's own policy gives you the rest on it, its deletion included.
 - **The image:** `ssm:GetParameter` on the public parameter of Debian's images (Parameter Store, read only: nothing of Systems Manager runs on the instance).
 - **The role way:** `cloudformation:DescribeStacks`, and `iam:PassRole` on the instances' role.
-- **The companion's hosting** (`cactus setup remote --companion`, once): CloudFormation on the stack `cactus-companion`, S3 (the bucket, its policy, its objects and their versions) and CloudFront (a distribution, an origin access control, a response headers policy).
 
 ## Costs
 

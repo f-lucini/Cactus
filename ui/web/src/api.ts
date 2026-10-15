@@ -331,6 +331,11 @@ export async function pairCompanion(newKey: boolean): Promise<CompanionPairing> 
   return apiFetch('/channel/companion', { method: 'POST', body: JSON.stringify({ new_key: newKey }) });
 }
 
+/** The companion's page, the one file to upload in BotFather; also sent to the cactus chat when it can be. */
+export async function companionPage(): Promise<{ html: string; sent: boolean }> {
+  return apiFetch('/channel/companion/page', { method: 'POST' });
+}
+
 // Remote sessions (api/routes/remote.py).
 
 export async function planRemote(options: StartSessionOptions): Promise<RemotePlan> {

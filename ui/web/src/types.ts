@@ -159,7 +159,7 @@ export interface ChannelConfig {
   /** null: on when an authenticator app is set up. */
   totp: boolean | null;
   voice: boolean;
-  /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.mobile_signin. */
+  /** The address of the companion's page on Telegram Serverless (https://app<id>.tgcloud.ai/), for remote.mobile_signin. */
   companion: string | null;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
@@ -167,6 +167,8 @@ export interface ChannelConfig {
   authenticator?: boolean;
   /** The companion was paired with this computer (`cactus channel companion`). */
   companion_paired?: boolean;
+  /** The session bots the cactus bot made (src/sessionbots.py), by username. */
+  session_bots?: string[];
 }
 
 /** budget: in the config file (null: no limit). */

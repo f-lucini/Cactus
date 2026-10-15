@@ -91,9 +91,17 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
         "sso_start_url": start, "sso_region": "eu-west-1", "sso_account_id": "111122223333",
         "sso_role_name": "Dev"}}}})())
     monkeypatch.setattr(routes.shutil, "which", lambda name: "/usr/bin/qrencode")
-    shown = []
+    shown, opened = [], []
     monkeypatch.setattr(routes, "_qr_svg", lambda text: shown.append(text) or "<svg/>")
+    from cactus import companion, sessionbots
+    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: ("api", Pairing(chat="42", user="42")))
+    monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: opened.append((chat, url)))
+    monkeypatch.setattr(companion, "check_page", lambda url: None)
+    assert client.post("/api/channel/companion", json={}).status_code == 409  # no page yet (channel.companion)
+    monkeypatch.setattr(routes, "Config", type("Config", (), {"load": staticmethod(lambda: type("C", (), {
+        "channel": type("Ch", (), {"companion": "https://app1.tgcloud.ai/", "type": "telegram"})()})())}))
     first = client.post("/api/channel/companion", json={}).json()
+    assert opened == [("42", "https://app1.tgcloud.ai/")]  # the cactus chat's button opens it
     assert first["created"] and first["portals"] == [start] and first["bot"] == "cactus_bot"
     assert shown[0].startswith("cactus-pair:") and not {"key", "text"} & set(first)  # the key only in the picture
     again = client.post("/api/channel/companion", json={}).json()
@@ -102,3 +110,18 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     assert renewed["created"] and renewed["fingerprint"] != first["fingerprint"]
     status = client.get("/api/config").json()["channel"]
     assert status["companion_paired"] is True
+
+
+def test_the_companions_page_to_host(client, store, monkeypatch):
+    from cactus import companion, sessionbots
+
+    sent = []
+
+    class Api:
+        def send_document(self, chat, name, data, caption):
+            sent.append((chat, name, data))
+
+    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: (Api(), Pairing(chat="42", user="42")))
+    page = client.post("/api/channel/companion/page").json()
+    assert page["sent"] and page["html"].encode() == companion.page()
+    assert sent == [("42", "index.html", companion.page())]

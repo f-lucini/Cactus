@@ -8,8 +8,11 @@ is TLS; what Telegram does not do is end-to-end encryption for bots: its
 servers read and keep the messages, which is why `channel.agent_replies` can
 leave the agent's words out.
 
-Telegram allows one reader of a bot's updates at a time: only a remote
-session reads them, a local session only sends.
+Telegram allows one reader of a bot's updates at a time. The cactus bot
+(the user's, from @BotFather) is read only by the computer, while it pairs
+or makes a session bot; a local session only sends. Each remote session
+reads a bot of its own, made and re-keyed by the cactus bot (sessionbots.py),
+so the cactus bot's token never leaves the computer.
 
 Pairing: `cactus channel setup` shows a code on the computer; the user opens
 the bot's link on the mobile device, which sends `/start <code>`, and that private
@@ -107,18 +110,46 @@ class TelegramAPI:
             raise ChannelError("the voice message is too large")
         return data
 
-    def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
-        """Plain text (no parse mode: nothing the agent wrote can turn into markup), with buttons in one row."""
+    def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None,
+             markup: Optional[dict[str, Any]] = None) -> Optional[str]:
+        """
+        Plain text (no parse mode: nothing the agent wrote can turn into
+        markup), with buttons in one row, or the host's own `markup` (a
+        keyboard, a link or a Mini App button).
+        """
         params: dict[str, Any] = {"chat_id": int(chat), "text": message(text),
                                   "link_preview_options": {"is_disabled": True}}
         if buttons:
             params["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data}
                                                            for label, data in buttons]]}
+        elif markup:
+            params["reply_markup"] = markup
         result = self.call("sendMessage", params)
         return str(result["message_id"]) if isinstance(result, dict) and "message_id" in result else None
 
-    def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+    def send_document(self, chat: str, name: str, data: bytes, caption: str) -> None:
+        """A file in the chat (multipart, as the Bot API takes uploads)."""
+        boundary = secrets.token_hex(16)
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{int(chat)}\r\n'.encode(),
+                 f'--{boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n'.encode()
+                 + message(caption)[:1024].encode("utf-8") + b"\r\n",
+                 f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+                 f'Content-Type: application/octet-stream\r\n\r\n'.encode() + data + b"\r\n",
+                 f"--{boundary}--\r\n".encode()]
+        request = urllib.request.Request(f"{API_BASE}/bot{self._token}/sendDocument", data=b"".join(parts),
+                                         method="POST",
+                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with self._open(request, 60) as response:
+                result = json.loads(response.read(1024 * 1024).decode("utf-8", errors="replace"))
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as e:
+            raise ChannelError(self._scrub(f"cannot send the file ({getattr(e, 'reason', None) or type(e).__name__})")) from None
+        if not isinstance(result, dict) or not result.get("ok"):
+            raise ChannelError(self._scrub(f"Telegram refused sendDocument: {(result or {}).get('description', '')}"))
+
+    def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS,
+                allowed: Optional[list[str]] = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": allowed or ["message", "callback_query"]}
         if offset is not None:
             params["offset"] = offset
         result = self.call("getUpdates", params, timeout=timeout + 15)
@@ -243,8 +274,12 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
     code = secrets.token_hex(4)
     bot = str(me.get("username", ""))
     link = f"https://t.me/{bot}?start={code}"
+    management = "" if me.get("can_manage_bots") else (
+        " For remote sessions, also turn on Bot Management Mode: in @BotFather's Mini App, choose the bot, Bot "
+        "Settings, Bot Management Mode (the bot then makes a bot for each remote session).")
     return PairingStart(code=code, link=link, bot=bot, instructions=(
-        f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."))
+        f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."
+        + management))
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:
@@ -261,7 +296,21 @@ def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECO
 
 
 SECRET_HELP = ("create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
-               "you. It is kept in ~/.cactus/channel/ (0600), never in the config file.")  # nosec B105: help text
+               "you. For remote sessions, also turn on its Bot Management Mode (BotFather's Mini App, Bot "
+               "Settings). The token is kept in ~/.cactus/channel/ (0600), never in the config file, and never "
+               "leaves this computer.")  # nosec B105: help text
+
+
+def _lease(*args: Any, **kwargs: Any) -> Any:
+    from .sessionbots import lease
+    return lease(*args, **kwargs)
+
+
+def _release(*args: Any, **kwargs: Any) -> Any:
+    from .sessionbots import release
+    return release(*args, **kwargs)
+
 
 PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106
-                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish)
+                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish,
+                    lease=_lease, release=_release)

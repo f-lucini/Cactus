@@ -1,0 +1,322 @@
+"""
+Session bots: a Telegram bot of its own for each remote session, made and
+re-keyed by the cactus bot (Telegram's managed bots).
+
+The cactus bot is the one the user made in BotFather, with Bot Management
+Mode on. Its token never leaves the computer: whoever has a bot's token can
+open any page as that bot's Mini App, where the bot's device storage is
+readable, and the companion's pairing is in the cactus bot's storage
+(companion.py). An instance gets a session bot's token instead, worth that
+session's chat only:
+
+- made by a tap in the cactus chat (a `request_managed_bot` button: Telegram
+  shows its own window, which the user confirms), the first time no free
+  one is left, and kept in a pool (~/.cactus/channel/session-bots.json),
+  since the Bot API makes and re-keys managed bots but deletes none;
+- before each session (`lease`): its token replaced (the copy any instance
+  had stops working), what an old token could have set reset (webhook,
+  menu button, name, description), access restricted to its owner, and the
+  user's private chat with it checked (a bot writes first only to someone
+  who started it);
+- when the session's work is back or its instance gone (`release`): its token
+  replaced again. A bot whose session is no longer open is free anyway, so a
+  release the computer missed costs nothing but a later rotation.
+
+Bot Management Mode lets anyone make a bot managed by the cactus bot, with a
+link: only bots the paired account made join the pool.
+"""
+
+import fcntl
+import json
+import re
+import secrets
+from dataclasses import asdict, dataclass, field
+from typing import Any, Callable, Optional
+
+from .channel import ChannelError, ChannelStore, Pairing
+from .channel_telegram import PROVIDER, TOKEN_FILE, TelegramAPI
+
+POOL_FILE = "session-bots.json"
+LOCK_FILE = ".session-bots.lock"
+CREATE_SECONDS = 180
+START_SECONDS = 180
+MAX_BOTS = 10  # a person may own a limited number of bots: a pool never needs more than the sessions run at once
+USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+COMMANDS = [("status", "how the session is doing"), ("stop", "end the session"),
+            ("revoke", "take its AWS access away, for good"), ("signin", "sign in to AWS again"),
+            ("help", "the commands")]
+MANAGEMENT_HELP = ("turn on Bot Management Mode for your cactus bot: in Telegram, open @BotFather's Mini App, "
+                   "choose the bot, Bot Settings, Bot Management Mode")
+
+Say = Callable[[str], None]
+
+
+@dataclass
+class SessionBot:
+    id: int
+    username: str
+    session: Optional[str] = None  # the remote session that has it
+
+
+@dataclass
+class Lease:
+    """A session bot for one session: what its instance gets, as the channel's files."""
+
+    bot: SessionBot
+    files: dict[str, bytes] = field(default_factory=dict)
+
+
+# --- the pool ------------------------------------------------------------------------
+
+
+def _load(store: ChannelStore) -> list[SessionBot]:
+    text = store.read(POOL_FILE, limit=65536)
+    try:
+        data = json.loads(text) if text else []
+    except ValueError:
+        return []
+    bots = []
+    for item in data if isinstance(data, list) else []:
+        if (isinstance(item, dict) and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)
+                and USERNAME.match(str(item.get("username", "")))):
+            session = item.get("session")
+            bots.append(SessionBot(item["id"], item["username"], session if isinstance(session, str) else None))
+    return bots
+
+
+def _save(store: ChannelStore, bots: list[SessionBot]) -> None:
+    store.write(POOL_FILE, json.dumps([asdict(b) for b in bots], indent=2) + "\n")
+
+
+class _Locked:
+    """The pool, read and written under a file lock: two starts never take the same bot."""
+
+    def __init__(self, store: ChannelStore):
+        self.store = store
+        self._handle: Any = None
+        self.bots: list[SessionBot] = []
+
+    def __enter__(self) -> "_Locked":
+        self.store.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._handle = open(self.store.dir / LOCK_FILE, "a")  # noqa: SIM115 (closed in __exit__)
+        fcntl.flock(self._handle, fcntl.LOCK_EX)
+        self.bots = _load(self.store)
+        return self
+
+    def save(self) -> None:
+        _save(self.store, self.bots)
+
+    def __exit__(self, *exc: Any) -> None:
+        self._handle.close()
+
+
+def bots(store: ChannelStore) -> list[SessionBot]:
+    """The pool as it is (the Web UI and `cactus channel test` show it)."""
+    return _load(store)
+
+
+# --- the cactus bot ------------------------------------------------------------------
+
+
+def cactus_bot(store: ChannelStore, opener: Any = None) -> tuple[TelegramAPI, Pairing]:
+    """The cactus bot's API and its paired chat, as only the computer has them."""
+    token, pairing = store.secret(PROVIDER), store.pairing(PROVIDER)
+    if not token or pairing is None:
+        raise ChannelError("Telegram is not set up: run cactus channel setup")
+    return TelegramAPI(token, opener), pairing
+
+
+def check_management(api: TelegramAPI) -> dict[str, Any]:
+    """getMe, with Bot Management Mode on (the cactus bot makes the session bots)."""
+    me = api.get_me()
+    if not me.get("can_manage_bots"):
+        raise ChannelError(f"remote sessions talk to you through bots your cactus bot makes: {MANAGEMENT_HELP}")
+    return me
+
+
+def _suggested_username(cactus: str, number: int) -> str:
+    base = re.sub(r"_?bot$", "", cactus, flags=re.IGNORECASE)
+    name = f"{base}_s{number}_bot"
+    return name if USERNAME.match(name) else f"cactus_{secrets.token_hex(3)}_bot"
+
+
+def create(api: TelegramAPI, pairing: Pairing, number: int, say: Say, seconds: int = CREATE_SECONDS,
+           clock: Optional[Callable[[], float]] = None) -> SessionBot:
+    """
+    A new session bot: a button in the cactus chat that asks Telegram to make
+    one managed by the cactus bot, and the update that says the paired account
+    made it (anyone else's is ignored).
+    """
+    import time
+
+    clock = clock or time.monotonic
+    me = api.get_me()
+    request_id = secrets.randbelow(2 ** 31 - 1) + 1
+    api.send(pairing.chat, "cactus: a remote session needs a bot of its own. Tap the button below, check the "
+                           "name, and confirm: this is done once per bot, and later sessions use it again.",
+             markup={"keyboard": [[{"text": "New session bot",
+                                    "request_managed_bot": {
+                                        "request_id": request_id, "suggested_name": "cactus session",
+                                        "suggested_username": _suggested_username(str(me.get("username", "")),
+                                                                                  number)}}]],
+                     "one_time_keyboard": True, "resize_keyboard": True})
+    say("  In your cactus chat on your mobile device: tap New session bot, then confirm. Waiting up to "
+        f"{seconds // 60} minutes...")
+    deadline = clock() + seconds
+    offset: Optional[int] = None
+    while clock() < deadline:
+        for update in api.updates(offset, timeout=10, allowed=["managed_bot", "message"]):
+            offset = max(offset or 0, int(update.get("update_id", 0)) + 1)
+            made = _made_by(update, pairing)
+            if made is not None:
+                api.updates(offset, timeout=0, allowed=["managed_bot", "message"])  # acknowledged
+                api.send(pairing.chat, f"cactus: @{made.username} is ready for remote sessions.",
+                         markup={"remove_keyboard": True})
+                return made
+    api.send(pairing.chat, "cactus: no session bot was made.", markup={"remove_keyboard": True})
+    raise ChannelError(f"no session bot was made in {seconds // 60} minutes: start the session again, and tap "
+                       f"New session bot in your cactus chat")
+
+
+def _made_by(update: dict[str, Any], pairing: Pairing) -> Optional[SessionBot]:
+    """The bot an update says the paired account made, managed by the cactus bot; None for anything else."""
+    managed = update.get("managed_bot")
+    if isinstance(managed, dict):
+        user, bot = managed.get("user") or {}, managed.get("bot") or {}
+    else:
+        msg = update.get("message") or {}
+        if str((msg.get("chat") or {}).get("id")) != pairing.chat:
+            return None
+        user, bot = msg.get("from") or {}, (msg.get("managed_bot_created") or {}).get("bot") or {}
+    if str(user.get("id")) != pairing.user or not isinstance(bot.get("id"), int) or isinstance(bot.get("id"), bool):
+        return None
+    username = str(bot.get("username", ""))
+    return SessionBot(bot["id"], username) if USERNAME.match(username) else None
+
+
+# --- a session's bot -----------------------------------------------------------------
+
+
+def _reset(bot_api: TelegramAPI, chat: str, name: str) -> list[str]:
+    """
+    What an earlier token could have set, put back: no webhook (nor its waiting
+    updates), the default menu button (no page opened from it), the name,
+    commands and descriptions cactus gives. The first two must work; the rest
+    is said when it does not.
+    """
+    bot_api.call("deleteWebhook", {"drop_pending_updates": True})
+    bot_api.call("setChatMenuButton", {"menu_button": {"type": "commands"}})
+    try:
+        bot_api.call("setChatMenuButton", {"chat_id": int(chat), "menu_button": {"type": "commands"}})
+    except ChannelError:  # nosec B110: no chat with the user yet (a bot nobody started), so it has the default one
+        pass
+    notes = []
+    for method, params in (("setMyName", {"name": name[:64]}),
+                           ("setMyDescription", {"description": ""}),
+                           ("setMyShortDescription", {"short_description": ""}),
+                           ("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})):
+        try:
+            bot_api.call(method, params)
+        except ChannelError as e:
+            notes.append(str(e))
+    return notes
+
+
+def _started(bot_api: TelegramAPI, cactus: TelegramAPI, pairing: Pairing, bot: SessionBot, text: str, say: Say,
+             seconds: int, clock: Callable[[], float]) -> None:
+    """
+    The session bot's first message to the user; a bot writes first only to
+    someone who started it, so the cactus chat links to it until the paired
+    account does.
+    """
+    try:
+        bot_api.send(pairing.user, text)
+        return
+    except ChannelError as e:
+        if not re.search(r"403|forbidden|blocked|initiate", str(e), re.IGNORECASE):
+            raise
+    code = secrets.token_hex(4)
+    cactus.send(pairing.chat, f"cactus: open @{bot.username} and tap Start: a remote session will talk to you "
+                              f"there.", markup={"inline_keyboard": [[{"text": f"Open @{bot.username}",
+                                                                       "url": f"https://t.me/{bot.username}?start={code}"}]]})
+    say(f"  In Telegram: open @{bot.username} (the cactus chat links to it) and tap Start. Waiting up to "
+        f"{seconds // 60} minutes...")
+    deadline = clock() + seconds
+    offset: Optional[int] = None
+    while clock() < deadline:
+        for update in bot_api.updates(offset, timeout=10):
+            offset = max(offset or 0, int(update.get("update_id", 0)) + 1)
+            msg = update.get("message") or {}
+            if (str((msg.get("from") or {}).get("id")) == pairing.user
+                    and (msg.get("chat") or {}).get("type") == "private"):
+                bot_api.updates(offset, timeout=0)  # acknowledged: the instance does not see it again
+                bot_api.send(pairing.user, text)
+                return
+    raise ChannelError(f"@{bot.username} was not started in {seconds // 60} minutes: open it in Telegram, tap Start, "
+                       f"and start the session again")
+
+
+def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[str], bool], say: Say,
+          opener: Any = None, seconds: int = CREATE_SECONDS, clock: Optional[Callable[[], float]] = None) -> Lease:
+    """
+    A session bot for `session_id`: a free one of the pool (its session is
+    gone, or `busy` says it no longer runs), else a new one; its token
+    replaced and what it could have been given reset. Returns what the
+    instance gets: that bot's token and the pairing of the user's chat with it.
+    """
+    import time
+
+    clock = clock or time.monotonic
+    cactus, pairing = cactus_bot(store, opener)
+    check_management(cactus)
+    with _Locked(store) as pool:
+        free = [b for b in pool.bots if b.session is None or not busy(b.session)]
+        if free:
+            bot = free[0]
+        else:
+            if len(pool.bots) >= MAX_BOTS:
+                raise ChannelError(f"all {MAX_BOTS} session bots are in use: bring a remote session back first")
+            bot = create(cactus, pairing, len(pool.bots) + 1, say, seconds, clock)
+            pool.bots.append(bot)
+        bot.session = session_id  # taken now: a start running at the same time picks another
+        pool.save()
+    try:
+        token = str(cactus.call("replaceManagedBotToken", {"user_id": bot.id}))
+        bot_api = TelegramAPI(token, opener)
+        notes = _reset(bot_api, pairing.chat, f"cactus · {workspace}")
+        try:
+            cactus.call("setManagedBotAccessSettings", {"user_id": bot.id, "is_access_restricted": True})
+        except ChannelError as e:
+            notes.append(f"access not restricted to you ({e})")
+        for note in notes:
+            say(f"  Note: @{bot.username}: {note}")
+        _started(bot_api, cactus, pairing, bot,
+                 f"cactus · {workspace}: this chat is remote session {session_id}. It starts in a few minutes.",
+                 say, START_SECONDS, clock)
+    except BaseException:
+        release(store, bot.id, session_id, opener)
+        raise
+    session_pairing = Pairing(chat=pairing.user, user=pairing.user, username=pairing.username, bot=bot.username)
+    return Lease(bot=bot, files={TOKEN_FILE: (token + "\n").encode(),
+                                 PROVIDER.pairing_file: (json.dumps(session_pairing.to_dict()) + "\n").encode()})
+
+
+def release(store: ChannelStore, bot_id: int, session_id: str, opener: Any = None) -> bool:
+    """
+    The session's bot back in the pool, its token replaced (its instance's copy
+    stops working). False when Telegram could not be reached: it is replaced
+    before the bot's next session anyway.
+    """
+    rotated = True
+    try:
+        cactus, _pairing = cactus_bot(store, opener)
+        cactus.call("replaceManagedBotToken", {"user_id": bot_id})
+    except ChannelError:
+        rotated = False
+    with _Locked(store) as pool:
+        for bot in pool.bots:
+            if bot.id == bot_id and bot.session == session_id:
+                bot.session = None
+        pool.save()
+    return rotated
+

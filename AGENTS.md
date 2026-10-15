@@ -25,8 +25,8 @@ Read this first; it saves reading the whole repository. The details are in the c
 | AWS side (roles, Athena) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens); the review of what runs outside the container (agent and editor files, the agent home, remote branches) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Remote sessions on EC2 (the computer's side, the instance's side; reached by SSH through an EC2 Instance Connect Endpoint, no Systems Manager), Set up (network, NAT, image), the user's disk key, the folder's shadow repository | `remote.py`, `remotehost.py`, `remotesetup.py`, `diskkey.py`, `shadow.py`, `templates/cactus-remote-host.yaml` |
-| The mobile channel (notifications, answers) on Telegram, authenticator codes, voice | `channel.py`, `channel_telegram.py`, `totp.py`, `transcribe.py` |
-| Signing in to AWS on the mobile device: the companion (a Telegram Mini App hosted in the user's account) and both sides of its protocol | `companion/` (the page), `companion.py` (computer and instance), `templates/cactus-companion.yaml` (its hosting); wired in `remote.py`, `remotehost.py` |
+| The mobile channel (notifications, answers) on Telegram, a bot of its own per remote session (managed by the user's cactus bot), authenticator codes, voice | `channel.py`, `channel_telegram.py`, `sessionbots.py`, `totp.py`, `transcribe.py` |
+| Signing in to AWS on the mobile device: the companion (the cactus bot's Mini App, its page on Telegram Serverless) and both sides of its protocol | `companion/` (the page's sources), `companion.py` (computer and instance, the page as one file); wired in `remote.py`, `remotehost.py` |
 | Network allowlist (egress proxy container) | `egress.py`, `egress-proxy/` |
 | Web UI / VS Code extension | `api/` (FastAPI on 127.0.0.1; `auth.py` the token, `security.py` the browser guards; `session_manager.py` drives `Session`), `ui/web/src`, `ui/vscode-extension/src` |
 

@@ -61,31 +61,41 @@ class TestTheComputersSide:
         assert portals(FULL_CONFIG) == [(OTHER, "eu-south-1"), (START, "eu-west-1")]
 
     def test_the_pairing_is_kept_while_it_matches(self, tmp_path):
-        first, created = Pairing.ensure(tmp_path, [(START, "eu-west-1")], "acme_bot")
+        first, created = Pairing.ensure(tmp_path, [(START, "eu-west-1")])
         assert created and oct((tmp_path / companion.KEY_FILE).stat().st_mode & 0o777) == "0o600"
-        again, created = Pairing.ensure(tmp_path, [(START, "eu-west-1")], "acme_bot")
+        again, created = Pairing.ensure(tmp_path, [(START, "eu-west-1")])
         assert not created and again.key == first.key
-        moved, created = Pairing.ensure(tmp_path, [(START, "eu-west-1"), (OTHER, "eu-south-1")], "acme_bot")
+        moved, created = Pairing.ensure(tmp_path, [(START, "eu-west-1"), (OTHER, "eu-south-1")])
         assert created and moved.key != first.key  # a new portal: the companion scans again
-        renewed, created = Pairing.ensure(tmp_path, moved.portals, "acme_bot", new_key=True)
+        renewed, created = Pairing.ensure(tmp_path, moved.portals, new_key=True)
         assert created and renewed.key != moved.key
 
+    def test_a_pairing_of_an_earlier_version_still_reads(self, tmp_path):
+        (tmp_path / companion.KEY_FILE).write_text(json.dumps({"key": b64u(b"k" * 32), "portals": [[START, "eu-west-1"]],
+                                                               "bot": "acme_bot", "paired_at": "2026-10-01T00:00:00Z"}))
+        assert Pairing.load(tmp_path).key == b"k" * 32
+
     def test_the_pairing_code(self, tmp_path):
-        pairing = Pairing.create(tmp_path, [(START, "eu-west-1")], "acme_bot")
+        pairing = Pairing.create(tmp_path, [(START, "eu-west-1")])
         text = pairing.text()
         assert text.startswith(companion.PAIR_PREFIX)
         data = json.loads(text[len(companion.PAIR_PREFIX):])
-        assert data == {"v": 1, "k": b64u(pairing.key), "b": "acme_bot", "p": [[START, "eu-west-1"]]}
+        assert data == {"v": 2, "k": b64u(pairing.key), "p": [[START, "eu-west-1"]]}
         assert len(pairing.fingerprint()) == 19 and pairing.fingerprint().count(" ") == 3
 
-    def test_a_request_fits_a_mini_app_link_and_is_authenticated(self):
+    def test_a_request_names_the_sessions_bot_and_is_authenticated(self):
         key, nonce = os.urandom(32), os.urandom(16)
-        payload = request_payload(key, nonce, NOW, 3)
-        assert len(payload) <= 64 and all(c.isalnum() or c in "-_" for c in payload)  # Telegram's startapp
+        payload = request_payload(key, nonce, NOW, 3, "acme_cactus_s1_bot")
+        assert all(c.isalnum() or c in "-_" for c in payload)  # as is in an address
         raw = unb64u(payload)
-        assert raw[0] == 1 and raw[1:17] == nonce and int.from_bytes(raw[17:21], "big") == int(NOW.timestamp())
-        assert raw[21] == 3
-        assert raw[22:] == hmac.new(key, companion.REQUEST_LABEL + raw[:22], hashlib.sha256).digest()[:12]
+        assert raw[0] == 2 and raw[1:17] == nonce and int.from_bytes(raw[17:21], "big") == int(NOW.timestamp())
+        assert raw[21] == 3 and raw[23:23 + raw[22]] == b"acme_cactus_s1_bot"
+        size = 23 + raw[22]
+        assert raw[size:] == hmac.new(key, companion.REQUEST_LABEL + raw[:size], hashlib.sha256).digest()[:16]
+        assert companion.request_url("https://app1.tgcloud.ai/", payload) == f"https://app1.tgcloud.ai/?r={payload}"
+        for bot in ("", "x", "not a bot", "a" * 40):
+            with pytest.raises(CompanionError):
+                request_payload(key, nonce, NOW, 3, bot)
 
     def test_the_session_key_is_rfc_5869(self):
         key, nonce = os.urandom(32), os.urandom(16)
@@ -209,11 +219,79 @@ class TestTokens:
 
 def test_the_companion_page_and_this_module_agree():
     """The constants companion.js shares with companion.py, so a change on one side is seen."""
-    script = (Path(__file__).resolve().parents[1] / "companion" / "companion.js").read_text()
+    script = (companion.PAGE_DIR / "companion.js").read_text()
     for name, value in (("REQUEST_LABEL", companion.REQUEST_LABEL.decode()), ("SEAL_INFO", companion.SEAL_INFO.decode()),
                         ("PAIR_PREFIX", companion.PAIR_PREFIX), ("REPLY_PREFIX", companion.REPLY_PREFIX),
                         ("REDIRECT_URI", companion.REDIRECT_URI)):
         assert f'const {name} = "{value}";' in script, name
-    page = (Path(__file__).resolve().parents[1] / "companion" / "index.html").read_text()
-    assert "script-src 'self' https://telegram.org;" in page and "connect-src https://*.amazonaws.com;" in page
-    assert "<script>" not in page  # no inline script: the policy allows none
+    assert f"const VERSION = {companion.VERSION};" in script and f"const MAC_BYTES = {companion.MAC_BYTES};" in script
+    assert "localStorage" not in script.split("*/", 1)[1].replace("never localStorage", "")  # only the bot's storage
+    source = (companion.PAGE_DIR / "index.html").read_text()
+    assert "script-src 'self' https://telegram.org;" in source and "connect-src https://*.amazonaws.com;" in source
+    assert "<script>" not in source  # no inline script in the source: page() puts it in, allowed by its hash
+
+
+class TestThePage:
+    def test_one_file_its_script_allowed_by_its_hash_only(self):
+        import base64
+        import re
+
+        built = companion.page().decode()
+        assert built == companion.page().decode()  # the same every time: its hash is what the computer checks
+        assert 'src="companion.js"' not in built and "'self'" not in built
+        script = re.search(r"<script>(.*?)</script>", built, re.S).group(1)
+        digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+        assert f"script-src 'sha256-{digest}' https://telegram.org;" in built
+        assert script.strip() == (companion.PAGE_DIR / "companion.js").read_text().strip()
+
+    def test_the_hosted_page_is_checked_byte_for_byte(self):
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self, limit):
+                return self.body[:limit]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        seen = []
+
+        def serving(body):
+            def opener(request, timeout):
+                seen.append(request.full_url)
+                return Response(body)
+            return opener
+
+        companion.check_page("https://app1.tgcloud.ai/", opener=serving(companion.page()))
+        assert seen == ["https://app1.tgcloud.ai/"]
+        with pytest.raises(CompanionError, match="not this release's companion"):
+            companion.check_page("https://app1.tgcloud.ai/", opener=serving(companion.page() + b"<!-- -->"))
+
+        def unreachable(request, timeout):
+            raise OSError("no route")
+
+        with pytest.raises(CompanionError, match="could not be read"):
+            companion.check_page("https://app1.tgcloud.ai/", opener=unreachable)
+
+    def test_the_buttons_open_the_page_from_the_cactus_bot(self):
+        sent = []
+
+        class Api:
+            def call(self, method, params):
+                sent.append((method, params))
+
+            def send(self, chat, text, buttons=None, markup=None):
+                sent.append(("sendMessage", {"chat": chat, "markup": markup}))
+                return "7"
+
+        companion.open_from_chat(Api(), "42", "https://app1.tgcloud.ai/")
+        assert sent[0] == ("setChatMenuButton", {"chat_id": 42, "menu_button": {
+            "type": "web_app", "text": "Companion", "web_app": {"url": "https://app1.tgcloud.ai/"}}})
+        assert sent[1][1]["markup"]["inline_keyboard"][0][0]["web_app"] == {"url": "https://app1.tgcloud.ai/"}
+        assert companion.send_signin_button(Api(), "42", "https://app1.tgcloud.ai/", "abc", "r1", "app") == "7"
+        assert sent[2][1]["markup"]["inline_keyboard"][0][0] == {"text": "Sign in",
+                                                                  "web_app": {"url": "https://app1.tgcloud.ai/?r=abc"}}
