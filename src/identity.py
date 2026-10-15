@@ -48,6 +48,7 @@ ORIGIN_SOURCE_IDENTITY = "source_identity"
 ORIGIN_ASSUME_ROLE_EVENT = "assume_role_event"
 ORIGIN_HOST_RECORD = "host_record"
 ORIGIN_STATED_BY_INSTANCE = "stated_by_instance"
+ORIGIN_INSTANCE_LAUNCHER = "instance_launcher"
 ORIGIN_UNKNOWN = "unknown"
 
 ORIGIN_DESCRIPTIONS = {
@@ -56,6 +57,8 @@ ORIGIN_DESCRIPTIONS = {
     ORIGIN_HOST_RECORD: "the host tool's own record (meta.json); CloudTrail showed nothing to confirm it",
     ORIGIN_STATED_BY_INSTANCE: ("the source identity a remote instance's role stated (remote sessions, the role "
                                 "way): whatever runs with that role could state another, so AWS proves nothing"),
+    ORIGIN_INSTANCE_LAUNCHER: ("the source identity a remote instance's role stated, matching who launched that "
+                               "instance (its RunInstances event in CloudTrail)"),
     ORIGIN_UNKNOWN: "nothing in CloudTrail or the session record identifies the user",
 }
 
@@ -97,7 +100,8 @@ class SessionIdentity:
     @property
     def trusted(self) -> bool:
         """True when AWS itself recorded the identity, with nothing contradicting it."""
-        return self.origin in (ORIGIN_SOURCE_IDENTITY, ORIGIN_ASSUME_ROLE_EVENT) and not self.conflicts
+        return self.origin in (ORIGIN_SOURCE_IDENTITY, ORIGIN_ASSUME_ROLE_EVENT, ORIGIN_INSTANCE_LAUNCHER) \
+            and not self.conflicts
 
     def describe(self) -> str:
         """One line for the report and the evidence."""
@@ -314,6 +318,61 @@ def resolve_identity(
         identity.caller_arn = sorted(recorded_callers)[0] if recorded_callers else None
         identity.origin = ORIGIN_HOST_RECORD
     return identity
+
+
+# --- remote sessions, the role way: who launched the instance -----------------------
+
+
+def stating_instance(identity: SessionIdentity) -> Optional[str]:
+    """The EC2 instance whose role stated the source identity (remote sessions, the role way), or None."""
+    if identity.origin != ORIGIN_STATED_BY_INSTANCE or not identity.caller_arn:
+        return None
+    name = identity.caller_arn.rsplit("/", 1)[-1]
+    return name if INSTANCE_SESSION.match(name) else None
+
+
+def read_run_instances(detail: dict[str, Any], instance_id: str) -> Optional[tuple[str, Optional[str]]]:
+    """(caller ARN, its source identity) of a RunInstances event that launched `instance_id`, else None."""
+    if detail.get("eventName") != "RunInstances" or detail.get("errorCode"):
+        return None
+    items = (((detail.get("responseElements") or {}).get("instancesSet") or {}).get("items") or [])
+    if not any(isinstance(i, dict) and i.get("instanceId") == instance_id for i in items):
+        return None
+    user = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    return _clip(user.get("arn")), source_identity_of(detail)
+
+
+def confirm_launcher(identity: SessionIdentity, launcher: Optional[tuple[str, Optional[str]]],
+                     instance_id: str) -> None:
+    """
+    The role way's source identity checked against who launched the instance
+    that stated it: the same user, and it is established (an instance's role
+    is only on instances someone launched, and only the user's key opens
+    theirs); someone else, and it is a conflict; nothing found, and it stays
+    a claim.
+    """
+    if launcher is None:
+        return
+    arn, source = launcher
+    name = source or arn.rsplit("/", 1)[-1]
+    if name and name == identity.source_identity:
+        identity.origin = ORIGIN_INSTANCE_LAUNCHER
+    else:
+        identity.conflicts.append(f"the instance {instance_id} stated the source identity {identity.source_identity}, "
+                                  f"but CloudTrail says {arn} launched it")
+
+
+def lookup_launcher(client: Any, instance_id: str, start: datetime,
+                    end: datetime) -> Optional[tuple[str, Optional[str]]]:
+    """The RunInstances event of `instance_id` in its account's CloudTrail (LookupEvents, by resource name)."""
+    for page in client.get_paginator("lookup_events").paginate(
+            LookupAttributes=[{"AttributeKey": "ResourceName", "AttributeValue": instance_id}],
+            StartTime=start, EndTime=end):
+        for raw in page.get("Events", []):
+            found = read_run_instances(parse_detail(raw.get("CloudTrailEvent")), instance_id)
+            if found:
+                return found
+    return None
 
 
 # --- looking the AssumeRole events up --------------------------------------

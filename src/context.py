@@ -225,6 +225,25 @@ def render_budget_context(session_id: str, budget: list[str]) -> str:
     ] + budget)
 
 
+def remote_folder_lines() -> list[str]:
+    """
+    A remote session (remotehost.py): the folder is a copy of the user's
+    files with no git repository, and cactus brings the changed files back.
+    Said so the agent neither looks for a repository to commit to nor makes
+    one: its commits would not come back.
+    """
+    return [
+        "",
+        "## This folder is a copy, without git",
+        "",
+        "This session runs on a remote instance, on a copy of the user's folder: its files, with no git repository "
+        "(the user's history, branches and remotes stay on their computer). When the session ends, cactus brings "
+        "your changes back to the user's folder as files, and the user reviews them there. So do not run git init, "
+        "commit or push here, and do not report the missing repository as a problem: edit the files, and say in your "
+        "replies what you changed.",
+    ]
+
+
 def phone_reply_lines(service: str) -> list[str]:
     """
     A remote session whose replies go to the mobile device (remotehost.py,

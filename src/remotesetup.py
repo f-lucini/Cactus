@@ -1,0 +1,542 @@
+"""
+Setting up the instances' account for remote sessions, once (Settings ›
+Remote › Set up, `cactus setup remote --prepare`): what the first start
+would otherwise make or the user would have to bring.
+
+What it makes, in the account and region of `remote.profile`:
+
+- **A network of cactus's**, when the user names no subnet: a VPC with one
+  subnet in a zone that offers the instance type, either public (an internet
+  gateway, the instance gets a public address while it runs: no NAT to pay)
+  or private (the instance's way out a NAT gateway in a public subnet beside
+  it). Free, kept.
+- **The security group and the VPC's EC2 Instance Connect Endpoint**
+  (remote.py): free, kept.
+- **What costs, only when the user ticks it** (unticked by default):
+  - the NAT gateway of a private network, kept; otherwise made at each
+    start and deleted once no session of this computer needs it (its work
+    brought back, or the instance terminated);
+  - the disk key, kept (diskkey.py); otherwise each session gets a key of
+    its own, scheduled for deletion with its instance;
+  - an image (AMI) with the packages, the Dev Containers CLI and the tools
+    images of the agents chosen already in it, so a start skips the
+    installs and the image build; otherwise every instance does them.
+
+The image holds no folder, credential, key or login: it is built on an
+instance of its own that never gets any, which is then cleaned (cactus's
+files, its SSH key and host keys, cloud-init's state, the machine id) and
+imaged. A session's instance still gets everything per session: its user
+data (its own key, the checks that nothing else lets anyone in), the
+package, the folder and the secrets. Its snapshot is encrypted with the
+account's EBS key, since it holds nothing secret and must outlive any
+session's key; a session's own disk is encrypted again with its key at
+launch.
+
+What exists is remembered on this computer (~/.cactus/remote/setup.json, by
+profile and region) and carries the `cactus:remote` tag, which Clean up
+(remote.py) finds. Nothing here starts on its own: the user chooses, sees
+the costs, then confirms.
+"""
+
+import json
+import re
+import secrets
+import shlex
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .config import Config, Layout
+from .credentials import atomic_write
+
+NETWORK_CIDR = "10.77.0.0/16"
+PUBLIC_CIDR = "10.77.0.0/24"
+PRIVATE_CIDR = "10.77.1.0/24"
+IMAGE_MARKER = "/etc/cactus-image"  # on an instance started from cactus's image: the installs are done
+BUILD_MINUTES = 90  # the builder's own time limit, whatever happens on this computer
+IMAGE_TIMEOUT = 45 * 60
+NAT_TIMEOUT = 15 * 60
+BUILDER_VOLUME_GB = 20  # remote.volume_gb is at least this
+NATIVE = "editor"  # the image of an editor's own CLI (Kiro, Cursor): no agent CLI in it
+AGENT_NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+TOOL_NAME = re.compile(r"^-?[a-z0-9][a-z0-9.+-]{0,62}$")
+NETWORKS = ("public", "private")
+
+Say = Callable[[str], None]
+
+
+class SetupError(Exception):
+    """The account could not be set up; the message says what to do."""
+
+
+# --- what this computer remembers ---------------------------------------------------
+
+
+def record_file(layout: Layout) -> Path:
+    return layout.remote / "setup.json"
+
+
+def _key(profile: str, region: str) -> str:
+    return f"{profile}/{region}"
+
+
+def load_record(layout: Layout, profile: str, region: str) -> dict[str, Any]:
+    """What Set up made for this profile and region (empty: nothing)."""
+    path = record_file(layout)
+    if not path.is_file() or path.is_symlink():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = data.get(_key(profile, region)) if isinstance(data, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def save_record(layout: Layout, profile: str, region: str, record: dict[str, Any]) -> None:
+    path = record_file(layout)
+    data: dict[str, Any] = {}
+    if path.is_file() and not path.is_symlink():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    if record:
+        data[_key(profile, region)] = record
+    else:
+        data.pop(_key(profile, region), None)
+    layout.ensure_dirs(layout.remote)
+    atomic_write(path, json.dumps(data, indent=2) + "\n", 0o600)
+
+
+def _tags(kind: str, value: str, name: str = "cactus-remote") -> list[dict[str, Any]]:
+    from .remote import REMOTE_TAG
+
+    return [{"ResourceType": kind, "Tags": [{"Key": REMOTE_TAG, "Value": value}, {"Key": "Name", "Value": name}]}]
+
+
+# --- the network ----------------------------------------------------------------------
+
+
+def zone_for(ec2: Any, instance_type: str) -> str:
+    """An availability zone of the region that offers the instance type (the first, by name)."""
+    zones = sorted(o["Location"] for o in ec2.describe_instance_type_offerings(
+        LocationType="availability-zone",
+        Filters=[{"Name": "instance-type", "Values": [instance_type]}]).get("InstanceTypeOfferings", []))
+    if not zones:
+        raise SetupError(f"no availability zone of this region offers {instance_type}: choose another "
+                         f"remote.instance_type")
+    return zones[0]
+
+
+def make_network(ec2: Any, kind: str, instance_type: str, say: Say) -> dict[str, Any]:
+    """
+    A VPC of cactus's: an internet gateway and a public subnet; for `private`,
+    a second subnet whose route table gets the NAT's route when there is one
+    (`nat_up`). Nothing in it costs. Returns what was made.
+    """
+    if kind not in NETWORKS:
+        raise SetupError(f"the network is public or private, not {kind!r}")
+    zone = zone_for(ec2, instance_type)
+    say(f"  Making a VPC for the instances ({NETWORK_CIDR}, {kind}, in {zone}): free...")
+    vpc = ec2.create_vpc(CidrBlock=NETWORK_CIDR, TagSpecifications=_tags("vpc", "network"))["Vpc"]["VpcId"]
+    made: dict[str, Any] = {"kind": kind, "vpc": vpc, "zone": zone}
+    ec2.get_waiter("vpc_available").wait(VpcIds=[vpc])
+    made["igw"] = ec2.create_internet_gateway(TagSpecifications=_tags("internet-gateway", "network"))[
+        "InternetGateway"]["InternetGatewayId"]
+    ec2.attach_internet_gateway(InternetGatewayId=made["igw"], VpcId=vpc)
+    made["public_subnet"] = ec2.create_subnet(VpcId=vpc, CidrBlock=PUBLIC_CIDR, AvailabilityZone=zone,
+                                              TagSpecifications=_tags("subnet", "network", "cactus-remote-public"))[
+        "Subnet"]["SubnetId"]
+    made["public_route_table"] = ec2.create_route_table(VpcId=vpc, TagSpecifications=_tags(
+        "route-table", "network", "cactus-remote-public"))["RouteTable"]["RouteTableId"]
+    ec2.create_route(RouteTableId=made["public_route_table"], DestinationCidrBlock="0.0.0.0/0", GatewayId=made["igw"])
+    ec2.associate_route_table(RouteTableId=made["public_route_table"], SubnetId=made["public_subnet"])
+    made["subnet"] = made["public_subnet"]
+    if kind == "private":
+        made["subnet"] = ec2.create_subnet(VpcId=vpc, CidrBlock=PRIVATE_CIDR, AvailabilityZone=zone,
+                                           TagSpecifications=_tags("subnet", "network", "cactus-remote-private"))[
+            "Subnet"]["SubnetId"]
+        made["private_route_table"] = ec2.create_route_table(VpcId=vpc, TagSpecifications=_tags(
+            "route-table", "network", "cactus-remote-private"))["RouteTable"]["RouteTableId"]
+        ec2.associate_route_table(RouteTableId=made["private_route_table"], SubnetId=made["subnet"])
+    return made
+
+
+def remove_network(ec2: Any, network: dict[str, Any]) -> None:
+    """The VPC `make_network` made, and what is in it (its NAT, endpoint and groups go first: remote.clean_up)."""
+    for table in (network.get("private_route_table"), network.get("public_route_table")):
+        if not table:
+            continue
+        found = ec2.describe_route_tables(RouteTableIds=[table]).get("RouteTables", [])
+        for association in (found[0].get("Associations", []) if found else []):
+            if not association.get("Main") and association.get("RouteTableAssociationId"):
+                ec2.disassociate_route_table(AssociationId=association["RouteTableAssociationId"])
+    for subnet in dict.fromkeys(s for s in (network.get("subnet"), network.get("public_subnet")) if s):
+        ec2.delete_subnet(SubnetId=subnet)
+    for table in (network.get("private_route_table"), network.get("public_route_table")):
+        if table:
+            ec2.delete_route_table(RouteTableId=table)
+    if network.get("igw"):
+        ec2.detach_internet_gateway(InternetGatewayId=network["igw"], VpcId=network["vpc"])
+        ec2.delete_internet_gateway(InternetGatewayId=network["igw"])
+    ec2.delete_vpc(VpcId=network["vpc"])
+
+
+# --- the NAT gateway of a private network ---------------------------------------------
+
+
+def _live_nat(ec2: Any, network: dict[str, Any]) -> Optional[dict[str, Any]]:
+    from .remote import REMOTE_TAG
+
+    found = ec2.describe_nat_gateways(Filters=[
+        {"Name": "subnet-id", "Values": [network["public_subnet"]]},
+        {"Name": "tag-key", "Values": [REMOTE_TAG]},
+        {"Name": "state", "Values": ["pending", "available"]}]).get("NatGateways", [])
+    return found[0] if found else None
+
+
+def nat_up(ec2: Any, network: dict[str, Any], say: Say, keep: bool = False) -> Optional[str]:
+    """
+    A private network's way out: its NAT gateway (and Elastic IP), made when
+    there is none, and the private route table's default route to it. None
+    for a public network. Billed by the hour while it exists: `nat_down`.
+    """
+    if network.get("kind") != "private":
+        return None
+    nat = _live_nat(ec2, network)
+    if nat is None:
+        say("  Making the NAT gateway, the private network's way out" + (" (kept)" if keep else
+            ": billed while it exists, deleted once no session needs it") + "...")
+        allocation = ec2.allocate_address(Domain="vpc", TagSpecifications=_tags("elastic-ip", "nat"))["AllocationId"]
+        nat = ec2.create_nat_gateway(SubnetId=network["public_subnet"], AllocationId=allocation,
+                                     TagSpecifications=_tags("natgateway", "nat-kept" if keep else "nat"))["NatGateway"]
+    nat_id = nat["NatGatewayId"]
+    ec2.get_waiter("nat_gateway_available").wait(NatGatewayIds=[nat_id],
+                                                 WaiterConfig={"Delay": 15, "MaxAttempts": NAT_TIMEOUT // 15})
+    try:
+        ec2.replace_route(RouteTableId=network["private_route_table"], DestinationCidrBlock="0.0.0.0/0",
+                          NatGatewayId=nat_id)
+    except Exception:  # botocore's ClientError: no route yet
+        ec2.create_route(RouteTableId=network["private_route_table"], DestinationCidrBlock="0.0.0.0/0",
+                         NatGatewayId=nat_id)
+    return nat_id
+
+
+def nat_down(ec2: Any, network: dict[str, Any], say: Say) -> bool:
+    """
+    The NAT gateway gone, its route and its Elastic IP with it, unless it is
+    the kept one. True when one was deleted. The caller makes sure no session
+    still needs it.
+    """
+    from .remote import REMOTE_TAG
+
+    if network.get("kind") != "private":
+        return False
+    nat = _live_nat(ec2, network)
+    if nat is None or any(t.get("Key") == REMOTE_TAG and t.get("Value") == "nat-kept" for t in nat.get("Tags", [])):
+        return False
+    try:
+        ec2.delete_route(RouteTableId=network["private_route_table"], DestinationCidrBlock="0.0.0.0/0")
+    except Exception:  # botocore's ClientError: the route is gone already, nothing to undo  # nosec B110
+        pass
+    ec2.delete_nat_gateway(NatGatewayId=nat["NatGatewayId"])
+    say(f"  {nat['NatGatewayId']}: the NAT gateway is being deleted (no session needs it).")
+    ec2.get_waiter("nat_gateway_deleted").wait(NatGatewayIds=[nat["NatGatewayId"]],
+                                               WaiterConfig={"Delay": 15, "MaxAttempts": NAT_TIMEOUT // 15})
+    for address in nat.get("NatGatewayAddresses", []):
+        if address.get("AllocationId"):
+            ec2.release_address(AllocationId=address["AllocationId"])
+    return True
+
+
+# --- the image ------------------------------------------------------------------------
+
+
+def image_sets(agents: list[str]) -> list[list[str]]:
+    """
+    The tools images an instance may need, one per agent a remote session can
+    run (remote.py runs one: Claude Code's or Codex's CLI), and the editor's
+    own CLI's (no agent CLI in its image).
+    """
+    from .remote import REMOTE_AGENTS
+
+    sets = [[a] for a in agents if a in REMOTE_AGENTS]
+    return sets + ([[]] if NATIVE in agents else [])
+
+
+def build_images_on_instance(spec: dict[str, Any]) -> int:
+    """
+    On the builder (`python -m cactus.remotehost build-images`): the tools
+    images of `spec` and the egress proxy's, as a remote session asks for
+    them, so its start finds them ready.
+    """
+    from . import egress
+    from .agents import AGENTS
+    from .devcontainer import devcontainer_image, ensure_devcontainer_image, image_exists
+
+    tools = [t for t in spec.get("tools") or [] if isinstance(t, str) and TOOL_NAME.match(t)]
+    failed = []
+    for names in spec.get("sets") or []:
+        agents = [AGENTS[n] for n in names if n in AGENTS]
+        image = devcontainer_image(True, tools, agents)
+        _built, note = ensure_devcontainer_image(image, True, tools, agents)
+        print(note, flush=True)
+        if not image_exists(image):
+            failed.append(image)
+    egress.ensure_image()
+    if failed:
+        print(f"Not built: {', '.join(failed)}", flush=True)
+        return 1
+    return 0
+
+
+# Run on the builder before it is imaged: nothing of the build's, nor anything an instance must make for itself.
+# A step that fails stops it before the power-off: the builder is then not imaged (the wait for its stop fails, and
+# it is terminated).
+CLEAN_SCRIPT = f"""set -eu
+shutdown -c 2>/dev/null || true
+systemctl disable cactus-boot.service 2>/dev/null || true
+rm -f /etc/systemd/system/cactus-boot.service /usr/local/sbin/cactus-boot /etc/cactus-deadline
+rm -rf /var/lib/cactus /opt/cactus/lib/* /home/admin/cactus-remote /home/admin/.cactus /home/admin/.ssh /root/.ssh
+rm -f /etc/ssh/ssh_host_*
+touch {IMAGE_MARKER}
+cloud-init clean --logs --machine-id --seed
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+rm -rf /tmp/* /var/tmp/*
+sync
+systemctl poweroff --no-block
+"""
+
+
+def build_image(session: Any, layout: Layout, config: Config, network: Optional[dict[str, Any]], agents: list[str],
+                tools: list[str], say: Say, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """
+    The image (AMI): an instance of its own, never given anything of the
+    user's, installs what a session needs and builds the tools images, is
+    cleaned, stopped and imaged, then terminated. Returns what the image
+    holds, for the record.
+    """
+    from . import remote as rm
+    from .devcontainer import dockerfile_digest
+
+    ec2 = session.client("ec2")
+    resources = network_resources(session, config, network, say)
+    sets = image_sets(agents)
+    if not sets:
+        raise SetupError("choose at least one agent (or the editor's own CLI) for the image")
+    workdir = layout.remote / "image-build"
+    if workdir.exists():
+        import shutil
+        shutil.rmtree(workdir)
+    public_key = rm.session_key(workdir)
+    arch = rm.instance_architecture(ec2, config.remote.instance_type)
+    base = session.client("ssm").get_parameter(Name=rm.AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
+    root_device = ec2.describe_images(ImageIds=[base])["Images"][0].get("RootDeviceName", "/dev/sda1")
+    private = bool(network) and network.get("kind") == "private"
+    if private:
+        nat_up(ec2, network, say, keep=bool(network.get("nat_kept")))
+    instance = None
+    try:
+        say(f"  Starting the instance that builds the image ({config.remote.instance_type}, on demand: about "
+            f"{BUILD_MINUTES // 3} minutes, then terminated)...")
+        instance = ec2.run_instances(
+            ImageId=base, InstanceType=config.remote.instance_type, MinCount=1, MaxCount=1,
+            UserData=rm.bootstrap_script(BUILD_MINUTES, public_key=public_key, ssh_from=resources.ssh_from,
+                                         for_image=True),
+            MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
+            BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {
+                "VolumeSize": BUILDER_VOLUME_GB, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True}}],
+            InstanceInitiatedShutdownBehavior="stop",
+            NetworkInterfaces=[{"DeviceIndex": 0, "SubnetId": resources.subnet, "Groups": [resources.security_group],
+                                "AssociatePublicIpAddress": bool(resources.ssh_from), "Ipv6AddressCount": 0}],
+            TagSpecifications=[{"ResourceType": kind, "Tags": [{"Key": rm.REMOTE_TAG, "Value": "image-builder"},
+                                                               {"Key": "Name", "Value": "cactus-image-builder"}]}
+                               for kind in ("instance", "volume")],
+        )["Instances"][0]["InstanceId"]
+        rm.wait_for(lambda: rm.instance_state(ec2, instance) == "running", rm.BOOT_TIMEOUT, "the builder's start",
+                    sleep)
+        connection = rm.Connection(workdir, instance, config.remote.profile or "", session.region_name, session,
+                                   resources.endpoint)
+        connection.prepare()
+        say("  Installing Docker, git, Node.js and the Dev Containers CLI...")
+        rm.wait_for(lambda: rm.instance_ready(connection), rm.BOOT_TIMEOUT, "the builder's setup", sleep)
+        rm.upload(connection, rm.package_tarball(), f"{rm.PACKAGE_DIR}/cactus")
+        say(f"  Building the tools images ({', '.join('+'.join(s) or 'the editor CLI' for s in sets)}) and the "
+            f"egress proxy's...")
+        spec = shlex.quote(json.dumps({"sets": sets, "tools": tools}))
+        connection.ssh(f"PYTHONPATH={rm.PACKAGE_DIR} {rm.PYTHON} -m cactus.remotehost build-images {spec}",
+                       timeout=IMAGE_TIMEOUT)
+        say("  Cleaning it: nothing of the build stays, and each instance makes its own keys...")
+        connection.ssh("sudo -n bash -s", stdin=CLEAN_SCRIPT.encode(), check=False)  # it powers off at its end
+        rm.wait_for(lambda: rm.instance_state(ec2, instance) == "stopped", rm.STOP_TIMEOUT, "the builder's stop", sleep)
+        name = f"cactus-remote-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+        image = ec2.create_image(InstanceId=instance, Name=name, Description="cactus remote host: Debian with "
+                                 "Docker and the tools images; no folder, key or credential",
+                                 TagSpecifications=_tags("image", "image", name) + _tags("snapshot", "image", name)
+                                 )["ImageId"]
+        say(f"  {image}: imaging (some minutes)...")
+        ec2.get_waiter("image_available").wait(ImageIds=[image],
+                                               WaiterConfig={"Delay": 15, "MaxAttempts": IMAGE_TIMEOUT // 15})
+    finally:
+        if instance:
+            ec2.terminate_instances(InstanceIds=[instance])
+            say(f"  {instance}: the builder is terminated.")
+        if private and not network.get("nat_kept") and not any(
+                s.status in rm.OPEN_STATUSES and s.profile == config.remote.profile and s.region == session.region_name
+                for s in rm.list_states(layout)):
+            nat_down(ec2, network, say)
+    return {"id": image, "name": name, "arch": arch, "base": base, "sets": sets, "tools": list(tools),
+            "dockerfile": dockerfile_digest(), "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def remove_image(ec2: Any, image: dict[str, Any]) -> None:
+    """The image and its snapshots (billed while they exist)."""
+    found = ec2.describe_images(ImageIds=[image["id"]], Owners=["self"]).get("Images", [])
+    snapshots = [m["Ebs"]["SnapshotId"] for i in found for m in i.get("BlockDeviceMappings", [])
+                 if m.get("Ebs", {}).get("SnapshotId")]
+    ec2.deregister_image(ImageId=image["id"])
+    for snapshot in snapshots:
+        ec2.delete_snapshot(SnapshotId=snapshot)
+
+
+def usable_image(ec2: Any, record: dict[str, Any], arch: str, say: Say) -> Optional[str]:
+    """
+    The image Set up made, when it is still there, the account's own, of the
+    instance's architecture: else None (the instance installs everything).
+    The id is this computer's record: an image someone registers under the
+    same name is never picked up.
+    """
+    from .remote import REMOTE_TAG
+
+    image = record.get("image")
+    if not image:
+        return None
+    if image.get("arch") != arch:
+        say(f"  The image {image.get('id')} is for {image.get('arch')}, the instance type for {arch}: not used.")
+        return None
+    found = ec2.describe_images(ImageIds=[image["id"]], Owners=["self"]).get("Images", [])
+    if not found or found[0].get("State") != "available" or not any(
+            t.get("Key") == REMOTE_TAG and t.get("Value") == "image" for t in found[0].get("Tags", [])):
+        say(f"  The image {image['id']} is not available any more: the instance installs everything (Set up builds "
+            f"it again).")
+        return None
+    return image["id"]
+
+
+# --- putting it together --------------------------------------------------------------
+
+
+@dataclass
+class Choice:
+    """What the user chose in Set up: the network, and which of the resources that cost to keep."""
+
+    network: str = "config"  # "config" (remote.subnet, as it is), "public" or "private"
+    keep_nat: bool = False
+    keep_disk_key: bool = False
+    image: bool = False
+    agents: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+
+    def check(self) -> None:
+        if self.network not in ("config", *NETWORKS):
+            raise SetupError("network: config, public or private")
+        if not all(AGENT_NAME.match(a) for a in self.agents) or not all(TOOL_NAME.match(t) for t in self.tools):
+            raise SetupError("invalid agent or tool name")
+
+
+def network_of(record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    network = record.get("network")
+    return network if isinstance(network, dict) and network.get("vpc") else None
+
+
+def network_resources(session: Any, config: Config, network: Optional[dict[str, Any]], say: Say) -> Any:
+    """The security group and the endpoint (made when missing), for the config's subnet or cactus's network."""
+    from . import remote as rm
+
+    ec2 = session.client("ec2")
+    subnet = network["subnet"] if network else config.remote.subnet
+    if not subnet:
+        raise SetupError("no subnet: set remote.subnet, or choose a network of cactus's")
+    vpc, public = rm.check_subnet(ec2, subnet, public_allowed=True, way_out_later=bool(network))
+    group = config.remote.security_group or rm.security_group_for(ec2, vpc)
+    endpoint, groups, endpoint_subnet, _added = rm.instance_connect_endpoint(ec2, vpc, subnet, group, say)
+    rm.allow_endpoint(ec2, group, groups, ours=not config.remote.security_group)
+    ssh_from = ec2.describe_subnets(SubnetIds=[endpoint_subnet])["Subnets"][0]["CidrBlock"] if public else None
+    return rm.Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, ssh_from=ssh_from)
+
+
+def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print) -> dict[str, Any]:
+    """Set up: the network, the group and the endpoint, then what costs among what the user ticked."""
+    from . import remote as rm
+    from .diskkey import DiskKeyError, ensure
+
+    choice.check()
+    remote = config.remote
+    if not remote.profile:
+        raise SetupError("set remote.profile first: the account that runs the instances")
+    session = rm.aws_session(remote.profile, remote.region)
+    ec2 = session.client("ec2")
+    region = session.region_name
+    record = load_record(layout, remote.profile, region)
+    record["account"] = session.client("sts").get_caller_identity()["Account"]
+    network = network_of(record)
+    if choice.network in NETWORKS and (network is None or network.get("kind") != choice.network):
+        if network is not None:
+            raise SetupError(f"cactus's network here is {network['kind']} ({network['vpc']}): Clean up removes it "
+                             f"before another is made")
+        network = make_network(ec2, choice.network, remote.instance_type, say)
+        record["network"] = network
+        save_record(layout, remote.profile, region, record)
+    elif choice.network == "config":
+        network = None
+    say("  The security group and the EC2 Instance Connect Endpoint (free, kept)...")
+    network_resources(session, config, network, say)
+    if network and network.get("kind") == "private":
+        network["nat_kept"] = choice.keep_nat
+        if choice.keep_nat:
+            nat_up(ec2, network, say, keep=True)
+        save_record(layout, remote.profile, region, record)
+    if choice.keep_disk_key and remote.disk_key == "cactus":
+        try:
+            record["disk_key"] = ensure(session, say, record=layout.remote / "disk-keys.json")
+        except DiskKeyError as e:
+            raise SetupError(str(e)) from e
+        save_record(layout, remote.profile, region, record)
+    if choice.image:
+        if record.get("image"):
+            say(f"  Replacing the image {record['image']['id']}...")
+        built = build_image(session, layout, config, network, choice.agents, choice.tools, say)
+        if record.get("image"):
+            try:
+                remove_image(ec2, record["image"])
+            except Exception as e:  # botocore's errors: Clean up finds it by its tag
+                say(f"  The image before could not be removed ({type(e).__name__}): Clean up removes it.")
+        record["image"] = built
+        save_record(layout, remote.profile, region, record)
+    say("Ready." + (f" The instances go in {network['subnet']} ({network['kind']})." if network else ""))
+    return record
+
+
+def describe(layout: Layout, config: Config, region: str) -> dict[str, Any]:
+    """For the Set up window: what exists already, and what the settings preselect."""
+    record = load_record(layout, config.remote.profile or "", region)
+    network = network_of(record)
+    if not config.agents and config.ide in ("kiro", "cursor"):
+        agents = [NATIVE]  # the editor's own AI, as its CLI (remote.remote_agent)
+    else:
+        agents = list(config.agents or config.config_agents or [])
+    return {
+        "profile": config.remote.profile, "region": region, "subnet": config.remote.subnet,
+        "network": network, "image": record.get("image"), "disk_key": record.get("disk_key"),
+        "defaults": {"network": "config" if config.remote.subnet else
+                     (network or {}).get("kind") or ("public" if config.remote.public_subnet else "private"),
+                     "agents": agents, "tools": list(config.tools or [])},
+    }
+
+
+def as_dict(choice: Choice) -> dict[str, Any]:
+    return asdict(choice)

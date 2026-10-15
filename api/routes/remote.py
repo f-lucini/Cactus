@@ -1,8 +1,10 @@
 """
 Remote sessions from the Web UI (remote.py): the plan of a start (what it
 would send, checked before anything leaves), the start itself, a local
-session carried on remotely, bringing one back, and Clean up (what cactus
-keeps in the remote account, removed once no session needs it).
+session carried on remotely, bringing one back, Set up (the network, the
+image and what else the user chooses to keep, made once: remotesetup.py)
+and Clean up (what cactus keeps in the remote account, removed once no
+session needs it).
 
 Starting and bringing back take minutes (an instance boots, an image is
 built), so each runs as a job in a thread of this server: the page polls
@@ -187,8 +189,9 @@ def list_remote() -> list[dict[str, Any]]:
             _live.pop(k, None)  # a job changes the instance's state: looked up again once it is done
     rows = [{**asdict(s), "job": jobs.get(s.id),
              "instance_state": None if s.id in running else _instance_state(s)} for s in states]
-    # A start whose state is not written yet (it is still checking the folder).
-    rows += [{"id": k, "status": "launching", "workspace": "", "job": j} for k, j in jobs.items() if k not in known]
+    # A start whose state is not written yet (it is still checking the folder); Set up's job is not a session.
+    rows += [{"id": k, "status": "launching", "workspace": "", "job": j} for k, j in jobs.items()
+             if k not in known and REMOTE_ID_PATTERN.match(k)]
     return rows
 
 
@@ -265,7 +268,7 @@ def _rows(items: list[Leftover]) -> list[dict[str, Any]]:
 def list_leftovers() -> dict[str, Any]:
     session = _remote_session()
     try:
-        found = leftovers(_layout(), session)
+        found = leftovers(_layout(), session, Config.load().remote.profile or "")
     except Exception as e:  # botocore's errors: an expired login, a permission missing
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS: {e}") from e
     return {"profile": Config.load().remote.profile, "region": session.region_name, "items": _rows(found)}
@@ -280,7 +283,52 @@ def cleanup() -> dict[str, Any]:
                                 detail="a remote session is busy: clean up once it is done")
     lines: list[str] = []
     try:
-        kept = clean_up(_layout(), session, say=lines.append)
+        kept = clean_up(_layout(), session, say=lines.append, profile=Config.load().remote.profile or "")
     except Exception as e:  # botocore's errors
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS: {e}") from e
     return {"done": lines, "kept": _rows(kept)}
+
+
+SETUP_JOB = "setup"
+
+
+class SetupRequest(BaseModel):
+    network: str = Field("config", description="config (remote.subnet as it is), public or private: a VPC of cactus's")
+    keep_nat: bool = Field(False, description="Keep the private network's NAT gateway (billed by the hour)")
+    keep_disk_key: bool = Field(False, description="Keep a disk key (about 1 USD a month)")
+    image: bool = Field(False, description="Build an image with the tools preinstalled (its snapshot is billed)")
+    agents: list[str] = Field(default_factory=list, description="The tools images the image holds")
+    tools: list[str] = Field(default_factory=list, description="The config's tools, for those images")
+
+
+@router.get("/setup", summary="What Set up made already in the remote account, and what the settings preselect")
+def describe_setup() -> dict[str, Any]:
+    from cactus.remote import _region_of
+    from cactus.remotesetup import describe
+
+    config = Config.load()
+    if not config.remote.enabled:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="set remote.profile first")
+    with _lock:
+        job = _jobs.get(SETUP_JOB)
+        found = asdict(job) if job else None
+    return {**describe(_layout(), config, _region_of(config.remote)), "job": found}
+
+
+@router.post("/setup", summary="Set up the remote account: the network, the endpoint, and what the user chose to keep")
+def run_setup(request: SetupRequest) -> dict[str, Any]:
+    from cactus.remotesetup import Choice, SetupError, prepare
+
+    config = Config.load()
+    choice = Choice(network=request.network, keep_nat=request.keep_nat, keep_disk_key=request.keep_disk_key,
+                    image=request.image, agents=list(request.agents), tools=list(request.tools))
+    try:
+        choice.check()
+    except SetupError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    with _lock:
+        if any(job.running for job in _jobs.values()):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="a remote session is busy: set up once "
+                                                                             "it is done")
+    _run(SETUP_JOB, "setup", lambda say: {"record": prepare(_layout(), config, choice, say)})
+    return {"status": "setting up"}

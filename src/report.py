@@ -541,6 +541,35 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
 # --- CloudTrail -------------------------------------------------------------
 
 
+def verify_instance_launcher(identity: Any, layout: Layout, client_factory: Callable[[str, str], Any]) -> list[str]:
+    """
+    Remote sessions, the role way: the source identity the instance stated,
+    checked against who launched that instance, in the instances' account's
+    CloudTrail, read with the remote profile this computer launched it with
+    (its remote state). Returns warnings.
+    """
+    from .identity import confirm_launcher, lookup_launcher, stating_instance
+    from .remote import list_states
+
+    instance_id = stating_instance(identity)
+    if instance_id is None:
+        return []
+    state = next((s for s in list_states(layout) if s.instance_id == instance_id), None)
+    if state is None or not state.launched_at:
+        return [f"the instance {instance_id} stated the session's user; this computer did not launch it, so who "
+                f"launched it is not checked"]
+    launched = datetime.fromisoformat(state.launched_at)
+    try:
+        found = lookup_launcher(client_factory(state.profile, state.region), instance_id,
+                                launched - timedelta(minutes=15), launched + timedelta(minutes=15))
+    except (ClientError, BotoCoreError) as e:
+        return [f"who launched {instance_id} could not be read from CloudTrail: {e}"]
+    if found is None:
+        return [f"no RunInstances event for {instance_id} in CloudTrail yet: the user it stated is not checked"]
+    confirm_launcher(identity, found, instance_id)
+    return []
+
+
 def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name: Optional[str] = None) -> Optional[dict[str, Any]]:
     """One LookupEvents record -> compact event, or None if it cannot be parsed.
 
@@ -1403,6 +1432,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         warnings += identity_warnings
     identity = resolve_identity(events, assume_role_records, meta.source_identities, meta.caller_arns)
     if aws:
+        warnings += verify_instance_launcher(identity, layout, cloudtrail_client)
         print(f"Identity: {identity.describe()}")
     for conflict in identity.conflicts:
         print(f"  IDENTITY CONFLICT: {conflict}")

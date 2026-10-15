@@ -30,7 +30,7 @@ What Cactus does not do yet, or has not been checked on yet. Each is a pull requ
 - **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
 - **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
 - **The VS Code extension**: the update banner the Web UI has, and an update that rebuilds it.
-- **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram and the companion on a real mobile device; answers from the mobile device for local sessions; a faster start, since every new instance installs its packages and builds the tools image again ([How remote sessions work](design/remote.md)).
+- **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram and the companion on a real mobile device; answers from the mobile device for local sessions; Set up's network, NAT gateway and image run for real; whether the Spot service's use of the disk key can be narrowed ([How remote sessions work](design/remote.md)).
 
 ## Reporting a vulnerability
 

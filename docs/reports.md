@@ -190,7 +190,7 @@ The report also names who started the session, from what AWS recorded:
 1. The **source identity**: STS stamps your user name on every event of the session. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set, or in your IAM role's or user's policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) has it), and the role's trust policy allowing it, which `cactus setup` does by default.
 2. Without it, the **`AssumeRole` event** that issued the session's keys: CloudTrail records who called it, with no extra permission.
 
-A [remote session](remote.md) with your own credentials is the same: the instance assumes the role as you. With the instances' role (`remote.credentials: role`), the instance names you as the source identity, and AWS cannot prove it: whatever runs with that role could name anyone. The report says so, and does not mark that name as established.
+A [remote session](remote.md) with your own credentials is the same: the instance assumes the role as you. With the instances' role (`remote.credentials: role`), the instance names you as the source identity, which AWS alone cannot prove: whatever runs with that role could name anyone. So the report also reads, in the instances' account's CloudTrail (with `remote.profile`), who launched that instance: you, and the name is established; someone else, and it is flagged as a conflict; not found yet, and the name stays a claim.
 
 A conflict with Cactus's own record is flagged. To refuse any session without the user's name, set `require_source_identity: true` on the role in the setup file ([Setting up AWS](aws-setup.md#setup-file-reference)).
 

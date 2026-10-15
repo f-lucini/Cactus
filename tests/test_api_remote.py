@@ -143,13 +143,34 @@ def test_clean_up_lists_then_removes(client, monkeypatch):
     items = [Leftover("endpoint", "eice-0123456789abcdef0", "the endpoint"),
              Leftover("disk-key", "alias/cactus-remote/jane-doe", "a key", cost="about 1 USD a month",
                       removable=False, why_kept="1 disk(s) still use it")]
-    monkeypatch.setattr(routes, "leftovers", lambda layout, session: items)
+    monkeypatch.setattr(routes, "leftovers", lambda layout, session, profile: items)
     listed = client.get("/api/remote/leftovers").json()
     assert listed["region"] == "eu-west-1" and [i["removable"] for i in listed["items"]] == [True, False]
 
-    def fake_clean_up(layout, session, say):
+    def fake_clean_up(layout, session, say, profile):
         say("eice-0123456789abcdef0: deleting")
         return items[1:]
     monkeypatch.setattr(routes, "clean_up", fake_clean_up)
     done = client.post("/api/remote/cleanup").json()
     assert done["done"] == ["eice-0123456789abcdef0: deleting"] and done["kept"][0]["kind"] == "disk-key"
+
+
+def test_set_up_runs_as_a_job_and_is_not_a_session(client, monkeypatch):
+    from cactus import remotesetup
+
+    monkeypatch.setattr(routes.Config, "load", classmethod(lambda cls, **kw: cls._from_dict(
+        {"agent": "codex", "remote": {"profile": "sandbox", "region": "eu-west-1"}})))
+    shown = client.get("/api/remote/setup").json()
+    assert shown["defaults"]["agents"] == ["codex"] and shown["job"] is None
+    chosen = []
+    monkeypatch.setattr(remotesetup, "prepare", lambda layout, config, choice, say: chosen.append(choice) or {})
+    assert client.post("/api/remote/setup", json={"network": "nowhere"}).status_code == 400
+    assert client.post("/api/remote/setup", json={"network": "public", "image": True,
+                                                  "agents": ["codex"]}).status_code == 200
+    for _ in range(100):
+        job = client.get("/api/remote/setup").json()["job"]
+        if job and not job["running"]:
+            break
+        time.sleep(0.02)
+    assert chosen[0].network == "public" and chosen[0].image and job["error"] is None
+    assert all(row["id"] != "setup" for row in client.get("/api/remote").json())

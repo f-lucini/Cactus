@@ -11,19 +11,33 @@ In the Web UI's Settings, section *Remote*, or in the config:
 ```yaml
 remote:
   profile: my-sandbox                    # the account that runs the instances: best, one only you can reach
-  subnet: subnet-0123456789abcdef0       # with a way out to the internet (a NAT gateway)
+  subnet: subnet-0123456789abcdef0       # yours, with a way out to the internet; or leave it out and Set up
 ```
 
 - **The account:** best a personal sandbox account, so that nobody else can act on your instances, provided your organisation allows its code and credentials there (see above).
-- **The subnet:** cactus creates no network. The instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused, unless you allow it ([a public subnet](#a-public-subnet)). The session's AWS calls (CloudTrail's source address) and its other traffic come from that NAT gateway's public address, an AWS address of the subnet's region: monitoring, or a policy limited to your company's addresses, may flag or refuse them, unlike the same calls from your computer.
+- **The subnet:** yours, or a network of cactus's that [Set up](#set-up) makes. In yours, the instance gets a private address only and reaches the internet through the subnet's NAT gateway; a subnet whose default route goes to an internet gateway is refused, unless you allow it ([a public subnet](#a-public-subnet)). The session's AWS calls (CloudTrail's source address) and its other traffic come from that NAT gateway's public address, an AWS address of the subnet's region: monitoring, or a policy limited to your company's addresses, may flag or refuse them, unlike the same calls from your computer.
 - **The instance:** a spot `t3.large` running Debian by default (`instance_type`, `spot`).
 - **On this computer:** the AWS CLI v2, version 2.12 or later.
 
-At the first start, cactus makes what it needs and keeps it for later sessions: a security group, the VPC's EC2 Instance Connect Endpoint (through which your computer reaches the instance), and a KMS key for the instance's disk that only you may use. They are listed, with their costs, in [what stays in the account](#what-stays-in-the-account).
+At the first start, cactus makes what it needs and keeps it for later sessions: a security group and the VPC's EC2 Instance Connect Endpoint (through which your computer reaches the instance), both free. Each session also gets a KMS key for its disk that only you may use, deleted with its instance. They are listed, with their costs, in [what stays in the account](#what-stays-in-the-account).
 
 **The endpoint** takes a few minutes to make, once: it costs nothing, so it stays for the next sessions. A VPC that has one already keeps its own, which cactus uses: when its security group does not let SSH out to the instances, cactus adds that one rule for the session and removes it when the instance is terminated.
 
 For the agent's replies on your mobile device, pair Telegram: [Telegram](telegram.md).
+
+### Set up
+
+*Settings › Remote › Set up…* (or `cactus setup remote --prepare`) makes once, before any start, what remote sessions need in the account of `remote.profile`. It shows what it will make, and makes nothing until you confirm.
+
+| What | Cost | By default |
+|---|---|---|
+| The security group and the VPC's EC2 Instance Connect Endpoint | None | Made, kept |
+| A network of cactus's (a VPC, an internet gateway, a subnet), when you name no subnet: public, the instance getting a public address while it runs; or private, the instance going out through a NAT gateway | None | Made, kept (public or private as `remote.public_subnet` says) |
+| The NAT gateway of a private network | By the hour, and by the GB it carries, with its Elastic IP | Not kept: made at each start, deleted once the session's work is back (or its instance terminated) and no other session needs it |
+| A disk key | About 1 USD a month | Not kept: each session gets its own, scheduled for deletion with its instance |
+| An image (AMI) with Docker, the Dev Containers CLI and the tools images already in it | Its snapshot, by the GB-month | Not built: each instance installs them at its start, some minutes |
+
+The image's tools images are those of the agents and `tools` of your settings, preselected in the window and editable. It holds nothing of yours: no folder, credential, key or login; each session's instance still gets its own SSH key, its checks, the folder and the secrets when it starts. A session whose agent or tools the image does not have, or a newer cactus whose tools image changed, builds it at the start as without an image (the plan says so): *Set up* builds the image again. With `remote.subnet` empty, the instances go in cactus's network. [Clean up](#what-stays-in-the-account) removes all of it.
 
 ### A public subnet
 
@@ -82,7 +96,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 
 The model and effort each one starts with are set in `models:` (Settings, section *Agent, editor and the container*).
 
-**Your folder** goes as it is, uncommitted changes included, a git repository or not. Left out, and listed before the start: what `.gitignore` excludes, caches, files that look like secrets (`.env`, keys, `*.tfstate`...), files over 50 MB.
+**Your folder** goes as it is, uncommitted changes included, a git repository or not. On the instance it is files only, with no `.git`: git's data stays beside it, out of the agent's reach, and the agent is told its changes come back as files (your history, branches and remotes stay on your computer). Left out, and listed before the start: what `.gitignore` excludes, caches, files that look like secrets (`.env`, keys, `*.tfstate`...), files over 50 MB.
 
 **What the agent may do** (`remote.agent_permissions`): nobody is at a terminal to answer its prompts, so:
 
@@ -151,7 +165,7 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 
 ### The disk key
 
-`remote.disk_key: cactus` (default): the first start makes a KMS key for you, `alias/cactus-remote/<your user>`, in the instances' account and region, and every later session reuses it.
+`remote.disk_key: cactus` (default): each session gets a KMS key of its own, in the instances' account and region, scheduled for deletion when its instance is terminated. With *Keep a disk key* in [Set up](#set-up), one key, `alias/cactus-remote/<your user>`, serves every session instead.
 
 - **Who may use it:** your role, matched by its ARN. In an IAM Identity Center permission set, only your own user of it: others signed in with the same permission set cannot. The match is by name, so it still works when Identity Center makes the permission set's role again. EC2's Spot service may use it too, to restart an instance after an interruption.
 - **The account** may only read it and schedule its deletion. Nobody but you can change who may use it.
@@ -186,7 +200,11 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 | Security group `cactus-remote-<vpc>` | First start in a VPC | None | Clean up, once no instance uses it |
 | EC2 Instance Connect Endpoint, its group `cactus-remote-eice-<vpc>` | First start in a VPC with none (an existing one is reused) | None | Clean up, once no instance uses it |
 | A rule on your own endpoint's group (SSH out to the instances) | A start whose endpoint's group did not let SSH out | None | With the instance (Terminate), when no other session needs it |
-| Disk key `alias/cactus-remote/<you>` | First start with `disk_key: cactus` | About 1 USD a month | Clean up, once no disk uses it: its deletion is scheduled in 7 days |
+| A session's disk key | Each start with `disk_key: cactus` and no kept key | About 1 USD a month, by the hour | With the instance (Terminate): its deletion is scheduled in 7 days, with no charge while it waits |
+| Disk key `alias/cactus-remote/<you>` | Set up, *Keep a disk key* | About 1 USD a month | Clean up, once no disk uses it: its deletion is scheduled in 7 days |
+| cactus's network (VPC, subnets, internet gateway) | Set up | None | Clean up, once no instance is in it |
+| The NAT gateway of cactus's private network, its Elastic IP | Each start, or Set up when kept | By the hour, and by the GB | Once no session needs it; a kept one with Clean up |
+| cactus's image (AMI) and its snapshot | Set up, *Build an image* | The snapshot, by the GB-month | Clean up |
 | Stack `cactus-remote` (the instances' role) | `cactus setup remote`, or `cactus setup --remote PROFILE=ROLE` | None | Delete the stack |
 | Stack `cactus-companion` (the companion's hosting) | `cactus setup remote --companion` | Cents | `cactus setup remote --remove-companion` |
 
@@ -201,9 +219,11 @@ In the account of `remote.profile`:
   - `StartInstances`, `TerminateInstances`, `CancelSpotInstanceRequests`;
   - `DescribeSubnets`, `DescribeRouteTables`;
   - `DescribeSecurityGroups`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupEgress`;
-  - Clean up only: `DescribeVolumes`, `DeleteSecurityGroup`, `RevokeSecurityGroupIngress`, `DeleteInstanceConnectEndpoint`.
+  - Clean up only: `DescribeVolumes`, `DeleteSecurityGroup`, `RevokeSecurityGroupIngress`, `DeleteInstanceConnectEndpoint`;
+  - Set up and cactus's network: `DescribeInstanceTypeOfferings`, `CreateVpc`, `CreateInternetGateway`, `AttachInternetGateway`, `CreateSubnet`, `CreateRouteTable`, `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, `DescribeNatGateways`, `CreateNatGateway`, `DeleteNatGateway`, `AllocateAddress`, `ReleaseAddress`; the image: `CreateImage`, `DeregisterImage`, `DeleteSnapshot`; Clean up of the network: `DisassociateRouteTable`, `DeleteSubnet`, `DeleteRouteTable`, `DetachInternetGateway`, `DeleteInternetGateway`, `DeleteVpc`.
+- **CloudTrail:** `LookupEvents`, for the report of a session with the instances' role (who launched its instance).
 - **EC2 Instance Connect Endpoint:** `ec2:CreateInstanceConnectEndpoint`, `ec2:CreateNetworkInterface`, `ec2:DescribeInstanceConnectEndpoints`, `ec2-instance-connect:OpenTunnel` (it can be limited to port 22 with `ec2-instance-connect:remotePort`). The first endpoint of the account also needs `iam:CreateServiceLinkedRole`.
-- **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias`, `DescribeKey`; Clean up: `DeleteAlias` on the alias. The key's own policy gives you the rest on it.
+- **KMS:** `CreateKey`, `TagResource` (the key is tagged as it is made), `CreateAlias` (a kept key), `DescribeKey`; Clean up: `DeleteAlias` on the alias. The key's own policy gives you the rest on it, its deletion included.
 - **The image:** `ssm:GetParameter` on the public parameter of Debian's images (Parameter Store, read only: nothing of Systems Manager runs on the instance).
 - **The role way:** `cloudformation:DescribeStacks`, and `iam:PassRole` on the instances' role.
 - **The companion's hosting** (`cactus setup remote --companion`, once): CloudFormation on the stack `cactus-companion`, S3 (the bucket, its policy, its objects and their versions) and CloudFront (a distribution, an origin access control, a response headers policy).
@@ -214,8 +234,9 @@ In the account of `remote.profile`:
 |---|---|
 | The instance | Its spot (or on-demand) hourly price while it runs |
 | Its disk | While it exists |
-| Your disk key | About 1 USD a month, prorated |
-| Your subnet's NAT gateway, or the instance's public address in a [public subnet](#a-public-subnet) | As usual; the address while the instance runs |
+| A disk key | About 1 USD a month, prorated by the hour: a session's own costs only while its instance exists |
+| A NAT gateway (yours, or cactus's private network's), or the instance's public address in a public subnet | By the hour (the NAT also by the GB); cactus's NAT only while a session needs it, unless kept |
+| cactus's image | Its snapshot, by the GB-month |
 | The endpoint, the security groups | Nothing (traffic between availability zones aside) |
 
 Prices: the AWS pricing pages for your region.

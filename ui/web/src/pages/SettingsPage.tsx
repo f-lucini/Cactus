@@ -18,6 +18,7 @@ import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCred
 import { Button, DefaultSelect, Field, PageHeader, colors, s } from '../ui';
 import { ChannelSetup } from '../components/ChannelSetup';
 import { RemoteCleanup } from '../components/RemoteCleanup';
+import { RemoteSetup } from '../components/RemoteSetup';
 import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { BuiltInList, ListEditor } from '../components/ListEditor';
@@ -840,17 +841,17 @@ function ConfigForm({ config, data, org, set, changed }: {
 
       <Section n={7}>
         <div style={{ ...s.hint, marginBottom: 8 }}>
-          Experimental. Sessions on an EC2 instance that go on while this computer is off. A profile and a private subnet with
-          a way out are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
+          Experimental. Sessions on an EC2 instance that go on while this computer is off. A profile and a subnet with a way out
+          (yours, or one Set up makes) are enough: the computer reaches the instance by SSH, through the VPC's EC2 Instance Connect Endpoint.
           Your folder and AWS access go to that account and region: check first that this fits your organisation's guidelines. With Cursor or Kiro and no agent, their own
           CLI runs: its API key goes in <code>~/.cactus/kiro-api-key</code> or <code>~/.cactus/cursor-api-key</code>.
-          {config.remote.profile && <> What cactus keeps in that account, and what it costs: <RemoteCleanup label="Clean up…" /></>}
+          {config.remote.profile && <> Made once in that account, with what costs only if you choose it: <RemoteSetup />. What cactus keeps there, and what it costs: <RemoteCleanup label="Clean up…" /></>}
         </div>
         <div style={GRID}>
           <Field label="remote.profile" hint="The account that runs the instances (a sandbox account). Empty: off.">
             {text(['remote', 'profile'], config.remote.profile || 'off', { mono: true })}
           </Field>
-          <Field label="remote.subnet" hint="A subnet with a way out to the internet: a NAT gateway, where the instance gets a private address only, or, with remote.public_subnet, an internet gateway, where it gets a public one.">
+          <Field label="remote.subnet" hint="A subnet with a way out to the internet: a NAT gateway, where the instance gets a private address only, or, with remote.public_subnet, an internet gateway, where it gets a public one. Empty: the network Set up makes.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </Field>
           <Field label="remote.credentials" hint="Yours: your temporary credentials, until your profiles' session ends. The instances' role: trusted by the cactus role of each account (cactus setup --remote), no end.">

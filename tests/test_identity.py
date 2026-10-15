@@ -166,6 +166,23 @@ class TestResolveIdentity:
         assert identity.user == "jane.doe" and identity.origin == "stated_by_instance"
         assert not identity.trusted and "proves nothing" in identity.describe()
 
+    def test_who_launched_the_instance_settles_it(self):
+        from cactus.identity import confirm_launcher, read_run_instances, stating_instance
+
+        instance = "arn:aws:sts::123456789012:assumed-role/CactusRemoteHost/i-0123456789abcdef0"
+        records = [AssumeRoleRecord(instance, "AROA2:i-0123456789abcdef0", "jane.doe", "session-abc123", "ASIA1")]
+        launched = {"eventName": "RunInstances", "userIdentity": {"arn": SSO_ARN},
+                    "responseElements": {"instancesSet": {"items": [{"instanceId": "i-0123456789abcdef0"}]}}}
+        found = read_run_instances(launched, "i-0123456789abcdef0")
+        assert read_run_instances(launched, "i-0fffffffffffffff0") is None
+        identity = resolve_identity([event("jane.doe")], records)
+        assert stating_instance(identity) == "i-0123456789abcdef0"
+        confirm_launcher(identity, found, "i-0123456789abcdef0")
+        assert identity.trusted and "launched that instance" in identity.describe()
+        mallory = resolve_identity([event("jane.doe")], records)
+        confirm_launcher(mallory, ("arn:aws:sts::123456789012:assumed-role/Ops/mallory", None), "i-0123456789abcdef0")
+        assert not mallory.trusted and "mallory" in mallory.conflicts[0]
+
     def test_the_host_record_is_the_last_resort_and_says_so(self):
         """CloudTrail has not caught up: the answer is the host's, and it is not 'trusted'."""
         identity = resolve_identity([], [], {"default": "jane.doe"}, {"default": SSO_ARN})
@@ -248,3 +265,30 @@ class TestCollectAssumeRoleEvents:
         )
         assert records == []
         assert len(warnings) == 1 and "AssumeRole lookup failed" in warnings[0]
+
+
+def test_the_report_reads_who_launched_the_instance_with_the_remote_profile(tmp_path):
+    import json as _json
+    from types import SimpleNamespace
+
+    from cactus.config import Layout
+    from cactus.remote import RemoteState
+    from cactus.report import verify_instance_launcher
+
+    layout = Layout(base=tmp_path / ".cactus")
+    RemoteState(id="r20300101-000000-abcdef", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
+                status="fetched", instance_id="i-0123456789abcdef0",
+                launched_at="2030-01-01T10:00:00+00:00").save(layout)
+    instance = "arn:aws:sts::123456789012:assumed-role/CactusRemoteHost/i-0123456789abcdef0"
+    records = [AssumeRoleRecord(instance, "AROA2:i-0123456789abcdef0", "jane.doe", "session-abc123", "ASIA1")]
+    launched = {"eventName": "RunInstances", "userIdentity": {"arn": SSO_ARN},
+                "responseElements": {"instancesSet": {"items": [{"instanceId": "i-0123456789abcdef0"}]}}}
+    asked = []
+    client = SimpleNamespace(get_paginator=lambda name: SimpleNamespace(
+        paginate=lambda **kw: [{"Events": [{"CloudTrailEvent": _json.dumps(launched)}]}]))
+    identity = resolve_identity([event("jane.doe")], records)
+    assert verify_instance_launcher(identity, layout, lambda p, r: asked.append((p, r)) or client) == []
+    assert asked == [("sandbox", "eu-west-1")] and identity.trusted
+    stranger = resolve_identity([event("jane.doe")], [AssumeRoleRecord(
+        instance.replace("0123456789abcdef0", "0fffffffffffffff0"), "AROA2:x", "jane.doe", "s", "ASIA1")])
+    assert "did not launch it" in verify_instance_launcher(stranger, layout, lambda p, r: client)[0]

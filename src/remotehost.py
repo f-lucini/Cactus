@@ -515,15 +515,19 @@ class RemoteHost:
         os.environ["AWS_SHARED_CREDENTIALS_FILE"] = str(self.secrets / "aws-credentials-none")
 
     def checkout(self) -> None:
-        """The folder from its snapshot: a clone the agent can use git in, without a remote."""
+        """
+        The folder from its snapshot, as files only: git's data stays in the
+        repository beside it (repo.git, outside the container's reach), which
+        commits the folder at the end (`commit_result`). A `.git` in the folder
+        would be the agent's to change: the work must not come back through
+        anything it can rewrite.
+        """
+        from .shadow import ShadowRepo
+
         if self.workspace.exists():
             return
         self.workspace.parent.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
-        for command in (["git", "clone", "-q", "--branch", SNAPSHOT_BRANCH, str(self.root / "repo.git"),
-                         str(self.workspace)],
-                        ["git", "-C", str(self.workspace), "remote", "remove", "origin"]):
-            self._run(command, check=True, capture_output=True, env=env)
+        ShadowRepo(self.root / "repo.git", self.workspace).materialize(f"refs/heads/{SNAPSHOT_BRANCH}", self.workspace)
 
     def install_saved(self) -> None:
         """The workspace's grants and hosts saved on the computer ('always'), for this workspace here."""
@@ -583,12 +587,16 @@ class RemoteHost:
                 path.unlink(missing_ok=True)
 
     def reply_context(self) -> list[str]:
-        """The agent's managed instructions say where its replies go, when they go to the mobile device."""
-        from .context import phone_reply_lines
+        """
+        The agent's managed instructions: how its work goes back (as files, no
+        git here), and where its replies go when they go to the mobile device.
+        """
+        from .context import phone_reply_lines, remote_folder_lines
 
+        lines = remote_folder_lines()
         if self.messenger is None or not self.config.channel.agent_replies:
-            return []
-        return phone_reply_lines(self.messenger.title)
+            return lines
+        return lines + phone_reply_lines(self.messenger.title)
 
     def build_image(self, attempts: int = 3, pause: float = 20) -> None:
         """
@@ -1435,9 +1443,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         return print_credentials(Path(args[2]), args[3], (Path(args[5]), args[6], args[7]))
     if len(args) == 2 and args[0] == "finalize":
         return finalize(Path(args[1]))
+    if len(args) == 2 and args[0] == "build-images":
+        # The image's builder (remotesetup.py): no session, no secret; the tools images only.
+        from .remotesetup import build_images_on_instance
+        try:
+            spec = json.loads(args[1])
+        except ValueError:
+            return 2
+        return build_images_on_instance(spec if isinstance(spec, dict) else {})
     if len(args) != 2 or args[0] != "run":
         print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE "
-              "[--sso DIR ACCOUNT ROLE]",
+              "[--sso DIR ACCOUNT ROLE] | build-images <json>",
               file=sys.stderr)
         return 2
     host = RemoteHost(Path(args[1]))

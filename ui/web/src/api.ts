@@ -364,6 +364,35 @@ export async function cleanUpRemote(): Promise<{ done: string[]; kept: RemoteLef
   return apiFetch('/remote/cleanup', { method: 'POST' });
 }
 
+/** What Set up made in the remote account and what the settings preselect (api/routes/remote.py, remotesetup.py). */
+export interface RemoteSetupState {
+  profile: string;
+  region: string;
+  subnet: string | null;
+  network: { kind: string; vpc: string; subnet: string; nat_kept?: boolean } | null;
+  image: { id: string; built_at: string; sets: string[][]; tools: string[] } | null;
+  disk_key: string | null;
+  defaults: { network: string; agents: string[]; tools: string[] };
+  job: { action: string; lines: string[]; running: boolean; error: string | null } | null;
+}
+
+export interface RemoteSetupChoice {
+  network: string;
+  keep_nat: boolean;
+  keep_disk_key: boolean;
+  image: boolean;
+  agents: string[];
+  tools: string[];
+}
+
+export async function getRemoteSetup(): Promise<RemoteSetupState> {
+  return apiFetch('/remote/setup');
+}
+
+export async function runRemoteSetup(choice: RemoteSetupChoice): Promise<{ status: string }> {
+  return apiFetch('/remote/setup', { method: 'POST', body: JSON.stringify(choice) });
+}
+
 export async function continueRemote(sessionId: string, task: string): Promise<SessionStarted> {
   return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/continue-remote`, { method: 'POST', body: JSON.stringify({ task }) });
 }

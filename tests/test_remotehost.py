@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -387,9 +388,10 @@ class TestTurnsAndLimits:
         h = host()
         lines = "\n".join(h.reply_context())
         assert "FakeChat" in lines and "Never include secrets" in lines
-        assert host(channel={"agent_replies": False}).reply_context() == []
+        folder_only = "\n".join(host(channel={"agent_replies": False}).reply_context())
+        assert "without git" in folder_only and "FakeChat" not in folder_only
         h.messenger = None
-        assert h.reply_context() == []
+        assert "FakeChat" not in "\n".join(h.reply_context())
 
 
 def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, tmp_path):
@@ -740,3 +742,26 @@ class TestAskOnTheMobileDevice:
         h = self.asking(host)
         h.agent = "codex"
         assert h.allow_text() == ""
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_the_folder_on_the_instance_has_no_git_of_cactus(host, tmp_path):
+    """The snapshot is checked out as files: git's data stays in repo.git, beside the folder, out of the agent's."""
+    from cactus.shadow import ShadowRepo
+
+    source = tmp_path / "source"
+    (source / "src").mkdir(parents=True)
+    (source / "src" / "app.py").write_text("print(1)\n")
+    h = host()
+    subprocess.run(["git", "init", "-q", "--bare", str(h.root / "repo.git")], check=True)
+    ShadowRepo(h.root / "repo.git", source).snapshot("refs/heads/snapshot", "the folder at the start")
+    h.checkout()
+    assert (h.workspace / "src" / "app.py").read_text() == "print(1)\n"
+    assert not (h.workspace / ".git").exists()
+    (h.workspace / "src" / "app.py").write_text("print(2)\n")
+    subprocess.run(["git", "init", "-q", str(h.workspace)], check=True)  # whatever the agent does with git here
+    commit, _left_out = h.commit_result()
+    shown = subprocess.run(["git", "--git-dir", str(h.root / "repo.git"), "show", f"{commit}:src/app.py"],
+                           capture_output=True, check=True).stdout
+    assert shown == b"print(2)\n"
+    assert "## This folder is a copy, without git" in "\n".join(h.reply_context())

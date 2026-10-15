@@ -11,15 +11,17 @@ everything before the instance exists (the config, the profiles, the
 policies the user confirms) and sends only what this one session needs.
 
 Where it runs: an account of its own (`remote.profile`), best one only the
-user can reach, in the subnet the user names (`remote.subnet`, with a way
+user can reach, in the subnet the user names, or the network Set up made
+(remotesetup.py, which also builds an image with the tools in it, and keeps
+what costs only when asked) (`remote.subnet`, with a way
 out: the instance gets a private address only, behind a NAT; a public
 address only in a public subnet the user allows, `remote.public_subnet`,
 never reachable from the internet), with a security group and
 the VPC's EC2 Instance Connect Endpoint made at the first start when there
 are none, and kept (they cost nothing; `clean_up` removes them, and the
 disk key, once no session needs them). No instance role, except for the
-role way. Its disk is encrypted with a KMS key only the user may use
-(`remote.disk_key`, diskkey.py).
+role way. Its disk is encrypted with a KMS key only the user may use, the
+session's own unless one is kept (`remote.disk_key`, diskkey.py).
 
 How the computer reaches it: SSH with a key made on this computer for this
 session, through the VPC's EC2 Instance Connect Endpoint (an IAM-authorized
@@ -205,6 +207,8 @@ class RemoteState:
     spot_request: Optional[str] = None
     endpoint: Optional[str] = None  # the VPC's EC2 Instance Connect Endpoint
     endpoint_rule: Optional[list[str]] = None  # Resources.endpoint_rule: removed with the instance
+    session_key: Optional[str] = None  # a disk key of this session's own: deleted with its instance
+    nat: bool = False  # it needs the NAT gateway of cactus's private network, made at its start
     user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
     fetched_at: Optional[str] = None
@@ -288,7 +292,8 @@ def aws_session(profile: str, region: Optional[str]) -> Any:
     return session
 
 
-def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False) -> tuple[str, bool]:
+def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False,
+                 way_out_later: bool = False) -> tuple[str, bool]:
     """
     A subnet of the user's for the instance: it must exist and have a way
     out. Private by default (its way out a NAT: no inbound route at all). A
@@ -296,7 +301,8 @@ def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False) -> tuple[s
     `remote.public_subnet`: the instance then needs a public address to get
     out, and its security group is what keeps the internet out, with the
     instance's own firewall behind it (`bootstrap_script`). Returns its VPC
-    and whether it is public.
+    and whether it is public. `way_out_later`: cactus's private network,
+    whose NAT gateway is made at the start (remotesetup.py).
     """
     found = ec2.describe_subnets(SubnetIds=[subnet]).get("Subnets", [])
     if not found:
@@ -313,7 +319,7 @@ def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False) -> tuple[s
                           f"the instance gets a private address only, so it needs a private subnet with a NAT "
                           f"gateway. Name one, or set remote.public_subnet to give the instance a public address "
                           f"(still closed to the internet: see Remote sessions, the subnet).")
-    if not routes:
+    if not routes and not way_out_later:
         raise RemoteError(f"{subnet} has no way out to the internet (no default route): the agent needs its model, "
                           f"the packages and AWS. Give it a NAT gateway, or name another subnet.")
     return vpc, public
@@ -537,21 +543,25 @@ def remove_endpoint_rule(ec2: Any, rule: Optional[list[str]]) -> None:
             raise
 
 
-def resources(session: Any, config: Config, say: Callable[[str], None] = print) -> Resources:
+def resources(session: Any, config: Config, say: Callable[[str], None] = print,
+              network: Optional[dict[str, Any]] = None) -> Resources:
     """
     The subnet (the config's: it must have a way out to the internet; a
     public one only when the config allows it), the
     security group (the config's, else made now), the VPC's EC2 Instance
     Connect Endpoint (made now when it has none), and, the role way only,
     the instance profile (the config's, or the one `cactus setup remote`
-    deployed): the other ways give the instance no role at all.
+    deployed): the other ways give the instance no role at all. With no
+    remote.subnet, `network` is the one Set up made (remotesetup.py).
     """
     remote = config.remote
     ec2 = session.client("ec2")
-    if not remote.subnet:
-        raise RemoteError("set remote.subnet: a subnet with a way out to the internet (a NAT gateway), where the "
-                          "instance gets a private address only")
-    vpc, public = check_subnet(ec2, remote.subnet, remote.public_subnet)
+    subnet = remote.subnet or (network or {}).get("subnet")
+    if not subnet:
+        raise RemoteError("set remote.subnet (a subnet with a way out to the internet), or make a network of "
+                          "cactus's: Set up in Settings › Remote, or cactus setup remote --prepare")
+    vpc, public = check_subnet(ec2, subnet, remote.public_subnet or bool(network),
+                               way_out_later=not remote.subnet and bool(network))
     profile = None
     if remote.credentials == "role":
         if remote.instance_profile:
@@ -564,19 +574,20 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print) 
                                   "remote.instance_profile)")
             profile = {"Arn": outputs["InstanceProfileArn"]}
     group = remote.security_group or security_group_for(ec2, vpc)
-    endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, remote.subnet, group, say)
+    endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, subnet, group, say)
     allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
     ssh_from = None
     if public:
         # The endpoint reaches the instance from its own private address (PreserveClientIp off): its subnet's range.
         ssh_from = ec2.describe_subnets(SubnetIds=[endpoint_subnet])["Subnets"][0]["CidrBlock"]
-        say(f"  {remote.subnet} is public (remote.public_subnet): the instance gets a public address, closed to the "
-            f"internet by its security group and by its own firewall (SSH from {ssh_from} only).")
-    return Resources(subnet=remote.subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
+        say(f"  {subnet} is public: the instance gets a public address, closed to the internet by its security "
+            f"group and by its own firewall (SSH from {ssh_from} only).")
+    return Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
                      ssh_from=ssh_from, endpoint_rule=[added, group] if added else None)
 
 
-def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None) -> str:
+def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None,
+                     for_image: bool = False) -> str:
     """
     The instance's user data: first its only way in (this session's key, no
     Systems Manager agent, no EC2 Instance Connect key lookup), then the
@@ -585,7 +596,12 @@ def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = ""
     may describe the instance. `ssh_from` (a public subnet only): the range
     the instance's firewall takes SSH from, at every boot, so that a security
     group someone opens later still does not let the internet reach sshd.
+    On cactus's image (remotesetup.py) the installs are done already and
+    skipped; `for_image`: the builder of that image, whose later boots (the
+    sessions' instances) must still run their own user data.
     """
+    from .remotesetup import IMAGE_MARKER
+
     from .sshremote import DEVCONTAINER_CLI
     from .transcribe import bootstrap_lines
 
@@ -594,6 +610,7 @@ def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = ""
     if ssh_from and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}/\d{1,2}", ssh_from):
         raise RemoteError(f"not an IPv4 range: {ssh_from!r}")
     # A public address: SSH from the endpoint's subnet only, whatever the security group comes to allow.
+    cloud_init_off = "" if for_image else _NO_MORE_CLOUD_INIT
     firewall = (f"iptables -C INPUT -p tcp --dport 22 ! -s {ssh_from} -j DROP 2>/dev/null "
                 f"|| iptables -I INPUT -p tcp --dport 22 ! -s {ssh_from} -j DROP\n") if ssh_from else ""
 
@@ -646,13 +663,16 @@ echo "d {SECRETS_ROOT} 0700 {OS_USER} {OS_USER} -" > /etc/tmpfiles.d/cactus.conf
 echo $(( $(date +%s) + {max_minutes} * 60 )) > /etc/cactus-deadline
 shutdown -h +{max_minutes} "cactus: the remote session's time limit"
 export DEBIAN_FRONTEND=noninteractive
+# cactus's image (Set up) has them: its instances skip the installs.
+if [ ! -f {IMAGE_MARKER} ]; then
 apt-get update -q
 apt-get install -y -q docker.io git python3-venv nodejs npm
-usermod -aG docker {OS_USER}
-systemctl enable --now docker
 npm install -g --no-fund --no-audit {DEVCONTAINER_CLI}
 python3 -m venv /opt/cactus/venv
 /opt/cactus/venv/bin/pip install -q 'boto3>=1.28.0' 'pyyaml>=6.0' 'cryptography>=42'
+fi
+usermod -aG docker {OS_USER}
+systemctl enable --now docker
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {PACKAGE_DIR} {REMOTE_ROOT}
 # At every boot: the containers never reach the instance's metadata service, and the time limit holds.
 cat > /usr/local/sbin/cactus-boot <<'BOOT'
@@ -677,11 +697,14 @@ UNIT
 systemctl daemon-reload
 systemctl enable cactus-boot.service
 /usr/local/sbin/cactus-boot
-{voice_lines}# Later boots run no cloud-init: user data someone put on the stopped instance never runs (the computer
-# also checks it is the one it launched with before it starts the instance again).
-touch /etc/cloud/cloud-init.disabled
-mkdir -p /var/lib/cactus
+{voice_lines}{cloud_init_off}mkdir -p /var/lib/cactus
 touch {READY_FILE}
+"""
+
+
+_NO_MORE_CLOUD_INIT = """# Later boots run no cloud-init: user data someone put on the stopped instance never runs
+# (the computer also checks it is the one it launched with before it starts the instance again).
+touch /etc/cloud/cloud-init.disabled
 """
 
 
@@ -725,7 +748,8 @@ def check_user_data(ec2: Any, state: "RemoteState") -> None:
 
 
 def launch_instance(session: Any, config: Config, found: Resources, remote_id: str, ws_hash: str,
-                    public_key: str, disk_key: Optional[str] = None, public_address: bool = False) -> str:
+                    public_key: str, disk_key: Optional[str] = None, public_address: bool = False,
+                    image: Optional[str] = None) -> str:
     """
     RunInstances: Debian 13, a private address only (a public one in a
     public subnet the user allows), IMDSv2 out of the
@@ -735,11 +759,13 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
     request whose interruption stops the instance (it can then be started
     again, by AWS or by a fetch) instead of terminating it.
     `public_address` is for tests only, never set by a user's start.
+    `image`: cactus's own (Set up), else Debian's latest.
     """
     remote = config.remote
     ec2 = session.client("ec2")
-    arch = instance_architecture(ec2, remote.instance_type)
-    image = session.client("ssm").get_parameter(Name=AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
+    if image is None:
+        arch = instance_architecture(ec2, remote.instance_type)
+        image = session.client("ssm").get_parameter(Name=AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
     root_device = ec2.describe_images(ImageIds=[image])["Images"][0].get("RootDeviceName", "/dev/sda1")
     tags = [{"Key": "Name", "Value": f"cactus-{remote_id}"}, {"Key": REMOTE_TAG, "Value": remote_id},
             {"Key": "cactus:workspace", "Value": ws_hash}]
@@ -1574,6 +1600,109 @@ def instance_address(remote: Any) -> str:
             else "private address only")
 
 
+def _region_of(remote: Any) -> str:
+    """The instances' region, from the config or the profile's own (nothing asked of AWS)."""
+    if remote.region:
+        return remote.region
+    import boto3
+    try:
+        return boto3.Session(profile_name=remote.profile).region_name or ""
+    except Exception:  # botocore's ProfileNotFound: the start says it
+        return ""
+
+
+def network_line(remote: Any, record: dict[str, Any]) -> str:
+    """Where the instance goes and how it gets out, as the settings and Set up's record say."""
+    from .remotesetup import network_of
+
+    if remote.subnet:
+        return f"Network: your subnet {remote.subnet}, {instance_address(remote)}"
+    network = network_of(record)
+    if network is None:
+        raise RemoteError("no subnet for the instances: set remote.subnet, or make a network of cactus's with Set up "
+                          "(Settings › Remote, or cactus setup remote --prepare)")
+    if network.get("kind") == "public":
+        return (f"Network: cactus's public network ({network['subnet']}), a public address while the instance runs, "
+                f"closed to the internet: SSH from the endpoint only")
+    return (f"Network: cactus's private network ({network['subnet']}), a private address only, out through a NAT "
+            f"gateway " + ("that is kept (billed by the hour)" if network.get("nat_kept") else
+                           "made now and deleted once the work is back (billed by the hour meanwhile)"))
+
+
+def image_line(config: Config, record: dict[str, Any], agent: str) -> str:
+    """What the instance starts from: cactus's image, and whether it has this session's tools image."""
+    from .devcontainer import dockerfile_digest
+
+    image = record.get("image")
+    if not image:
+        return ("Image: Debian's latest; Docker, the tools and the tools image are installed at the start (some "
+                "minutes; Set up can build an image that has them)")
+    holds = [s[0] if s else "editor" for s in image.get("sets", [])]
+    which = agent if agent in REMOTE_AGENTS else "editor"
+    stale = image.get("dockerfile") != dockerfile_digest() or which not in holds or \
+        sorted(image.get("tools") or []) != sorted(config.tools or [])
+    return (f"Image: cactus's {image['id']} (built {str(image.get('built_at', ''))[:10]})"
+            + ("; its tools image is not this session's (another agent, other tools or an older cactus): built at the "
+               "start, some minutes (Set up builds the image again)" if stale else ", the tools image ready"))
+
+
+def disk_line(remote: Any, record: dict[str, Any]) -> str:
+    if remote.disk_key == "account":
+        return "the account's EBS key (anyone allowed EBS there can read it)"
+    if remote.disk_key != "cactus":
+        return f"the KMS key {remote.disk_key}"
+    if record.get("disk_key"):
+        return "your own KMS key, kept, which only you may use"
+    return ("a KMS key of this session's own, which only you may use, deleted with its instance (unless a kept one "
+            "of yours exists: then that one)")
+
+
+def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: str, mobile: bool,
+               native: bool) -> list[str]:
+    """What a start would do, from the settings as they are (and Set up's record), never from the defaults."""
+    from .remotesetup import load_record
+
+    remote, channel = config.remote, config.channel
+    region = _region_of(remote)
+    record = load_record(layout, remote.profile or "", region) if region else {}
+    agent = remote_agent(config)
+    store_has_seed = False
+    if channel.enabled:
+        from .channel import ChannelStore
+        store_has_seed = ChannelStore(layout.channel).totp_seed() is not None
+    approvals = "need an authenticator code" if channel.totp_on(store_has_seed) else "cannot be approved from it"
+    ends = ("the session ends with them" if remote.end_with_credentials
+            else "then the agent goes on without AWS")
+    lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
+             f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
+             f"stops {remote.idle_minutes} min after a turn with no reply",
+             network_line(remote, record),
+             image_line(config, record, agent),
+             "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
+             "Systems Manager agent, no other key; disk: " + disk_line(remote, record),
+             f"Agent: {agent_title} ("
+             + {"all": "every tool without asking",
+                "ask": "file edits without asking; any other tool call asked on your mobile device",
+                "edits": "file edits without asking"}[permissions]
+             + ", inside the container)" + (", experimental: its tool calls are not recorded" if native else ""),
+             "Channel: " + (f"{channel.type}; agent's replies {'on' if channel.agent_replies else 'off'}; high-risk "
+                            f"requests {approvals}; voice {'on' if channel.voice else 'off'}" if channel.enabled
+                            else "none: the agent works alone, and its requests are refused"),
+             "Network out of the container: " + (f"allowlist ({len(config.egress.allow)} hosts of yours, and the "
+                                                  f"built-in ones)" if config.egress.mode == "allowlist" else "open"),
+             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
+                                    if remote.credentials == "role" else
+                                    "yours, temporary; before they end, a sign-in on your mobile device renews them"
+                                    if mobile else f"yours, temporary, until your profiles' sessions end: {ends}"),
+             "Who else could read it while it runs ("
+             + ("the sessions of the cactus role" if remote.credentials == "role" else
+                "your temporary credentials, then your sign-in, good for every account of your Identity Center"
+                if mobile else "your temporary credentials")
+             + f", your folder, the agent's login): only who can change the instance or its key in the account of "
+             f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
+    return lines
+
+
 def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     """The checks a remote start makes, and what it would send (the folder's files, minus what is left out)."""
     from .devcontainer import workspace_hash
@@ -1604,30 +1733,7 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
                               f"back first (cactus stop {busy[0].workspace})")
     check_tools()
     ws_hash = workspace_hash(str(workspace))
-    lines = [f"Instances: profile {remote.profile}, {remote.instance_type}{' spot' if remote.spot else ''}, "
-             f"{instance_address(remote)}, at most "
-             f"{remote.max_hours} h, stops after {remote.idle_minutes} min without new input",
-             "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
-             "Systems Manager agent, no other key; disk: " + {
-                 "cactus": "your own KMS key, which only you may use",
-                 "account": "the account's EBS key (anyone allowed EBS there can read it)"}.get(
-                 remote.disk_key, f"the KMS key {remote.disk_key}"),
-             f"Agent: {native.title if native else config.agents[0]} ("
-             + {"all": "every tool without asking",
-                "ask": "file edits without asking; any other tool call asked on your mobile device",
-                "edits": "file edits without asking"}[permissions]
-             + ", inside the container)" + (", experimental: its tool calls are not recorded" if native else ""),
-             f"Channel: {config.channel.type or 'none: the agent works alone'}",
-             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
-                                    if remote.credentials == "role" else
-                                    "yours, temporary; before they end, a sign-in on your mobile device renews them"
-                                    if mobile else "yours, temporary, until your profiles' sessions end"),
-             "Who else could read it while it runs ("
-             + ("the sessions of the cactus role" if remote.credentials == "role" else
-                "your temporary credentials, then your sign-in, good for every account of your Identity Center"
-                if mobile else "your temporary credentials")
-             + f", your folder, the agent's login): only who can change the instance or its key in the account of "
-             f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
+    lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native))
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
@@ -1678,16 +1784,30 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
     try:
+        from .remotesetup import load_record, nat_up, network_of, usable_image
+
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
-        found = resources(session, config, say)
+        ec2 = session.client("ec2")
+        record = load_record(layout, remote.profile, state.region)
+        network = None if remote.subnet else network_of(record)
+        found = resources(session, config, say, network=network)
         state.endpoint, state.endpoint_rule = found.endpoint, found.endpoint_rule
         state.save(layout)
+        if network and network.get("kind") == "private":
+            state.nat = True
+            state.save(layout)
+            nat_up(ec2, network, say, keep=bool(network.get("nat_kept")))
         from .diskkey import DiskKeyError, disk_key
         try:
-            key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json")
+            key, own_key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json",
+                                    remote_id=remote_id)
         except DiskKeyError as e:
             raise RemoteError(str(e)) from e
+        if own_key:
+            state.session_key = key
+            state.save(layout)
+        image = usable_image(ec2, record, instance_architecture(ec2, remote.instance_type), say)
         public_key = session_key(layout.remote_dir(remote_id))
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
@@ -1705,18 +1825,18 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.save(layout)
         say(f"Starting the instance ({remote.instance_type}{', spot' if remote.spot else ''})...")
         state.instance_id = launch_instance(session, config, found, remote_id, ws_hash, public_key, key,
-                                            public_address=public_address)
+                                            public_address=public_address, image=image)
         state.launched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         state.save(layout)
         say(f"  {state.instance_id}: waiting for it to boot...")
-        ec2 = session.client("ec2")
         state.spot_request = spot_request_of(ec2, state.instance_id) if remote.spot else None
         state.save(layout)
         wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
         connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
                                 found.endpoint)
         connection.prepare()
-        say("  Installing what the session needs (Docker, git, the Dev Containers CLI)...")
+        say(f"  Started from cactus's image {image}: setting it up..." if image else
+            "  Installing what the session needs (Docker, git, the Dev Containers CLI)...")
         wait_for(lambda: instance_ready(connection), BOOT_TIMEOUT,
                  "the instance's setup (its /var/log/cloud-init-output.log says why)")
         open_ways = other_ways_in(connection)
@@ -1762,9 +1882,9 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
             state.status = STATUS_FAILED
             try:
                 release_endpoint_rule(layout, state)
+                release_session_resources(layout, state, say=say, retire_key=True)
             except Exception as cleanup_error:  # botocore's errors: Clean up removes it later
-                say(f"The SSH rule added to the endpoint's group stays for now ({type(cleanup_error).__name__}): "
-                    f"Clean up removes it.")
+                say(f"What this start made stays for now ({type(cleanup_error).__name__}): Clean up removes it.")
         state.save(layout)
         if state.instance_id:
             what = "goes on by itself" if interrupted and state.status == STATUS_LAUNCHED else "is left as it is"
@@ -1954,8 +2074,13 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     state.status = STATUS_FETCHED
     state.fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
-    # Everything is here: the instance stops at once rather than at the fetch's time limit (its disk stays,
-    # with the work, until Terminate).
+    # Everything is here: the NAT gateway (no session needing it) goes, and the instance stops at once rather
+    # than at the fetch's time limit (its disk stays, with the work, until Terminate).
+    try:
+        release_session_resources(layout, state, session, say)
+    except Exception as e:  # botocore's errors: the work is here all the same; Clean up finds the NAT
+        say(f"The NAT gateway stays for now ({type(e).__name__}): Clean up removes it.")
+    state.save(layout)
     try:
         connection.ssh("sudo -n systemctl poweroff --no-block", check=False, timeout=60)
         say(f"{state.instance_id}: stopping (its disk is kept until you terminate it).")
@@ -2015,6 +2140,34 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
     return load_state(layout, remote_id)
 
 
+def release_session_resources(layout: Layout, state: RemoteState, session: Any = None, say: Say = print,
+                              retire_key: bool = False) -> None:
+    """
+    What a session made that costs, once it is no longer needed: the NAT
+    gateway of cactus's private network (when no other session of this
+    computer there still runs: its work back, or its instance gone), and,
+    with `retire_key` (its instance terminated), its own disk key.
+    """
+    from .remotesetup import load_record, nat_down, network_of
+
+    if not state.nat and not (retire_key and state.session_key):
+        return
+    session = session or aws_session(state.profile, state.region)
+    if state.nat:
+        others = [s for s in list_states(layout) if s.id != state.id and s.nat and s.status in OPEN_STATUSES
+                  and (s.profile, s.region) == (state.profile, state.region)]
+        network = network_of(load_record(layout, state.profile, state.region))
+        if network and not others:
+            nat_down(session.client("ec2"), network, say)
+        state.nat = False
+    if retire_key and state.session_key:
+        from .diskkey import retire
+
+        retire(session, state.session_key)
+        say("This session's disk key: deleted in 7 days (no charge while it waits).")
+        state.session_key = None
+
+
 def release_endpoint_rule(layout: Layout, state: RemoteState, session: Any = None) -> bool:
     """
     The SSH rule this session added to the user's endpoint, removed unless
@@ -2052,6 +2205,7 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
                 raise
         say(f"{state.instance_id}: terminating (its volume is deleted with it).")
     try:
+        release_session_resources(layout, state, session, say, retire_key=bool(state.instance_id))
         if release_endpoint_rule(layout, state, session):
             say("The SSH rule added to the endpoint's security group for this session: removed.")
     except Exception as e:  # botocore's errors: the instance is gone all the same, and Clean up finds the rule
@@ -2073,7 +2227,7 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
 class Leftover:
     """Something cactus made in the instances' account and keeps: what it is, what it costs, whether it can go now."""
 
-    kind: str  # "instance", "endpoint-rule", "endpoint", "security-group", "disk-key"
+    kind: str  # "instance", "endpoint-rule", "nat", "endpoint", "security-group", "image", "disk-key", "network"
     id: str
     detail: str
     cost: str = ""  # "" when it costs nothing
@@ -2091,21 +2245,26 @@ def _tagged_instances(ec2: Any) -> list[dict[str, Any]]:
     return found
 
 
-def leftovers(layout: Layout, session: Any) -> list[Leftover]:
+def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]:
     """
     What cactus keeps for remote sessions in the account and region of
     `session`, and whether each can go now. An instance this computer has
     work on, or did not start, is never removable; the endpoint and the
     security groups go only once no instance of cactus's is left in their VPC;
     the disk key only once no volume uses it (a stopped instance of another
-    computer of yours may hold work encrypted with it).
+    computer of yours may hold work encrypted with it). What Set up made
+    (remotesetup.py: the NAT gateway, the image, the network) goes too; the
+    next Set up, or start, makes it again.
     """
     from botocore.exceptions import ClientError
 
     from .diskkey import _remembered, alias_for, owner
+    from .remotesetup import load_record, network_of
 
     ec2 = session.client("ec2")
+    region = session.region_name
     states = {s.instance_id: s for s in list_states(layout) if s.instance_id}
+    record = load_record(layout, profile, region) if profile else {}
     found: list[Leftover] = []
     instances = _tagged_instances(ec2)
     busy_vpcs = set()
@@ -2114,7 +2273,11 @@ def leftovers(layout: Layout, session: Any) -> list[Leftover]:
         item = Leftover("instance", instance["InstanceId"], f"{instance['State']['Name']}, "
                         f"{instance.get('InstanceType', '')} in {instance.get('VpcId', '')}",
                         cost="its hourly price while it runs; its disk while it exists", vpc=instance.get("VpcId", ""))
-        if state is None:
+        builder = any(t.get("Key") == REMOTE_TAG and t.get("Value") == "image-builder"
+                      for t in instance.get("Tags", []))
+        if builder:
+            item.detail = "the instance that built the image, left behind: " + item.detail
+        elif state is None:
             item.removable, item.why_kept = False, "not started from this computer"
         elif state.status in OPEN_STATUSES:
             item.removable, item.why_kept = False, f"its work is not brought back yet ({state.workspace})"
@@ -2127,6 +2290,23 @@ def leftovers(layout: Layout, session: Any) -> list[Leftover]:
         if state.endpoint_rule and state.status in (STATUS_DESTROYED, STATUS_FAILED):
             found.append(Leftover("endpoint-rule", state.endpoint_rule[0],
                                   f"SSH out to {state.endpoint_rule[1]}, added for session {state.id}"))
+    running_nat = any(s.nat and s.status in OPEN_STATUSES and s.region == region for s in list_states(layout))
+    for nat in ec2.describe_nat_gateways(Filters=[{"Name": "tag-key", "Values": [REMOTE_TAG]},
+                                                  {"Name": "state", "Values": ["pending", "available"]}]).get(
+            "NatGateways", []):
+        found.append(Leftover("nat", nat["NatGatewayId"],
+                              f"NAT gateway of cactus's private network ({nat.get('VpcId', '')})",
+                              cost="by the hour, and by the GB it carries; its Elastic IP by the hour",
+                              removable=not running_nat, why_kept="a session there still needs its way out",
+                              vpc=nat.get("VpcId", "")))
+    image = record.get("image")
+    if image:
+        found.append(Leftover("image", image["id"], f"cactus's image (AMI), built {image.get('built_at', '')[:10]}",
+                              cost="its snapshot, by the GB-month"))
+    for state in list_states(layout):
+        if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED) and state.region == region:
+            found.append(Leftover("session-key", state.session_key, f"the disk key of session {state.id}, its "
+                                  f"deletion not scheduled yet", cost="about 1 USD a month, by the hour"))
     for endpoint in ec2.describe_instance_connect_endpoints(Filters=[{"Name": "tag-key", "Values": [REMOTE_TAG]}]).get(
             "InstanceConnectEndpoints", []):
         if endpoint.get("State") not in ("create-in-progress", "create-complete"):
@@ -2165,10 +2345,15 @@ def leftovers(layout: Layout, session: Any) -> list[Leftover]:
             elif used:
                 item.removable, item.why_kept = False, f"{len(used)} disk(s) still use it ({', '.join(used[:3])})"
             found.append(item)
+    network = network_of(record)
+    if network:
+        found.append(Leftover("network", network["vpc"], f"cactus's {network.get('kind')} network (VPC, subnets, "
+                              f"internet gateway)", removable=network["vpc"] not in busy_vpcs,
+                              why_kept="an instance in it still needs it", vpc=network["vpc"]))
     return found
 
 
-def clean_up(layout: Layout, session: Any, say: Say = print) -> list[Leftover]:
+def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") -> list[Leftover]:
     """
     Remove what `leftovers` says can go: instances this computer terminated
     already but which are still there, the endpoint rules added for ended
@@ -2179,9 +2364,21 @@ def clean_up(layout: Layout, session: Any, say: Say = print) -> list[Leftover]:
     """
     from botocore.exceptions import ClientError
 
+    from .diskkey import retire
+    from .remotesetup import load_record, network_of, remove_image, remove_network, save_record
+
     ec2 = session.client("ec2")
-    found = leftovers(layout, session)
+    found = leftovers(layout, session, profile)
     kept = [item for item in found if not item.removable]
+    record = load_record(layout, profile, session.region_name) if profile else {}
+
+    def save() -> None:
+        if profile:
+            save_record(layout, profile, session.region_name, record)
+
+    def forget(name: str) -> None:
+        record.pop(name, None)
+        save()
 
     def attempt(item: Leftover, action: Callable[[], Any], done: str) -> None:
         try:
@@ -2204,6 +2401,28 @@ def clean_up(layout: Layout, session: Any, say: Say = print) -> list[Leftover]:
             attempt(item, lambda s=state: remove_endpoint_rule(ec2, s.endpoint_rule), "its SSH rule removed")
             state.endpoint_rule = None
             state.save(layout)
+    for item in [i for i in found if i.removable and i.kind == "nat"]:
+        def delete_nat(i: Leftover = item) -> None:
+            nat = ec2.describe_nat_gateways(NatGatewayIds=[i.id])["NatGateways"][0]
+            ec2.delete_nat_gateway(NatGatewayId=i.id)
+            ec2.get_waiter("nat_gateway_deleted").wait(NatGatewayIds=[i.id])
+            for address in nat.get("NatGatewayAddresses", []):
+                if address.get("AllocationId"):
+                    ec2.release_address(AllocationId=address["AllocationId"])
+            if network_of(record):
+                record["network"]["nat_kept"] = False  # from now on, made for each session again
+                save()
+        attempt(item, delete_nat, "deleted, and its Elastic IP released")
+    for item in [i for i in found if i.removable and i.kind == "image"]:
+        attempt(item, lambda i=item: remove_image(ec2, record["image"]) or forget("image"),
+                "deregistered, its snapshot deleted")
+    for state in list_states(layout):
+        if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED):
+            item = next((i for i in found if i.kind == "session-key" and i.id == state.session_key), None)
+            if item is not None:
+                attempt(item, lambda s=state: retire(session, s.session_key), "deleted in 7 days")
+                state.session_key = None
+                state.save(layout)
     for item in [i for i in found if i.removable and i.kind == "endpoint"]:
         attempt(item, lambda i=item: ec2.delete_instance_connect_endpoint(InstanceConnectEndpointId=i.id),
                 "deleting (a few minutes)")
@@ -2223,14 +2442,18 @@ def clean_up(layout: Layout, session: Any, say: Say = print) -> list[Leftover]:
         attempt(item, lambda i=item: ec2.delete_security_group(GroupId=i.id), "deleted")
     kms = session.client("kms")
 
-    def forget(item: Leftover) -> None:
+    def forget_key(item: Leftover) -> None:
         key = kms.describe_key(KeyId=item.id)["KeyMetadata"]
         kms.delete_alias(AliasName=item.id)
         kms.schedule_key_deletion(KeyId=key["KeyId"], PendingWindowInDays=7)
 
     for item in [i for i in found if i.removable and i.kind == "disk-key"]:
-        attempt(item, lambda i=item: forget(i), "deleted in 7 days (no charge while it waits); the next session "
-                "makes a new key")
+        attempt(item, lambda i=item: forget_key(i) or forget("disk_key"), "deleted in 7 days (no charge while it "
+                "waits); each session then gets a key of its own")
+    network = network_of(record)
+    for item in [i for i in found if i.removable and i.kind == "network"]:
+        attempt(item, lambda: remove_network(ec2, network) or forget("network"),
+                "deleted (Set up makes it again)")
     return kept
 
 
@@ -2243,6 +2466,14 @@ def what_remains(layout: Layout, state: RemoteState) -> Optional[str]:
               and s.profile == state.profile and s.region == state.region]
     if others:
         return None
-    return (f"No other remote session of this computer in {state.profile} ({state.region}). Cactus still keeps "
-            f"there your disk key (about 1 USD a month), and the endpoint and security groups (free) for the next "
-            f"sessions: Clean up removes them (Settings › Remote, or cactus setup remote --cleanup).")
+    from .remotesetup import load_record
+
+    record = load_record(layout, state.profile, state.region)
+    costs = [what for what, there in (("your disk key (about 1 USD a month)", record.get("disk_key")),
+                                      ("cactus's image (its snapshot, by the GB-month)", record.get("image")),
+                                      ("the NAT gateway you kept (by the hour)",
+                                       (record.get("network") or {}).get("nat_kept"))) if there]
+    return (f"No other remote session of this computer in {state.profile} ({state.region}). Cactus keeps there "
+            + (f"{', '.join(costs)}, and " if costs else "") + "the endpoint, the security groups and any network "
+            "of its own (free) for the next sessions: Clean up removes them (Settings › Remote, or cactus setup "
+            "remote --cleanup).")

@@ -400,6 +400,22 @@ def build_parser() -> argparse.ArgumentParser:
                        help="setup remote: host the companion (the Telegram Mini App of the mobile sign-in) in the "
                             "remote profile's account: a private bucket behind CloudFront; prints its address")
     setup.add_argument("--remove-companion", action="store_true", help="setup remote: delete the companion's hosting")
+    setup.add_argument("--prepare", action="store_true",
+                       help="setup remote: make once what remote sessions need in the remote profile's account (the "
+                            "network with --network, the endpoint; with --keep-nat, --keep-disk-key, --image what "
+                            "costs, kept)")
+    setup.add_argument("--network", choices=("config", "public", "private"),
+                       help="setup remote --prepare: remote.subnet as it is, or a VPC of cactus's, public or private "
+                            "(default: what the settings say)")
+    setup.add_argument("--keep-nat", action="store_true",
+                       help="setup remote --prepare: keep the private network's NAT gateway (else one per start)")
+    setup.add_argument("--keep-disk-key", action="store_true",
+                       help="setup remote --prepare: keep a disk key (else one per session)")
+    setup.add_argument("--image", action="store_true",
+                       help="setup remote --prepare: build an image (AMI) with the tools preinstalled")
+    setup.add_argument("--image-agents", metavar="AGENT,...",
+                       help="setup remote --prepare --image: the agents whose tools images it holds (claude-code, "
+                            "codex, editor; default: the settings')")
     setup.add_argument("--cleanup", action="store_true",
                        help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
                             "(endpoint, security groups, disk key, leftovers) and remove what no session needs")
@@ -833,6 +849,8 @@ def setup_remote(args: argparse.Namespace) -> int:
         return setup_companion(profile, region, remove=args.remove_companion, assume_yes=args.yes)
     if args.cleanup:
         return setup_cleanup(profile, region, assume_yes=args.yes)
+    if args.prepare:
+        return setup_prepare(loaded, args)
     try:
         session = aws_session(profile, region)
         sessions = {profile: session}
@@ -893,6 +911,43 @@ def setup_remote(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:
+    """`cactus setup remote --prepare`: Set up, as the Web UI's window does, asking before anything is made."""
+    from .remote import RemoteError, _region_of
+    from .remotesetup import Choice, SetupError, describe, prepare
+
+    layout = Layout()
+    found = describe(layout, loaded, _region_of(loaded.remote))
+    agents = [a.strip() for a in args.image_agents.split(",")] if args.image_agents else found["defaults"]["agents"]
+    choice = Choice(network=args.network or found["defaults"]["network"], keep_nat=args.keep_nat,
+                    keep_disk_key=args.keep_disk_key, image=args.image, agents=agents,
+                    tools=found["defaults"]["tools"])
+    network = {"config": f"your subnet {loaded.remote.subnet or '(none set)'}",
+               "public": "a VPC of cactus's, public (free)",
+               "private": "a VPC of cactus's, private, out through a NAT gateway"}[choice.network]
+    print(f"Profile {loaded.remote.profile} ({found['region']}): the security group and the EC2 Instance Connect "
+          f"Endpoint (free, kept); {network}.")
+    if choice.network == "private":
+        print("  NAT gateway: " + ("kept (billed by the hour, and by the GB)" if choice.keep_nat
+                                   else "made at each start, deleted once the work is back"))
+    print("  Disk key: " + ("kept (about 1 USD a month)" if choice.keep_disk_key else "one per session"))
+    print("  Image: " + (f"built now with the tools images of {', '.join(agents)} (an instance runs for it, "
+                         f"about 30 minutes; its snapshot is billed by the GB-month)" if choice.image
+                         else "none: each instance installs everything"))
+    if not args.yes and input("Set up? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing made.")
+        return 1
+    try:
+        prepare(layout, loaded, choice)
+    except (RemoteError, SetupError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
     """`cactus setup remote --cleanup`: what cactus keeps for remote sessions in that account, removed once asked."""
     from .remote import RemoteError, aws_session, clean_up, leftovers
@@ -900,7 +955,7 @@ def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
     layout = Layout()
     try:
         session = aws_session(profile, region)
-        found = leftovers(layout, session)
+        found = leftovers(layout, session, profile)
         print(f"Profile {profile} ({session.region_name}): what cactus keeps for remote sessions.")
         if not found:
             print("Nothing.")
@@ -915,7 +970,7 @@ def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
         if not assume_yes and input("Remove what can go? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing removed.")
             return 1
-        kept = clean_up(layout, session)
+        kept = clean_up(layout, session, profile=profile)
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

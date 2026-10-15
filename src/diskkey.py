@@ -1,6 +1,8 @@
 """
 The remote instances' disk key (`remote.disk_key: cactus`): a KMS key of the
-user's own, one per user and account, that encrypts the instance's volume.
+user's own that encrypts the instance's volume, one per session (made at its
+start, scheduled for deletion with its instance), or one kept per user and
+account when Set up was asked to keep it (remotesetup.py).
 
 The instance's disk holds the folder, the session's records and the agent's
 login. Encrypted with the account's default EBS key, anyone allowed to use
@@ -107,12 +109,13 @@ def _remembered(record: Optional[Path]) -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
-def ensure(session: Any, say: Any = print, record: Optional[Path] = None) -> str:
+def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: bool = True) -> Optional[str]:
     """
-    The caller's disk key in the session's account and region: made the
-    first time (and remembered in `record`), its policy brought up to date
-    when it differs. A key under the alias this computer did not make is
-    refused. Returns its ARN.
+    The caller's kept disk key in the session's account and region: made
+    when there is none (and remembered in `record`) unless `make` is off,
+    its policy brought up to date when it differs. A key under the alias
+    this computer did not make is refused. Returns its ARN, or None when
+    there is none and `make` is off.
     """
     from botocore.exceptions import ClientError
 
@@ -130,8 +133,10 @@ def ensure(session: Any, say: Any = print, record: Optional[Path] = None) -> str
             if e.response.get("Error", {}).get("Code") != "NotFoundException":
                 raise
             described = None
+        if described is None and not make:
+            return None
         if described is None:
-            say(f"  Making your disk key {alias} (KMS, about 1 USD a month)...")
+            say(f"  Making your disk key {alias} (KMS, about 1 USD a month, kept)...")
             described = kms.create_key(
                 Description=f"cactus remote sessions: the disks of {found['label']}'s instances",
                 KeyUsage="ENCRYPT_DECRYPT", KeySpec="SYMMETRIC_DEFAULT", Policy=json.dumps(policy),
@@ -157,10 +162,44 @@ def ensure(session: Any, say: Any = print, record: Optional[Path] = None) -> str
         raise DiskKeyError(f"the disk key {alias}: {e}") from e
 
 
-def disk_key(session: Any, setting: str, say: Any = print, record: Optional[Path] = None) -> Optional[str]:
-    """What the volume is encrypted with: the user's key, a key named in the config, or None (the account's)."""
+def session_key(session: Any, remote_id: str, say: Any = print) -> str:
+    """
+    A disk key for one session, with the same policy as a kept one and no
+    alias (nothing to squat on): it costs only while the session's instance
+    exists, and `retire` schedules its deletion with it.
+    """
+    from botocore.exceptions import ClientError
+
+    identity = session.client("sts").get_caller_identity()
+    found = owner(identity["Arn"], identity["UserId"])
+    say("  Making this session's disk key (KMS, deleted with its instance)...")
+    try:
+        return session.client("kms").create_key(
+            Description=f"cactus remote session {remote_id}: its disk, for {found['label']}",
+            KeyUsage="ENCRYPT_DECRYPT", KeySpec="SYMMETRIC_DEFAULT", Policy=json.dumps(key_policy(found)),
+            Tags=[{"TagKey": "cactus:remote", "TagValue": remote_id},
+                  {"TagKey": "cactus:owner", "TagValue": found["label"][:256]}])["KeyMetadata"]["Arn"]
+    except ClientError as e:
+        raise DiskKeyError(f"this session's disk key: {e}") from e
+
+
+def retire(session: Any, arn: str) -> None:
+    """A session's own key, scheduled for deletion at the shortest wait (no charge while it waits)."""
+    session.client("kms").schedule_key_deletion(KeyId=arn, PendingWindowInDays=7)
+
+
+def disk_key(session: Any, setting: str, say: Any = print, record: Optional[Path] = None,
+             remote_id: Optional[str] = None) -> tuple[Optional[str], bool]:
+    """
+    What the volume is encrypted with, and whether it is the session's own
+    key: the user's kept key (Set up), else one for this session alone; a
+    key named in the config; or None (the account's).
+    """
     if setting == "account":
-        return None
+        return None, False
     if setting == "cactus":
-        return ensure(session, say, record)
-    return setting  # a key ARN or alias of the user's choosing
+        kept = ensure(session, say, record, make=False)
+        if kept:
+            return kept, False
+        return session_key(session, remote_id or "session", say), True
+    return setting, False  # a key ARN or alias of the user's choosing

@@ -880,8 +880,11 @@ class TestCleanUp:
     KEY_ARN = "arn:aws:kms:eu-west-1:123456789012:key/k1"
     ALIAS = "alias/cactus-remote/jane-doe"
 
-    def account(self, tmp_path, instances=(), volumes=(), states=(), remembered=True):
+    def account(self, tmp_path, instances=(), volumes=(), states=(), remembered=True, nats=(), record=None):
         layout = Layout(base=tmp_path / ".cactus")
+        if record:
+            from cactus.remotesetup import save_record
+            save_record(layout, "sandbox", "eu-west-1", record)
         for state in states:
             state.save(layout)
         if remembered:
@@ -907,7 +910,17 @@ class TestCleanUp:
             terminate_instances=record("terminate"), cancel_spot_instance_requests=record("cancel"),
             delete_instance_connect_endpoint=record("delete-endpoint"), delete_security_group=record("delete-group"),
             revoke_security_group_ingress=record("revoke-in"), revoke_security_group_egress=record("revoke-out"),
-            describe_instances=lambda **kw: {"Reservations": []})
+            describe_instances=lambda **kw: {"Reservations": []},
+            describe_nat_gateways=lambda **kw: {"NatGateways": list(nats)},
+            delete_nat_gateway=record("delete-nat"), release_address=record("release-eip"),
+            get_waiter=lambda name: SimpleNamespace(wait=lambda **kw: calls.append(("wait", name))),
+            describe_images=lambda **kw: {"Images": [{"BlockDeviceMappings": [{"Ebs": {"SnapshotId": "snap-1"}}]}]},
+            deregister_image=record("deregister"), delete_snapshot=record("delete-snapshot"),
+            describe_route_tables=lambda **kw: {"RouteTables": [{"Associations": [
+                {"Main": False, "RouteTableAssociationId": "rtbassoc-1"}]}]},
+            disassociate_route_table=record("disassociate"), delete_subnet=record("delete-subnet"),
+            delete_route_table=record("delete-route-table"), detach_internet_gateway=record("detach-igw"),
+            delete_internet_gateway=record("delete-igw"), delete_vpc=record("delete-vpc"))
         kms = SimpleNamespace(describe_key=lambda **kw: {"KeyMetadata": {"KeyId": "k1", "Arn": self.KEY_ARN,
                                                                          "KeyState": "Enabled"}},
                               delete_alias=record("delete-alias"), schedule_key_deletion=record("schedule-deletion"))
@@ -952,6 +965,31 @@ class TestCleanUp:
                         "schedule-deletion"], done
         assert dict(calls)["schedule-deletion"] == {"KeyId": "k1", "PendingWindowInDays": 7}
         assert remote_module.load_state(layout, state.id).endpoint_rule is None
+
+    def test_what_set_up_made_goes_too(self, tmp_path):
+        from cactus.remotesetup import load_record
+
+        network = {"kind": "private", "vpc": "vpc-1", "igw": "igw-1", "public_subnet": "subnet-a", "subnet": "subnet-b",
+                   "public_route_table": "rtb-a", "private_route_table": "rtb-b", "nat_kept": True}
+        nat = {"NatGatewayId": "nat-1", "VpcId": "vpc-1", "NatGatewayAddresses": [{"AllocationId": "eipalloc-1"}]}
+        ended = RemoteState(id="r20300101-000000-abcdef", workspace="/w", ws_hash="h", profile="sandbox",
+                            region="eu-west-1", status="destroyed", instance_id="i-0123456789abcdef0",
+                            session_key="arn:aws:kms:eu-west-1:123456789012:key/s1")
+        layout, session, calls = self.account(tmp_path, states=[ended], nats=[nat], record={
+            "network": network, "image": {"id": "ami-1", "built_at": "2030-01-01T00:00:00+00:00"}})
+        session.client("ec2").describe_nat_gateways = lambda **kw: {"NatGateways": [nat]}
+        kinds = {item.kind for item in remote_module.leftovers(layout, session, "sandbox")}
+        assert {"nat", "image", "network", "session-key"} <= kinds
+        kept = remote_module.clean_up(layout, session, say=lambda _: None, profile="sandbox")
+        done = [name for name, _ in calls]
+        assert [k.kind for k in kept] == []
+        for step in ("delete-nat", "release-eip", "deregister", "delete-snapshot", "delete-vpc"):
+            assert step in done, (step, done)
+        assert done.index("delete-endpoint") < done.index("delete-vpc")
+        assert ("schedule-deletion", {"KeyId": "arn:aws:kms:eu-west-1:123456789012:key/s1",
+                                      "PendingWindowInDays": 7}) in calls
+        assert load_record(layout, "sandbox", "eu-west-1").get("image") is None
+        assert remote_module.load_state(layout, ended.id).session_key is None
 
     def test_a_key_this_computer_did_not_make_stays(self, tmp_path):
         layout, session, calls = self.account(tmp_path, remembered=False)
