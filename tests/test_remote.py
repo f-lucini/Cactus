@@ -710,6 +710,8 @@ class TestRoleWay:
         assert data["credentials"] == "role" and data["role_accounts"] == {"dev": "111111111111"}
         assert data["role_identities"] == {"dev": "jane.doe"}
         assert not list((bundle.secret / "aws").iterdir())
+        # As the Web UI's start takes them, so Start again of the record is a remote start
+        assert data["options"] == {"remote": True, "remote_id": "r20300101-000000-abcdef"}
 
 
 class TestMobileSignIn:

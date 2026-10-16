@@ -17,7 +17,7 @@ from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent, agents_title, as_agents,
 from .config import BASE_DIR_NAME, added, removed, session_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
-from .host import WSL, detect_platform, host_timezone, wsl_path_to_unc
+from .host import host_timezone
 from .launcher import ATTACH_SSH, VSCODE, Editor, ssh_host
 from .login import EDITOR_LOGINS
 
@@ -533,20 +533,10 @@ def remove_network(name: str) -> bool:
 
 
 def find_container_by_workspace(workspace_path: str) -> Optional[str]:
-    """
-    Find the devcontainer by the tool's own WORKSPACE_LABEL, or else (a
-    container from before that label) by Dev Containers' `local_folder` one,
-    which holds the path as the *editor* sees it: on WSL the Windows UNC path.
-    """
-    filters = [f"label={WORKSPACE_LABEL}={workspace_hash(workspace_path)}",
-               f"label=devcontainer.local_folder={workspace_path}"]
-    if detect_platform() == WSL:
-        filters.append(f"label=devcontainer.local_folder={wsl_path_to_unc(workspace_path)}")
-
-    for label in filters:
-        result = _docker("ps", "-aq", "--filter", label)
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.split()[0]
+    """Find the devcontainer by the tool's own WORKSPACE_LABEL."""
+    result = _docker("ps", "-aq", "--filter", f"label={WORKSPACE_LABEL}={workspace_hash(workspace_path)}")
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.split()[0]
     return None
 
 

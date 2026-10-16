@@ -200,9 +200,8 @@ class Pairing:
     def from_dict(cls, data: Any) -> "Pairing":
         if not isinstance(data, dict):
             raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
-        # Files written before the ids became strings: chat_id / user_id as numbers.
-        chat, user = data.get("chat", data.get("chat_id")), data.get("user", data.get("user_id"))
-        if not all(isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) for v in (chat, user)):
+        chat, user = data.get("chat"), data.get("user")
+        if not all(isinstance(v, str) and v for v in (chat, user)):
             raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
         return cls(chat=str(chat)[:64], user=str(user)[:64], username=str(data.get("username", ""))[:64],
                    bot=str(data.get("bot", ""))[:64])

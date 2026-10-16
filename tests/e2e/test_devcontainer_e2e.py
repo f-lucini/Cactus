@@ -98,7 +98,7 @@ class TestCredentialsInsideContainer:
             assert container.sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
 
     def test_tools_are_installed_at_the_default_locations(self, session):
-        """AWS CLI + Terraform + git from the prebuilt tools image; the Claude CLI only with `claude_cli: true`, unset here."""
+        """AWS CLI + Terraform + git from the prebuilt tools image; the Claude CLI only with `agent_cli: true`, unset here."""
         container = session["container"]
         assert container.sh("command -v aws").stdout.strip() == "/usr/local/bin/aws"
         assert container.sh("aws --version").stdout.startswith("aws-cli/2.")

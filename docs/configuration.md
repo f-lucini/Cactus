@@ -57,10 +57,10 @@ See [Permission requests](permission-requests.md).
 |---|---|---|
 | `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | `claude-code`, `codex`, both (`[claude-code, codex]`, the first is the primary), or `none`: the [editor's own AI](agents-and-editors.md#the-editors-own-ai). CLI: `--agent` |
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
-| `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent (old name `claude_profile`). See [Agent sign-in](sign-in.md) |
+| `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent. See [Agent sign-in](sign-in.md) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview in VS Code; `-ms-vscode.live-server` leaves Live Preview out ([how](container.md#leaving-out-a-built-in-one)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md); `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
-| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image (old name `claude_cli`) |
+| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image |
 
 **`models`**: the model and the reasoning effort each agent starts with, by agent (`claude-code`, `codex`, `kiro`, `cursor`), each optional:
 

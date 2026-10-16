@@ -175,8 +175,6 @@ class StartSessionRequest(BaseModel):
         None, description="--org: organization settings file laid over the config. null: the one selected in "
                           "Settings; \"\": none, the main config alone",
     )
-    # Older clients: profile names only, the same as `permissions` without a policy
-    profiles: Optional[list[str]] = Field(None, description="Deprecated: use permissions")
     remote: Optional[bool] = Field(
         None, description="--remote: run the session on an EC2 instance (remote:), with no editor; the agent "
                           "works on `task`")
@@ -190,7 +188,7 @@ class StartSessionRequest(BaseModel):
     def validate_workspace(cls, v: str) -> str:
         return validate_workspace_path(v)
 
-    @field_validator("permissions", "policy_files", "roles", "profiles", "extensions", "tools", "settings", "egress_allow",
+    @field_validator("permissions", "policy_files", "roles", "extensions", "tools", "settings", "egress_allow",
                      "egress_deny", "egress_undeny", "git_host_config", "git_credentials", "git_push_branches", mode="before")
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
@@ -229,9 +227,6 @@ class StartSessionRequest(BaseModel):
             raise ValueError("config_path must be an absolute path")
         return str(path)
 
-    @property
-    def all_permissions(self) -> list[str]:
-        return list(self.permissions) + list(self.profiles or [])
 
 
 class PermissionResponseRequest(BaseModel):

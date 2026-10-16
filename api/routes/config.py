@@ -54,9 +54,6 @@ from cactus.config import (
     EGRESS_OPEN,
     GIT_IDENTITY_HOST,
     KNOWN_KEYS,
-    LEGACY_KEYS,
-    REMOVED_ANALYSIS_KEYS,
-    REMOVED_KEYS,
     SESSION_ESCALATION_LEVELS,
     Config,
     Layout,
@@ -247,17 +244,6 @@ def _validate_mapping(data: Any, org: Optional[str] = None) -> dict[str, Any]:
     """
     if not isinstance(data, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="config must be a mapping")
-    # Settings that no longer exist are dropped rather than refused, so a file
-    # written by an older version can still be saved from the form.
-    data = {k: v for k, v in data.items() if k not in REMOVED_KEYS}
-    if isinstance(data.get("analysis"), dict):
-        data["analysis"] = {k: v for k, v in data["analysis"].items() if k not in REMOVED_ANALYSIS_KEYS}
-    legacy = sorted(set(data) & set(LEGACY_KEYS))
-    if legacy:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="obsolete keys: " + ", ".join(f"{k} (use {LEGACY_KEYS[k]})" for k in legacy),
-        )
     unknown = sorted(set(data) - KNOWN_KEYS)
     if unknown:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"unknown keys: {', '.join(unknown)}")

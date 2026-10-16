@@ -22,7 +22,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, OwnRole, added, builtin_extensions, restrict, session_extensions
+from .config import Config, Layout, OwnRole, added, builtin_extensions, session_extensions
 from .context import render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -56,7 +56,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import CLAUDE_CODE, AGENTS, NO_AGENT, Agent, BedrockAccess, agents_title, editor_ai_files, managed_files
+from .agents import AGENTS, Agent, BedrockAccess, agents_title, editor_ai_files, managed_files
 from .egress import (
     EgressError,
     EgressSetup,
@@ -91,7 +91,7 @@ from .budget import BudgetWatch, context_lines as budget_context
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import ATTACH_SSH, close_editor_window, install_extension_command, open_in_devcontainer
-from .login import CREDENTIALS_FILE, EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
+from .login import EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import sshremote
 from .permissions import (
     STATUS_APPROVED,
@@ -149,7 +149,6 @@ from .policies import (
 SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
 # Every RoleSessionName starts so: the cactus role's trust policy admits only `session-*` (templates/).
 ROLE_SESSION_PREFIX = "session-"
-LEGACY_ROLE_SESSION_PREFIX = "claude-"  # the records, and the roles deployed, before
 
 
 class SessionError(Exception):
@@ -198,10 +197,8 @@ class SessionMetadata:
     # apart from `access_keys`: those credentials are the agent's model access,
     # not the session's AWS access.
     agent_auth: dict[str, Any] = field(default_factory=dict)
-    # The coding agents (agents.py) and the editor (launcher.py) of the
-    # session. `agent` is the primary one, the first of `agents`; a session
-    # from before several agents has `agent` alone (see `session_agents`).
-    agent: str = CLAUDE_CODE.name
+    # The coding agents (agents.py), the primary one first, none for the
+    # editor's own AI alone; and the editor (launcher.py) of the session.
     agents: list[str] = field(default_factory=list)
     ide: str = "vscode"
     # The chat as the host recorded it (journal.py): the transcripts copied,
@@ -213,8 +210,7 @@ class SessionMetadata:
     # egress: allowlist - the proxy, the host patterns it let through and its
     # decision log (egress.py). Empty for an open session.
     egress: dict[str, Any] = field(default_factory=dict)
-    # The RoleSessionName the roles were assumed with (`session_role_name`); empty in the records from
-    # before it was kept, whose name was `claude-<id>` (`recorded_role_name`).
+    # The RoleSessionName the roles were assumed with (`session_role_name`).
     role_session_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -227,15 +223,8 @@ class SessionMetadata:
 
 
 def session_agents(meta: Optional[SessionMetadata]) -> tuple[Agent, ...]:
-    """
-    The agents a session ran, from its record: none for the editor's own AI
-    alone (`none`), Claude Code when it names none this version knows.
-    """
-    names = (meta.agents or [meta.agent]) if meta else []
-    if names == [NO_AGENT]:
-        return ()
-    known = tuple(AGENTS[name] for name in names if name in AGENTS)
-    return known or (CLAUDE_CODE,)
+    """The agents a session ran, from its record: none for the editor's own AI alone."""
+    return tuple(AGENTS[name] for name in meta.agents if name in AGENTS) if meta else ()
 
 
 def save_metadata(metadata: SessionMetadata, session_dir: Path) -> None:
@@ -382,17 +371,14 @@ def session_role_name(session_id: str) -> str:
 
     The prefix is what the cactus role's trust policy requires
     (`sts:RoleSessionName` like `session-*`): it names no agent, since any
-    of them runs under it. Records from before it say `claude-`
-    (`recorded_role_name`).
+    of them runs under it.
     """
     return f"{ROLE_SESSION_PREFIX}{session_id.removeprefix('cactus-')}"
 
 
 def recorded_role_name(meta: "SessionMetadata") -> Optional[str]:
-    """The RoleSessionName a recorded session used: kept in its record, else the `claude-` of the records before."""
-    if meta.role_session_name:
-        return meta.role_session_name
-    return f"{LEGACY_ROLE_SESSION_PREFIX}{meta.session_id.removeprefix('cactus-')}" if meta.session_id else None
+    """The RoleSessionName a recorded session used."""
+    return meta.role_session_name or None
 
 
 def build_role_arn(account_id: str, role_name: str) -> str:
@@ -488,39 +474,6 @@ def role_session(role: ProfileRole, session_id: str, region: Optional[str]) -> A
     return boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
                          aws_secret_access_key=credentials["SecretAccessKey"],
                          aws_session_token=credentials["SessionToken"], region_name=region)
-
-
-def migrate_shared_auth(auth_dir: Path) -> list[str]:
-    """
-    Reduce the shared auth directory to the login token alone.
-
-    Earlier versions mounted this directory as ~/.claude, so it accumulated IDE
-    lock files (which contain a usable websocket auth token), session keys and
-    prompt history from every workspace. Everything but the token is moved to
-    a sibling `claude-auth-legacy` directory, never deleted and never followed.
-
-    Returns:
-        Names of the entries that were moved.
-    """
-    if not auth_dir.is_dir():
-        return []
-
-    legacy_dir = auth_dir.parent / "claude-auth-legacy"
-    moved = []
-    for entry in sorted(auth_dir.iterdir()):
-        if entry.name == CREDENTIALS_FILE:
-            continue
-        legacy_dir.mkdir(parents=True, exist_ok=True)
-        restrict(legacy_dir)
-        dest = legacy_dir / entry.name
-        if dest.exists() or dest.is_symlink():
-            dest = legacy_dir / f"{entry.name}.{int(time.time())}"
-        try:
-            entry.rename(dest)
-            moved.append(entry.name)
-        except OSError as e:
-            print(f"Warning: could not move {entry} out of the shared auth dir: {e}")
-    return moved
 
 
 def read_active(active_file: Path) -> Optional[dict[str, Any]]:
@@ -772,7 +725,6 @@ class Session:
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
             start_options=options,
-            agent=self.agents[0].name if self.agents else NO_AGENT,
             agents=[agent.name for agent in self.agents],
             ide=self.editor.key,
         )
@@ -805,10 +757,6 @@ class Session:
         if self.config.git.clone:
             self._prepare_clone()
 
-        moved = migrate_shared_auth(self.layout.claude_auth) if CLAUDE_CODE in self.agents else []
-        if moved:
-            print(f"Moved {len(moved)} shared Claude file(s) to {self.layout.claude_auth.parent / 'claude-auth-legacy'}:")
-            print(f"  {', '.join(moved)}  (only {CREDENTIALS_FILE} stays shared)")
         # The newest login anywhere (another workspace, the host's own ~/.claude)
         # becomes the shared one, then the workspace's copy is brought up to date
         # before the container reads it.
@@ -898,9 +846,7 @@ class Session:
                     f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
                     f"(templates/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
                     f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or "
-                    f"`policies:`.\n"
-                    f"A role deployed before sessions were named {ROLE_SESSION_PREFIX}* trusts only "
-                    f"{LEGACY_ROLE_SESSION_PREFIX}*: deploy it again (cactus setup) to update its trust."
+                    f"`policies:`."
                 ) from e
 
         self._build_image()

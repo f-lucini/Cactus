@@ -65,7 +65,7 @@ class TestAllowlist:
         assert egress.analysis_policy(config)["upstream"] == "proxy.corp.example:8080"
 
     def test_bedrock_needs_no_anthropic_host_and_packages_can_go(self):
-        config = Config._from_dict({"auth": {"mode": "bedrock", "claude_profile": "claude"}, "analysis": {"profile": "ai"},
+        config = Config._from_dict({"auth": {"mode": "bedrock", "agent_profile": "claude"}, "analysis": {"profile": "ai"},
                                      "egress": {"packages": False}})
         policy = egress.session_policy(config)
         assert "api.anthropic.com" not in policy["allow"] and "pypi.org" not in policy["allow"]

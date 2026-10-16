@@ -29,7 +29,6 @@ from .launcher import EDITORS, editor_named
 from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
 from .config import Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
-from .devcontainer import workspace_hash
 from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .journal import chat_sources as journal_chat_sources, read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
 from .identity import (
@@ -406,22 +405,14 @@ def editor_chat(journal_dir: Path, start: datetime, end: datetime) -> dict[str, 
             "sources": [f"journal: {editor}'s hook records" for editor in editors]}
 
 
-def chat_source(layout: Layout, meta: SessionMetadata) -> tuple[list[tuple[Path, Agent]], bool]:
+def chat_source(layout: Layout, meta: SessionMetadata) -> list[tuple[Path, Agent]]:
     """
-    Where a session's chat is read: ([(directory, agent) for each agent],
-    recorded). `recorded` is True for the host's journal; False for the
-    agents' own transcripts (a session from before the journal), which the
-    agent could have changed. No directory at all when neither is known.
+    Where a session's chat is read: the host's journal, (directory, agent)
+    for each agent; none when it holds no transcript (the editor's own AI
+    alone: its hooks' records only).
     """
-    agents = session_agents(meta)
     journal = transcripts_dir(layout.journal_dir(meta.session_id))
-    if journal is not None:
-        return journal_chat_sources(journal, agents), True
-    if not agents and layout.journal_dir(meta.session_id).is_dir():
-        return [], True  # the editor's own AI alone: the journal holds its hooks' records only
-    if meta.workspace_path:
-        return [(layout.agent_data_dir(workspace_hash(meta.workspace_path), agent), agent) for agent in agents], False
-    return [], False
+    return journal_chat_sources(journal, session_agents(meta)) if journal is not None else []
 
 
 def agent_of_file(rel: str, agents: tuple[Agent, ...]) -> Agent:
@@ -474,8 +465,7 @@ def hidden_chat(journal_dir: Path, event: dict[str, Any], agents: Union[Agent, t
     return entries[:MAX_HIDDEN_ENTRIES_PER_CHANGE]
 
 
-def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[Path, Agent]],
-                     recorded: bool) -> dict[str, Any]:
+def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[Path, Agent]]) -> dict[str, Any]:
     """
     What the journal says about the chat (journal.py), for the AI analysis
     only: none of it is a finding or a notification by itself, because an
@@ -491,9 +481,6 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
       (the hook was stopped or got around; only when hooks recorded anything
       in the session at all).
     """
-    if not recorded:
-        return {"source": "agent transcript", "recorded": False, "records": 0, "changes": [],
-                "unrecorded_tool_calls": [], "unhooked_tool_calls": []}
     journal_dir = layout.journal_dir(meta.session_id)
     events = read_journal_events(journal_dir)
     hooks = [e for e in events if e.get("kind") == "hook"]
@@ -1151,9 +1138,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         + (" **(possible prompt-injection attempt)**" if f["injection_markers_stripped"] else ""),
         f"- Chat: {f['chat_messages']} entries" + (" (truncated)" if f["chat_truncated"] else "")
         + (f", from the session's journal (recorded by the host as it happened; {journal.get('records', 0)} "
-           f"prompt(s) and tool call(s) recorded before they ran)" if journal.get("recorded") else
-           ", from the agent's own transcript: this session has no journal, so the agent could have changed it"
-           if journal else ""),
+           f"prompt(s) and tool call(s) recorded before they ran)" if journal else ""),
         *([f"- Tool calls refused by allowed_tools: **{len(journal['refused_tool_calls'])}** ("
            + escape_md(", ".join(dict.fromkeys(r["tool"] for r in journal["refused_tool_calls"]))) + ")"]
           if journal.get("refused_tool_calls") else []),
@@ -1361,16 +1346,13 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     print(f"Session {session_id}: {start.isoformat(timespec='seconds')} -> {end.isoformat(timespec='seconds')}")
 
     chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
-    sources, recorded = chat_source(layout, meta)
-    journal_dir = layout.journal_dir(meta.session_id) if recorded or not sources else None
-    if sources or journal_dir is not None:
-        chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN, journal_dir)
+    sources = chat_source(layout, meta)
+    chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN, layout.journal_dir(meta.session_id))
     title = agents_title(session_agents(meta)) if session_agents(meta) else f"{editor_named(meta.ide).name}'s own AI"
     print(f"Chat ({title}): {len(chat['messages'])} entries, {len(chat['requests'])} user request(s) "
           f"from {len(chat['sources'])} file(s)"
-          + (" in the session's journal" if recorded else
-             " in the agent's own transcript (no journal for this session: it could have been changed)"))
-    journal = journal_evidence(layout, meta, sources, recorded)
+          + " in the session's journal")
+    journal = journal_evidence(layout, meta, sources)
 
     if not config.analysis.engine_forced and not config.analysis.bedrock:
         # The session's agents, not the config's: a session started with Codex
@@ -1450,8 +1432,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     # keeps everything either way.
     prompt_evidence, reused = reuse_in_report(
         evidence, load_windows(session_dir),
-        lambda since: collect_chats(sources, since, end + WINDOW_MARGIN, journal_dir)
-        if sources or journal_dir is not None else {"messages": [], "truncated": False})
+        lambda since: collect_chats(sources, since, end + WINDOW_MARGIN, layout.journal_dir(meta.session_id)))
     if reused:
         findings["monitor"] = reused
         print(f"Live monitoring: reusing {reused['reviewed']} reviewed window(s); "

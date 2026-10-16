@@ -11,6 +11,7 @@ SID = "cactus-00000000000000aa"
 
 
 def meta(**kwargs) -> SessionMetadata:
+    kwargs.setdefault("agents", ["claude-code"])
     return SessionMetadata(session_id=SID, start_time="2026-10-01T10:00:00+00:00",
                            end_time="2026-10-01T11:00:00+00:00", **kwargs)
 

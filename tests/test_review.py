@@ -58,7 +58,7 @@ class TestRun:
             import subprocess
             seen["command"], seen["timeout"] = command, timeout
             seen["prompt"] = (tmp_path / "work" / "prompt.txt").read_text()
-            envelope = {"type": "result", "is_error": False, "result": "", "structured_output": GOOD}
+            envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
             return subprocess.CompletedProcess(command, 0, json.dumps(envelope), "")
 
         review = run_review({"request": {"reason": "x"}}, tmp_path / "work", "img", token, runner=runner)

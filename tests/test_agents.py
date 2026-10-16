@@ -16,7 +16,7 @@ from .conftest import stubbed_sts
 from .test_session import make_session, use_aws
 
 
-BEDROCK = {"mode": "bedrock", "claude_profile": "claude"}
+BEDROCK = {"mode": "bedrock", "agent_profile": "claude"}
 # The analyses on Nova, on a profile of their own (naming it chooses Nova).
 NOVA = {"profile": "ai"}
 
@@ -48,9 +48,10 @@ class TestConfig:
 
     @pytest.mark.parametrize("value, match", [
         ({"mode": "vertex"}, "auth.mode"),
-        ({"mode": "login", "claude_profile": "x"}, "bedrock only"),
-        ({"mode": "bedrock", "claude_profile": "c d"}, "auth.agent_profile"),
-        ({**BEDROCK, "profile": "ai"}, "now analysis.profile"),
+        ({"mode": "login", "agent_profile": "x"}, "bedrock only"),
+        ({"mode": "bedrock", "agent_profile": "c d"}, "auth.agent_profile"),
+        ({**BEDROCK, "profile": "ai"}, "unknown keys profile"),
+        ({**BEDROCK, "claude_profile": "claude"}, "unknown keys claude_profile"),
         ({**BEDROCK, "token": "t"}, "unknown keys"),
     ])
     def test_invalid(self, value, match):
@@ -391,8 +392,8 @@ class TestManagedFiles:
 
 
 class TestAgentConfig:
-    def test_agent_ide_and_the_older_names(self):
-        config = Config._from_dict({"agent": "codex", "ide": "cursor", "claude_cli": True,
+    def test_agent_ide_and_cli(self):
+        config = Config._from_dict({"agent": "codex", "ide": "cursor", "agent_cli": True,
                                     "auth": {**BEDROCK}, "analysis": NOVA})
         assert (config.agent, config.ide, config.agent_cli, config.auth.agent_profile) == ("codex", "cursor", True, "claude")
         assert [a.title for a in config.agent_records] == ["Codex"] and config.editor_record.name == "Cursor"
@@ -421,7 +422,7 @@ class TestAgentConfig:
         ({"ide": "emacs"}, "ide must be one of"),
         ({"agent_cli": "yes"}, "agent_cli must be true or false"),
         ({"auth": {"mode": "bedrock", "agent_profile": "a", "claude_profile": "b"}, "analysis": NOVA},
-         "earlier name"),
+         "unknown keys claude_profile"),
     ])
     def test_invalid(self, data, match):
         with pytest.raises(ValueError, match=match):
@@ -488,7 +489,7 @@ class TestEditorOwnAi:
             context = layout.context_dir(session.session_id)
             assert sorted(p.name for p in context.iterdir()) == ["kiro-hooks.json"]  # no AWS: nothing to ask for
             meta = load_metadata(session.session_dir)
-            assert (meta.agent, meta.agents) == ("none", [])
+            assert meta.agents == []
             assert not (layout.workspace_dir(session.ws_hash) / "claude-data").exists()
         finally:
             session.stop()

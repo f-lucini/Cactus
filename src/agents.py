@@ -38,8 +38,8 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
   login file is shared between workspaces by the host (login.py); the
   analysis sandbox reuses Claude's.
 - `bedrock`: Amazon Bedrock, with everything on the AWS side prepared by the
-  user beforehand: a host profile dedicated to the agent (`auth.agent_profile`,
-  formerly `claude_profile`) whose identity can invoke the models, with model
+  user beforehand: a host profile dedicated to the agent (`auth.agent_profile`)
+  whose identity can invoke the models, with model
   access (and for Anthropic's models the Marketplace subscription and the
   use-case form) already done. The tool enables, subscribes and deploys
   nothing for it. The profile is copied into the container's AWS config under

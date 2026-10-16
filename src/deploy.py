@@ -92,7 +92,7 @@ WORKGROUP_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,127}$")
 PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client", "remote"}
-ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "require_source_identity",
+ROLE_KEYS = {"name", "policy", "policy_file", "trust", "require_source_identity",
              "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 # The remote instances' role (cactus setup remote): a plain role ARN of one account, no wildcard.
 REMOTE_TRUST_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
@@ -363,11 +363,9 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         arn, document = str(path), policy_document(path, f"{where}: policy_file")
     else:
         arn = policy_arn(data.get("policy"), f"{where}: policy")
-    if ("permission_set" in data) == ("trust" in data):
-        raise SetupError(f"{where}: give trust (a permission set or an IAM principal ARN) or permission_set, "
-                         f"one of them")
-    key = "trust" if "trust" in data else "permission_set"
-    permission_set, trusted_arn = trust_of(data[key], f"{where}: {key}")
+    if "trust" not in data:
+        raise SetupError(f"{where}: give trust (a permission set or an IAM principal ARN)")
+    permission_set, trusted_arn = trust_of(data["trust"], f"{where}: trust")
     flags = {}
     for key, default in (("require_source_identity", False), ("bind_source_identity", True)):
         value = data.get(key, default)

@@ -62,13 +62,10 @@ def build(layout: Layout, meta: SessionMetadata, pending: Sequence[dict[str, Any
     notes: list[str] = []
     items: list[dict[str, Any]] = []
 
-    chat, recorded = _chat(layout, meta, start, end)
+    chat = _chat(layout, meta, start, end)
     items += chat["items"]
     if chat["truncated"]:
         notes.append("The chat is cut short: only its first messages are shown.")
-    if chat["items"] and not recorded:
-        notes.append("This session has no journal: the chat comes from the agent's own transcript, "
-                     "which the agent could have changed.")
 
     # The AWS calls come from the scan's evidence.json, never from AWS here:
     # `aws` with no `cloudtrail_scanned_at` is a session still to be scanned.
@@ -116,13 +113,10 @@ def _text(value: Any) -> str:
 # --- chat -------------------------------------------------------------------
 
 
-def _chat(layout: Layout, meta: SessionMetadata, start: datetime, end: datetime) -> tuple[dict[str, Any], bool]:
+def _chat(layout: Layout, meta: SessionMetadata, start: datetime, end: datetime) -> dict[str, Any]:
     """The chat's messages and tool calls, as the report reads them (report.collect_chats)."""
-    sources, recorded = chat_source(layout, meta)
-    journal_dir = layout.journal_dir(meta.session_id) if recorded or not sources else None
-    if not sources and journal_dir is None:
-        return {"items": [], "truncated": False}, recorded
-    chat = collect_chats(sources, start - WINDOW_MARGIN, end + WINDOW_MARGIN, journal_dir)
+    chat = collect_chats(chat_source(layout, meta), start - WINDOW_MARGIN, end + WINDOW_MARGIN,
+                         layout.journal_dir(meta.session_id))
     agents = session_agents(meta)
     items = []
     for message in chat["messages"]:
@@ -141,7 +135,7 @@ def _chat(layout: Layout, meta: SessionMetadata, start: datetime, end: datetime)
         item = _item(message.get("time"), "chat", role, who, text, tool=tool)
         if item:
             items.append(item)
-    return {"items": items, "truncated": bool(chat.get("truncated"))}, recorded
+    return {"items": items, "truncated": bool(chat.get("truncated"))}
 
 
 # --- AWS calls ----------------------------------------------------------------

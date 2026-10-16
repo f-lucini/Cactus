@@ -604,9 +604,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
         {bedrockMode && (
           <div style={GRID}>
             <KeyField label="auth.agent_profile" hint="Host profile for the agent; its temporary credentials reach the container.">
-              {/* A file that still says claude_profile keeps its key. */}
-              {text(['auth', auth.claude_profile !== undefined && auth.agent_profile === undefined ? 'claude_profile' : 'agent_profile'],
-                config.auth.agent_profile || 'required', { mono: true })}
+              {text(['auth', 'agent_profile'], config.auth.agent_profile || 'required', { mono: true })}
             </KeyField>
             <KeyField label="auth.region" hint="Empty = the profile's.">
               {text(['auth', 'region'], config.auth.region || 'from profile')}
@@ -631,7 +629,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
         <More>
           <div style={GRID}>
             <KeyField label="agent_cli" hint="Also install the agents' CLI in the image (the extensions need none).">
-              {bool([data.claude_cli !== undefined && data.agent_cli === undefined ? 'claude_cli' : 'agent_cli'], config.agent_cli)}
+              {bool(['agent_cli'], config.agent_cli)}
             </KeyField>
           </div>
         </More>

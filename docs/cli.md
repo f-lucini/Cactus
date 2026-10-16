@@ -21,7 +21,7 @@ Everything Cactus does is in the `cactus` command. The [Web UI](ui.md) runs the 
 | `cactus setup …` | [Deploys the roles](aws-setup.md), optionally the Athena table; `--remote PROFILE[=ROLE]`: also the remote instances' role, which the roles trust. `cactus setup remote [--remote PROFILE[=ROLE]] [--roles-in PROFILE]`: that role, and the roles deployed before updated to trust it ([remote sessions](remote.md)); `cactus setup remote --prepare [--network config\|public\|private] [--keep-nat] [--keep-disk-key] [--image [--image-agents A,B]]`: make once what remote sessions need, what costs only when asked ([Set up](remote.md#set-up)); `cactus setup remote --cleanup`: what cactus keeps for remote sessions in that account, with its cost, and removing what no session needs ([remote sessions](remote.md#what-stays-in-the-account)) |
 | `cactus update [--check] [-y]` | Shows a newer release and, once you say yes, installs it after checking its signature ([Updating](updating.md)); `--check` only lists what is new |
 
-One session per workspace runs at a time, and never two whose workspaces nest ([Several sessions at once](#several-sessions-at-once)). Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples. `cactus report`, the earlier name of `scan`, still works.
+One session per workspace runs at a time, and never two whose workspaces nest ([Several sessions at once](#several-sessions-at-once)). Stop it with `Ctrl+C`, `cactus stop` or the Web UI. `cactus <command> -h` lists a command's options, followed by a few notes and examples.
 
 ## Starting a session
 

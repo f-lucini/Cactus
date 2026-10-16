@@ -38,9 +38,7 @@ from .launcher import EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
 # In the order of the help: the everyday command first, the one-off setup last.
-# `report` is the earlier name of `scan`, still accepted (and still what a
-# session started before the rename runs on its own afterwards).
-COMMANDS = ("start", "stop", "scan", "channel", "setup", "update", "report")
+COMMANDS = ("start", "stop", "scan", "channel", "setup", "update")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -196,8 +194,6 @@ def normalize_argv(argv: list[str]) -> list[str]:
     if index is None:
         has_options = any(token not in HELP_OPTIONS for token in argv)
         return ["start", *argv] if has_options else argv
-    if argv[index] == "report":  # the earlier name of `scan`
-        return [*argv[:index], "scan", *argv[index + 1:]]
     return argv if argv[index] in COMMANDS else ["start", *argv]
 
 
@@ -386,8 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="organizational unit (ou-..., or the root r-...) and its ceiling")
     setup.add_argument("-a", "--athena", metavar="[PROFILE=]BUCKET",
                        help="the Athena table over the trail's bucket (log archive account)")
-    # --permission-set: -t's earlier name, still read
-    setup.add_argument("-t", "--trust", "--permission-set", dest="trust", metavar="PERMISSION_SET|ARN",
+    setup.add_argument("-t", "--trust", dest="trust", metavar="PERMISSION_SET|ARN",
                        help="who may assume the role (* matches in an ARN)")
     setup.add_argument("-r", "--role", metavar="NAME",
                        help=f"the role's name (default {DEFAULT_ROLE_NAME}, the config's role_name)")

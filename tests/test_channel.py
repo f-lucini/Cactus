@@ -225,10 +225,13 @@ class TestStore:
         with pytest.raises(ChannelError):
             store.pairing(PROVIDER)
 
-    def test_pairing_written_with_numbers_still_reads(self, tmp_path):
+    @pytest.mark.parametrize("pairing", ['{"chat_id": 42, "user_id": 7}', '{"chat": 42, "user": 7}',
+                                         '{"chat": "", "user": "7"}'])
+    def test_a_pairing_without_string_ids_is_refused(self, tmp_path, pairing):
         store = ChannelStore(tmp_path)
-        (tmp_path / "telegram.json").write_text('{"chat_id": 42, "user_id": 7}')
-        assert (store.pairing(PROVIDER).chat, store.pairing(PROVIDER).user) == ("42", "7")
+        (tmp_path / "telegram.json").write_text(pairing)
+        with pytest.raises(ChannelError, match="channel setup again"):
+            store.pairing(PROVIDER)
 
     def test_the_config_knows_every_service_and_no_other(self):
         from cactus.channel import providers

@@ -246,7 +246,6 @@ export interface SessionStarted {
   options?: Partial<StartSessionOptions>;
   /** Set by /sessions/{id}/restart */
   restarted_from?: string;
-  reconstructed?: boolean;
 }
 
 export interface PathStat {
@@ -416,7 +415,7 @@ export type AnalysisEngine = 'claude' | 'codex' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
-  /** bedrock: host profile prepared for the agent, copied into the container's AWS config (was claude_profile). */
+  /** bedrock: host profile prepared for the agent, copied into the container's AWS config. */
   agent_profile: string | null;
   region: string | null;
   model: string | null;
@@ -479,7 +478,7 @@ export interface ConfigResponse {
   /** The agents the file names (Claude Code when none): a session with no agent analyses on their CLI. */
   config_agents?: string[];
   ide: string;
-  /** The agent's CLI baked into the image (was claude_cli). */
+  /** The agent's CLI baked into the image. */
   agent_cli: boolean;
   editor: string | null;
   extensions: string[];

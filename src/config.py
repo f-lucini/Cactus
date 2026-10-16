@@ -41,7 +41,7 @@ ANALYZER_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 # after the session ends (5 is enough for CloudTrail in practice). Or run
 # `cactus scan <id>` by hand, which needs no setting at all.
 DEFAULT_ANALYSIS_AUTO_MINUTES = 0
-# What the UI's switch, and an older file's `auto: true`, turn on.
+# What the UI's switch turns on.
 SUGGESTED_ANALYSIS_MINUTES = 5
 MAX_ANALYSIS_MINUTES = 240
 DEFAULT_ANALYSIS_LEVEL = "critical"
@@ -309,20 +309,9 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
     "analysis",
-    "ask_access", "claude_cli", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
+    "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models",
-}
-# Keys from earlier versions and what replaced them; ignored with a warning.
-LEGACY_KEYS = {"sandbox_context": "ask_access", "permission_requests": "ask_access", "claude_perm": "ask_access"}
-# Settings that no longer exist, and what happens instead; ignored with a warning
-# so an older file keeps loading.
-REMOVED_KEYS = {
-    "forward_host_sockets": "VS Code's gpg-agent and X11 forwarding is always blocked",
-}
-REMOVED_ANALYSIS_KEYS = {
-    "image": f"the sandbox is always the locally built {ANALYZER_IMAGE} image",
-    "token_file": f"the token, if any, is always read from {ANALYZER_TOKEN_FILE}",
 }
 
 
@@ -593,7 +582,7 @@ class AuthConfig:
     `login` (default): the agent's own sign-in, made once in a container
     (claude.ai or a Claude Console account for Claude Code; ChatGPT or an
     OpenAI API key for Codex). `bedrock`: the agent on Amazon Bedrock
-    through `agent_profile` (formerly `claude_profile`, still read), a host
+    through `agent_profile`, a host
     profile prepared for it beforehand and copied into the container's AWS
     config (temporary credentials only, renewed by the host); the analyses
     then run on Amazon Nova with `analysis.profile`, never copied. `region`
@@ -822,7 +811,6 @@ class Config:
     ide: str = DEFAULT_EDITOR
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
-    # `claude_cli`, its earlier name, is still read.
     agent_cli: bool = False
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
@@ -983,12 +971,6 @@ class Config:
         if not isinstance(data, dict):
             raise ValueError(f"config file must be a YAML mapping, got {type(data).__name__}")
 
-        for key in sorted(set(data) & set(LEGACY_KEYS)):
-            print(f"Warning: `{key}` was replaced by `{LEGACY_KEYS[key]}` (on by default); ignoring it", file=sys.stderr)
-            del data[key]
-        for key in sorted(set(data) & set(REMOVED_KEYS)):
-            print(f"Warning: `{key}` is no longer a setting ({REMOVED_KEYS[key]}); ignoring it", file=sys.stderr)
-            del data[key]
         unknown = sorted(set(data) - KNOWN_KEYS)
         if unknown:
             print(f"Warning: ignoring unknown config keys: {', '.join(unknown)}", file=sys.stderr)
@@ -1052,11 +1034,10 @@ class Config:
         if "allowed_tools" in data:
             config.allowed_tools = _parse_allowed_tools(data["allowed_tools"])
 
-        for key in ("claude_cli", "agent_cli"):  # agent_cli wins when both are set
-            if key in data:
-                if not isinstance(data[key], bool):
-                    raise ValueError(f"{key} must be true or false")
-                config.agent_cli = data[key]
+        if "agent_cli" in data:
+            if not isinstance(data["agent_cli"], bool):
+                raise ValueError("agent_cli must be true or false")
+            config.agent_cli = data["agent_cli"]
 
         if "agent" in data:  # one agent, or a list of them
             config.agents = parse_agent_names(data["agent"])
@@ -1572,17 +1553,9 @@ def _parse_auth(value: Any) -> AuthConfig:
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"auth must be one of {', '.join(AUTH_MODES)} or a mapping with 'mode'")
-    if "profile" in value:
-        raise ValueError("auth.profile is now analysis.profile (with analysis.engine: bedrock): "
-                         "the host profile the analyses run on (Amazon Nova)")
-    unknown = sorted(set(value) - {"mode", "agent_profile", "claude_profile", "region", "model"})
+    unknown = sorted(set(value) - {"mode", "agent_profile", "region", "model"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
-    if value.get("agent_profile") is not None and value.get("claude_profile") is not None \
-            and value["agent_profile"] != value["claude_profile"]:
-        raise ValueError("auth.claude_profile is the earlier name of auth.agent_profile: set only one")
-    value = {**value, "agent_profile": value.get("agent_profile") if value.get("agent_profile") is not None
-             else value.get("claude_profile")}
     auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
@@ -2023,21 +1996,12 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
         return AnalysisConfig()
     if not isinstance(value, dict):
         raise ValueError("analysis must be a mapping")
-    for key in sorted(set(value) & set(REMOVED_ANALYSIS_KEYS)):
-        print(f"Warning: `analysis.{key}` is no longer a setting ({REMOVED_ANALYSIS_KEYS[key]}); ignoring it",
-              file=sys.stderr)
-    unknown = sorted(set(value) - set(REMOVED_ANALYSIS_KEYS) - {"auto", "auto_minutes", "delay_minutes", "level",
-                                                                "notify", "monitor_minutes", "engine", "profile",
-                                                                "region"})
+    unknown = sorted(set(value) - {"auto_minutes", "level", "notify", "monitor_minutes", "engine", "profile",
+                                   "region"})
     if unknown:
         raise ValueError(f"analysis: unknown keys {', '.join(unknown)}")
 
     analysis = AnalysisConfig()
-    # `auto: true|false` with `delay_minutes` was the older spelling of the one
-    # number; both are still read, so an existing file keeps working.
-    legacy = _legacy_auto_minutes(value)
-    if legacy is not None:
-        analysis.auto_minutes = legacy
     if value.get("auto_minutes") is not None:
         analysis.auto_minutes = _minutes(value["auto_minutes"], "analysis.auto_minutes", MAX_ANALYSIS_MINUTES)
     if value.get("level") is not None:
@@ -2066,26 +2030,10 @@ def _parse_analysis(value: Any) -> AnalysisConfig:
 
 
 def _minutes(value: Any, where: str, maximum: int, minimum: int = 1) -> int:
-    """`<key>: N` minutes, 0 is off (and so is `false`, which older files use)."""
-    if value is False:
-        return 0
+    """`<key>: N` minutes, 0 is off."""
     if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or minimum <= value <= maximum):
         raise ValueError(f"{where} must be 0 (off) or {minimum}-{maximum} minutes")
     return value
-
-
-def _legacy_auto_minutes(value: dict[str, Any]) -> Optional[int]:
-    """`auto: true|false` (+ `delay_minutes`), replaced by `auto_minutes`."""
-    if "auto" not in value and "delay_minutes" not in value:
-        return None
-    print("Warning: `analysis.auto` and `analysis.delay_minutes` are now `analysis.auto_minutes` "
-          "(0 is off, as for monitor_minutes); reading them as that", file=sys.stderr)
-    if not isinstance(value.get("auto", False), bool):
-        raise ValueError("analysis.auto must be true or false")
-    if not value.get("auto", False):
-        return 0
-    delay = value.get("delay_minutes", SUGGESTED_ANALYSIS_MINUTES)
-    return _minutes(delay if delay else SUGGESTED_ANALYSIS_MINUTES, "analysis.delay_minutes", MAX_ANALYSIS_MINUTES)
 
 
 def parse_budget(value: Any) -> BudgetConfig:
@@ -2240,34 +2188,19 @@ def parse_channel(value: Any) -> ChannelConfig:
 
 def _parse_escalation(value: Any) -> EscalationConfig:
     """
-    `escalation_guard:` - the session level as a string (`off` | `low` | `medium`),
-    or the older mapping {level, inline} (`inline: false` is `off`).
+    `escalation_guard:` - the session level (`off` | `low` | `medium` | `high`):
+    `off` is the level's statements left out of the session policy (`inline`).
     """
     if value is None:
         return EscalationConfig()
     if value is False:
         # YAML 1.1 reads a bare `off` as the boolean false; it is the `off` level.
         value = "off"
-    if isinstance(value, str):
-        value = {"level": "low", "inline": False} if value == "off" else {"level": value, "inline": True}
-    if not isinstance(value, dict):
-        raise ValueError(
-            f"escalation_guard must be one of {', '.join(SESSION_ESCALATION_LEVELS)} (or a mapping with 'level' and 'inline')"
-        )
-    unknown = sorted(set(value) - {"level", "inline"})
-    if unknown:
-        raise ValueError(f"escalation_guard: unknown keys {', '.join(unknown)}")
-    escalation = EscalationConfig()
-    if value.get("level") is not None:
-        level = value["level"]
-        if level not in ESCALATION_LEVELS:
-            raise ValueError(f"escalation_guard.level must be one of {', '.join(SESSION_ESCALATION_LEVELS)}")
-        escalation.level = level
-    if "inline" in value:
-        if not isinstance(value["inline"], bool):
-            raise ValueError("escalation_guard.inline must be true or false")
-        escalation.inline = value["inline"]
-    return escalation
+    if not isinstance(value, str) or (value != "off" and value not in ESCALATION_LEVELS):
+        raise ValueError(f"escalation_guard must be one of {', '.join(SESSION_ESCALATION_LEVELS)}")
+    if value == "off":
+        return EscalationConfig(level="low", inline=False)
+    return EscalationConfig(level=value, inline=True)
 
 
 def _parse_tools(value: Any) -> list[str]:

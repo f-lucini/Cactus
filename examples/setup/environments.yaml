@@ -17,7 +17,7 @@
 # prod does not require a source identity, and the org file lists the roles in a
 # comment instead of mapping the profiles below):
 #
-#   cactus setup -m org-management --permission-set Developers \
+#   cactus setup -m org-management --trust Developers \
 #     -o ou-abcd-dev00000=poweruser -o ou-abcd-preprod0=readonly -o ou-abcd-prod0000=viewonly \
 #     -a org-logging=my-org-cloudtrail-logs --org acme
 #

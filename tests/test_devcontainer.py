@@ -264,20 +264,18 @@ class TestDocker:
         assert remove_network("n")
         assert not remove_network("n")
 
-    def test_find_and_remove_container(self, fake_docker, monkeypatch):
-        monkeypatch.setattr(devcontainer, "detect_platform", lambda: "linux")
+    def test_find_and_remove_container(self, fake_docker):
         assert find_container_by_workspace("/home/u/p") is None
         fake_docker.container_for("/home/u/p", "cafe0000cafe")
         assert find_container_by_workspace("/home/u/p") == "cafe0000cafe"
         assert remove_container("cafe0000cafe")
         assert find_container_by_workspace("/home/u/p") is None
 
-    def test_find_container_tries_unc_path_on_wsl(self, fake_docker, monkeypatch):
-        """VS Code on Windows labels the container with the UNC path."""
-        monkeypatch.setattr(devcontainer, "detect_platform", lambda: "wsl")
-        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
-        fake_docker.container_for("\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\p", "beef")
-        assert find_container_by_workspace("/home/u/p") == "beef"
+    def test_a_container_is_found_by_the_tools_own_label_only(self, fake_docker):
+        """Not by Dev Containers' `devcontainer.local_folder` label, the editor's view of the path."""
+        find_container_by_workspace("/home/u/p")
+        assert [c for c in fake_docker.calls if c[0] == "ps"] == [
+            ["ps", "-aq", "--filter", f"label={devcontainer.WORKSPACE_LABEL}={devcontainer.workspace_hash('/home/u/p')}"]]
 
     def test_docker_context_only_when_not_the_default(self, monkeypatch):
         answers = {"colima\n": "colima", "default\n": None, "": None}

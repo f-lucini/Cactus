@@ -61,7 +61,7 @@ class Notification:
     # What dismissing it names. Unique: the time alone is not (two alerts of
     # one session in the same millisecond, and dismissing one dismissed both).
     # Set once, so the copy in the file and the one broadcast to the UI agree.
-    # Readers treat it as an opaque string; older files have no suffix.
+    # Readers treat it as an opaque string.
     id: str = ""
 
     def __post_init__(self) -> None:

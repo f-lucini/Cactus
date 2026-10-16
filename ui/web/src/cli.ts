@@ -65,7 +65,7 @@ const EDITOR_NAMES: Record<string, string> = { vscode: 'VS Code', cursor: 'Curso
 
 /** "Claude Code + Codex in VS Code": what a session ran, or '' when the server did not say. */
 export function agentsAndEditor(agents?: string[] | null, ide?: string | null): string {
-  // No agent: the editor's own AI (a record from before the agents were listed has an editor too, and one agent).
+  // No agent: the editor's own AI.
   if (!agents?.length) return ide ? `${EDITOR_NAMES[ide] || ide}'s own AI` : '';
   const names = agents.map((a) => AGENT_NAMES[a] || a).join(' + ');
   return ide ? `${names} in ${EDITOR_NAMES[ide] || ide}` : names;

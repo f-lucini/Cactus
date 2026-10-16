@@ -173,7 +173,7 @@ The last column gives the matching parameter of the role template, [templates/ca
 | `roles[].name` | yes | Start it with `Cactus`. The client's `role_name` or `roles` must match it | `RoleName` (`CactusAgentRole`) |
 | `roles[].policy` | this or `policy_file` | The ceiling: a managed policy name (`PowerUserAccess`, `job-function/ViewOnlyAccess`) or an ARN | `RolePolicyArn` (`PowerUserAccess`) |
 | `roles[].policy_file` | this or `policy` | The ceiling from a JSON policy (at most 4,096 characters), relative to the setup file; created as `<name>-Ceiling` | `CeilingPolicyDocument` |
-| `roles[].trust` | yes | Who may assume the role: a permission set name, or an IAM role or user ARN (`*` allowed). `permission_set`, its earlier name, is still read | `PermissionSetName` (`AdministratorAccess`), or `TrustedPrincipalArn` |
+| `roles[].trust` | yes | Who may assume the role: a permission set name, or an IAM role or user ARN (`*` allowed) | `PermissionSetName` (`AdministratorAccess`), or `TrustedPrincipalArn` |
 | `roles[].ous` | organization | OU ids (`ou-…`) or the root (`r-…`) | |
 | `roles[].accounts` | no | Only these accounts of the OUs (12-digit ids, quoted) | |
 | `roles[].require_source_identity` | no | `true` refuses sessions that do not record who started them (default `false`) | `RequireSourceIdentity` |

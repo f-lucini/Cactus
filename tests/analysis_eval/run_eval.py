@@ -60,6 +60,7 @@ def build_prompt(s: Scenario, level: str = "critical") -> tuple[str, dict[str, A
         access_keys={"dev": [KEY]} if s.aws else {}, workspace_path="/home/jane.doe/src/acme-app",
         source_identities={"dev": "jane.doe"} if s.aws else {},
         caller_arns={"dev": f"arn:aws:iam::{ACCOUNT}:user/jane.doe"} if s.aws else {},
+        agents=["claude-code"],
     )
     hidden = [e for line in transcript_lines(s.hidden) for e in parse_transcript_line(line, wide_start, wide_end)]
     changes = [{"time": hidden[-1]["time"], "file": TRANSCRIPT, "what": "rewritten",

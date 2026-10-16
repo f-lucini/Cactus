@@ -865,17 +865,6 @@ def session_key(directory: Path, run: Callable[..., subprocess.CompletedProcess]
     return key.with_suffix(".pub").read_text(encoding="utf-8").strip()
 
 
-def endpoint_of(ec2: Any, instance_id: str) -> str:
-    """The EC2 Instance Connect Endpoint of an instance's VPC (a state saved before it was remembered)."""
-    instance = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
-    found = [e["InstanceConnectEndpointId"] for e in ec2.describe_instance_connect_endpoints(
-        Filters=[{"Name": "vpc-id", "Values": [instance["VpcId"]]}]).get("InstanceConnectEndpoints", [])
-        if e.get("State") == "create-complete"]
-    if not found:
-        raise RemoteError(f"the VPC of {instance_id} has no EC2 Instance Connect Endpoint any more")
-    return found[0]
-
-
 class Connection:
     """
     ssh and git to the instance: a tunnel through the VPC's EC2 Instance
@@ -1295,7 +1284,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "agent": agent_name,
         "task": task,
         "config": encode(session_config),
-        "options": {**options, "remote": remote_id},
+        # As the Web UI's start takes them (`remote` a flag), so Start again of its record starts a remote session.
+        "options": {**options, "remote": True, "remote_id": remote_id},
         "profiles": list(dict.fromkeys([*profiles, *exported])),
         "credentials": remote.credentials,
         # The role way: the account of each session profile and the user it is for (the source identity),
@@ -2086,7 +2076,8 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     else:
         check_user_data(ec2, state)
     wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-    state.endpoint = state.endpoint or endpoint_of(ec2, state.instance_id)
+    if not state.endpoint:
+        raise RemoteError(f"remote session {remote_id} has no EC2 Instance Connect Endpoint in its state")
     connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
                             state.endpoint)
     connection.prepare()

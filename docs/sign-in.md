@@ -59,7 +59,7 @@ auth:
   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 ```
 
-The old name `claude_profile` still works. Cactus enables nothing in Bedrock, so before the first session:
+Cactus enables nothing in Bedrock, so before the first session:
 
 1. **Prepare the agent profile** in `~/.aws/config`: an SSO profile, a role profile (`role_arn`) or a `credential_process` whose credentials expire. Long-term keys are refused. Allow it to invoke the models and nothing more: it reaches the container with all of its permissions.
 2. **Make sure the models answer in that account**: model access and, for Anthropic's models, the Marketplace subscription and use-case form. Test:

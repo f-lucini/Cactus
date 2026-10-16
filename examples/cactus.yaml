@@ -122,7 +122,7 @@ ide: vscode
 auth: login
 # auth:
 #   mode: bedrock
-#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only); formerly claude_profile
+#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only)
 #   region: us-east-1               # default: the agent profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 
@@ -138,7 +138,7 @@ tools: []
 #   [jq, ripgrep, -terraform]
 
 # Also install the agent's CLI (`claude` or `codex` in the terminal); the
-# extensions do not need it. Formerly claude_cli.
+# extensions do not need it.
 agent_cli: false
 
 # The model and reasoning effort each agent starts with (Claude Code and Codex

@@ -50,7 +50,6 @@ from cactus.session import (
     generate_session_id,
     list_sessions,
     load_metadata,
-    migrate_shared_auth,
     save_metadata,
     start_options,
     stop_workspace,
@@ -161,46 +160,6 @@ class TestMetadata:
         (layout.sessions / "junk").mkdir()
         assert [m.session_id for m in list_sessions(layout, limit=2)] == ["claude-c", "claude-b"]
         assert list_sessions(layout.__class__(layout.base / "nope")) == []
-
-
-class TestMigrateSharedAuth:
-    """Only the login token may stay in the shared directory."""
-
-    def test_keeps_the_token(self, tmp_path):
-        auth = tmp_path / "claude-auth"
-        auth.mkdir()
-        (auth / CREDENTIALS_FILE).write_text("{}")
-        assert migrate_shared_auth(auth) == []
-        assert (auth / CREDENTIALS_FILE).exists()
-
-    def test_moves_everything_else_aside(self, tmp_path):
-        """IDE lock files carry a usable websocket token for another session."""
-        auth = tmp_path / "claude-auth"
-        (auth / "ide").mkdir(parents=True)
-        (auth / "ide" / "57608.lock").write_text('{"authToken": "secret"}')
-        (auth / ".claude.json").write_text("{}")
-        (auth / CREDENTIALS_FILE).write_text("{}")
-
-        assert migrate_shared_auth(auth) == [".claude.json", "ide"]
-        assert [p.name for p in auth.iterdir()] == [CREDENTIALS_FILE]
-        assert (tmp_path / "claude-auth-legacy" / "ide" / "57608.lock").exists()
-        assert migrate_shared_auth(auth) == []  # idempotent
-
-    def test_does_not_follow_symlinks_out(self, tmp_path):
-        outside = tmp_path / "keep-me"
-        outside.mkdir()
-        (outside / "data").write_text("important")
-        auth = tmp_path / "claude-auth"
-        auth.mkdir()
-        (auth / "projects").symlink_to(outside)
-
-        migrate_shared_auth(auth)
-
-        assert (outside / "data").read_text() == "important"
-        assert (tmp_path / "claude-auth-legacy" / "projects").is_symlink()
-
-    def test_missing_dir(self, tmp_path):
-        assert migrate_shared_auth(tmp_path / "nope") == []
 
 
 class TestLifecycle:
@@ -859,7 +818,7 @@ class TestLifecycle:
             finally:
                 second.stop()  # as cactus start's finally does
             assert layout.active_file(first.ws_hash).exists()
-            assert quiet_host.containers == {str(workspace): "abc123def456"}
+            assert quiet_host.containers == {workspace_hash(str(workspace)): "abc123def456"}
         finally:
             first.stop()
 
@@ -1559,10 +1518,13 @@ class TestSharedLogin:
 
     def test_stop_after_a_crash_still_shares_the_login(self, quiet_host, layout, workspace):
         ws_hash = workspace_hash(str(workspace))
-        layout.ensure(ws_hash)
+        layout.ensure(ws_hash, "cactus-00000000000000cc")
+        layout.active_file(ws_hash).write_text('{"session_id": "cactus-00000000000000cc", "pid": 999999999}')
+        save_metadata(SessionMetadata("cactus-00000000000000cc", "t", agents=["claude-code"]),
+                      layout.session_dir("cactus-00000000000000cc"))
         local = layout.claude_data_dir(ws_hash) / CREDENTIALS_FILE
         local.write_text('{"claudeAiOauth": {"refreshToken": "after-crash"}}')
-        assert stop_workspace(str(workspace), layout) is False  # nothing was running
+        assert stop_workspace(str(workspace), layout) is True  # the crashed session's leftovers cleaned up
         assert (layout.claude_auth / CREDENTIALS_FILE).read_text() == local.read_text()
 
 
@@ -2513,7 +2475,7 @@ class TestAgentEditorAndJournal:
             devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
             assert any("target=/etc/codex,type=bind,readonly" in m for m in devcontainer["mounts"])
             assert devcontainer["customizations"]["vscode"]["extensions"][0] == "openai.chatgpt"
-            assert session.metadata.agent == "codex" and session.metadata.ide == "vscode"
+            assert session.metadata.agents == ["codex"] and session.metadata.ide == "vscode"
         finally:
             session.stop()
 
@@ -2537,7 +2499,7 @@ class TestAgentEditorAndJournal:
                 assert any(f"target={target},type=bind,readonly" in m for m in devcontainer["mounts"])
             assert devcontainer["customizations"]["vscode"]["extensions"][:2] == ["anthropic.claude-code",
                                                                                   "openai.chatgpt"]
-            assert session.metadata.agent == "claude-code" and session.metadata.agents == ["claude-code", "codex"]
+            assert session.metadata.agents == ["claude-code", "codex"]
             assert codex_home.is_dir() and layout.claude_data_dir(session.ws_hash).is_dir()
             assert "Agents: Claude Code and Codex; editor: VS Code" in capsys.readouterr().out
             (codex_home / "history.jsonl").write_text('{"text": "hi", "ts": 1}\n')
