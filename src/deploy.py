@@ -73,9 +73,6 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
 REMOTE_TEMPLATE = TEMPLATES_DIR / "cactus-remote-host.yaml"
-# The stack of the companion's AWS hosting, which earlier versions made: only removed now (its page is on
-# Telegram Serverless, docs/design/remote.md).
-COMPANION_STACK = "cactus-companion"
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -1281,43 +1278,3 @@ def trust_remote(session: Any, deployed: DeployedRole, arn: str, sleep: Callable
         raise SetupError(f"{deployed.name}: CloudFormation refused the update: {e}") from e
     _wait_operation(cfn, deployed.name, operation, deployed.call_as, sleep)
     print(f"{deployed.name}: updated.")
-
-
-# --- the companion's hosting ----------------------------------------------------------
-
-
-def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
-                     stack_name: str = COMPANION_STACK) -> bool:
-    """
-    The companion's AWS hosting of earlier versions deleted: its bucket
-    emptied (every version), then its stack. False if there was none.
-    """
-    from botocore.exceptions import ClientError
-
-    cfn = session.client("cloudformation")
-    described = _stack(cfn, stack_name)
-    if described is None:
-        return False
-    bucket = {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("BucketName")
-    if bucket:
-        s3 = session.client("s3")
-        try:
-            for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket):
-                objects = [{"Key": v["Key"], "VersionId": v["VersionId"]}
-                           for v in page.get("Versions", []) + page.get("DeleteMarkers", [])]
-                if objects:
-                    s3.delete_objects(Bucket=bucket, Delete={"Objects": objects, "Quiet": True})
-        except ClientError as e:
-            if e.response.get("Error", {}).get("Code") != "NoSuchBucket":
-                raise SetupError(f"{stack_name}: its bucket could not be emptied: {e}") from e
-    cfn.delete_stack(StackName=stack_name)
-    deadline = time.monotonic() + TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        described = _stack(cfn, stack_name)
-        status = (described or {}).get("StackStatus", "DELETE_COMPLETE")
-        if status == "DELETE_COMPLETE":
-            return True
-        if status == "DELETE_FAILED":
-            raise SetupError(f"{stack_name} could not be deleted; its events in the CloudFormation console say why")
-        sleep(POLL_SECONDS)
-    raise SetupError(f"{stack_name} was still being deleted after {TIMEOUT_SECONDS // 60} minutes")

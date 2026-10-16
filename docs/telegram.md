@@ -122,8 +122,6 @@ The session's access is then renewed until your Identity Center sign-in ends (ho
 | *That address is from another sign-in* | Use the address of the page the companion opened last, or *Open the sign-in again*. |
 | *This sign-in has expired* | More than 15 minutes passed: tap *Sign in* again in your cactus chat. |
 
-Earlier versions hosted the page in your AWS account: `cactus setup remote --remove-companion` deletes that hosting.
-
 ## How it works
 
 Why it is built this way: [the mobile channel](design/remote.md#the-mobile-channel) and [signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device), in the design of remote sessions.

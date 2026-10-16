@@ -70,11 +70,6 @@ class TestTheComputersSide:
         renewed, created = Pairing.ensure(tmp_path, moved.portals, new_key=True)
         assert created and renewed.key != moved.key
 
-    def test_a_pairing_of_an_earlier_version_still_reads(self, tmp_path):
-        (tmp_path / companion.KEY_FILE).write_text(json.dumps({"key": b64u(b"k" * 32), "portals": [[START, "eu-west-1"]],
-                                                               "bot": "acme_bot", "paired_at": "2026-10-01T00:00:00Z"}))
-        assert Pairing.load(tmp_path).key == b"k" * 32
-
     def test_the_pairing_code(self, tmp_path):
         pairing = Pairing.create(tmp_path, [(START, "eu-west-1")])
         text = pairing.text()

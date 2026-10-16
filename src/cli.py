@@ -400,9 +400,6 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--remote", metavar="PROFILE[=ROLE]|ROLE_ARN",
                        help="remote sessions, the role way: deploy the instances' role ROLE (default CactusRemoteHost) "
                             "in that profile's account first, or name one deployed before, and have the roles trust it")
-    setup.add_argument("--remove-companion", action="store_true",
-                       help="setup remote: delete the companion's hosting earlier versions made in AWS (its page is "
-                            "on Telegram Serverless now: cactus channel companion --page)")
     setup.add_argument("--prepare", action="store_true",
                        help="setup remote: make once what remote sessions need in the remote profile's account (the "
                             "network with --network, the endpoint; with --keep-nat, --keep-disk-key, --image what "
@@ -894,8 +891,6 @@ def setup_remote(args: argparse.Namespace) -> int:
         return 1
     profile = spec.profile
     region = args.region or (remote.region if profile == remote.profile else None)
-    if args.remove_companion:
-        return remove_companion_hosting(profile, region, assume_yes=args.yes)
     if args.cleanup:
         return setup_cleanup(profile, region, assume_yes=args.yes)
     if args.prepare:
@@ -1029,27 +1024,6 @@ def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
         return 1
     for item in kept:
         print(f"Kept: {item.kind} {item.id} ({item.why_kept})")
-    return 0
-
-
-def remove_companion_hosting(profile: str, region: Optional[str], assume_yes: bool) -> int:
-    """`cactus setup remote --remove-companion`: the AWS hosting of the companion that earlier versions made."""
-    from .deploy import SetupError, remove_companion
-    from .remote import RemoteError, aws_session
-
-    print(f"Profile {profile}: delete the companion's hosting earlier versions made (its bucket and its CloudFront "
-          f"distribution). The companion's page is on Telegram Serverless now.")
-    if not assume_yes and input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("Nothing done.")
-        return 1
-    try:
-        print("Deleted." if remove_companion(aws_session(profile, region)) else "There was no companion hosting.")
-    except (RemoteError, SetupError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (ClientError, BotoCoreError) as e:
-        print(f"AWS error: {e}", file=sys.stderr)
-        return 1
     return 0
 
 
