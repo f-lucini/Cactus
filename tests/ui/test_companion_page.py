@@ -62,6 +62,8 @@ def page(browser):
     def oidc(route):
         body = json.loads(route.request.post_data or "{}")
         if route.request.url.endswith("/client/register"):
+            # A CORS simple request, as on a device: AWS answers its preflight 403 without CORS headers.
+            assert route.request.headers.get("content-type", "").startswith("text/plain")
             seen["register"].append(body)
             route.fulfill(json={"clientId": "client-1", "clientSecret": "secret-1",
                                 "clientSecretExpiresAt": int(datetime.now(timezone.utc).timestamp()) + 90 * 86400},
@@ -131,6 +133,16 @@ def test_pairing_a_request_and_a_sealed_sign_in(page, tmp_path):
     cache = open_reply(session_key(pairing.key, nonce), nonce, reply)
     assert cache["accessToken"] == "access-1" and cache["refreshToken"] == "refresh-1" and cache["startUrl"] == START
     assert page.evaluate("localStorage.getItem('tg:cactus_flow')") is None  # nothing of the sign-in kept
+
+    # Telegram's Android WebView refuses the Clipboard API: the reply is copied from its selection instead.
+    page.evaluate("""() => {
+      navigator.clipboard.writeText = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
+      document.execCommand = (command) => { window.__copied = command === 'copy' && getSelection().toString()
+        || document.activeElement.value.slice(document.activeElement.selectionStart,
+                                              document.activeElement.selectionEnd); return true; };
+    }""")
+    page.click("#reply-copy")
+    assert page.inner_text("#reply-copy") == "Copied" and page.evaluate("window.__copied") == reply
 
 
 def test_a_request_from_elsewhere_opens_nothing(page, tmp_path):
