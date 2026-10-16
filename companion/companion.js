@@ -206,8 +206,11 @@
   async function signIn() {
     const r = request;
     const oidc = `https://oidc.${r.region}.amazonaws.com`;
+    // text/plain keeps it a CORS "simple" request: AWS refuses the preflight of /client/register (403, no
+    // Access-Control-Allow-Origin), while it reads the JSON body whatever the type and allows any origin on
+    // the answer. /token below allows the preflight.
     const response = await fetch(`${oidc}/client/register`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "text/plain;charset=UTF-8" },
       body: JSON.stringify({ clientName: "cactus-companion", clientType: "public",
                              grantTypes: ["authorization_code", "refresh_token"], redirectUris: [REDIRECT_URI],
                              issuerUrl: r.startUrl, scopes: ["sso:account:access"] }),
@@ -287,14 +290,17 @@
 
   async function copyReply() {
     const box = $("reply-text");
+    box.focus();
+    box.select();
+    let copied = false;
     try {
       await navigator.clipboard.writeText(box.value);
-      $("reply-copy").textContent = "Copied";
+      copied = true;
     } catch (e) {
-      box.focus();
-      box.select();
-      $("reply-copy").textContent = "Select and copy it";
+      // Telegram's Android WebView refuses the Clipboard API; copying the selection still works there.
+      try { copied = document.execCommand("copy"); } catch (e2) { copied = false; }
     }
+    $("reply-copy").textContent = copied ? "Copied" : "Select and copy it";
   }
 
   // --- the screens ------------------------------------------------------------------------
