@@ -51,8 +51,7 @@ class TestSettings:
                        "idle_minutes": 30, "agent_permissions": "all", "credentials": "role", "subnet": "subnet-0123abcd",
                        "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
                        "end_with_credentials": True, "public_subnet": True},
-            "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True,
-                        "companion": "https://app1234.tgcloud.ai/"},
+            "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True},
         })
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
                                              subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
@@ -60,7 +59,7 @@ class TestSettings:
                                              agent_permissions="all", end_with_credentials=True, credentials="role",
                                              public_subnet=True)
         assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True,
-                                                voice=True, companion="https://app1234.tgcloud.ai/")
+                                                voice=True)
 
     @pytest.mark.parametrize("value, message", [
         ({"profile": "bad profile"}, "remote.profile"),
@@ -723,16 +722,21 @@ class TestMobileSignIn:
                                  "sso_role_name": "Dev"},
                          "keys": {"aws_access_key_id": "AKIA"}}}
 
-    PAGE = "https://app1234.tgcloud.ai/"
+    PAGE = "https://d111111abcdef8.cloudfront.net/"
 
-    def bundle(self, layout, tmp_path, monkeypatch, profiles=("dev",), full=None, companion_link=True, name="staging",
+    def bundle(self, layout, tmp_path, monkeypatch, profiles=("dev",), full=None, hosted=True, name="staging",
                mobile=None):
         import boto3 as boto3_module
 
-        from cactus import companion
+        from cactus import remotesetup
         from cactus.sessionbots import Lease, SessionBot
         checked = []
-        monkeypatch.setattr(companion, "check_page", checked.append)
+        if hosted:  # what Set up or the pairing leave: the page's address, kept with the channel's files
+            layout.channel.mkdir(parents=True, exist_ok=True)
+            (layout.channel / remotesetup.PAGE_FILE).write_text(json.dumps(
+                {"url": self.PAGE, "account": "222222222222", "region": "eu-west-1"}))
+        monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None:
+                            checked.append((make, session)) or self.PAGE)
 
         from cactus.agents import CLAUDE_CODE
         auth = layout.agent_auth(CLAUDE_CODE)
@@ -743,8 +747,7 @@ class TestMobileSignIn:
             "Version": 1, "AccessKeyId": "A", "SecretAccessKey": "S", "SessionToken": "T",
             "Expiration": "2030-01-01T10:00:00+00:00"})
         monkeypatch.setattr(boto3_module, "Session", lambda profile_name=None, **k: SimpleNamespace(region_name="eu-west-1"))
-        channel = {"type": "telegram", **({"companion": self.PAGE} if companion_link else {})}
-        config = Config._from_dict({"profiles": list(profiles), "channel": channel,
+        config = Config._from_dict({"profiles": list(profiles), "channel": {"type": "telegram"},
                                     "remote": {"profile": "sandbox", **({} if mobile is None else
                                                                         {"mobile_signin": mobile})}})
         store = __import__("cactus.channel", fromlist=["ChannelStore"]).ChannelStore(layout.channel)
@@ -759,7 +762,7 @@ class TestMobileSignIn:
                                               list(profiles), tmp_path / name, full_config=full or self.FULL,
                                               instance_account="222222222222",
                                               identities={p: ("111111111111", self.ARN) for p in profiles},
-                                              channel_lease=lease)
+                                              channel_lease=lease, aws="the remote account")
         bundle.checked = checked
         return bundle
 
@@ -770,7 +773,8 @@ class TestMobileSignIn:
         bundle = self.bundle(layout, tmp_path, monkeypatch, mobile=True)
         signin = bundle.data["signin"]
         assert bundle.data["credentials"] == "user" and (bundle.secret / "aws" / "dev.json").is_file()
-        assert bundle.checked == [self.PAGE]  # the page is this release's before any button opens it
+        # The page is checked (and sent again if not this release's) before any button opens it; never made here.
+        assert bundle.checked == [(False, "the remote account")]
         assert signin["page"] == self.PAGE and signin["chat_bot"] == "acme_bot"
         raw = unb64u(signin["request"])
         assert raw[23:23 + raw[22]] == b"acme_cactus_s1_bot"  # the reply goes to the session's own bot
@@ -802,8 +806,14 @@ class TestMobileSignIn:
             self.bundle(layout, tmp_path, monkeypatch, profiles=("dev", "keys"), name="s2", mobile=True)
 
     def test_asked_for_without_a_companion(self, layout, tmp_path, monkeypatch):
-        with pytest.raises(remote_module.RemoteError, match="needs the Telegram companion"):
+        with pytest.raises(remote_module.RemoteError, match="needs the companion"):
             self.bundle(layout, tmp_path, monkeypatch, mobile=True)
+        from cactus.companion import Pairing
+        Pairing.create(layout.channel, [(self.START, "eu-west-1")])
+        (layout.channel / "companion-page.json").unlink()
+        with pytest.raises(remote_module.RemoteError, match="also hosts its page"):  # paired, its page not hosted
+            self.bundle(layout, tmp_path, monkeypatch, mobile=True, hosted=False, name="s5")
+        (layout.channel / "companion.json").unlink()
         from cactus.companion import Pairing
         Pairing.create(layout.channel, [("https://acme.awsapps.com/start", "eu-west-1")])
         with pytest.raises(remote_module.RemoteError, match="pair it again"):
@@ -817,16 +827,14 @@ class TestMobileSignIn:
 
 def test_the_mobile_sign_in_settings():
     config = Config._from_dict({"remote": {"profile": "sandbox", "mobile_signin": True},
-                                "channel": {"type": "telegram", "companion": "https://app1234.tgcloud.ai/"}})
-    assert config.remote.mobile_signin is True and config.channel.companion == "https://app1234.tgcloud.ai/"
+                                "channel": {"type": "telegram"}})
+    assert config.remote.mobile_signin is True
     assert Config._from_dict({"remote": {"profile": "sandbox"}}).remote.mobile_signin is False  # off unless set
     for bad in ({"credentials": "phone"}, {"mobile_signin": "sometimes"}):
         with pytest.raises(ValueError, match="remote"):
             Config._from_dict({"remote": bad})
-    for bad in ("https://t.me/acme_bot/app", "http://app1234.tgcloud.ai/", "https://app1234.tgcloud.ai.example/",
-                "https://app1234.tgcloud.ai/index.html", "https://evil.tgcloud.ai/", "https://app1234.tgcloud.ai"):
-        with pytest.raises(ValueError, match="channel.companion"):
-            Config._from_dict({"channel": {"companion": bad}})
+    with pytest.raises(ValueError, match="unknown keys companion"):  # its address is cactus's, not a setting
+        Config._from_dict({"channel": {"companion": "https://d111111abcdef8.cloudfront.net/"}})
     with pytest.raises(ValueError, match="channel.type"):
         Config._from_dict({"channel": {"type": "slack"}})
 
@@ -964,7 +972,12 @@ class TestCleanUp:
     KEY_ARN = "arn:aws:kms:eu-west-1:123456789012:key/k1"
     ALIAS = "alias/cactus-remote/jane-doe"
 
-    def account(self, tmp_path, instances=(), volumes=(), states=(), remembered=True, nats=(), record=None):
+    PAGE = "https://d111111abcdef8.cloudfront.net/"
+
+    def account(self, tmp_path, instances=(), volumes=(), states=(), remembered=True, nats=(), record=None,
+                companion=False):
+        from botocore.exceptions import ClientError
+
         layout = Layout(base=tmp_path / ".cactus")
         if record:
             from cactus.remotesetup import save_record
@@ -1011,7 +1024,20 @@ class TestCleanUp:
         sts = SimpleNamespace(get_caller_identity=lambda: {
             "Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
             "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/jane.doe"})
-        clients = {"ec2": ec2, "kms": kms, "sts": sts}
+        stacks = {"cactus-companion": {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+            {"OutputKey": "Url", "OutputValue": self.PAGE}, {"OutputKey": "BucketName", "OutputValue": "b1"}]}} \
+            if companion else {}
+
+        def describe_stacks(StackName):
+            if StackName not in stacks:
+                raise ClientError({"Error": {"Code": "ValidationError", "Message": "does not exist"}}, "DescribeStacks")
+            return {"Stacks": [stacks[StackName]]}
+        cfn = SimpleNamespace(describe_stacks=describe_stacks,
+                              delete_stack=lambda StackName: calls.append(("delete-stack", {})) or stacks.clear())
+        s3 = SimpleNamespace(get_paginator=lambda name: FakePaginator([{"Versions": [{"Key": "index.html",
+                                                                                      "VersionId": "v1"}]}]),
+                             delete_objects=record("empty-bucket"))
+        clients = {"ec2": ec2, "kms": kms, "sts": sts, "cloudformation": cfn, "s3": s3}
         session = SimpleNamespace(region_name="eu-west-1", client=lambda name: clients[name])
         return layout, session, calls
 
@@ -1028,7 +1054,7 @@ class TestCleanUp:
         assert not found["endpoint"].removable and not found["security-group"].removable
         assert not found["disk-key"].removable and "vol-1" in found["disk-key"].why_kept
         kept = remote_module.clean_up(layout, session, say=lambda _: None)
-        assert calls == [] and len(kept) == 4
+        assert calls == [] and len(kept) == 4  # no companion's page in this account
 
     def test_an_instance_this_computer_did_not_start_stays(self, tmp_path):
         layout, session, calls = self.account(tmp_path, [self.instance("i-0fff000000000000f")])
@@ -1074,6 +1100,28 @@ class TestCleanUp:
                                       "PendingWindowInDays": 7}) in calls
         assert load_record(layout, "sandbox", "eu-west-1").get("image") is None
         assert remote_module.load_state(layout, ended.id).session_key is None
+
+    def test_the_companions_page_goes_with_its_address(self, tmp_path):
+        from cactus.remotesetup import PAGE_FILE, hosted_page
+
+        layout, session, calls = self.account(tmp_path, companion=True)
+        layout.channel.mkdir(parents=True, exist_ok=True)
+        (layout.channel / PAGE_FILE).write_text(json.dumps({"url": self.PAGE, "account": "123456789012",
+                                                            "region": "eu-west-1"}))
+        found = {item.kind: item for item in remote_module.leftovers(layout, session)}
+        assert found["companion"].removable and self.PAGE in found["companion"].detail
+        remote_module.clean_up(layout, session, say=lambda _: None)
+        done = [name for name, _ in calls]
+        assert done.index("empty-bucket") < done.index("delete-stack") and hosted_page(layout) is None
+
+    def test_the_companions_page_stays_while_a_session_runs(self, tmp_path):
+        running = RemoteState(id="r20300101-000000-abcdef", workspace="/w", ws_hash="h", profile="sandbox",
+                              region="eu-west-1", status="launched", instance_id="i-0123456789abcdef0")
+        layout, session, calls = self.account(tmp_path, [self.instance()], states=[running], companion=True)
+        found = {item.kind: item for item in remote_module.leftovers(layout, session)}
+        assert not found["companion"].removable and "may still ask for a sign-in" in found["companion"].why_kept
+        remote_module.clean_up(layout, session, say=lambda _: None)
+        assert "delete-stack" not in [name for name, _ in calls]
 
     def test_a_key_this_computer_did_not_make_stays(self, tmp_path):
         layout, session, calls = self.account(tmp_path, remembered=False)

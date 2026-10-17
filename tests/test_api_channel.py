@@ -96,12 +96,17 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     from cactus import companion, sessionbots
     monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: ("api", Pairing(chat="42", user="42")))
     monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: opened.append((chat, url)))
-    monkeypatch.setattr(companion, "check_page", lambda url: None)
-    assert client.post("/api/channel/companion", json={}).status_code == 409  # no page yet (channel.companion)
-    monkeypatch.setattr(routes, "Config", type("Config", (), {"load": staticmethod(lambda: type("C", (), {
-        "channel": type("Ch", (), {"companion": "https://app1.tgcloud.ai/", "type": "telegram"})()})())}))
+    from cactus import remotesetup
+
+    def not_hosted(layout, config, say=print, make=False, session=None):
+        raise remotesetup.SetupError("the companion's page is not hosted yet: Set up")
+    monkeypatch.setattr(remotesetup, "companion_page", not_hosted)
+    refused = client.post("/api/channel/companion", json={})
+    assert refused.status_code == 409 and "Set up" in refused.json()["detail"]  # Set up hosts it, not this call
+    page = "https://d111111abcdef8.cloudfront.net/"
+    monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None: page)
     first = client.post("/api/channel/companion", json={}).json()
-    assert opened == [("42", "https://app1.tgcloud.ai/")]  # the cactus chat's button opens it
+    assert opened == [("42", page)]  # the cactus chat's button opens it
     assert first["created"] and first["portals"] == [start] and first["bot"] == "cactus_bot"
     assert shown[0].startswith("cactus-pair:") and not {"key", "text"} & set(first)  # the key only in the picture
     again = client.post("/api/channel/companion", json={}).json()
@@ -112,16 +117,19 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     assert status["companion_paired"] is True
 
 
-def test_the_companions_page_to_host(client, store, monkeypatch):
-    from cactus import companion, sessionbots
 
-    sent = []
 
-    class Api:
-        def send_document(self, chat, name, data, caption):
-            sent.append((chat, name, data))
+def test_session_bots_are_listed_and_given_up(client, store, monkeypatch):
+    from cactus import remote, sessionbots
+    from cactus.sessionbots import SessionBot
 
-    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: (Api(), Pairing(chat="42", user="42")))
-    page = client.post("/api/channel/companion/page").json()
-    assert page["sent"] and page["html"].encode() == companion.page()
-    assert sent == [("42", "index.html", companion.page())]
+    monkeypatch.setattr(sessionbots, "bots", lambda store: [SessionBot(1, "a_bot", "r1"), SessionBot(2, "b_bot")])
+    assert client.get("/api/channel/bots").json() == [{"username": "a_bot", "session": "r1"},
+                                                       {"username": "b_bot", "session": None}]
+    monkeypatch.setattr(remote, "open_ids", lambda layout: {"r1"})
+    asked = []
+    monkeypatch.setattr(sessionbots, "retire", lambda store, busy: asked.append((busy("r1"), busy("r2"))) or (
+        [SessionBot(2, "b_bot")], [SessionBot(1, "a_bot", "r1")]))
+    given_up = client.post("/api/channel/bots/remove").json()
+    assert asked == [(True, False)] and given_up["retired"] == ["b_bot"] and given_up["kept"] == ["a_bot"]
+    assert "@BotFather" in given_up["help"]

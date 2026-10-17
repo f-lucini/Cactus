@@ -4,7 +4,7 @@ Signing in on the mobile device (`remote.mobile_signin`): the Telegram companion
 A remote session whose credentials from the computer are about to end gets
 new ones from the user's mobile device, the way `aws sso login` gets them on
 a computer: the companion (companion/, the cactus bot's Mini App, its page
-hosted on Telegram Serverless) registers an
+hosted by cactus in the account of remote.profile, deploy.py) registers an
 OAuth client with IAM Identity Center, signs in with the authorization code
 and PKCE (its verifier never leaves the device), takes the token, and seals
 the AWS CLI's token cache for the instance. The user pastes the sealed text
@@ -24,7 +24,7 @@ by the instance was not: the user starts nothing that came in a message.
   sends: the cactus bot's token never leaves it, so no other page can be
   opened with the cactus bot's storage, where the pairing is (sessionbots.py).
   Before any such button the computer checks that the page at
-  `channel.companion` is this release's (`check_page`).
+  the hosted page is this release's (`check_page`, remotesetup.companion_page).
 - A request (`request_payload`, in the address of the session's Sign in
   button) is authenticated with the shared key: a nonce of the session, its
   end, which portal and the session's bot, with an HMAC. The companion
@@ -88,6 +88,10 @@ ROLE_CREDENTIALS_MARGIN = timedelta(minutes=5)
 
 class CompanionError(Exception):
     """A pairing, a request or a reply that cannot be used. Never carries a secret."""
+
+
+class PageMismatch(CompanionError):
+    """The page served is not this release's companion (an update of cactus, or a change made since)."""
 
 
 def b64u(data: bytes) -> str:
@@ -211,7 +215,7 @@ def page() -> bytes:
 
 def check_page(url: str, opener: Optional[Any] = None) -> None:
     """
-    The page at `url` (channel.companion) is this release's companion, byte
+    The page at `url` (its hosting, remotesetup.companion_page) is this release's companion, byte
     for byte: checked before any button that opens it is sent. A
     CompanionError says what to do otherwise. No redirect is followed.
     """
@@ -228,8 +232,8 @@ def check_page(url: str, opener: Optional[Any] = None) -> None:
         raise CompanionError(f"the companion's page could not be read at {url} "
                              f"({getattr(e, 'reason', None) or type(e).__name__})") from None
     if hashlib.sha256(served).digest() != hashlib.sha256(page()).digest():
-        raise CompanionError(f"the page at {url} is not this release's companion: upload the page again "
-                             f"(cactus channel companion --page) in BotFather, Serverless, Mini App Files")
+        raise PageMismatch(f"the page at {url} is not this release's companion: Set up (Settings › Remote) sends "
+                           f"it again")
 
 
 # The buttons that open the companion: sent by the cactus bot only (its API, `sessionbots.cactus_bot`), after

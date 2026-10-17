@@ -719,3 +719,49 @@ class FindCfn:
 
     def describe_stack_set(self, StackSetName, CallAs):
         return {"StackSet": self.stack_sets[StackSetName]}
+
+
+class TestCompanionHosting:
+    URL = "https://d111111abcdef8.cloudfront.net/"
+
+    def test_made_then_its_one_page_sent(self):
+        from cactus.companion import page
+
+        sent = []
+        outputs = [{"OutputKey": "Url", "OutputValue": self.URL},
+                   {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]
+
+        class Cfn(FakeCfn):
+            def describe_stacks(self, StackName):
+                described = super().describe_stacks(StackName)["Stacks"][0]
+                described["Outputs"] = outputs
+                return {"Stacks": [described]}
+
+        cfn = Cfn()
+        s3 = SimpleNamespace(put_object=lambda **kw: sent.append((kw["Key"], kw["ContentType"], kw["Body"])))
+        session = SimpleNamespace(client=lambda name: {"cloudformation": cfn, "s3": s3}[name])
+        assert deploy.deploy_companion(session, sleep=lambda _: None) == self.URL
+        assert [c[1] for c in cfn.calls if c[0] == "create_stack"] == ["cactus-companion"]
+        assert sent == [("index.html", "text/html; charset=utf-8", page())]  # this release's page, one file
+        assert deploy.companion_url(session) == self.URL
+
+    def test_removed_with_every_version_of_its_page(self):
+        deleted, stacks = [], {"cactus-companion": {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+            {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]}}
+
+        def describe_stacks(StackName):
+            if StackName not in stacks:
+                raise error("ValidationError", "does not exist")
+            return {"Stacks": [stacks[StackName]]}
+
+        cfn = SimpleNamespace(describe_stacks=describe_stacks, delete_stack=lambda StackName: stacks.pop(StackName))
+        pages = [{"Versions": [{"Key": "index.html", "VersionId": "v1"}], "DeleteMarkers": [
+            {"Key": "index.html", "VersionId": "d1"}]}]
+        s3 = SimpleNamespace(get_paginator=lambda name: SimpleNamespace(paginate=lambda **kw: pages),
+                             delete_objects=lambda **kw: deleted.extend(kw["Delete"]["Objects"]))
+        session = SimpleNamespace(client=lambda name: {"cloudformation": cfn, "s3": s3}[name])
+        assert deploy.companion_url(session) is None  # made, but no address: not usable
+        assert deploy.remove_companion(session, sleep=lambda _: None)
+        assert deleted == [{"Key": "index.html", "VersionId": "v1"}, {"Key": "index.html", "VersionId": "d1"}]
+        assert not deploy.remove_companion(session, sleep=lambda _: None)  # nothing left
+        assert deploy.companion_url(session) is None

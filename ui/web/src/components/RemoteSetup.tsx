@@ -32,7 +32,8 @@ export function RemoteSetup({ onNetwork }: { onNetwork?: (subnet: string, isPubl
       setState(found);
       if (fresh) {
         setChoice({ network: found.defaults.network, keep_nat: !!found.network?.nat_kept, keep_disk_key: !!found.disk_key,
-          image: false, agents: found.defaults.agents, tools: found.defaults.tools });
+          image: false, companion: found.defaults.companion || !!found.companion, agents: found.defaults.agents,
+          tools: found.defaults.tools });
         setTools(found.defaults.tools.join(', '));
       }
       setError(null);
@@ -110,6 +111,10 @@ export function RemoteSetup({ onNetwork }: { onNetwork?: (subnet: string, isPubl
                 {choice.network === 'private' && box(choice.keep_nat, (v) => set({ keep_nat: v }), 'Keep the NAT gateway',
                   'billed by the hour and by the GB, plus its Elastic IP. Unticked: made at each start, deleted once the work is back.')}
               </details>
+              <div style={{ fontWeight: 600, margin: '10px 0 6px' }}>Sign in on your mobile device</div>
+              {box(choice.companion, (v) => set({ companion: v }), state.companion ? "The companion's page: send this release's again" : "Host the companion's page",
+                'for remote.mobile_signin: one page in a private S3 bucket behind CloudFront, kept (cents a month at most). '
+                + 'Your cactus bot opens it in Telegram; cactus checks it before every button. Then pair it (section Mobile).')}
               <div style={{ fontWeight: 600, margin: '10px 0 6px' }}>What costs (unticked: made for each session, deleted after it)</div>
               {box(choice.keep_disk_key, (v) => set({ keep_disk_key: v }), 'Keep a disk key',
                 'about 1 USD a month. Unticked: each session gets a KMS key of its own, deleted with its instance.')}

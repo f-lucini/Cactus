@@ -363,10 +363,15 @@ class TestTurnsAndLimits:
         h = host()
         h.session = FakeSession()
         monkeypatch.setattr(h, "commit_result", lambda: (None, []))
+        # The chat is told before the state says "ended": the computer then replaces the bot's token.
+        status_when_sent = []
+        sent = h.client.send
+        h.client.send = lambda text, buttons=None: status_when_sent.append(
+            json.loads((h.root / "state.json").read_text())["status"]) or sent(text, buttons)
         h.finish("stopped from your computer", shutdown=False)
         assert json.loads((h.root / "state.json").read_text())["status"] == "ended"
         assert not any(command[:3] == ["sudo", "-n", "shutdown"] for command in h.commands)
-        assert "on its way to your computer" in h.client.sent[-1][0]
+        assert "on its way to your computer" in h.client.sent[-1][0] and status_when_sent == ["ending"]
 
     def test_times_are_the_computers(self, host):
         h = host(bundle_extra={"timezone": "+02:00"})
@@ -613,7 +618,9 @@ class TestWhatTheChatNeverCarries:
         assert CHAT_RULES in remotehost.HELP
         h = mobile_host()
         h.ask_signin("it needs your AWS sign-in")
-        assert CHAT_RULES in h.client.sent[-1][0] and "127.0.0.1" in h.client.sent[-1][0]
+        said = h.client.sent[-1][0]
+        # Never the loopback address itself: Telegram would make it a link the user might tap.
+        assert CHAT_RULES in said and "page that does not load" in said and "127.0.0.1" not in said
 
     def test_a_sign_in_address_sent_to_the_chat_is_deleted_and_never_used(self, host):
         h = host()

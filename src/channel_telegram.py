@@ -127,26 +127,6 @@ class TelegramAPI:
         result = self.call("sendMessage", params)
         return str(result["message_id"]) if isinstance(result, dict) and "message_id" in result else None
 
-    def send_document(self, chat: str, name: str, data: bytes, caption: str) -> None:
-        """A file in the chat (multipart, as the Bot API takes uploads)."""
-        boundary = secrets.token_hex(16)
-        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{int(chat)}\r\n'.encode(),
-                 f'--{boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n'.encode()
-                 + message(caption)[:1024].encode("utf-8") + b"\r\n",
-                 f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
-                 f'Content-Type: application/octet-stream\r\n\r\n'.encode() + data + b"\r\n",
-                 f"--{boundary}--\r\n".encode()]
-        request = urllib.request.Request(f"{API_BASE}/bot{self._token}/sendDocument", data=b"".join(parts),
-                                         method="POST",
-                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        try:
-            with self._open(request, 60) as response:
-                result = json.loads(response.read(1024 * 1024).decode("utf-8", errors="replace"))
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as e:
-            raise ChannelError(self._scrub(f"cannot send the file ({getattr(e, 'reason', None) or type(e).__name__})")) from None
-        if not isinstance(result, dict) or not result.get("ok"):
-            raise ChannelError(self._scrub(f"Telegram refused sendDocument: {(result or {}).get('description', '')}"))
-
     def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS,
                 allowed: Optional[list[str]] = None) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"timeout": timeout, "allowed_updates": allowed or ["message", "callback_query"]}
@@ -270,6 +250,9 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
         raise ChannelError("no bot token yet: " + SECRET_HELP)
     api = TelegramAPI(token, opener)
     me = api.get_me()
+    old = store.secret(PROVIDER)
+    if old and old != token and store.pairing(PROVIDER) is not None:
+        _retire_for(store, old, int(me.get("id", 0)), opener)
     store.save_secret(PROVIDER, token)
     code = secrets.token_hex(4)
     bot = str(me.get("username", ""))
@@ -280,6 +263,34 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
     return PairingStart(code=code, link=link, bot=bot, instructions=(
         f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."
         + management))
+
+
+def _retire_for(store: ChannelStore, old_token: str, new_bot: int, opener: Any = None) -> None:
+    """
+    Another cactus bot replacing this one: its session bots are managed by
+    the old one only, so they are retired with its token now (sessionbots.py),
+    or the change is refused while a remote session still talks through one.
+    """
+    from . import sessionbots
+    from .config import Layout
+    from .remote import open_ids
+
+    try:
+        if int(TelegramAPI(old_token, opener).get_me().get("id", 0)) == new_bot:
+            return  # the same bot with a new token: its session bots stay its own
+    except ChannelError:
+        pass  # the old token no longer works: nothing can be done with its bots but forget them
+    if not sessionbots.bots(store):
+        return
+    open_now = open_ids(Layout(store.dir.parent))
+    try:
+        _retired, kept = sessionbots.retire(store, lambda s: s in open_now, opener, token=old_token)
+    except ChannelError:
+        _retired, kept = [], [b for b in sessionbots.bots(store) if b.session in open_now]
+        sessionbots.forget(store, keep=kept)
+    if kept:
+        raise ChannelError(f"a remote session still talks through @{kept[0].username}: bring it back before you "
+                           f"change the cactus bot")
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:

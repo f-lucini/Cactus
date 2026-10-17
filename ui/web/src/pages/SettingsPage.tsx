@@ -881,7 +881,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             )}
           </Field>
           {credentials === 'user' && (
-            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion (section Mobile), and renews itself while that sign-in lasts. Off by default: signing in before the start, with a long enough session, is safer.">
+            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion, and renews itself while that sign-in lasts. Set up hosts the companion's page in this account; then pair it (section Mobile). Off by default: signing in before the start, with a long enough session, is safer.">
               {bool(['remote', 'mobile_signin'], config.remote.mobile_signin)}
             </Field>
           )}
@@ -930,7 +930,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             <Field label="remote.end_with_credentials" hint="End the session when its AWS credentials end. Off: the agent goes on without AWS.">
               {bool(['remote', 'end_with_credentials'], config.remote.end_with_credentials)}
             </Field>
-            <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use, made once), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias.">
+            <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias. With cactus and remote.spot off (on demand), the key is a hard boundary; with spot, a principal allowed to run spot instances in the account could have EC2 read the disk.">
               {text(['remote', 'disk_key'], config.remote.disk_key, { mono: true })}
             </Field>
           </div>
@@ -943,7 +943,6 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           your answers, and the AWS sign-in on your mobile device (the companion).
         </div>
         <ChannelSetup paired={!!config.channel.paired} authenticator={!!config.channel.authenticator}
-          companion={String(getPath(data, ['channel', 'companion']) ?? config.channel.companion ?? '') || null}
           companionPaired={!!config.channel.companion_paired} sessionBots={config.channel.session_bots ?? []} />
         <div style={GRID}>
           <Field label="channel.type" hint="Empty: no channel.">
@@ -964,9 +963,6 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           </Field>
           <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
             {bool(['channel', 'voice'], config.channel.voice)}
-          </Field>
-          <Field label="channel.companion" hint="The address of the companion's page on Telegram Serverless, as BotFather shows it (Get its page, above): where your cactus bot opens the AWS sign-in a remote session asks for (remote.mobile_signin).">
-            {text(['channel', 'companion'], config.channel.companion || 'https://app<id>.tgcloud.ai/', { mono: true })}
           </Field>
         </div>
       </Section>

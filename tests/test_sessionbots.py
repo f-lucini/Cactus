@@ -7,7 +7,7 @@ import pytest
 
 from cactus import sessionbots
 from cactus.channel import ChannelError, ChannelStore, Pairing
-from cactus.channel_telegram import PROVIDER, TelegramAPI
+from cactus.channel_telegram import PROVIDER
 
 CACTUS_TOKEN = "123456789:" + "C" * 35
 PAIRING = Pairing(chat="42", user="42", username="jane", bot="acme_cactus_bot")
@@ -53,7 +53,7 @@ class FakeTelegram:
         if (bot, method) in self.fail:
             return Response({"ok": False, "description": self.fail[(bot, method)]})
         if method == "getMe":
-            return Response({"ok": True, "result": {"id": 1, "username": f"{bot}_bot",
+            return Response({"ok": True, "result": {"id": {"cactus": 1, "other": 2}.get(bot, 3), "username": f"{bot}_bot",
                                                     "can_manage_bots": self.management}})
         if method == "getUpdates":
             batch, self.updates[bot] = self.updates.get(bot, []), []
@@ -200,14 +200,50 @@ def test_a_release_without_telegram_still_frees_the_bot(store):
     assert sessionbots.bots(store)[0].session is None
 
 
-def test_a_document_goes_as_multipart():
-    seen = {}
+def test_bots_no_session_uses_are_given_up_and_forgotten(store):
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    first = sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    telegram.updates["cactus"] = [made(2, 50002, "acme_cactus_s2_bot")]
+    sessionbots.lease(store, "r2", "app", busy=lambda s: s == "r1", say=print, opener=telegram, clock=no_wait())
+    old = first.files["telegram-token"].decode().strip()
+    retired, kept = sessionbots.retire(store, busy=lambda s: s == "r2", opener=telegram)
+    assert [b.username for b in retired] == ["acme_cactus_s1_bot"] and [b.username for b in kept] == ["acme_cactus_s2_bot"]
+    assert old not in telegram.tokens  # nobody has a working token of it any more
+    assert telegram.of("b50001", "setMyName")[-1] == {"name": sessionbots.RETIRED_NAME}
+    assert telegram.of("b50001", "setMyCommands")[-1] == {"commands": []}
+    assert "@BotFather" in telegram.of("b50001", "setMyDescription")[-1]["description"]
+    assert {"user_id": 50001, "is_access_restricted": True} in telegram.of("cactus", "setManagedBotAccessSettings")
+    assert [b.username for b in sessionbots.bots(store)] == ["acme_cactus_s2_bot"]  # the running one stays
+    assert "/deletebot" in sessionbots.deletion_help(retired) and "@acme_cactus_s1_bot" in sessionbots.deletion_help(retired)
 
-    def opener(request, timeout):
-        seen["url"], seen["type"], seen["body"] = request.full_url, request.headers["Content-type"], request.data
-        return Response({"ok": True, "result": {"message_id": 1}})
 
-    TelegramAPI(CACTUS_TOKEN, opener).send_document("42", "index.html", b"<html>", "the page")
-    assert seen["url"].endswith("/sendDocument") and seen["type"].startswith("multipart/form-data; boundary=")
-    assert b'name="document"; filename="index.html"' in seen["body"] and b"<html>" in seen["body"]
-    assert b'name="chat_id"\r\n\r\n42\r\n' in seen["body"]
+def test_a_bot_already_deleted_is_only_forgotten_and_telegram_down_keeps_them(store):
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    telegram.fail[("cactus", "replaceManagedBotToken")] = "Bad Request: BOT_INVALID"
+    retired, kept = sessionbots.retire(store, busy=lambda _: False, opener=telegram)
+    assert [b.id for b in retired] == [50001] and sessionbots.bots(store) == []
+    telegram.fail.clear()
+    telegram.updates["cactus"] = [made(2, 50002, "acme_cactus_s2_bot")]
+    sessionbots.lease(store, "r2", "app", busy=lambda _: False, say=print, opener=telegram, clock=no_wait())
+    telegram.fail[("cactus", "replaceManagedBotToken")] = "Internal Server Error"
+    with pytest.raises(ChannelError):
+        sessionbots.retire(store, busy=lambda _: False, opener=telegram)
+    assert [b.id for b in sessionbots.bots(store)] == [50002]  # kept, to give up again later
+
+
+def test_another_cactus_bot_retires_the_old_ones_first(store, tmp_path, monkeypatch):
+    from cactus import channel_telegram, remote
+
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    new_token = "987654321:" + "N" * 35
+    telegram.tokens[new_token] = "other"
+    monkeypatch.setattr(remote, "open_ids", lambda layout: {"r1"})
+    with pytest.raises(ChannelError, match="still talks through @acme_cactus_s1_bot"):
+        channel_telegram.begin(store, new_token, opener=telegram)
+    assert store.secret(PROVIDER) == CACTUS_TOKEN  # not replaced while a session uses one of its bots
+    monkeypatch.setattr(remote, "open_ids", lambda layout: set())
+    channel_telegram.begin(store, new_token, opener=telegram)
+    assert store.secret(PROVIDER) == new_token and sessionbots.bots(store) == []
+    assert telegram.of("b50001", "setMyName")[-1] == {"name": sessionbots.RETIRED_NAME}

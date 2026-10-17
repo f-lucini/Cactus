@@ -106,7 +106,9 @@ def test_the_window_starts_from_the_settings(tmp_path):
                                                                                "public_subnet": True}})
     found = remotesetup.describe(layout, config, "eu-west-1")
     # No network unless asked for: the advanced part only preselects the kind remote.public_subnet says.
-    assert found["defaults"] == {"network": "config", "agents": ["codex"], "tools": ["jq"]}
+    assert found["defaults"] == {"network": "config", "agents": ["codex"], "tools": ["jq"], "companion": False}
+    signing_in = Config._from_dict({"remote": {"profile": "sandbox", "mobile_signin": True}})
+    assert remotesetup.describe(layout, signing_in, "eu-west-1")["defaults"]["companion"]  # its page preselected
     assert found["suggested_network"] == "public"
     config = Config._from_dict({"ide": "kiro", "agent": [], "remote": {"profile": "sandbox",
                                                                        "subnet": "subnet-0123abcd"}})
@@ -186,8 +188,9 @@ def test_a_session_key_is_made_when_none_is_kept(monkeypatch):
 
     made = []
     monkeypatch.setattr(diskkey, "ensure", lambda *a, **kw: None)
-    monkeypatch.setattr(diskkey, "session_key", lambda session, remote_id, say: made.append(remote_id) or "arn:s")
-    assert diskkey.disk_key(None, "cactus", remote_id="r1") == ("arn:s", True) and made == ["r1"]
+    monkeypatch.setattr(diskkey, "session_key",
+                        lambda session, remote_id, say, allow_spot=True: made.append((remote_id, allow_spot)) or "arn:s")
+    assert diskkey.disk_key(None, "cactus", remote_id="r1", spot=False) == ("arn:s", True) and made == [("r1", False)]
     monkeypatch.setattr(diskkey, "ensure", lambda *a, **kw: "arn:kept")
     assert diskkey.disk_key(None, "cactus", remote_id="r2") == ("arn:kept", False)
     assert diskkey.disk_key(None, "account") == (None, False)
@@ -287,3 +290,59 @@ def test_by_default_no_network_is_made(tmp_path, monkeypatch):
     with pytest.raises(remotesetup.SetupError, match="image"):
         remotesetup.prepare(layout, Config._from_dict({"remote": {"profile": "sandbox"}}),
                             remotesetup.Choice(image=True, agents=["codex"]), say=lambda _: None)
+
+
+class TestCompanionPage:
+    """remotesetup.companion_page: hosted in remote.profile's account, this release's page, its address kept."""
+
+    URL = "https://d111111abcdef8.cloudfront.net/"
+
+    def setup(self, tmp_path, monkeypatch, hosted, served):
+        from types import SimpleNamespace
+
+        from cactus import companion, deploy
+
+        layout = Layout(base=tmp_path / ".cactus")
+        config = Config._from_dict({"remote": {"profile": "sandbox", "mobile_signin": True}})
+        done = []
+        state = {"hosted": hosted, "served": list(served)}
+        monkeypatch.setattr(deploy, "companion_url", lambda session: self.URL if state["hosted"] else None)
+        monkeypatch.setattr(deploy, "deploy_companion", lambda session, sleep=None: done.append("made") or (
+            state.update(hosted=True) or self.URL))
+        monkeypatch.setattr(deploy, "send_companion_page", lambda session: done.append("sent"))
+
+        def check(url):
+            outcome = state["served"].pop(0) if state["served"] else "ok"
+            if outcome == "old":
+                raise companion.PageMismatch("not this release's")
+            if outcome == "down":
+                raise companion.CompanionError("could not be read")
+        monkeypatch.setattr(companion, "check_page", check)
+        session = SimpleNamespace(region_name="eu-west-1", client=lambda name: SimpleNamespace(
+            get_caller_identity=lambda: {"Account": "123456789012"}))
+        return layout, config, session, done
+
+    def test_made_when_asked_and_its_address_kept(self, tmp_path, monkeypatch):
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=False, served=["down", "ok"])
+        with pytest.raises(remotesetup.SetupError, match="Set up"):
+            remotesetup.companion_page(layout, config, session=session)  # never made unasked
+        assert done == [] and remotesetup.hosted_page(layout) is None
+        url = remotesetup.companion_page(layout, config, say=lambda _: None, make=True, session=session,
+                                         sleep=lambda _: None)
+        assert url == self.URL and done == ["made"]  # a new address that did not answer at once is waited for
+        assert remotesetup.hosted_page(layout) == {"url": self.URL, "account": "123456789012", "region": "eu-west-1"}
+        assert oct((layout.channel / remotesetup.PAGE_FILE).stat().st_mode & 0o777) == "0o600"
+
+    def test_an_older_page_is_sent_again_once(self, tmp_path, monkeypatch):
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"])
+        assert remotesetup.companion_page(layout, config, say=lambda _: None, session=session) == self.URL
+        assert done == ["sent"]
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "old"])
+        with pytest.raises(remotesetup.SetupError, match="not this release's"):  # changed again at once: refused
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+
+    def test_only_a_cloudfront_address_is_read_back(self, tmp_path):
+        layout = Layout(base=tmp_path / ".cactus")
+        layout.channel.mkdir(parents=True)
+        (layout.channel / remotesetup.PAGE_FILE).write_text('{"url": "https://evil.example/", "account": "1"}')
+        assert remotesetup.hosted_page(layout) is None

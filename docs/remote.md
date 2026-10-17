@@ -36,6 +36,7 @@ For the agent's replies on your mobile device, pair Telegram: [Telegram](telegra
 | The NAT gateway of a private network | By the hour, and by the GB it carries, with its Elastic IP | Not kept: made at each start, deleted once the session's work is back (or its instance terminated) and no other session needs it |
 | A disk key | About 1 USD a month | Not kept: each session gets its own, scheduled for deletion with its instance |
 | An image (AMI) with Docker, the Dev Containers CLI and the tools images already in it | Its snapshot, by the GB-month | Not built: each instance installs them at its start, some minutes |
+| The companion's page (for `remote.mobile_signin`): a private S3 bucket behind CloudFront | Cents a month at most | Hosted when the mobile sign-in is on; kept. Pairing the companion hosts it too |
 
 The image's tools images are those of the agents and `tools` of your settings, preselected in the window and editable. It holds nothing of yours: no folder, credential, key or login; each session's instance still gets its own SSH key, its checks, the folder and the secrets when it starts. A session whose agent or tools the image does not have, or a newer cactus whose tools image changed, builds it at the start as without an image (the plan says so): *Set up* builds the image again. [Clean up](#what-stays-in-the-account) removes all of it.
 
@@ -112,7 +113,7 @@ Reading files and `cactus-perm`, which asks you for AWS access, never need an an
 
 ## From your mobile device
 
-Each remote session has a chat of its own, with a bot your cactus bot made for it ([session bots](telegram.md#the-bot-and-the-pairing)), so sessions running at the same time never mix. At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
+Each remote session has a chat of its own, with a bot your cactus bot made for it ([session bots](telegram.md#session-bots-made-for-you)), so sessions running at the same time never mix. At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
 
 | Command | What it does |
 |---|---|
@@ -167,8 +168,9 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 
 `remote.disk_key: cactus` (default): each session gets a KMS key of its own, in the instances' account and region, scheduled for deletion when its instance is terminated. With *Keep a disk key* in [Set up](#set-up), one key, `alias/cactus-remote/<your user>`, serves every session instead.
 
-- **Who may use it:** your role, matched by its ARN. In an IAM Identity Center permission set, only your own user of it: others signed in with the same permission set cannot. The match is by name, so it still works when Identity Center makes the permission set's role again. EC2's Spot service may use it too, to restart an instance after an interruption.
+- **Who may use it:** your role, matched by its ARN. In an IAM Identity Center permission set, only your own user of it: others signed in with the same permission set cannot. The match is by name, so it still works when Identity Center makes the permission set's role again.
 - **The account** may only read it and schedule its deletion. Nobody but you can change who may use it.
+- **Spot and the boundary:** to restart a spot instance after an interruption, EC2's Spot service must be able to use the key, and that access cannot be narrowed to one instance (a snapshot keeps the volume's encryption context). So with spot, a principal the account lets run spot instances could have EC2 read the disk. On demand (`remote.spot: false`) needs no such access: the key is then a boundary only you cross. Either way, the account's admins are kept out of everything else — direct use, creating a volume, an on-demand launch — so the rule stands: run the instances in an account only you control. The account can still snapshot the live volume, but the snapshot is unreadable without the key.
 - **Another key:** `remote.disk_key: <key ARN or alias>`. `account` uses the account's default EBS key, which anyone allowed EBS there can use.
 
 ### If you lose access to the account
@@ -186,7 +188,7 @@ The work not brought back is lost: only you could read it.
 - **Whoever administers your identity** (your IAM Identity Center, or the IAM of the account) can sign in as you, and then do what you can.
 - **The instance's software** comes from Debian, npm and PyPI at its first boot, unpinned: the instance is as trustworthy as those sources.
 - **The records brought back** are as trustworthy as the instance: their tamper checks prove nothing about it.
-- **The companion's page** is as trustworthy as your Telegram account, which alone can change it on Telegram Serverless, and as Telegram, whose script it loads; your computer checks it before each button that opens it.
+- **The companion's page** is hosted in your own `remote.profile` account (a private bucket behind CloudFront) and checked by your computer (SHA-256) before each button that opens it; only a principal that can change that distribution or bucket, or Telegram (whose script it loads), could alter it.
 
 ### Telegram
 
@@ -205,6 +207,7 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them. If what the age
 | cactus's network (VPC, subnets, internet gateway) | Set up | None | Clean up, once no instance is in it |
 | The NAT gateway of cactus's private network, its Elastic IP | Each start, or Set up when kept | By the hour, and by the GB | Once no session needs it; a kept one with Clean up |
 | cactus's image (AMI) and its snapshot | Set up, *Build an image* | The snapshot, by the GB-month | Clean up |
+| The companion's page (bucket, CloudFront) | Set up or pairing, with `remote.mobile_signin` | Cents a month at most | Clean up, once no open session may ask for a sign-in |
 | Stack `cactus-remote` (the instances' role) | `cactus setup remote`, or `cactus setup --remote PROFILE=ROLE` | None | Delete the stack |
 
 **Clean up** (*Settings › Remote*, the *Remote* group in Sessions, or `cactus setup remote --cleanup`) lists what cactus keeps in the account of `remote.profile` and its region, with what it costs, then removes what no session needs. It never terminates an instance whose work was not brought back, or one this computer did not start, and never schedules the deletion of the disk key while a disk uses it (a stopped instance of another computer of yours, say). The next session makes again what it needs: the endpoint takes a few minutes, the key a moment. After the last session in an account ends, cactus says what remains there.

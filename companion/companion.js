@@ -339,11 +339,18 @@
     });
     $("reply-copy").onclick = guard(copyReply);
     $("reply-chat").onclick = () => tg.openTelegramLink(`https://t.me/${$("reply-chat").dataset.bot}`);
-    if (await loadFlow()) {
-      show("redirect"); // back from the browser after Telegram reloaded the page
-      return;
-    }
     const payload = new URLSearchParams(location.search).get("r");
+    const flow = await loadFlow();
+    if (flow) {
+      // Back from the browser after Telegram reloaded the page, unless this is another session's request.
+      let asked = null;
+      try { asked = payload ? await readRequest(payload) : null; } catch (e) { asked = null; }
+      if (!asked || b64u(asked.nonce) === flow.nonce) {
+        show("redirect");
+        return;
+      }
+      await storage.remove(FLOW_KEY);
+    }
     if (payload) {
       try {
         await openRequest(payload);

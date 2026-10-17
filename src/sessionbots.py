@@ -46,7 +46,10 @@ COMMANDS = [("status", "how the session is doing"), ("stop", "end the session"),
             ("revoke", "take its AWS access away, for good"), ("signin", "sign in to AWS again"),
             ("help", "the commands")]
 MANAGEMENT_HELP = ("turn on Bot Management Mode for your cactus bot: in Telegram, open @BotFather's Mini App, "
-                   "choose the bot, Bot Settings, Bot Management Mode")
+                   "choose the bot, Bot Settings, Bot Management Mode. Just turned on? Telegram takes up to "
+                   "about 20 minutes to tell cactus: start again then")
+RETIRED_NAME = "cactus (not used)"
+RETIRED_TEXT = "This bot is not used by cactus any more: its owner can delete it in @BotFather (/deletebot)."
 
 Say = Callable[[str], None]
 
@@ -192,6 +195,56 @@ def _made_by(update: dict[str, Any], pairing: Pairing) -> Optional[SessionBot]:
         return None
     username = str(bot.get("username", ""))
     return SessionBot(bot["id"], username) if USERNAME.match(username) else None
+
+
+# --- retiring session bots ------------------------------------------------------------
+
+
+def retire(store: ChannelStore, busy: Callable[[str], bool], opener: Any = None,
+           token: Optional[str] = None) -> tuple[list[SessionBot], list[SessionBot]]:
+    """
+    The session bots no session runs with, given up: the Bot API cannot
+    delete a bot, so each gets a token nobody has (the copy an instance had
+    stops working), cactus's name and menu taken off, its use restricted to
+    its owner, and is forgotten; the user deletes it in BotFather. A bot
+    whose session still runs is kept. Returns (retired, kept). `token` is
+    the cactus bot's, when it is about to be replaced by another bot's.
+    """
+    pairing = store.pairing(PROVIDER)
+    cactus = TelegramAPI(token or store.secret(PROVIDER) or "", opener)
+    if pairing is None:
+        raise ChannelError("Telegram is not set up: run cactus channel setup")
+    retired: list[SessionBot] = []
+    with _Locked(store) as pool:
+        kept = [b for b in pool.bots if b.session is not None and busy(b.session)]
+        for bot in [b for b in pool.bots if b not in kept]:
+            try:
+                bot_api = TelegramAPI(str(cactus.call("replaceManagedBotToken", {"user_id": bot.id})), opener)
+                _reset(bot_api, pairing.chat, RETIRED_NAME)
+                bot_api.call("setMyCommands", {"commands": []})
+                bot_api.call("setMyDescription", {"description": RETIRED_TEXT})
+                cactus.call("setManagedBotAccessSettings", {"user_id": bot.id, "is_access_restricted": True})
+            except ChannelError as e:
+                if not re.search(r"not found|BOT_INVALID|USER_ID_INVALID", str(e), re.IGNORECASE):
+                    raise  # Telegram unreachable: kept, to retire again; a bot already deleted is just forgotten
+            retired.append(bot)
+        pool.bots = kept
+        pool.save()
+    return retired, kept
+
+
+def forget(store: ChannelStore, keep: list[SessionBot]) -> None:
+    """The pool down to `keep`: bots the cactus bot can no longer reach (its token is gone) are only forgotten."""
+    with _Locked(store) as pool:
+        pool.bots = [b for b in pool.bots if any(b.id == k.id for k in keep)]
+        pool.save()
+
+
+def deletion_help(retired: list[SessionBot]) -> str:
+    """What the user does to delete them: only the owner can, in BotFather."""
+    names = ", ".join(f"@{b.username}" for b in retired)
+    return (f"To delete {names}: in Telegram, @BotFather, /deletebot, choose each one. Nothing of cactus is left in "
+            f"them; kept, they cost nothing.")
 
 
 # --- a session's bot -----------------------------------------------------------------

@@ -166,3 +166,21 @@ def test_without_the_bots_storage_nothing_is_kept_in_the_page(page):
     page.wait_for_selector("#error:not([hidden])")
     assert "update Telegram" in page.inner_text("#error")
     assert page.evaluate("localStorage.length") == 0  # never the page's own storage, which other bots share
+
+
+def test_another_sessions_request_wins_over_a_pending_sign_in(page, tmp_path):
+    pairing = pair(page, tmp_path)
+    ends = datetime.now(timezone.utc) + timedelta(hours=8)
+    first = request_payload(pairing.key, os.urandom(16), ends, 0, SESSION_BOT)
+    page.goto(companion.request_url(f"{ORIGIN}/", first))
+    page.wait_for_selector("#request:not([hidden])")
+    page.click("#signin")
+    page.wait_for_selector("#redirect:not([hidden])")
+    # Back from the browser, the same request: the sign-in waiting for its address goes on.
+    page.goto(companion.request_url(f"{ORIGIN}/", first))
+    page.wait_for_selector("#redirect:not([hidden])")
+    # Another session's request: that one is shown, the pending sign-in dropped.
+    second = request_payload(pairing.key, os.urandom(16), ends, 0, SESSION_BOT)
+    page.goto(companion.request_url(f"{ORIGIN}/", second))
+    page.wait_for_selector("#request:not([hidden])")
+    assert page.evaluate("localStorage.getItem('tg:cactus_flow')") is None

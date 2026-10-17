@@ -1178,11 +1178,13 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    options: dict[str, Any], profiles: list[str], staging: Path,
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
                    identities: Optional[dict[str, tuple[str, str]]] = None,
-                   handoff: Optional["Handoff"] = None, channel_lease: Any = None) -> Bundle:
+                   handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
+                   say: Callable[[str], None] = print) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
-    channel the instance gets, with the authenticator's seed.
+    channel the instance gets, with the authenticator's seed. `aws`: the
+    session of remote.profile, where the companion's page is hosted.
     """
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelStore
@@ -1268,7 +1270,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     signin = None
     if profiles and mobile_signin_on(config, layout):
         signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by,
-                                            channel_lease.bot.username)
+                                            channel_lease.bot.username, session=aws, say=say)
         _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
@@ -1358,23 +1360,24 @@ def mobile_signin_on(config: Config, layout: Layout) -> bool:
     `remote.mobile_signin`: off unless set, the safer default: a session
     that ends with the credentials it was given carries no token that
     reaches every account of the user's Identity Center. The user way only;
-    set, it needs the companion (channel.companion, paired).
+    set, it needs Telegram and the companion, hosted and paired.
     """
     from .companion import Pairing
+    from .remotesetup import hosted_page
 
     remote = config.remote
     if remote.credentials != "user" or not remote.mobile_signin or config.no_aws:
         return False
-    ready = config.channel.enabled and bool(config.channel.companion) and Pairing.load(layout.channel) is not None
-    if not ready:
-        raise RemoteError("remote.mobile_signin needs the Telegram companion: channel.type, channel.companion, "
-                          "and its pairing (cactus channel companion, or Settings › Mobile)")
-    return ready
+    if not (config.channel.enabled and hosted_page(layout) and Pairing.load(layout.channel) is not None):
+        raise RemoteError("remote.mobile_signin needs the companion: pair it (Settings › Mobile, or cactus channel "
+                          "companion), which also hosts its page")
+    return True
 
 
 def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], full_config: dict[str, Any],
                           identities: dict[str, tuple[str, str]], ends_by: datetime,
-                          session_bot: str) -> tuple[dict[str, Any], bytes]:
+                          session_bot: str, session: Any = None,
+                          say: Callable[[str], None] = print) -> tuple[dict[str, Any], bytes]:
     """
     `remote.mobile_signin`: the session's request to the companion (only the
     paired companion accepts it, until the session's end; the reply goes to
@@ -1384,16 +1387,17 @@ def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], f
     to be this release's first: its Sign in button is sent once the session runs.
     """
     from .channel import ChannelError, ChannelStore, provider
-    from .companion import CompanionError, Pairing, check_page, request_payload, session_key, sso_of
+    from .companion import Pairing, request_payload, session_key, sso_of
+
+    from .remotesetup import SetupError, companion_page
 
     pairing = Pairing.load(layout.channel)
-    if pairing is None or not config.channel.companion:
-        raise RemoteError("the companion is not set up: set channel.companion and pair it (cactus channel "
-                          "companion, or Settings › Mobile)")
+    if pairing is None:
+        raise RemoteError("the companion is not paired: Settings › Mobile, or cactus channel companion")
     try:
-        check_page(config.channel.companion)
+        page_url = companion_page(layout, config, say, session=session)  # this release's page, sent again if not
         cactus = ChannelStore(layout.channel).pairing(provider(config.channel.type))
-    except (CompanionError, ChannelError) as e:
+    except (SetupError, ChannelError) as e:
         raise RemoteError(str(e)) from e
     signs_in: dict[str, dict[str, str]] = {}
     for profile in profiles:
@@ -1412,7 +1416,7 @@ def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], f
                           f"(cactus channel companion)")
     nonce = secrets.token_bytes(16)
     payload = request_payload(pairing.key, nonce, ends_by, pairing.portals.index(portal), session_bot)
-    data = {"request": payload, "page": config.channel.companion, "chat_bot": cactus.bot if cactus else "",
+    data = {"request": payload, "page": page_url, "chat_bot": cactus.bot if cactus else "",
             "nonce": b64u(nonce),
             "start_url": portal[0], "region": portal[1],
             "profiles": {p: {"account": s["account"], "role": s["role"]} for p, s in signs_in.items()},
@@ -1863,7 +1867,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         from .diskkey import DiskKeyError, disk_key
         try:
             key, own_key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json",
-                                    remote_id=remote_id)
+                                    remote_id=remote_id, spot=remote.spot)
         except DiskKeyError as e:
             raise RemoteError(str(e)) from e
         if own_key:
@@ -1877,7 +1881,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         channel_lease = lease_bot(config, layout, state, say)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
-                                channel_lease=channel_lease)
+                                channel_lease=channel_lease, aws=session, say=say)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
@@ -2297,7 +2301,8 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
 class Leftover:
     """Something cactus made in the instances' account and keeps: what it is, what it costs, whether it can go now."""
 
-    kind: str  # "instance", "endpoint-rule", "nat", "endpoint", "security-group", "image", "disk-key", "network"
+    kind: str  # "instance", "endpoint-rule", "nat", "endpoint", "security-group", "image", "disk-key", "network",
+    # "companion"
     id: str
     detail: str
     cost: str = ""  # "" when it costs nothing
@@ -2415,6 +2420,14 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
             elif used:
                 item.removable, item.why_kept = False, f"{len(used)} disk(s) still use it ({', '.join(used[:3])})"
             found.append(item)
+    from .deploy import COMPANION_STACK, companion_url
+
+    page = companion_url(session)
+    if page:
+        busy = sorted(open_ids(layout))
+        found.append(Leftover("companion", COMPANION_STACK, f"the companion's page, {page} (S3 bucket, CloudFront)",
+                              cost="cents a month at most", removable=not busy,
+                              why_kept=f"remote session {busy[0]} may still ask for a sign-in" if busy else ""))
     network = network_of(record)
     if network:
         found.append(Leftover("network", network["vpc"], f"cactus's {network.get('kind')} network (VPC, subnets, "
@@ -2450,10 +2463,15 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
         record.pop(name, None)
         save()
 
+    from .deploy import SetupError as StackError
+
     def attempt(item: Leftover, action: Callable[[], Any], done: str) -> None:
         try:
             action()
             say(f"{item.id}: {done}")
+        except StackError as e:  # the companion's stack: CloudFormation said why
+            item.why_kept = str(e)[:300]
+            kept.append(item)
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
             item.why_kept = ("still in use: Clean up again in a few minutes" if code == "DependencyViolation"
@@ -2486,6 +2504,17 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
     for item in [i for i in found if i.removable and i.kind == "image"]:
         attempt(item, lambda i=item: remove_image(ec2, record["image"]) or forget("image"),
                 "deregistered, its snapshot deleted")
+    for item in [i for i in found if i.removable and i.kind == "companion"]:
+        def remove_page() -> None:
+            from .deploy import remove_companion
+            from .remotesetup import forget_page, hosted_page
+
+            remove_companion(session)
+            hosted = hosted_page(layout)
+            if hosted and hosted["account"] == session.client("sts").get_caller_identity()["Account"]:
+                forget_page(layout)  # the next pairing or Set up hosts it again; the device's pairing stays
+            forget("companion")
+        attempt(item, remove_page, "deleted (its bucket and CloudFront distribution)")
     for state in list_states(layout):
         if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED):
             item = next((i for i in found if i.kind == "session-key" and i.id == state.session_key), None)

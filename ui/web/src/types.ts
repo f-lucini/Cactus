@@ -159,8 +159,6 @@ export interface ChannelConfig {
   /** null: on when an authenticator app is set up. */
   totp: boolean | null;
   voice: boolean;
-  /** The address of the companion's page on Telegram Serverless (https://app<id>.tgcloud.ai/), for remote.mobile_signin. */
-  companion: string | null;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
   /** An authenticator app was set up (`cactus channel setup --totp`). */

@@ -298,6 +298,7 @@ class SetupRequest(BaseModel):
     keep_nat: bool = Field(False, description="Keep the private network's NAT gateway (billed by the hour)")
     keep_disk_key: bool = Field(False, description="Keep a disk key (about 1 USD a month)")
     image: bool = Field(False, description="Build an image with the tools preinstalled (its snapshot is billed)")
+    companion: bool = Field(False, description="Host the companion's page (remote.mobile_signin): S3 and CloudFront")
     agents: list[str] = Field(default_factory=list, description="The tools images the image holds")
     tools: list[str] = Field(default_factory=list, description="The config's tools, for those images")
 
@@ -322,7 +323,8 @@ def run_setup(request: SetupRequest) -> dict[str, Any]:
 
     config = Config.load()
     choice = Choice(network=request.network, keep_nat=request.keep_nat, keep_disk_key=request.keep_disk_key,
-                    image=request.image, agents=list(request.agents), tools=list(request.tools))
+                    image=request.image, companion=request.companion, agents=list(request.agents),
+                    tools=list(request.tools))
     try:
         choice.check()
     except SetupError as e:

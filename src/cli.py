@@ -341,24 +341,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     channel = _command(
         sub, "channel", help=COMMAND_HELP["channel"][1],
-        usage="cactus channel <setup|test|companion> [options]",
+        usage="cactus channel <setup|test|companion|bots> [options]",
         description="Telegram on your mobile device (channel:): local sessions' notifications, and for remote sessions\n"
                     "the agent's replies, your next instruction, permission requests and commands.\n"
                     "  setup      your bot's token, then pair this computer with your chat\n"
                     "             (--totp: an authenticator app for the high-risk answers)\n"
                     "  test       send a test message\n"
-                    "  companion  pair the companion, to sign in to AWS from the mobile device: its QR code,\n"
-                    "             and the button that opens it in your cactus chat (remote.mobile_signin;\n"
-                    "             --new-key: replace its key; --page: the page to host on Telegram Serverless)",
+                    "  companion  pair the companion, to sign in to AWS from the mobile device: its page hosted\n"
+                    "             in remote.profile's account the first time, its QR code, and the button that\n"
+                    "             opens it in your cactus chat (remote.mobile_signin; --new-key: replace its key)\n"
+                    "  bots       the session bots your cactus bot made for remote sessions (--remove: give up\n"
+                    "             those no session uses, then delete them in @BotFather)",
         epilog="Docs: docs/telegram.md",
     )
-    channel.add_argument("action", choices=("setup", "test", "companion"), metavar="action")
+    channel.add_argument("action", choices=("setup", "test", "companion", "bots"), metavar="action")
     channel.add_argument("--totp", action="store_true", help="setup: also an authenticator app (a new seed)")
     channel.add_argument("--new-token", action="store_true", help="setup: ask for the bot's token again")
     channel.add_argument("--new-key", action="store_true", help="companion: a new key (pair the companion again)")
-    channel.add_argument("--page", action="store_true",
-                         help="companion: the companion's page, written next to the config and sent to your cactus "
-                              "chat, to upload in BotFather (Serverless, Mini App Files)")
+    channel.add_argument("--remove", action="store_true", help="bots: give up the session bots no session uses")
     channel.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
     _help_option(channel)
     channel.set_defaults(func=cmd_channel)
@@ -575,9 +575,9 @@ def cmd_channel(args: argparse.Namespace) -> int:
         loaded = Config.load(config_path=args.config)
         service = provider(loaded.channel.type or "telegram")
         if args.action == "companion":
-            if args.page:
-                return companion_page(store)
-            return companion_pairing(store, service, args.new_key, loaded.channel.companion)
+            return companion_pairing(store, service, args.new_key, loaded)
+        if args.action == "bots":
+            return session_bots(store, args.remove)
         if args.action == "test":
             messenger = connect(service.type, store)
             messenger.send("cactus: a test message from your computer.")
@@ -615,46 +615,14 @@ def cmd_channel(args: argparse.Namespace) -> int:
         return 1
 
 
-COMPANION_HOSTING = ("In Telegram, open @BotFather's Mini App: create a bot for the page (any name; it does nothing "
-                     "else, and its token is not needed), open it, Serverless: turn it on, then Mini App Files: upload "
-                     "{page} as index.html. Set the address it shows (https://app<id>.tgcloud.ai/) as "
-                     "channel.companion, then: cactus channel companion")
-
-
-def companion_page(store: Any) -> int:
+def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -> int:
     """
-    `cactus channel companion --page`: the companion's page as the one file to
-    host, written next to the config and sent to the cactus chat (a file in
-    a chat is on every device, BotFather included).
-    """
-    from .channel import ChannelError
-    from .companion import page
-    from .credentials import atomic_write
-    from .sessionbots import cactus_bot
-
-    content = page()
-    target = Layout().base / "companion.html"
-    atomic_write(target, content.decode("utf-8"), 0o644)
-    print(f"The companion's page: {target}")
-    try:
-        api, pairing = cactus_bot(store)
-        api.send_document(pairing.chat, "index.html", content,
-                          "cactus: the companion's page. Upload it in BotFather: your page's bot, Serverless, Mini "
-                          "App Files.")
-        print("Sent to your cactus chat too.")
-    except ChannelError as e:
-        print(f"Not sent to your cactus chat ({e}).")
-    print(COMPANION_HOSTING.format(page="it"))
-    return 0
-
-
-def companion_pairing(store: Any, service: Any, new_key: bool, page_url: Optional[str] = None) -> int:
-    """
-    `cactus channel companion`: the QR code the companion scans, with a key
-    shared with this computer and the Identity Center portals of the AWS
-    config, shown on this screen only (it never goes through a chat); and the
-    cactus chat's menu button and a Pair button, which open the companion
-    once its page is checked to be this release's.
+    `cactus channel companion`: the companion's page hosted in the account of
+    remote.profile (made the first time, once asked), then the QR code the
+    companion scans, with a key shared with this computer and the Identity
+    Center portals of the AWS config, shown on this screen only (it never
+    goes through a chat); and the cactus chat's menu button and a Pair
+    button, which open the companion.
     """
     import shutil
     import subprocess
@@ -662,23 +630,13 @@ def companion_pairing(store: Any, service: Any, new_key: bool, page_url: Optiona
     import botocore.session
 
     from .channel import ChannelError
-    from .companion import CompanionError, Pairing, check_page, open_from_chat, portals
+    from .companion import CompanionError, Pairing, open_from_chat, portals
+    from .remotesetup import SetupError, companion_page, hosted_page
     from .sessionbots import cactus_bot
 
     pairing = store.pairing(service)
     if pairing is None or not pairing.bot:
         print("Error: pair Telegram first: cactus channel setup", file=sys.stderr)
-        return 1
-    if not page_url:
-        print("Error: no companion page yet (channel.companion). First: cactus channel companion --page. "
-              + COMPANION_HOSTING.format(page="the page"), file=sys.stderr)
-        return 1
-    try:
-        check_page(page_url)
-        api, chat = cactus_bot(store)
-        open_from_chat(api, chat.chat, page_url)
-    except (CompanionError, ChannelError) as e:
-        print(f"Error: {e}", file=sys.stderr)
         return 1
     found = portals(botocore.session.get_session().full_config)
     if not found:
@@ -689,6 +647,24 @@ def companion_pairing(store: Any, service: Any, new_key: bool, page_url: Optiona
         print("Error: the pairing is a QR code for this screen only: install qrencode (apt install qrencode, "
               "brew install qrencode)", file=sys.stderr)
         return 1
+    layout = Layout()
+    if hosted_page(layout) is None:
+        print(f"The companion is a page your cactus bot opens in Telegram: cactus hosts it in the account of "
+              f"remote.profile ({config.remote.profile or 'not set'}), in a private S3 bucket behind CloudFront "
+              f"(cents a month at most), and checks it before every button that opens it.")
+        if input("Host it now? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing done.")
+            return 1
+    try:
+        page_url = companion_page(layout, config, make=True)
+        api, chat = cactus_bot(store)
+        open_from_chat(api, chat.chat, page_url)
+    except (SetupError, CompanionError, ChannelError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except (ClientError, BotoCoreError) as e:
+        print(f"AWS error: {e}", file=sys.stderr)
+        return 1
     companion, created = Pairing.ensure(store.dir, found, new_key)
     print(f"In Telegram, in your cactus chat (@{pairing.bot}), tap Pair (or Companion in the chat's menu), then "
           f"\"Pair: scan the code\", and scan this one."
@@ -697,6 +673,29 @@ def companion_pairing(store: Any, service: Any, new_key: bool, page_url: Optiona
     print(f"The companion then shows {companion.fingerprint()}: the same four groups as here.\n"
           f"Portals: {', '.join(url for url, _region in companion.portals)}.\n"
           f"Keep this code to yourself: it is the key that makes a sign-in request valid.")
+    return 0
+
+
+def session_bots(store: Any, remove: bool) -> int:
+    """`cactus channel bots`: the session bots the cactus bot made; --remove gives up those no session uses."""
+    from . import sessionbots
+    from .remote import open_ids
+
+    pool = sessionbots.bots(store)
+    if not remove:
+        if not pool:
+            print("No session bot yet: the first remote session with Telegram makes one (one tap in your chat).")
+        for bot in pool:
+            print(f"@{bot.username}: " + (f"remote session {bot.session}" if bot.session else "free"))
+        return 0
+    open_now = open_ids(Layout())
+    retired, kept = sessionbots.retire(store, lambda s: s in open_now)
+    if retired:
+        print("Given up: " + ", ".join(f"@{b.username}" for b in retired) + ". " + sessionbots.deletion_help(retired))
+    for bot in kept:
+        print(f"@{bot.username}: kept, remote session {bot.session} still talks through it")
+    if not retired and not kept:
+        print("No session bot.")
     return 0
 
 
@@ -960,7 +959,7 @@ def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:
     agents = [a.strip() for a in args.image_agents.split(",")] if args.image_agents else found["defaults"]["agents"]
     choice = Choice(network=args.network or "config", keep_nat=args.keep_nat,
                     keep_disk_key=args.keep_disk_key, image=args.image, agents=agents,
-                    tools=found["defaults"]["tools"])
+                    tools=found["defaults"]["tools"], companion=found["defaults"]["companion"])
     network = {"config": f"your subnet {loaded.remote.subnet or '(none set)'}",
                "public": "a VPC of cactus's, public (free)",
                "private": "a VPC of cactus's, private, out through a NAT gateway"}[choice.network]
@@ -970,6 +969,9 @@ def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:
         print("  NAT gateway: " + ("kept (billed by the hour, and by the GB)" if choice.keep_nat
                                    else "made at each start, deleted once the work is back"))
     print("  Disk key: " + ("kept (about 1 USD a month)" if choice.keep_disk_key else "one per session"))
+    if choice.companion:
+        print("  The companion's page (remote.mobile_signin): a private S3 bucket behind CloudFront, kept (cents a "
+              "month at most)")
     print("  Image: " + (f"built now with the tools images of {', '.join(agents)} (an instance runs for it, "
                          f"about 30 minutes; its snapshot is billed by the GB-month)" if choice.image
                          else "none: each instance installs everything"))

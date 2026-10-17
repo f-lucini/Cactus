@@ -300,7 +300,7 @@ export async function askAssistant(question: string, history: AssistantTurn[]): 
   return apiFetch<AssistantAnswer>('/assistant/ask', { method: 'POST', body: JSON.stringify({ question, history }) });
 }
 
-// The mobile channel (api/routes/channel.py): pairing Telegram, the authenticator app, the companion.
+// The mobile channel (api/routes/channel.py): pairing Telegram, the authenticator app, the companion, session bots.
 
 export interface PairingStarted { type: string; title: string; bot: string; link: string; code: string; instructions: string }
 export interface AuthenticatorStarted { key: string; uri: string; qr_svg: string | null }
@@ -331,9 +331,9 @@ export async function pairCompanion(newKey: boolean): Promise<CompanionPairing> 
   return apiFetch('/channel/companion', { method: 'POST', body: JSON.stringify({ new_key: newKey }) });
 }
 
-/** The companion's page, the one file to upload in BotFather; also sent to the cactus chat when it can be. */
-export async function companionPage(): Promise<{ html: string; sent: boolean }> {
-  return apiFetch('/channel/companion/page', { method: 'POST' });
+/** The session bots no remote session uses, given up (token replaced, cactus's name off); the user deletes them. */
+export async function removeSessionBots(): Promise<{ retired: string[]; kept: string[]; help: string }> {
+  return apiFetch('/channel/bots/remove', { method: 'POST' });
 }
 
 // Remote sessions (api/routes/remote.py).
@@ -377,7 +377,9 @@ export interface RemoteSetupState {
   network: { kind: string; vpc: string; subnet: string; nat_kept?: boolean } | null;
   image: { id: string; built_at: string; sets: string[][]; tools: string[] } | null;
   disk_key: string | null;
-  defaults: { network: string; agents: string[]; tools: string[] };
+  defaults: { network: string; agents: string[]; tools: string[]; companion: boolean };
+  /** The companion's page Set up hosted (its address), or null. */
+  companion: string | null;
   /** The kind a network of cactus's would be, from remote.public_subnet (the advanced part's preselection). */
   suggested_network: string;
   job: { action: string; lines: string[]; running: boolean; error: string | null } | null;
@@ -388,6 +390,7 @@ export interface RemoteSetupChoice {
   keep_nat: boolean;
   keep_disk_key: boolean;
   image: boolean;
+  companion: boolean;
   agents: string[];
   tools: string[];
 }
