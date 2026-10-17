@@ -273,7 +273,7 @@ class TestRemoteTrust:
 
 
 class TestCompanionHosting:
-    """templates/cactus-companion.yaml: the companion's two files, private, read by CloudFront only."""
+    """templates/cactus-companion.yaml: the companion's page, private, read by CloudFront only."""
 
     def test_the_bucket_is_private_and_read_by_its_distribution_only(self):
         companion = load(AGENT_ROLE.parent / "cactus-companion.yaml")
@@ -288,12 +288,9 @@ class TestCompanionHosting:
         behavior = resources["Distribution"]["Properties"]["DistributionConfig"]["DefaultCacheBehavior"]
         assert behavior["ViewerProtocolPolicy"] == "https-only" and behavior["AllowedMethods"] == ["GET", "HEAD"]
 
-    def test_its_content_policy_is_the_pages_own(self):
-        import re
-
+    def test_its_header_policy_leaves_the_page_its_own(self):
         companion = load(AGENT_ROLE.parent / "cactus-companion.yaml")
         header = companion["Resources"]["Headers"]["Properties"]["ResponseHeadersPolicyConfig"][
             "SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"]
-        page = (AGENT_ROLE.parents[1] / "companion" / "index.html").read_text()
-        meta = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
-        assert header.startswith(meta)  # the header adds frame-ancestors, which a meta tag cannot set
+        # The page's meta tag allows its inline script by hash: a script-src here would block it.
+        assert "frame-ancestors" in header and "script-src" not in header and "default-src" not in header

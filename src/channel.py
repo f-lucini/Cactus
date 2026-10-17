@@ -32,8 +32,10 @@ writes carry buttons. A button holds a random nonce the host maps to the
 request, so a forged or replayed button names nothing.
 
 The service's secrets and the pairing are kept in ~/.cactus/channel/ (0600),
-never in the config file, and a remote session gets copies on its
-instance's memory-only file system for as long as it runs.
+never in the config file, and never sent to an instance: a remote session
+gets a conversation of its own (`Provider.lease`), whose secret is on its
+instance's memory-only file system for as long as it runs, and the
+authenticator's seed.
 """
 
 import json
@@ -198,9 +200,8 @@ class Pairing:
     def from_dict(cls, data: Any) -> "Pairing":
         if not isinstance(data, dict):
             raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
-        # Files written before the ids became strings: chat_id / user_id as numbers.
-        chat, user = data.get("chat", data.get("chat_id")), data.get("user", data.get("user_id"))
-        if not all(isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) for v in (chat, user)):
+        chat, user = data.get("chat"), data.get("user")
+        if not all(isinstance(v, str) and v for v in (chat, user)):
             raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
         return cls(chat=str(chat)[:64], user=str(user)[:64], username=str(data.get("username", ""))[:64],
                    bot=str(data.get("bot", ""))[:64])
@@ -268,6 +269,11 @@ class Provider:
     open: Callable[["ChannelStore", Any], Messenger]
     begin: Callable[..., PairingStart]  # (store, secret or None: the kept one, opener=None)
     finish: Callable[..., Pairing]  # (store, start, seconds=..., opener=None)
+    # A remote session's own conversation (Telegram: a session bot, sessionbots.py), so the service's secret
+    # never goes to an instance: lease(store, session_id, workspace, busy, say) gives the files its instance
+    # gets; release(store, bot_id, session_id) ends it. None: the service has no remote sessions.
+    lease: Optional[Callable[..., Any]] = None
+    release: Optional[Callable[..., Any]] = None
 
     @property
     def pairing_file(self) -> str:
@@ -325,8 +331,8 @@ class ChannelStore:
         self.write(service.pairing_file, json.dumps(pairing.to_dict(), indent=2) + "\n")
 
     def paired(self, service: Provider) -> bool:
-        names = self.files(service)
-        return service.secret_file in names and service.pairing_file in names
+        return all((self.dir / name).is_file() and not (self.dir / name).is_symlink()
+                   for name in (service.secret_file, service.pairing_file))
 
     def totp_seed(self) -> Optional[str]:
         return self.read(TOTP_SEED_FILE)
@@ -346,10 +352,10 @@ class ChannelStore:
     def save_totp_step(self, step: int) -> None:
         self.write(TOTP_STATE_FILE, json.dumps({"last_step": step}) + "\n")
 
-    def files(self, service: Provider) -> dict[str, Path]:
-        """What a remote session's instance gets a copy of: the service's secret and pairing, the seed if any."""
-        return {name: self.dir / name for name in (service.secret_file, service.pairing_file, TOTP_SEED_FILE)
-                if (self.dir / name).is_file() and not (self.dir / name).is_symlink()}
+    def totp_seed_file(self) -> Optional[Path]:
+        """The authenticator's seed, which a remote session's instance gets a copy of (its own bot's files apart)."""
+        path = self.dir / TOTP_SEED_FILE
+        return path if path.is_file() and not path.is_symlink() else None
 
 
 def connect(kind: Optional[str], store: ChannelStore, opener: Any = None) -> Messenger:

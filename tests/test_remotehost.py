@@ -363,10 +363,15 @@ class TestTurnsAndLimits:
         h = host()
         h.session = FakeSession()
         monkeypatch.setattr(h, "commit_result", lambda: (None, []))
+        # The chat is told before the state says "ended": the computer then replaces the bot's token.
+        status_when_sent = []
+        sent = h.client.send
+        h.client.send = lambda text, buttons=None: status_when_sent.append(
+            json.loads((h.root / "state.json").read_text())["status"]) or sent(text, buttons)
         h.finish("stopped from your computer", shutdown=False)
         assert json.loads((h.root / "state.json").read_text())["status"] == "ended"
         assert not any(command[:3] == ["sudo", "-n", "shutdown"] for command in h.commands)
-        assert "on its way to your computer" in h.client.sent[-1][0]
+        assert "on its way to your computer" in h.client.sent[-1][0] and status_when_sent == ["ending"]
 
     def test_times_are_the_computers(self, host):
         h = host(bundle_extra={"timezone": "+02:00"})
@@ -504,7 +509,8 @@ def mobile_host(host, monkeypatch):
 
     def make(end_in=timedelta(hours=6)):
         h = host(end_in=end_in, bundle_extra={"signin": {
-            "link": "https://t.me/acme_companion_bot/signin?startapp=abc", "nonce": companion.b64u(PHONE_NONCE),
+            "request": "AgEC", "page": "https://app1234.tgcloud.ai/", "chat_bot": "acme_cactus_bot",
+            "nonce": companion.b64u(PHONE_NONCE),
             "start_url": "https://d-1234567890.awsapps.com/start", "region": "eu-west-1",
             "profiles": {"dev": {"account": "111122223333", "role": "Developers"}},
             "identities": {"dev": DEV_ARN}}})
@@ -564,7 +570,9 @@ class TestMobileSignIn:
         assert not far.client.sent  # six hours left: not yet
         near = mobile_host(end_in=timedelta(minutes=10))
         near.check_signin()
-        assert "end at" in near.client.sent[-1][0] and "Open the companion" in near.client.sent[-1][0]
+        asked = near.client.sent[-1][0]
+        assert "end at" in asked and "tap Sign in" in asked and "@acme_cactus_bot" in asked and "AgEC" in asked
+        assert "tgcloud" not in asked  # no link to the page: only the cactus bot's button opens it
         count = len(near.client.sent)
         near._last_signin_check = 0.0
         near.check_signin()
@@ -610,7 +618,9 @@ class TestWhatTheChatNeverCarries:
         assert CHAT_RULES in remotehost.HELP
         h = mobile_host()
         h.ask_signin("it needs your AWS sign-in")
-        assert CHAT_RULES in h.client.sent[-1][0] and "127.0.0.1" in h.client.sent[-1][0]
+        said = h.client.sent[-1][0]
+        # Never the loopback address itself: Telegram would make it a link the user might tap.
+        assert CHAT_RULES in said and "page that does not load" in said and "127.0.0.1" not in said
 
     def test_a_sign_in_address_sent_to_the_chat_is_deleted_and_never_used(self, host):
         h = host()

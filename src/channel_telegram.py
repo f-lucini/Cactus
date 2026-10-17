@@ -8,8 +8,11 @@ is TLS; what Telegram does not do is end-to-end encryption for bots: its
 servers read and keep the messages, which is why `channel.agent_replies` can
 leave the agent's words out.
 
-Telegram allows one reader of a bot's updates at a time: only a remote
-session reads them, a local session only sends.
+Telegram allows one reader of a bot's updates at a time. The cactus bot
+(the user's, from @BotFather) is read only by the computer, while it pairs
+or makes a session bot; a local session only sends. Each remote session
+reads a bot of its own, made and re-keyed by the cactus bot (sessionbots.py),
+so the cactus bot's token never leaves the computer.
 
 Pairing: `cactus channel setup` shows a code on the computer; the user opens
 the bot's link on the mobile device, which sends `/start <code>`, and that private
@@ -107,18 +110,26 @@ class TelegramAPI:
             raise ChannelError("the voice message is too large")
         return data
 
-    def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
-        """Plain text (no parse mode: nothing the agent wrote can turn into markup), with buttons in one row."""
+    def send(self, chat: str, text: str, buttons: Optional[list[tuple[str, str]]] = None,
+             markup: Optional[dict[str, Any]] = None) -> Optional[str]:
+        """
+        Plain text (no parse mode: nothing the agent wrote can turn into
+        markup), with buttons in one row, or the host's own `markup` (a
+        keyboard, a link or a Mini App button).
+        """
         params: dict[str, Any] = {"chat_id": int(chat), "text": message(text),
                                   "link_preview_options": {"is_disabled": True}}
         if buttons:
             params["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data}
                                                            for label, data in buttons]]}
+        elif markup:
+            params["reply_markup"] = markup
         result = self.call("sendMessage", params)
         return str(result["message_id"]) if isinstance(result, dict) and "message_id" in result else None
 
-    def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+    def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS,
+                allowed: Optional[list[str]] = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": allowed or ["message", "callback_query"]}
         if offset is not None:
             params["offset"] = offset
         result = self.call("getUpdates", params, timeout=timeout + 15)
@@ -239,12 +250,47 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
         raise ChannelError("no bot token yet: " + SECRET_HELP)
     api = TelegramAPI(token, opener)
     me = api.get_me()
+    old = store.secret(PROVIDER)
+    if old and old != token and store.pairing(PROVIDER) is not None:
+        _retire_for(store, old, int(me.get("id", 0)), opener)
     store.save_secret(PROVIDER, token)
     code = secrets.token_hex(4)
     bot = str(me.get("username", ""))
     link = f"https://t.me/{bot}?start={code}"
+    management = "" if me.get("can_manage_bots") else (
+        " For remote sessions, also turn on Bot Management Mode: in @BotFather's Mini App, choose the bot, Bot "
+        "Settings, Bot Management Mode (the bot then makes a bot for each remote session).")
     return PairingStart(code=code, link=link, bot=bot, instructions=(
-        f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."))
+        f"On your mobile device, open {link} and tap Start (or send /start {code} to @{bot} in Telegram)."
+        + management))
+
+
+def _retire_for(store: ChannelStore, old_token: str, new_bot: int, opener: Any = None) -> None:
+    """
+    Another cactus bot replacing this one: its session bots are managed by
+    the old one only, so they are retired with its token now (sessionbots.py),
+    or the change is refused while a remote session still talks through one.
+    """
+    from . import sessionbots
+    from .config import Layout
+    from .remote import open_ids
+
+    try:
+        if int(TelegramAPI(old_token, opener).get_me().get("id", 0)) == new_bot:
+            return  # the same bot with a new token: its session bots stay its own
+    except ChannelError:
+        pass  # the old token no longer works: nothing can be done with its bots but forget them
+    if not sessionbots.bots(store):
+        return
+    open_now = open_ids(Layout(store.dir.parent))
+    try:
+        _retired, kept = sessionbots.retire(store, lambda s: s in open_now, opener, token=old_token)
+    except ChannelError:
+        _retired, kept = [], [b for b in sessionbots.bots(store) if b.session in open_now]
+        sessionbots.forget(store, keep=kept)
+    if kept:
+        raise ChannelError(f"a remote session still talks through @{kept[0].username}: bring it back before you "
+                           f"change the cactus bot")
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:
@@ -261,7 +307,21 @@ def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECO
 
 
 SECRET_HELP = ("create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
-               "you. It is kept in ~/.cactus/channel/ (0600), never in the config file.")  # nosec B105: help text
+               "you. For remote sessions, also turn on its Bot Management Mode (BotFather's Mini App, Bot "
+               "Settings). The token is kept in ~/.cactus/channel/ (0600), never in the config file, and never "
+               "leaves this computer.")  # nosec B105: help text
+
+
+def _lease(*args: Any, **kwargs: Any) -> Any:
+    from .sessionbots import lease
+    return lease(*args, **kwargs)
+
+
+def _release(*args: Any, **kwargs: Any) -> Any:
+    from .sessionbots import release
+    return release(*args, **kwargs)
+
 
 PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106
-                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish)
+                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish,
+                    lease=_lease, release=_release)

@@ -883,13 +883,21 @@ class RemoteHost:
     # --- signing in on the mobile device ---------------------------------------------
 
     def ask_signin(self, why: str) -> None:
-        """The companion's link for this session (it carries no secret: only the shared key makes it valid)."""
+        """
+        Where the session's Sign in button is: in the cactus chat, which only
+        the computer writes to (this bot cannot open the companion with the
+        pairing in it), and its request as a code, which carries no secret.
+        """
         self.signin_asked = time.monotonic()
-        link = self.data["signin"]["link"]
+        signin = self.data["signin"]
+        cactus = f"@{signin['chat_bot']}" if signin.get("chat_bot") else "your cactus chat"
         self.send(message(f"cactus · {self.workspace.name}: {why}.",
-                          f"Open the companion: {link}",
-                          "No phrase of yours there: close it. Sign in, then send here the text it gives you "
-                          "(cactus-signin:...), never the address that does not load (127.0.0.1).",
+                          f"In your cactus chat ({cactus}), tap Sign in under this session's message "
+                          f"({self.data['id']}). The companion opens with your phrase; without it, close it.",
+                          "Sign in, then send here the text it gives you (cactus-signin:...), never the address "
+                          "of the page that does not load.",
+                          f"No button there? Open Companion from that chat's menu and paste this request: "
+                          f"{signin['request']}",
                           CHAT_RULES))
 
     def misplaced(self, event: Event) -> bool:
@@ -1348,12 +1356,14 @@ class RemoteHost:
         except Exception:
             traceback.print_exc()
         result, left_out = self.commit_result()
-        self.wipe_secrets()
-        self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
-                         last_reply=self.last_reply[:4000])
+        # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
+        # session bot's token, after which this chat can no longer be written.
         self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
                   + ("Its work is on its way to your computer." if not shutdown else
                      "Its work waits on the instance, stopped: Bring back from your computer."))
+        self.wipe_secrets()
+        self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
+                         last_reply=self.last_reply[:4000])
         if shutdown:
             self.shutdown()
 
@@ -1367,10 +1377,10 @@ class RemoteHost:
             traceback.print_exc()
         # Whatever the agent did before the failure is kept, to be brought back.
         result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
+        self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance stops; what was done "
+                  f"comes back with Bring back.")  # before "failed", as in finish
         self.wipe_secrets()
         self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])
-        self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance stops; what was done "
-                  f"comes back with Bring back.")
         self.shutdown()
 
     def shutdown(self) -> None:

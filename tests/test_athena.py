@@ -209,6 +209,7 @@ class TestCollectAthena:
             profiles=["dev"], accounts=["123456789012"],
             regions={"dev": "eu-west-1"},
             access_key_ids=["ASIASESSION00000"], access_keys={"dev": ["ASIASESSION00000"]},
+            role_session_name="session-0123456789abcdef",
         )
 
     def logging_account(self):
@@ -223,13 +224,13 @@ class TestCollectAthena:
             "eventid": "e1", "eventtime": "2026-09-22T01:00:00Z", "eventsource": "s3.amazonaws.com",
             "eventname": "CreateBucket", "awsregion": "eu-west-1", "readonly": "false",
             "recipientaccountid": "123456789012", "source_identity": "jane.doe",
-            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-0123456789abcdef",
+            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-0123456789abcdef",
         }
         assume_row = {
             "eventtime": "2026-09-22T00:59:00Z",
             "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe",
             "principal_id": "AROA1:jane.doe",
-            "requestparameters": '{"roleSessionName": "claude-0123456789abcdef"}',
+            "requestparameters": '{"roleSessionName": "session-0123456789abcdef"}',
             "responseelements": '{"credentials": {"accessKeyId": "ASIASESSION00000"}}',
             "source_identity": "jane.doe",
         }

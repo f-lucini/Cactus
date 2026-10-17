@@ -20,7 +20,6 @@ from cactus.config import (
     parse_permission_args,
     read_active_org,
     session_roles,
-    split_profile_prefix,
 )
 from cactus import timeline
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
@@ -112,12 +111,12 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         ValueError: an option or the config is invalid.
     """
     workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
-    no_aws = wants_no_aws(request.all_permissions, bool(request.no_aws))
+    no_aws = wants_no_aws(request.permissions, bool(request.no_aws))
     # The organization chosen in Settings applies here exactly as it does to
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
-    profiles, permissions = parse_permission_args([] if no_aws else request.all_permissions)
-    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.all_permissions,
+    profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
+    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions,
                                               bool(request.no_role))
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
@@ -140,7 +139,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     keep_git_tokens(config, request)
 
     options = start_options(
-        str(workspace), permissions=request.all_permissions, no_aws=no_aws or None,
+        str(workspace), permissions=request.permissions, no_aws=no_aws or None,
         policy_files=request.policy_files,
         roles=request.roles, no_role=request.no_role or None, region=request.region,
         ask_access=request.ask_access,
@@ -183,45 +182,9 @@ def keep_git_tokens(config: Config, request: StartSessionRequest) -> None:
         config.keep_git_tokens([*request.git_credentials, *(t.host for t in request.git_tokens)])
 
 
-def restart_options(meta: SessionMetadata) -> tuple[dict[str, Any], bool]:
-    """
-    What to start a session again with: the options recorded at its start,
-    or - for a session older than the record - the profiles, managed policies
-    and roles reconstructed from its metadata (inline files, region and the
-    other flags cannot be recovered and fall back to the config).
-
-    Returns:
-        (options, reconstructed).
-    """
-    if meta.start_options and meta.start_options.get("workspace"):
-        return with_profile_roles(dict(meta.start_options)), False
-    permissions: list[str] = []
-    for profile in meta.profiles:
-        managed = (meta.session_policies.get(profile) or {}).get("managed") or []
-        role_arn = meta.roles.get(profile)
-        head = f"{profile}:{role_arn.rsplit('/', 1)[-1]}" if role_arn else profile
-        permissions += [f"{head}={arn}" for arn in managed] or [head]
-    return start_options(meta.workspace_path or "", permissions=permissions), True
-
-
-def with_profile_roles(options: dict[str, Any]) -> dict[str, Any]:
-    """
-    A record from before `-p PROFILE:ROLE`: its `-r PROFILE=ROLE` entries,
-    which -r no longer takes, become that profile's `:ROLE` in `permissions`.
-    """
-    roles = options.get("roles") or []
-    named = dict(split_profile_prefix(r) for r in roles if split_profile_prefix(r)[0] is not None)
-    if not named:
-        return options
-    def with_role(permission: str) -> str:
-        head, sep, rest = permission.partition("=")
-        role = named.get(head)
-        return f"{head}:{role}{sep}{rest}" if role and ":" not in head and not permission.endswith("/n") else permission
-    options["permissions"] = [with_role(p) for p in options.get("permissions") or []]
-    options["roles"] = [r for r in roles if split_profile_prefix(r)[0] is None]
-    if not options["roles"]:
-        del options["roles"]
-    return options
+def restart_options(meta: SessionMetadata) -> dict[str, Any]:
+    """What to start a session again with: the options recorded at its start."""
+    return dict(meta.start_options or {})
 
 
 @router.post(
@@ -230,8 +193,7 @@ def with_profile_roles(options: dict[str, Any]) -> dict[str, Any]:
     status_code=status.HTTP_202_ACCEPTED,
     summary="Start a finished session again",
     description="Starts a new session on the same workspace with the options the given session was started "
-                "with (its `start_options`), or, for older sessions, with the profiles, policies and roles "
-                "recorded in its metadata. Returns the new session ID immediately.",
+                "with (its `start_options`). Returns the new session ID immediately.",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid options, or the workspace is gone"},
         404: {"model": ErrorResponse, "description": "Session not found"},
@@ -243,7 +205,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
     meta = get_session_manager().get_metadata(session_id)
     if meta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
-    options, reconstructed = restart_options(meta)
+    options = restart_options(meta)
     if not options.get("workspace"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Session {session_id} has no workspace recorded")
     options["create_workspace"] = bool(request and request.create_workspace)
@@ -251,7 +213,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
         start_request = StartSessionRequest(**options)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
-    return {**_start(start_request), "restarted_from": session_id, "reconstructed": reconstructed}
+    return {**_start(start_request), "restarted_from": session_id}
 
 
 @router.post(
@@ -267,7 +229,7 @@ def continue_remote(session_id: str, request: ContinueRemoteRequest) -> dict:
     meta = get_session_manager().get_metadata(session_id)
     if meta is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
-    options, _reconstructed = restart_options(meta)
+    options = restart_options(meta)
     if not options.get("workspace"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Session {session_id} has no workspace recorded")
     options.update({"remote": True, "task": request.task, "continue_session": session_id, "launch_ide": False})

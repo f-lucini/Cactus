@@ -118,8 +118,9 @@ def fake_docker(monkeypatch):
     """
     Replace every docker CLI call with an in-memory fake.
 
-    Records the commands issued and simulates one container labelled with the
-    workspace path given via `fake_docker.container_for(path)`.
+    Records the commands issued and simulates one container labelled, as
+    cactus labels it (WORKSPACE_LABEL), with the workspace given via
+    `fake_docker.container_for(path)`.
     """
     import subprocess
 
@@ -131,11 +132,11 @@ def fake_docker(monkeypatch):
             self.networks: set[str] = set()
             self.internal: set[str] = set()  # created with --internal
             self.started: list[str] = []  # names given to `docker run -d`
-            self.containers: dict[str, str] = {}  # label path -> container id
+            self.containers: dict[str, str] = {}  # label value (the workspace's hash) -> container id
             self.available = True
 
         def container_for(self, workspace_path: str, container_id: str = "abc123def456") -> None:
-            self.containers[workspace_path] = container_id
+            self.containers[devcontainer.workspace_hash(workspace_path)] = container_id
 
         def __call__(self, *args: str, **kwargs) -> subprocess.CompletedProcess:
             self.calls.append(list(args))

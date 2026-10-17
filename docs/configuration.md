@@ -57,10 +57,10 @@ See [Permission requests](permission-requests.md).
 |---|---|---|
 | `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | `claude-code`, `codex`, both (`[claude-code, codex]`, the first is the primary), or `none`: the [editor's own AI](agents-and-editors.md#the-editors-own-ai). CLI: `--agent` |
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
-| `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent (old name `claude_profile`). See [Agent sign-in](sign-in.md) |
+| `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent. See [Agent sign-in](sign-in.md) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview in VS Code; `-ms-vscode.live-server` leaves Live Preview out ([how](container.md#leaving-out-a-built-in-one)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md); `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
-| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image (old name `claude_cli`) |
+| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image |
 
 **`models`**: the model and the reasoning effort each agent starts with, by agent (`claude-code`, `codex`, `kiro`, `cursor`), each optional:
 
@@ -157,7 +157,8 @@ See [Network access](egress.md) and [Git security](git.md).
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code; `false` turns it off |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
-| `channel.companion` | none | The companion's Mini App link (`https://t.me/<bot>/<app>`, from BotFather): where remote sessions ask for your AWS sign-in (`remote.mobile_signin`) |
+
+The companion's page (for `remote.mobile_signin`) is hosted by cactus in the account of `remote.profile`, not set here: [Telegram](telegram.md#the-companion-signing-in-on-your-mobile-device).
 
 ## 9. Advanced
 
@@ -190,5 +191,5 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | The folders' shadow repositories (remote sessions' snapshots and results) | Never |
-| `channel/` | The Telegram bot's token, pairing and authenticator seed; the companion's pairing key | Never (a remote session's instance gets a copy, in memory) |
+| `channel/` | Your cactus bot's token and pairing, the session bots it made (`session-bots.json`), the authenticator seed, the companion's pairing key, and where its page is hosted (`companion-page.json`) | Never (a remote session's instance gets its own bot's token and the seed, in memory) |
 | `analyzer-token`, `notifications.jsonl`, `update-check.json` | Optional analysis token; notifications; the last check for a new release | Never |

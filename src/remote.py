@@ -41,8 +41,9 @@ The session's AWS credentials, two ways (`remote.credentials`):
   `remote.mobile_signin` (off unless set), before they end the session asks for an IAM
   Identity Center sign-in on the user's mobile device, in the Telegram
   companion (companion.py), and gets a token of its own, renewed while that
-  sign-in lasts and logged out at its end. The computer sends a request only
-  the paired companion accepts, and the key its reply is sealed with.
+  sign-in lasts and logged out at its end. The computer sends, from the
+  cactus bot, a Sign in button with a request only the paired companion
+  accepts, and the instance the key its reply is sealed with.
 - `role`: nothing of the user's: the instance's role (cactus setup remote) is
   trusted by the cactus role of each account (cactus setup --remote),
   with no end and no sign-in; the computer says each session's account and
@@ -53,8 +54,9 @@ What else it gets: in its home directory (encrypted EBS) the cactus package,
 the session's config (dataclasses as JSON, with the computer's file paths
 replaced), the inline policy files and the folder's snapshot (shadow.py); in
 /run/cactus/<id> (memory only) the git tokens, an editor CLI's API key, the
-channel's token, pairing and authenticator seed. The agent's login goes to
-its home on the volume while the session runs.
+token and pairing of the session's own bot (sessionbots.py: never the cactus
+bot's, which stays here) and the authenticator seed. The agent's login goes
+to its home on the volume while the session runs.
 
 When it ends (the agent idle for `remote.idle_minutes`, `remote.max_hours`,
 /stop), the instance commits the folder, deletes the secrets and stops
@@ -208,6 +210,8 @@ class RemoteState:
     endpoint: Optional[str] = None  # the VPC's EC2 Instance Connect Endpoint
     endpoint_rule: Optional[list[str]] = None  # Resources.endpoint_rule: removed with the instance
     session_key: Optional[str] = None  # a disk key of this session's own: deleted with its instance
+    bot_id: Optional[int] = None  # its session bot (sessionbots.py), re-keyed and freed once its work is back
+    bot: Optional[str] = None
     nat: bool = False  # it needs the NAT gateway of cactus's private network, made at its start
     user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
@@ -861,17 +865,6 @@ def session_key(directory: Path, run: Callable[..., subprocess.CompletedProcess]
     return key.with_suffix(".pub").read_text(encoding="utf-8").strip()
 
 
-def endpoint_of(ec2: Any, instance_id: str) -> str:
-    """The EC2 Instance Connect Endpoint of an instance's VPC (a state saved before it was remembered)."""
-    instance = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
-    found = [e["InstanceConnectEndpointId"] for e in ec2.describe_instance_connect_endpoints(
-        Filters=[{"Name": "vpc-id", "Values": [instance["VpcId"]]}]).get("InstanceConnectEndpoints", [])
-        if e.get("State") == "create-complete"]
-    if not found:
-        raise RemoteError(f"the VPC of {instance_id} has no EC2 Instance Connect Endpoint any more")
-    return found[0]
-
-
 class Connection:
     """
     ssh and git to the instance: a tunnel through the VPC's EC2 Instance
@@ -1185,10 +1178,16 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    options: dict[str, Any], profiles: list[str], staging: Path,
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
                    identities: Optional[dict[str, tuple[str, str]]] = None,
-                   handoff: Optional["Handoff"] = None) -> Bundle:
-    """Everything the instance gets, in two staging directories."""
+                   handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
+                   say: Callable[[str], None] = print) -> Bundle:
+    """
+    Everything the instance gets, in two staging directories. `channel_lease`:
+    the session's own bot (sessionbots.Lease), whose files are all of the
+    channel the instance gets, with the authenticator's seed. `aws`: the
+    session of remote.profile, where the companion's page is hosted.
+    """
     from .agents import AUTH_LOGIN
-    from .channel import TOTP_SEED_FILE, ChannelError, ChannelStore, provider
+    from .channel import TOTP_SEED_FILE, ChannelStore
     from .session import source_identity_for
     from .login import has_login, refresh_shared_login
 
@@ -1221,20 +1220,17 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         full_config = botocore.session.get_session().full_config
 
     if config.channel.enabled:
-        store = ChannelStore(layout.channel)
-        try:
-            service = provider(config.channel.type)
-        except ChannelError as e:
-            raise RemoteError(str(e)) from e
-        files = store.files(service)
-        if not store.paired(service):
-            raise RemoteError(f"channel.type is {service.type} but it is not paired: cactus channel setup")
-        if config.channel.totp and TOTP_SEED_FILE not in files:
+        if channel_lease is None:
+            raise RemoteError("the channel is on but the session has no bot of its own")
+        seed = ChannelStore(layout.channel).totp_seed_file()
+        if config.channel.totp and seed is None:
             raise RemoteError("channel.totp is on but no authenticator was set up: cactus channel setup --totp")
         target = bundle.secret / "channel"
         target.mkdir(mode=0o700)
-        for name, path in files.items():
-            shutil.copyfile(path, target / name)
+        for name, content in channel_lease.files.items():
+            _write_bytes(target / name, content)
+        if seed is not None:
+            shutil.copyfile(seed, target / TOTP_SEED_FILE)
 
     agent_name = remote_agent(config)
     native = NATIVE_CLIS.get(agent_name)
@@ -1273,7 +1269,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     ends_by = started + timedelta(hours=remote.max_hours)
     signin = None
     if profiles and mobile_signin_on(config, layout):
-        signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by)
+        signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by,
+                                            channel_lease.bot.username, session=aws, say=say)
         _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
@@ -1289,14 +1286,15 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "agent": agent_name,
         "task": task,
         "config": encode(session_config),
-        "options": {**options, "remote": remote_id},
+        # As the Web UI's start takes them (`remote` a flag), so Start again of its record starts a remote session.
+        "options": {**options, "remote": True, "remote_id": remote_id},
         "profiles": list(dict.fromkeys([*profiles, *exported])),
         "credentials": remote.credentials,
         # The role way: the account of each session profile and the user it is for (the source identity),
         # which the instance's role cannot tell.
         "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
         "role_identities": {p: source_identity_for(arn) for p, (_a, arn) in identities.items()} if role_way else {},
-        # The mobile device's sign-in: the companion's link for this session, and what the sign-in must give.
+        # The mobile device's sign-in: where its Sign in button is, its request, and what the sign-in must give.
         "signin": signin,
         "regions": regions,
         "saved": saved,
@@ -1362,39 +1360,44 @@ def mobile_signin_on(config: Config, layout: Layout) -> bool:
     `remote.mobile_signin`: off unless set, the safer default: a session
     that ends with the credentials it was given carries no token that
     reaches every account of the user's Identity Center. The user way only;
-    set, it needs the companion (channel.companion, paired).
+    set, it needs Telegram and the companion, hosted and paired.
     """
     from .companion import Pairing
+    from .remotesetup import hosted_page
 
     remote = config.remote
     if remote.credentials != "user" or not remote.mobile_signin or config.no_aws:
         return False
-    ready = config.channel.enabled and bool(config.channel.companion) and Pairing.load(layout.channel) is not None
-    if not ready:
-        raise RemoteError("remote.mobile_signin needs the Telegram companion: channel.type, channel.companion, "
-                          "and its pairing (cactus channel companion, or Settings › Mobile)")
-    return ready
+    if not (config.channel.enabled and hosted_page(layout) and Pairing.load(layout.channel) is not None):
+        raise RemoteError("remote.mobile_signin needs the companion: pair it (Settings › Mobile, or cactus channel "
+                          "companion), which also hosts its page")
+    return True
 
 
 def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], full_config: dict[str, Any],
-                          identities: dict[str, tuple[str, str]],
-                          ends_by: datetime) -> tuple[dict[str, Any], bytes]:
+                          identities: dict[str, tuple[str, str]], ends_by: datetime,
+                          session_bot: str, session: Any = None,
+                          say: Callable[[str], None] = print) -> tuple[dict[str, Any], bytes]:
     """
-    `remote.mobile_signin`: the session's request to the companion (a link
-    only the paired companion accepts, until the session's end) and the key
-    its reply is sealed with, which only this instance gets. Every profile
-    signs in with the same IAM Identity Center, one the companion was paired
-    for.
+    `remote.mobile_signin`: the session's request to the companion (only the
+    paired companion accepts it, until the session's end; the reply goes to
+    `session_bot`'s chat) and the key its reply is sealed with, which only
+    this instance gets. Every profile signs in with the same IAM Identity
+    Center, one the companion was paired for. The companion's page is checked
+    to be this release's first: its Sign in button is sent once the session runs.
     """
-    from .companion import CompanionError, Pairing, check_two_bots, request_link, request_payload, session_key, sso_of
+    from .channel import ChannelError, ChannelStore, provider
+    from .companion import Pairing, request_payload, session_key, sso_of
+
+    from .remotesetup import SetupError, companion_page
 
     pairing = Pairing.load(layout.channel)
-    if pairing is None or not config.channel.companion:
-        raise RemoteError("the companion is not set up: set channel.companion and pair it (cactus channel "
-                          "companion, or Settings › Mobile)")
+    if pairing is None:
+        raise RemoteError("the companion is not paired: Settings › Mobile, or cactus channel companion")
     try:
-        check_two_bots(config.channel.companion, pairing.bot)
-    except CompanionError as e:
+        page_url = companion_page(layout, config, say, session=session)  # this release's page, sent again if not
+        cactus = ChannelStore(layout.channel).pairing(provider(config.channel.type))
+    except (SetupError, ChannelError) as e:
         raise RemoteError(str(e)) from e
     signs_in: dict[str, dict[str, str]] = {}
     for profile in profiles:
@@ -1412,12 +1415,79 @@ def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], f
         raise RemoteError(f"the companion was paired before {portal[0]} was in your AWS config: pair it again "
                           f"(cactus channel companion)")
     nonce = secrets.token_bytes(16)
-    payload = request_payload(pairing.key, nonce, ends_by, pairing.portals.index(portal))
-    data = {"link": request_link(config.channel.companion, payload), "nonce": b64u(nonce),
+    payload = request_payload(pairing.key, nonce, ends_by, pairing.portals.index(portal), session_bot)
+    data = {"request": payload, "page": page_url, "chat_bot": cactus.bot if cactus else "",
+            "nonce": b64u(nonce),
             "start_url": portal[0], "region": portal[1],
             "profiles": {p: {"account": s["account"], "role": s["role"]} for p, s in signs_in.items()},
             "identities": {p: arn for p, (_a, arn) in identities.items() if p in signs_in}}
     return data, session_key(pairing.key, nonce)
+
+
+def lease_bot(config: Config, layout: Layout, state: "RemoteState", say: Callable[[str], None]) -> Any:
+    """
+    The session's own bot (sessionbots.py), with the channel on: its token is
+    the only one of the channel's the instance gets. Recorded in the state, so
+    the bot is freed and re-keyed when the work is back (`release_bot`).
+    """
+    from .channel import ChannelError, ChannelStore, provider
+
+    if not config.channel.enabled:
+        return None
+    store = ChannelStore(layout.channel)
+    try:
+        service = provider(config.channel.type)
+        if not store.paired(service):
+            raise RemoteError(f"channel.type is {service.type} but it is not paired: cactus channel setup")
+        if service.lease is None:
+            raise RemoteError(f"{service.title} has no conversation of its own for a remote session")
+        found = service.lease(store, state.id, Path(state.workspace).name,
+                              busy=lambda other: other in open_ids(layout), say=say)
+    except ChannelError as e:
+        raise RemoteError(str(e)) from e
+    state.bot_id, state.bot = found.bot.id, found.bot.username
+    state.save(layout)
+    say(f"  Its chat: @{found.bot.username}, a bot of its own, with a token new for this session.")
+    return found
+
+
+def open_ids(layout: Layout) -> set[str]:
+    """The remote sessions of this computer that may still be running."""
+    return {s.id for s in list_states(layout) if s.status in OPEN_STATUSES}
+
+
+def release_bot(layout: Layout, state: "RemoteState", say: Callable[[str], None]) -> None:
+    """The session's bot back in the pool, its token replaced: the instance's copy stops working."""
+    from .channel import ChannelError, ChannelStore, provider
+
+    if state.bot_id is None:
+        return
+    try:
+        service = provider("telegram")
+        rotated = bool(service.release and service.release(ChannelStore(layout.channel), state.bot_id, state.id))
+    except ChannelError:
+        rotated = False
+    if not rotated:
+        say(f"@{state.bot}: its token could not be replaced now; it is, before the bot's next session.")
+    state.bot_id = None
+    state.save(layout)
+
+
+def send_signin_button(layout: Layout, signin: dict[str, Any], remote_id: str, workspace: str,
+                       say: Callable[[str], None]) -> None:
+    """The session's Sign in button, in the cactus chat: only the cactus bot opens the companion."""
+    from .channel import ChannelError, ChannelStore
+    from .companion import send_signin_button as send
+    from .sessionbots import cactus_bot
+
+    try:
+        api, pairing = cactus_bot(ChannelStore(layout.channel))
+        send(api, pairing.chat, signin["page"], signin["request"], remote_id, workspace)
+    except ChannelError as e:
+        say(f"  Note: the Sign in button could not be sent ({e}): when the session asks, its chat gives the "
+            f"request as a code to paste in the companion.")
+        return
+    say(f"  Its Sign in button is in your cactus chat (@{signin.get('chat_bot', '')}), for when it asks.")
 
 
 # --- start, fetch, destroy -------------------------------------------------------------
@@ -1685,7 +1755,8 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
                 "ask": "file edits without asking; any other tool call asked on your mobile device",
                 "edits": "file edits without asking"}[permissions]
              + ", inside the container)" + (", experimental: its tool calls are not recorded" if native else ""),
-             "Channel: " + (f"{channel.type}; agent's replies {'on' if channel.agent_replies else 'off'}; high-risk "
+             "Channel: " + (f"{channel.type}, a bot of the session's own; agent's replies "
+                            f"{'on' if channel.agent_replies else 'off'}; high-risk "
                             f"requests {approvals}; voice {'on' if channel.voice else 'off'}" if channel.enabled
                             else "none: the agent works alone, and its requests are refused"),
              "Network out of the container: " + (f"allowlist ({len(config.egress.allow)} hosts of yours, and the "
@@ -1726,11 +1797,6 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
             raise RemoteError(str(e)) from e
     mobile = mobile_signin_on(config, layout)
     permissions = agent_permissions_of(config)
-    if config.channel.enabled:
-        busy = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.channel]
-        if busy:
-            raise RemoteError(f"remote session {busy[0].id} still has the channel (one reader per bot): bring it "
-                              f"back first (cactus stop {busy[0].workspace})")
     check_tools()
     ws_hash = workspace_hash(str(workspace))
     lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native))
@@ -1801,7 +1867,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         from .diskkey import DiskKeyError, disk_key
         try:
             key, own_key = disk_key(session, remote.disk_key, say, record=layout.remote / "disk-keys.json",
-                                    remote_id=remote_id)
+                                    remote_id=remote_id, spot=remote.spot)
         except DiskKeyError as e:
             raise RemoteError(str(e)) from e
         if own_key:
@@ -1812,8 +1878,10 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
         identities = profile_identities(profiles)
+        channel_lease = lease_bot(config, layout, state, say)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
-                                instance_account=instance_account, identities=identities, handoff=handoff)
+                                instance_account=instance_account, identities=identities, handoff=handoff,
+                                channel_lease=channel_lease, aws=session, say=say)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
@@ -1870,9 +1938,11 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
                                                     f"(cactus stop {workspace})"}
         if status.get("status") == "failed":
             raise RemoteError(f"the session did not start on the instance: {status.get('error', 'see host.log')}")
+        if bundle.data.get("signin"):
+            send_signin_button(layout, bundle.data["signin"], remote_id, workspace.name, say)
         say(f"Remote session {remote_id} is running. You can close this computer"
-            + (f": the agent's replies come on {config.channel.type}, and you answer there." if config.channel.enabled
-               else "; the agent works alone (no channel), and its requests are refused."))
+            + (f": the agent's replies come in your chat with @{state.bot}, and you answer there."
+               if config.channel.enabled else "; the agent works alone (no channel), and its requests are refused."))
         say(f"Back here: cactus stop {workspace}")
         return state
     except BaseException as e:
@@ -1880,6 +1950,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         state.error = "interrupted on the computer" if interrupted else str(e)[:500]
         if state.instance_id is None:
             state.status = STATUS_FAILED
+            release_bot(layout, state, say)
             try:
                 release_endpoint_rule(layout, state)
                 release_session_resources(layout, state, say=say, retire_key=True)
@@ -2009,7 +2080,8 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     else:
         check_user_data(ec2, state)
     wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-    state.endpoint = state.endpoint or endpoint_of(ec2, state.instance_id)
+    if not state.endpoint:
+        raise RemoteError(f"remote session {remote_id} has no EC2 Instance Connect Endpoint in its state")
     connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
                             state.endpoint)
     connection.prepare()
@@ -2074,6 +2146,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     state.status = STATUS_FETCHED
     state.fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
+    release_bot(layout, state, say)  # the session is over: its bot is re-keyed, so the instance's copy is worthless
     # Everything is here: the NAT gateway (no session needing it) goes, and the instance stops at once rather
     # than at the fetch's time limit (its disk stays, with the work, until Terminate).
     try:
@@ -2212,6 +2285,7 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
         say(f"The SSH rule added to the endpoint's security group stays for now ({type(e).__name__}): Clean up "
             f"removes it.")
     shutil.rmtree(layout.remote_dir(remote_id) / "ssh", ignore_errors=True)
+    release_bot(layout, state, say)
     state.status = STATUS_DESTROYED
     state.destroyed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
@@ -2227,7 +2301,8 @@ def destroy(layout: Layout, remote_id: str, session: Any = None, say: Say = prin
 class Leftover:
     """Something cactus made in the instances' account and keeps: what it is, what it costs, whether it can go now."""
 
-    kind: str  # "instance", "endpoint-rule", "nat", "endpoint", "security-group", "image", "disk-key", "network"
+    kind: str  # "instance", "endpoint-rule", "nat", "endpoint", "security-group", "image", "disk-key", "network",
+    # "companion"
     id: str
     detail: str
     cost: str = ""  # "" when it costs nothing
@@ -2345,6 +2420,14 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
             elif used:
                 item.removable, item.why_kept = False, f"{len(used)} disk(s) still use it ({', '.join(used[:3])})"
             found.append(item)
+    from .deploy import COMPANION_STACK, companion_url
+
+    page = companion_url(session)
+    if page:
+        busy = sorted(open_ids(layout))
+        found.append(Leftover("companion", COMPANION_STACK, f"the companion's page, {page} (S3 bucket, CloudFront)",
+                              cost="cents a month at most", removable=not busy,
+                              why_kept=f"remote session {busy[0]} may still ask for a sign-in" if busy else ""))
     network = network_of(record)
     if network:
         found.append(Leftover("network", network["vpc"], f"cactus's {network.get('kind')} network (VPC, subnets, "
@@ -2380,10 +2463,15 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
         record.pop(name, None)
         save()
 
+    from .deploy import SetupError as StackError
+
     def attempt(item: Leftover, action: Callable[[], Any], done: str) -> None:
         try:
             action()
             say(f"{item.id}: {done}")
+        except StackError as e:  # the companion's stack: CloudFormation said why
+            item.why_kept = str(e)[:300]
+            kept.append(item)
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
             item.why_kept = ("still in use: Clean up again in a few minutes" if code == "DependencyViolation"
@@ -2416,6 +2504,17 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
     for item in [i for i in found if i.removable and i.kind == "image"]:
         attempt(item, lambda i=item: remove_image(ec2, record["image"]) or forget("image"),
                 "deregistered, its snapshot deleted")
+    for item in [i for i in found if i.removable and i.kind == "companion"]:
+        def remove_page() -> None:
+            from .deploy import remove_companion
+            from .remotesetup import forget_page, hosted_page
+
+            remove_companion(session)
+            hosted = hosted_page(layout)
+            if hosted and hosted["account"] == session.client("sts").get_caller_identity()["Account"]:
+                forget_page(layout)  # the next pairing or Set up hosts it again; the device's pairing stays
+            forget("companion")
+        attempt(item, remove_page, "deleted (its bucket and CloudFront distribution)")
     for state in list_states(layout):
         if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED):
             item = next((i for i in found if i.kind == "session-key" and i.id == state.session_key), None)

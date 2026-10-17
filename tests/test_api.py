@@ -631,7 +631,7 @@ class TestOriginAndHost:
         r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["prod=ProdRole"]})
         assert r.status_code == 400 and "-p prod:ProdRole" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
-        assert r.status_code == 400 and "escalation_guard.level must be" in r.json()["detail"]
+        assert r.status_code == 400 and "escalation_guard must be one of" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "tools": ["jq; rm -rf /"]})
         assert r.status_code == 400 and "not a valid package name" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": "relative/path"})
@@ -988,7 +988,7 @@ class TestOriginAndHost:
         assert r.status_code == 202, r.text
         assert seen["config"].profiles == ["base"] and seen["options"]["org"] == ""
 
-    def test_restart_uses_the_recorded_options_or_reconstructs_them(self, client, monkeypatch, tmp_path, layout):
+    def test_restart_uses_the_recorded_options(self, client, monkeypatch, tmp_path, layout):
         from cactus.session import SessionMetadata, save_metadata
 
         seen = []
@@ -1005,32 +1005,25 @@ class TestOriginAndHost:
                       layout.session_dir("cactus-0000000000000001"))
         r = client.post("/api/sessions/cactus-0000000000000001/restart")
         assert r.status_code == 202, r.text
-        assert r.json()["session_id"] == "cactus-new" and r.json()["reconstructed"] is False
+        assert r.json()["session_id"] == "cactus-new" and "reconstructed" not in r.json()
         assert r.json()["restarted_from"] == "cactus-0000000000000001"
         assert seen[-1] == recorded
 
-        # A session from before the record: profiles, managed policies and roles come from its metadata.
+        # No recorded options: nothing is reconstructed from the rest of the record.
         save_metadata(SessionMetadata(
             session_id="cactus-0000000000000002", start_time="2026-01-02T00:00:00+00:00", workspace_path=str(ws),
-            profiles=["dev", "prod"], roles={"dev": "arn:aws:iam::1:role/DevRole", "prod": "arn:aws:iam::2:role/CactusAgentRole"},
-            session_policies={"dev": {"managed": ["arn:aws:iam::aws:policy/PowerUserAccess"]}, "prod": {"managed": []}},
+            profiles=["dev"], roles={"dev": "arn:aws:iam::1:role/DevRole"},
         ), layout.session_dir("cactus-0000000000000002"))
         r = client.post("/api/sessions/cactus-0000000000000002/restart", json={"create_workspace": False})
-        assert r.status_code == 202, r.text
-        assert r.json()["reconstructed"] is True
-        assert seen[-1]["permissions"] == ["dev:DevRole=arn:aws:iam::aws:policy/PowerUserAccess", "prod:CactusAgentRole"]
-        assert "roles" not in seen[-1]
+        assert r.status_code == 400 and "no workspace recorded" in r.json()["detail"]
 
-        # A record from before -p PROFILE:ROLE: its -r PROFILE=ROLE becomes the profile's :ROLE.
-        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly", "dev=poweruser", "prod"],
-                 "roles": ["Everyone", "dev=DevRole"]}
+        # Recorded options are taken as they are: a -r PROFILE=ROLE is refused, as on a new start.
+        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly"], "roles": ["dev=DevRole"]}
         save_metadata(SessionMetadata(session_id="cactus-0000000000000004", start_time="2026-01-04T00:00:00+00:00",
                                       workspace_path=str(ws), start_options=older),
                       layout.session_dir("cactus-0000000000000004"))
         r = client.post("/api/sessions/cactus-0000000000000004/restart")
-        assert r.status_code == 202, r.text
-        assert seen[-1]["permissions"] == ["dev:DevRole=readonly", "dev:DevRole=poweruser", "prod"]
-        assert seen[-1]["roles"] == ["Everyone"]
+        assert r.status_code == 400 and "-p dev:DevRole" in r.json()["detail"]
 
         # A workspace that is gone is created only on request, like --yes.
         gone = {**recorded, "workspace": str(tmp_path / "gone")}
@@ -1042,6 +1035,31 @@ class TestOriginAndHost:
         r = client.post("/api/sessions/cactus-0000000000000003/restart", json={"create_workspace": True})
         assert r.status_code == 202 and (tmp_path / "gone").is_dir()
         assert client.post("/api/sessions/cactus-0000000000000009/restart").status_code == 404
+
+    def test_restart_of_a_remote_session_starts_a_remote_one(self, client, monkeypatch, tmp_path, layout):
+        """The instance's record says remote and which instance: the new start is remote, on an instance of its own."""
+        from api.routes import remote as remote_routes
+        from cactus.session import SessionMetadata, save_metadata
+
+        seen = []
+        monkeypatch.setattr(sm_module._manager, "start_session", lambda *a, **k: pytest.fail("started locally"))
+        monkeypatch.setattr(remote_routes, "launch_job",
+                            lambda config, workspace, options, task, continue_session=None:
+                            seen.append((options, task, continue_session)) or {"remote_id": "r20300102-000000-abcdef"})
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        ws = tmp_path / "proj"
+        ws.mkdir()
+        recorded = {"workspace": str(ws), "remote": True, "remote_id": "r20300101-000000-abcdef", "task": "t"}
+        save_metadata(SessionMetadata(session_id="cactus-0000000000000005", start_time="2026-01-05T00:00:00+00:00",
+                                      workspace_path=str(ws), start_options=recorded),
+                      layout.session_dir("cactus-0000000000000005"))
+        r = client.post("/api/sessions/cactus-0000000000000005/restart")
+        assert r.status_code == 202, r.text
+        assert r.json() == {"remote_id": "r20300102-000000-abcdef", "restarted_from": "cactus-0000000000000005"}
+        options, task, continue_session = seen[-1]
+        assert task == "t" and continue_session is None
+        # launch_job is the remote start (the instance's record adds `remote` and its new id itself)
+        assert options["workspace"] == str(ws) and "remote_id" not in options
 
     def test_restart_after_a_start_that_left_no_record(self, client, monkeypatch, tmp_path, layout):
         """An expired SSO login fails the start before meta.json: Start again uses the record the server holds."""
@@ -1158,17 +1176,17 @@ class TestOriginAndHost:
         assert admin == ["AdministratorAccess"]
         assert not any("IAMFullAccess" in p["value"] for p in body["defaults"]["common_policies"])
 
-        r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}})
+        r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "agent_cli": True, "tools": ["jq"]}})
         assert r.status_code == 200, r.text
-        assert r.json()["profiles"] == ["dev-*"] and r.json()["agent_cli"] is True  # claude_cli, the older name, still read
+        assert r.json()["profiles"] == ["dev-*"] and r.json()["agent_cli"] is True
         assert r.json()["escalation_guard"] == {"level": "medium"} and r.json()["tools"] == ["jq"]
-        assert r.json()["file_data"] == {"profiles": ["dev-*"], "escalation_guard": "medium", "claude_cli": True, "tools": ["jq"]}
+        assert r.json()["file_data"] == {"profiles": ["dev-*"], "escalation_guard": "medium", "agent_cli": True, "tools": ["jq"]}
         assert "profiles:\n- dev-*" in path.read_text()
 
         for bad, message in (
             ({"nope": 1}, "unknown keys: nope"),
-            ({"sandbox_context": True}, "obsolete keys"),
-            ({"escalation_guard": "extreme"}, "escalation_guard.level must be"),
+            ({"claude_cli": True}, "unknown keys: claude_cli"),  # agent_cli's earlier name: no longer read
+            ({"escalation_guard": "extreme"}, "escalation_guard must be one of"),
             ({"role_name": "bad role!"}, "role_name"),
         ):
             r = client.put("/api/config", json={"data": bad})

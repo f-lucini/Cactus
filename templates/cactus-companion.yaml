@@ -1,11 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  cactus companion (cactus setup remote --companion): the Telegram Mini App
-  that renews a remote session's AWS access from the user's mobile device.
-  Its two static files sit in a private bucket of this account, which only
-  this CloudFront distribution may read, served over HTTPS with a content
-  security policy. Nothing runs here: the page talks from the device to
-  IAM Identity Center's sign-in endpoints only.
+  cactus companion (Set up, remote.mobile_signin): the page of the cactus
+  bot's Mini App that renews a remote session's AWS access from the user's
+  mobile device. One static file in a private bucket of this account, which
+  only this CloudFront distribution may read, served over HTTPS. Nothing
+  runs here: the page talks from the device to IAM Identity Center's
+  sign-in endpoints only, and the computer checks it is this release's page
+  before every button that opens it.
 
 Resources:
   Bucket:
@@ -65,10 +66,12 @@ Resources:
     Properties:
       ResponseHeadersPolicyConfig:
         Name: !Sub 'cactus-companion-${AWS::StackName}-${AWS::Region}'
-        Comment: cactus companion - the page may load Telegram's script and talk to AWS only
+        Comment: cactus companion - framed by Telegram only
         SecurityHeadersConfig:
           ContentSecurityPolicy:
-            ContentSecurityPolicy: "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src https://*.amazonaws.com; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors https://*.telegram.org"
+            # The page's own policy (a meta tag) allows its inline script by its hash; this one adds what a meta
+            # tag cannot say, and restricts nothing it allows.
+            ContentSecurityPolicy: "frame-ancestors https://*.telegram.org; base-uri 'none'; form-action 'none'"
             Override: true
           ContentTypeOptions: {Override: true}
           ReferrerPolicy: {ReferrerPolicy: no-referrer, Override: true}
@@ -102,7 +105,7 @@ Resources:
 
 Outputs:
   Url:
-    Description: The companion's address, for BotFather's /newapp.
+    Description: The companion's address, which the cactus bot's buttons open.
     Value: !Sub 'https://${Distribution.DomainName}/'
   BucketName:
     Value: !Ref Bucket

@@ -159,14 +159,14 @@ export interface ChannelConfig {
   /** null: on when an authenticator app is set up. */
   totp: boolean | null;
   voice: boolean;
-  /** The companion's Mini App link (https://t.me/<bot>/<app>), for remote.mobile_signin. */
-  companion: string | null;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
   /** An authenticator app was set up (`cactus channel setup --totp`). */
   authenticator?: boolean;
   /** The companion was paired with this computer (`cactus channel companion`). */
   companion_paired?: boolean;
+  /** The session bots the cactus bot made (src/sessionbots.py), by username. */
+  session_bots?: string[];
 }
 
 /** budget: in the config file (null: no limit). */
@@ -244,7 +244,6 @@ export interface SessionStarted {
   options?: Partial<StartSessionOptions>;
   /** Set by /sessions/{id}/restart */
   restarted_from?: string;
-  reconstructed?: boolean;
 }
 
 export interface PathStat {
@@ -414,7 +413,7 @@ export type AnalysisEngine = 'claude' | 'codex' | 'bedrock';
 
 export interface AuthConfig {
   mode: AuthMode;
-  /** bedrock: host profile prepared for the agent, copied into the container's AWS config (was claude_profile). */
+  /** bedrock: host profile prepared for the agent, copied into the container's AWS config. */
   agent_profile: string | null;
   region: string | null;
   model: string | null;
@@ -477,7 +476,7 @@ export interface ConfigResponse {
   /** The agents the file names (Claude Code when none): a session with no agent analyses on their CLI. */
   config_agents?: string[];
   ide: string;
-  /** The agent's CLI baked into the image (was claude_cli). */
+  /** The agent's CLI baked into the image. */
   agent_cli: boolean;
   editor: string | null;
   extensions: string[];

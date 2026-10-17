@@ -233,7 +233,7 @@ class TestDockerCommand:
         token = tmp_path / "tok"
         token.write_text("sk-ant-api03-k")
         os.chmod(token, 0o600)
-        envelope = {"type": "result", "is_error": False, "result": "done", "structured_output": GOOD}
+        envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
         runner = FakeRunner([ok(json.dumps(envelope))])
 
         result = run_analysis("PROMPT", tmp_path / "prompt.txt", "img", token, runner=runner)
@@ -252,7 +252,7 @@ class TestDockerCommand:
         token = tmp_path / "tok"
         token.write_text("sk-ant-api03-k")
         os.chmod(token, 0o600)
-        envelope = {"is_error": False, "structured_output": GOOD}
+        envelope = {"is_error": False, "result": json.dumps(GOOD)}
         runner = FakeRunner([ok(json.dumps(envelope))])
         policy = analysis_policy(Config(egress=EgressConfig(analysis=True)))
         assert run_analysis("P", tmp_path / "p.txt", "img", token, runner=runner, egress=policy, model="haiku") == GOOD
@@ -273,7 +273,7 @@ class TestDockerCommand:
         os.utime(login, ns=(1_000, 1_000))
         work = tmp_path / "session"
         work.mkdir()
-        envelope = {"type": "result", "is_error": False, "result": "done", "structured_output": GOOD}
+        envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
         seen = {}
 
         def runner(command, env, timeout):
@@ -333,7 +333,7 @@ class TestDockerCommand:
     @staticmethod
     def refusing_runner(work, refused, tried):
         """The CLI on each login copy: logins whose access token is in `refused` get the API's 403."""
-        envelope = {"type": "result", "is_error": False, "result": "done", "structured_output": GOOD}
+        envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
 
         def runner(command, env, timeout):
             token = json.loads((work / "analysis-login" / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
@@ -445,8 +445,8 @@ class TestDockerCommand:
 
 
 class TestOutput:
-    def test_structured_output(self):
-        assert parse_output(json.dumps({"structured_output": GOOD, "is_error": False})) == GOOD
+    def test_result_text(self):
+        assert parse_output(json.dumps({"type": "result", "is_error": False, "result": json.dumps(GOOD)})) == GOOD
 
     def test_result_text_with_fences(self):
         text = "```json\n" + json.dumps(GOOD) + "\n```"
@@ -462,10 +462,11 @@ class TestOutput:
             ("not json", "not JSON"),
             ("[]", "not a JSON object"),
             (json.dumps({"is_error": True, "result": "Invalid API key"}), "Invalid API key"),
-            (json.dumps({"type": "result"}), "neither"),
+            (json.dumps({"type": "result"}), "no result"),
+            (json.dumps({"structured_output": GOOD}), "no result"),  # only the result text is read
             (json.dumps({"result": "just prose"}), "did not answer with a JSON object"),
             (json.dumps({"result": "{not json}"}), "not valid JSON"),
-            (json.dumps({"structured_output": {**GOOD, "extra": 1}}), "keys must be exactly"),
+            (json.dumps({"result": json.dumps({**GOOD, "extra": 1})}), "keys must be exactly"),
         ],
     )
     def test_rejects(self, stdout, match):
@@ -658,7 +659,7 @@ class TestOnBedrock:
         self.credentials(monkeypatch)
         work = tmp_path / "session"
         work.mkdir()
-        envelope = {"type": "result", "is_error": False, "structured_output": GOOD}
+        envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
         seen = {}
 
         def runner(command, env, timeout):

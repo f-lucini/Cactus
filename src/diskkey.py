@@ -15,15 +15,28 @@ stopped instance again with other user data. With this key:
   for an IAM Identity Center role, the user's own session name
   (`aws:userid` ends with it), so others with the same permission set are
   kept out too;
-- EC2's Spot service may use it, so an interrupted spot instance can start
-  again;
 - the account, through IAM, may only read it and schedule (or cancel) its
   deletion, never use it, change its policy or grant it: whoever the account
   allows can end its cost even when the user can no longer sign in, which
   makes the disk unreadable, as terminating the instance does anyway.
 
 Starting an instance whose volume uses the key needs kms:CreateGrant on it,
-so nobody else can start it again either.
+so nobody who is not the owner may start one from it either.
+
+**Spot and the residual risk.** A persistent spot instance is restarted by
+EC2's Spot service (its service-linked role), which must be able to use the
+key then (`allow_spot`, on when `remote.spot`). That standing access cannot
+be scoped to only this instance: a snapshot keeps the volume's encryption
+context (`aws:ebs:id`), so KMS cannot tell "restart this volume" from "read a
+snapshot of it". So with spot, a principal the account lets run spot EBS
+instances could have the Spot service read the disk. On demand
+(`remote.spot: false`) needs no such service access: the key is then a hard
+boundary only the owner crosses, and the instance is still brought back by
+the owner's own StartInstances. Either way the account's own admins are kept
+out of everything else (direct KMS use, CreateVolume, an on-demand launch);
+the design's rule stands: run the instances in an account only you control.
+CreateSnapshot by the account is possible (EC2's grant on the live volume
+makes it), but the snapshot is unreadable without the key.
 
 The computer remembers the keys it made (`record`): an alias it did not
 make the key of is refused, never adopted. Anyone in the account could make
@@ -84,18 +97,32 @@ def alias_for(found: dict[str, Any]) -> str:
     return ALIAS_PREFIX + re.sub(r"[^A-Za-z0-9/_-]", "-", found["label"])[:200]
 
 
-def key_policy(found: dict[str, Any]) -> dict[str, Any]:
-    """The key's policy: the owner may do anything with it, the Spot service use it, the account only delete it."""
+def key_policy(found: dict[str, Any], allow_spot: bool = True) -> dict[str, Any]:
+    """
+    The key's policy: the owner may do anything with it; with `allow_spot`,
+    EC2's Spot service-linked role may use it (to restart a persistent spot
+    instance); the account may only schedule its deletion. `allow_spot` is
+    off for on-demand instances, which need no service access (see the module
+    docstring on the residual spot risk).
+    """
     account, partition = found["account"], found["partition"]
     statements: list[dict[str, Any]] = [
         {"Sid": "TheOwner", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*",
          "Condition": found["conditions"]},
-        {"Sid": "SpotRestarts", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": USE_ACTIONS, "Resource": "*",
-         "Condition": {"StringEquals": {"aws:PrincipalAccount": account},
-                       "ArnEquals": {"aws:PrincipalArn": f"arn:{partition}:iam::{account}:{SPOT_ROLE}"}}},
         {"Sid": "TheAccountMayDeleteIt", "Effect": "Allow", "Principal": {"AWS": f"arn:{partition}:iam::{account}:root"},
          "Action": DELETE_ACTIONS, "Resource": "*"},
     ]
+    if allow_spot:
+        spot = {"StringEquals": {"aws:PrincipalAccount": account},
+                "ArnEquals": {"aws:PrincipalArn": f"arn:{partition}:iam::{account}:{SPOT_ROLE}"}}
+        # The AWS-documented least privilege for a service-linked role: the use actions, and CreateGrant only
+        # for an AWS resource (kms:GrantIsForAWSResource), so the role cannot hand the key to a principal.
+        statements[1:1] = [
+            {"Sid": "SpotRestartUse", "Effect": "Allow", "Principal": {"AWS": "*"},
+             "Action": [a for a in USE_ACTIONS if a != "kms:CreateGrant"], "Resource": "*", "Condition": spot},
+            {"Sid": "SpotRestartGrant", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:CreateGrant",
+             "Resource": "*", "Condition": {**spot, "Bool": {"kms:GrantIsForAWSResource": "true"}}},
+        ]
     return {"Version": "2012-10-17", "Statement": statements}
 
 
@@ -109,19 +136,22 @@ def _remembered(record: Optional[Path]) -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
-def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: bool = True) -> Optional[str]:
+def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: bool = True,
+           allow_spot: bool = True) -> Optional[str]:
     """
     The caller's kept disk key in the session's account and region: made
     when there is none (and remembered in `record`) unless `make` is off,
     its policy brought up to date when it differs. A key under the alias
     this computer did not make is refused. Returns its ARN, or None when
-    there is none and `make` is off.
+    there is none and `make` is off. `allow_spot`: the policy lets the Spot
+    service use the key (a kept key is shared, so it stays allowed once any
+    spot session may need it).
     """
     from botocore.exceptions import ClientError
 
     identity = session.client("sts").get_caller_identity()
     found = owner(identity["Arn"], identity["UserId"])
-    policy = key_policy(found)
+    policy = key_policy(found, allow_spot)
     kms = session.client("kms")
     alias = alias_for(found)
     where = f"{found['account']}/{session.region_name}/{alias}"
@@ -162,11 +192,12 @@ def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: 
         raise DiskKeyError(f"the disk key {alias}: {e}") from e
 
 
-def session_key(session: Any, remote_id: str, say: Any = print) -> str:
+def session_key(session: Any, remote_id: str, say: Any = print, allow_spot: bool = True) -> str:
     """
     A disk key for one session, with the same policy as a kept one and no
     alias (nothing to squat on): it costs only while the session's instance
-    exists, and `retire` schedules its deletion with it.
+    exists, and `retire` schedules its deletion with it. `allow_spot`: let
+    the Spot service use it (off for an on-demand session, which needs none).
     """
     from botocore.exceptions import ClientError
 
@@ -176,7 +207,7 @@ def session_key(session: Any, remote_id: str, say: Any = print) -> str:
     try:
         return session.client("kms").create_key(
             Description=f"cactus remote session {remote_id}: its disk, for {found['label']}",
-            KeyUsage="ENCRYPT_DECRYPT", KeySpec="SYMMETRIC_DEFAULT", Policy=json.dumps(key_policy(found)),
+            KeyUsage="ENCRYPT_DECRYPT", KeySpec="SYMMETRIC_DEFAULT", Policy=json.dumps(key_policy(found, allow_spot)),
             Tags=[{"TagKey": "cactus:remote", "TagValue": remote_id},
                   {"TagKey": "cactus:owner", "TagValue": found["label"][:256]}])["KeyMetadata"]["Arn"]
     except ClientError as e:
@@ -189,17 +220,18 @@ def retire(session: Any, arn: str) -> None:
 
 
 def disk_key(session: Any, setting: str, say: Any = print, record: Optional[Path] = None,
-             remote_id: Optional[str] = None) -> tuple[Optional[str], bool]:
+             remote_id: Optional[str] = None, spot: bool = True) -> tuple[Optional[str], bool]:
     """
     What the volume is encrypted with, and whether it is the session's own
     key: the user's kept key (Set up), else one for this session alone; a
-    key named in the config; or None (the account's).
+    key named in the config; or None (the account's). `spot`: whether the
+    key's policy lets EC2's Spot service use it (needed only for spot).
     """
     if setting == "account":
         return None, False
     if setting == "cactus":
-        kept = ensure(session, say, record, make=False)
+        kept = ensure(session, say, record, make=False, allow_spot=spot)
         if kept:
             return kept, False
-        return session_key(session, remote_id or "session", say), True
+        return session_key(session, remote_id or "session", say, allow_spot=spot), True
     return setting, False  # a key ARN or alias of the user's choosing

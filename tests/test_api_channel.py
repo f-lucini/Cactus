@@ -91,9 +91,22 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
         "sso_start_url": start, "sso_region": "eu-west-1", "sso_account_id": "111122223333",
         "sso_role_name": "Dev"}}}})())
     monkeypatch.setattr(routes.shutil, "which", lambda name: "/usr/bin/qrencode")
-    shown = []
+    shown, opened = [], []
     monkeypatch.setattr(routes, "_qr_svg", lambda text: shown.append(text) or "<svg/>")
+    from cactus import companion, sessionbots
+    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: ("api", Pairing(chat="42", user="42")))
+    monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: opened.append((chat, url)))
+    from cactus import remotesetup
+
+    def not_hosted(layout, config, say=print, make=False, session=None):
+        raise remotesetup.SetupError("the companion's page is not hosted yet: Set up")
+    monkeypatch.setattr(remotesetup, "companion_page", not_hosted)
+    refused = client.post("/api/channel/companion", json={})
+    assert refused.status_code == 409 and "Set up" in refused.json()["detail"]  # Set up hosts it, not this call
+    page = "https://d111111abcdef8.cloudfront.net/"
+    monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None: page)
     first = client.post("/api/channel/companion", json={}).json()
+    assert opened == [("42", page)]  # the cactus chat's button opens it
     assert first["created"] and first["portals"] == [start] and first["bot"] == "cactus_bot"
     assert shown[0].startswith("cactus-pair:") and not {"key", "text"} & set(first)  # the key only in the picture
     again = client.post("/api/channel/companion", json={}).json()
@@ -102,3 +115,21 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     assert renewed["created"] and renewed["fingerprint"] != first["fingerprint"]
     status = client.get("/api/config").json()["channel"]
     assert status["companion_paired"] is True
+
+
+
+
+def test_session_bots_are_listed_and_given_up(client, store, monkeypatch):
+    from cactus import remote, sessionbots
+    from cactus.sessionbots import SessionBot
+
+    monkeypatch.setattr(sessionbots, "bots", lambda store: [SessionBot(1, "a_bot", "r1"), SessionBot(2, "b_bot")])
+    assert client.get("/api/channel/bots").json() == [{"username": "a_bot", "session": "r1"},
+                                                       {"username": "b_bot", "session": None}]
+    monkeypatch.setattr(remote, "open_ids", lambda layout: {"r1"})
+    asked = []
+    monkeypatch.setattr(sessionbots, "retire", lambda store, busy: asked.append((busy("r1"), busy("r2"))) or (
+        [SessionBot(2, "b_bot")], [SessionBot(1, "a_bot", "r1")]))
+    given_up = client.post("/api/channel/bots/remove").json()
+    assert asked == [(True, False)] and given_up["retired"] == ["b_bot"] and given_up["kept"] == ["a_bot"]
+    assert "@BotFather" in given_up["help"]

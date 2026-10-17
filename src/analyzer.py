@@ -850,13 +850,10 @@ def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) 
         error = LoginRefused if is_auth_error(message) else AnalysisError
         raise error(f"analyzer reported an error: {message}{failure_hint(message)}")
 
-    # structured_output: a CLI run with --json-schema (older versions of this module).
-    analysis = envelope.get("structured_output")
-    if analysis is None:
-        text = envelope.get("result")
-        if not isinstance(text, str):
-            raise AnalysisError("analyzer output has neither structured_output nor result")
-        analysis = json_object_in(text)
+    text = envelope.get("result")
+    if not isinstance(text, str):
+        raise AnalysisError("analyzer output has no result")
+    analysis = json_object_in(text)
     (validate or validate_analysis)(analysis)
     return analysis
 

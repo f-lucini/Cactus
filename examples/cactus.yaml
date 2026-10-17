@@ -122,7 +122,7 @@ ide: vscode
 auth: login
 # auth:
 #   mode: bedrock
-#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only); formerly claude_profile
+#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only)
 #   region: us-east-1               # default: the agent profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 
@@ -138,7 +138,7 @@ tools: []
 #   [jq, ripgrep, -terraform]
 
 # Also install the agent's CLI (`claude` or `codex` in the terminal); the
-# extensions do not need it. Formerly claude_cli.
+# extensions do not need it.
 agent_cli: false
 
 # The model and reasoning effort each agent starts with (Claude Code and Codex
@@ -271,7 +271,6 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code (unset: on once one is set up)
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
-#   companion: https://t.me/acme_cactus_companion_bot/signin   # remote.mobile_signin (docs/telegram.md)
 
 # ============================================================================
 # 9. Advanced

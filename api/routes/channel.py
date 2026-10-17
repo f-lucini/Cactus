@@ -1,8 +1,10 @@
 """
 The mobile channel from the Web UI: pairing Telegram, setting up the
-authenticator app and showing the companion's pairing code, what `cactus
-channel setup [--totp]` and `cactus channel companion` do on a terminal
-(channel.py, totp.py, companion.py).
+authenticator app, the companion's pairing code and the session bots, what
+`cactus channel setup [--totp]`, `cactus channel companion` and `cactus
+channel bots` do on a terminal (channel.py, totp.py, companion.py,
+sessionbots.py). The companion's page is hosted by Set up (remotesetup.py):
+here it is only checked, and sent again when it is not this release's.
 
 Secrets go one way. The service's secret (a bot's token) is sent here once
 and kept in ~/.cactus/channel/, never returned. The authenticator's seed is
@@ -75,8 +77,19 @@ class CompanionPairing(BaseModel):
     qr_svg: str
     fingerprint: str
     portals: list[str]
-    bot: str
+    bot: str  # the cactus bot, whose chat has the button that opens the companion
     created: bool  # a new key: a companion paired before has to scan again
+
+
+class SessionBot(BaseModel):
+    username: str
+    session: Optional[str] = None  # the remote session that has it; None: free
+
+
+class RetiredBots(BaseModel):
+    retired: list[str]
+    kept: list[str]
+    help: str  # how to delete them in BotFather
 
 
 def _store() -> ChannelStore:
@@ -179,7 +192,9 @@ def verify_authenticator(request: CodeRequest) -> dict[str, bool]:
 def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     import botocore.session
 
-    from cactus.companion import CompanionError, Pairing, check_two_bots, portals
+    from cactus.companion import CompanionError, Pairing, open_from_chat, portals
+    from cactus.remotesetup import SetupError, companion_page
+    from cactus.sessionbots import cactus_bot
 
     service = _service(None)
     try:
@@ -189,9 +204,15 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     if pairing is None or not pairing.bot:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="pair Telegram first")
     try:
-        check_two_bots(Config.load().channel.companion, pairing.bot)
-    except (CompanionError, ValueError) as e:
+        page_url = companion_page(Layout(), Config.load())  # hosted by Set up; sent again if not this release's
+        api, chat = cactus_bot(_store())
+        open_from_chat(api, chat.chat, page_url)
+    except SetupError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    except (CompanionError, ChannelError, ValueError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except Exception as e:  # botocore's errors: the remote account could not be reached
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"AWS: {e}") from e
     found = portals(botocore.session.get_session().full_config)
     if not found:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -199,9 +220,30 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     if not shutil.which("qrencode"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="install qrencode: the pairing is a QR code for this screen only")
-    companion, created = Pairing.ensure(_store().dir, found, pairing.bot, request.new_key)
+    companion, created = Pairing.ensure(_store().dir, found, request.new_key)
     svg = _qr_svg(companion.text())
     if svg is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="qrencode failed")
     return CompanionPairing(qr_svg=svg, fingerprint=companion.fingerprint(),
-                            portals=[url for url, _region in companion.portals], bot=companion.bot, created=created)
+                            portals=[url for url, _region in companion.portals], bot=pairing.bot, created=created)
+
+
+@router.get("/bots", response_model=list[SessionBot], summary="The session bots the cactus bot made")
+def list_session_bots() -> list[SessionBot]:
+    from cactus.sessionbots import bots
+
+    return [SessionBot(username=b.username, session=b.session) for b in bots(_store())]
+
+
+@router.post("/bots/remove", response_model=RetiredBots, summary="Give up the session bots no remote session uses")
+def remove_session_bots() -> RetiredBots:
+    from cactus.remote import open_ids
+    from cactus.sessionbots import deletion_help, retire
+
+    open_now = open_ids(Layout())
+    try:
+        retired, kept = retire(_store(), lambda s: s in open_now)
+    except ChannelError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return RetiredBots(retired=[b.username for b in retired], kept=[b.username for b in kept],
+                       help=deletion_help(retired) if retired else "")

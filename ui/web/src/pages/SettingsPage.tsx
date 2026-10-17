@@ -604,9 +604,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
         {bedrockMode && (
           <div style={GRID}>
             <KeyField label="auth.agent_profile" hint="Host profile for the agent; its temporary credentials reach the container.">
-              {/* A file that still says claude_profile keeps its key. */}
-              {text(['auth', auth.claude_profile !== undefined && auth.agent_profile === undefined ? 'claude_profile' : 'agent_profile'],
-                config.auth.agent_profile || 'required', { mono: true })}
+              {text(['auth', 'agent_profile'], config.auth.agent_profile || 'required', { mono: true })}
             </KeyField>
             <KeyField label="auth.region" hint="Empty = the profile's.">
               {text(['auth', 'region'], config.auth.region || 'from profile')}
@@ -631,7 +629,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
         <More>
           <div style={GRID}>
             <KeyField label="agent_cli" hint="Also install the agents' CLI in the image (the extensions need none).">
-              {bool([data.claude_cli !== undefined && data.agent_cli === undefined ? 'claude_cli' : 'agent_cli'], config.agent_cli)}
+              {bool(['agent_cli'], config.agent_cli)}
             </KeyField>
           </div>
         </More>
@@ -883,7 +881,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             )}
           </Field>
           {credentials === 'user' && (
-            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion (section Mobile), and renews itself while that sign-in lasts. Off by default: signing in before the start, with a long enough session, is safer.">
+            <Field label="remote.mobile_signin" hint="Before your credentials end, the session asks you to sign in on your mobile device, in the companion, and renews itself while that sign-in lasts. Set up hosts the companion's page in this account; then pair it (section Mobile). Off by default: signing in before the start, with a long enough session, is safer.">
               {bool(['remote', 'mobile_signin'], config.remote.mobile_signin)}
             </Field>
           )}
@@ -932,7 +930,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             <Field label="remote.end_with_credentials" hint="End the session when its AWS credentials end. Off: the agent goes on without AWS.">
               {bool(['remote', 'end_with_credentials'], config.remote.end_with_credentials)}
             </Field>
-            <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use, made once), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias.">
+            <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias. With cactus and remote.spot off (on demand), the key is a hard boundary; with spot, a principal allowed to run spot instances in the account could have EC2 read the disk.">
               {text(['remote', 'disk_key'], config.remote.disk_key, { mono: true })}
             </Field>
           </div>
@@ -945,8 +943,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           your answers, and the AWS sign-in on your mobile device (the companion).
         </div>
         <ChannelSetup paired={!!config.channel.paired} authenticator={!!config.channel.authenticator}
-          companion={String(getPath(data, ['channel', 'companion']) ?? config.channel.companion ?? '') || null}
-          companionPaired={!!config.channel.companion_paired} />
+          companionPaired={!!config.channel.companion_paired} sessionBots={config.channel.session_bots ?? []} />
         <div style={GRID}>
           <Field label="channel.type" hint="Empty: no channel.">
             {(id) => (
@@ -966,9 +963,6 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           </Field>
           <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
             {bool(['channel', 'voice'], config.channel.voice)}
-          </Field>
-          <Field label="channel.companion" hint="The companion's Mini App link, from BotFather (/newapp): where a remote session asks for your AWS sign-in (remote.mobile_signin).">
-            {text(['channel', 'companion'], config.channel.companion || 'https://t.me/<bot>/<app>', { mono: true })}
           </Field>
         </div>
       </Section>

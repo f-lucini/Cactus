@@ -3,8 +3,8 @@ Signing in on the mobile device (`remote.mobile_signin`): the Telegram companion
 
 A remote session whose credentials from the computer are about to end gets
 new ones from the user's mobile device, the way `aws sso login` gets them on
-a computer: the companion (companion/index.html, a Telegram Mini App the
-user hosts) registers an
+a computer: the companion (companion/, the cactus bot's Mini App, its page
+hosted by cactus in the account of remote.profile, deploy.py) registers an
 OAuth client with IAM Identity Center, signs in with the authorization code
 and PKCE (its verifier never leaves the device), takes the token, and seals
 the AWS CLI's token cache for the instance. The user pastes the sealed text
@@ -17,14 +17,19 @@ Why it is safe to ask for a sign-in on the mobile device, where a sign-in code s
 by the instance was not: the user starts nothing that came in a message.
 
 - Pairing, once, from the computer's screen: the companion scans a QR code
-  (`pairing_text`) with a secret key shared with this computer, the portals
-  it may open (start URL and region of the profiles' Identity Center) and
-  the session chat's bot. Nothing of it travels in a chat.
-- A request (`request_payload`, the 64 characters a Mini App link carries)
-  is authenticated with that key: a nonce of the session, its end and which
-  portal, with an HMAC. The companion refuses any other, opens only the
-  portal it was paired with, and says the user's own phrase so a look-alike
-  is told apart.
+  (`pairing_text`) with a secret key shared with this computer and the
+  portals it may open (start URL and region of the profiles' Identity
+  Center). Nothing of it travels in a chat.
+- The companion opens only from the cactus bot's buttons, which the computer
+  sends: the cactus bot's token never leaves it, so no other page can be
+  opened with the cactus bot's storage, where the pairing is (sessionbots.py).
+  Before any such button the computer checks that the page at
+  the hosted page is this release's (`check_page`, remotesetup.companion_page).
+- A request (`request_payload`, in the address of the session's Sign in
+  button) is authenticated with the shared key: a nonce of the session, its
+  end, which portal and the session's bot, with an HMAC. The companion
+  refuses any other, opens only the portal it was paired with, and says the
+  user's own phrase so a look-alike is told apart.
 - The reply is sealed (AES-256-GCM) with a key only that session's instance
   has: derived from the shared key and the session's nonce (`session_key`)
   by the computer, which sends the derived key, never the shared one.
@@ -57,16 +62,22 @@ from typing import Any, Optional
 
 from .credentials import atomic_write
 
-VERSION = 1
-KEY_FILE = "companion.json"  # in ~/.cactus/channel: the shared key, the portals and the bot it was paired with
+VERSION = 2
+KEY_FILE = "companion.json"  # in ~/.cactus/channel: the shared key and the portals it was paired with
 NONCE_BYTES = 16
-MAC_BYTES = 12
+MAC_BYTES = 16
 SEAL_INFO = b"cactus companion seal v1"
 REQUEST_LABEL = b"cactus companion request v1"
 PAIR_PREFIX = "cactus-pair:"
 REPLY_PREFIX = "cactus-signin:"
 REDIRECT_URI = "http://127.0.0.1/oauth/callback"  # the companion's too: Identity Center allows only loopback
 MAX_REPLY_CHARS = 4096
+# The page: its two source files, made one self-contained file (`page`), which is what the user hosts.
+PAGE_DIR = Path(__file__).resolve().parents[1] / "companion"
+PAGE_SCRIPT_TAG = '<script src="companion.js"></script>'
+PAGE_SCRIPT_SOURCE = "script-src 'self' https://telegram.org;"
+MAX_PAGE_BYTES = 256 * 1024
+BOT_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 MAX_CACHE_BYTES = 32 * 1024
 # The CLI's cache entry, as the companion writes it; capped, since the chat is not trusted.
 CACHE_FIELDS = {"startUrl": 512, "region": 32, "accessToken": 8192, "expiresAt": 32, "clientId": 1024,
@@ -77,6 +88,10 @@ ROLE_CREDENTIALS_MARGIN = timedelta(minutes=5)
 
 class CompanionError(Exception):
     """A pairing, a request or a reply that cannot be used. Never carries a secret."""
+
+
+class PageMismatch(CompanionError):
+    """The page served is not this release's companion (an update of cactus, or a change made since)."""
 
 
 def b64u(data: bytes) -> str:
@@ -128,10 +143,10 @@ def portals(full_config: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 class Pairing:
-    """This computer's side of the companion: the shared key and what was paired with it (KEY_FILE, 0600)."""
+    """This computer's side of the companion: the shared key and the portals paired with it (KEY_FILE, 0600)."""
 
-    def __init__(self, key: bytes, portals: list[tuple[str, str]], bot: str, paired_at: str):
-        self.key, self.portals, self.bot, self.paired_at = key, portals, bot, paired_at
+    def __init__(self, key: bytes, portals: list[tuple[str, str]], paired_at: str):
+        self.key, self.portals, self.paired_at = key, portals, paired_at
 
     @classmethod
     def load(cls, directory: Path) -> Optional["Pairing"]:
@@ -146,33 +161,32 @@ class Pairing:
             return None
         if len(key) != 32:
             return None
-        return cls(key, found, str(data.get("bot", "")), str(data.get("paired_at", "")))
+        return cls(key, found, str(data.get("paired_at", "")))
 
     @classmethod
-    def create(cls, directory: Path, portals: list[tuple[str, str]], bot: str) -> "Pairing":
+    def create(cls, directory: Path, portals: list[tuple[str, str]]) -> "Pairing":
         """A new key, replacing the one before: the companion has to scan the new code."""
-        pairing = cls(secrets.token_bytes(32), list(portals), bot, _iso(datetime.now(timezone.utc)))
+        pairing = cls(secrets.token_bytes(32), list(portals), _iso(datetime.now(timezone.utc)))
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write(directory / KEY_FILE, json.dumps({"key": b64u(pairing.key), "portals": pairing.portals,
-                                                       "bot": bot, "paired_at": pairing.paired_at}) + "\n", 0o600)
+                                                       "paired_at": pairing.paired_at}) + "\n", 0o600)
         return pairing
 
     @classmethod
-    def ensure(cls, directory: Path, portals: list[tuple[str, str]], bot: str,
-               new_key: bool = False) -> tuple["Pairing", bool]:
+    def ensure(cls, directory: Path, portals: list[tuple[str, str]], new_key: bool = False) -> tuple["Pairing", bool]:
         """
-        The pairing to show: the one kept while it still matches the portals
-        and the bot, else a new one (True: the companion has to scan again).
+        The pairing to show: the one kept while it still matches the portals,
+        else a new one (True: the companion has to scan again).
         """
         kept = None if new_key else cls.load(directory)
-        if kept is not None and kept.portals == list(portals) and kept.bot == bot:
+        if kept is not None and kept.portals == list(portals):
             return kept, False
-        return cls.create(directory, portals, bot), True
+        return cls.create(directory, portals), True
 
     def text(self) -> str:
         """What the pairing QR code holds: shown on this computer's screen only, scanned in the companion."""
-        return PAIR_PREFIX + json.dumps({"v": VERSION, "k": b64u(self.key), "b": self.bot,
-                                         "p": [list(p) for p in self.portals]}, separators=(",", ":"))
+        return PAIR_PREFIX + json.dumps({"v": VERSION, "k": b64u(self.key), "p": [list(p) for p in self.portals]},
+                                        separators=(",", ":"))
 
     def fingerprint(self) -> str:
         """Four groups the companion shows too, to compare after scanning."""
@@ -180,20 +194,65 @@ class Pairing:
         return " ".join(digest[i:i + 4] for i in range(0, 16, 4))
 
 
-def companion_bot(link: str) -> str:
-    """The bot of a Mini App link (https://t.me/<bot>/<app>)."""
-    return link.split("/")[3] if link.count("/") >= 4 else ""
+# --- the page --------------------------------------------------------------------------
 
 
-def check_two_bots(link: Optional[str], chat_bot: str) -> None:
+def page() -> bytes:
     """
-    The companion must be another bot's Mini App than the chat's: the chat's
-    bot token is on every remote instance, and a bot's token can make it open
-    any page as its Mini App, where the companion's storage would be readable.
+    The companion as the one file the user hosts: companion.js inline, allowed
+    by its hash in the page's content security policy (the only script of the
+    page's own; Telegram's comes from telegram.org). Made the same way every
+    time, so the computer can tell the hosted page is this release's.
     """
-    if link and chat_bot and companion_bot(link).lower() == chat_bot.lower():
-        raise CompanionError(f"channel.companion is a Mini App of @{chat_bot}, the chat's own bot: make the "
-                             f"companion the Mini App of a second bot (docs/telegram.md)")
+    html = (PAGE_DIR / "index.html").read_text(encoding="utf-8")
+    script = "\n" + (PAGE_DIR / "companion.js").read_text(encoding="utf-8")
+    if html.count(PAGE_SCRIPT_TAG) != 1 or html.count(PAGE_SCRIPT_SOURCE) != 1 or "</script" in script:
+        raise CompanionError("companion/index.html is not the page this module knows how to make")
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
+    html = html.replace(PAGE_SCRIPT_SOURCE, f"script-src 'sha256-{digest}' https://telegram.org;")
+    return html.replace(PAGE_SCRIPT_TAG, f"<script>{script}</script>").encode("utf-8")
+
+
+def check_page(url: str, opener: Optional[Any] = None) -> None:
+    """
+    The page at `url` (its hosting, remotesetup.companion_page) is this release's companion, byte
+    for byte: checked before any button that opens it is sent. A
+    CompanionError says what to do otherwise. No redirect is followed.
+    """
+    import urllib.error
+    import urllib.request
+
+    from .channel import no_redirect_opener
+
+    request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
+    try:
+        with (opener or no_redirect_opener)(request, 20) as response:
+            served = response.read(MAX_PAGE_BYTES + 1)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise CompanionError(f"the companion's page could not be read at {url} "
+                             f"({getattr(e, 'reason', None) or type(e).__name__})") from None
+    if hashlib.sha256(served).digest() != hashlib.sha256(page()).digest():
+        raise PageMismatch(f"the page at {url} is not this release's companion: Set up (Settings › Remote) sends "
+                           f"it again")
+
+
+# The buttons that open the companion: sent by the cactus bot only (its API, `sessionbots.cactus_bot`), after
+# `check_page`, so the page opens with the cactus bot's storage, where the pairing is.
+
+def open_from_chat(api: Any, chat: str, url: str) -> None:
+    """The cactus chat's menu button opens the companion; a message with a button to pair it."""
+    api.call("setChatMenuButton", {"chat_id": int(chat), "menu_button": {
+        "type": "web_app", "text": "Companion", "web_app": {"url": url}}})
+    api.send(chat, "cactus: your companion signs you in to AWS for remote sessions. To pair it, tap Pair below "
+                   "(or Companion in this chat's menu), then scan the code your computer shows.",
+             markup={"inline_keyboard": [[{"text": "Pair", "web_app": {"url": url}}]]})
+
+
+def send_signin_button(api: Any, chat: str, url: str, payload: str, remote_id: str, workspace: str) -> Optional[str]:
+    """The Sign in button of one session, in the cactus chat: its request in the address. Returns its message's id."""
+    return api.send(chat, f"cactus · {workspace}: remote session {remote_id}. When its chat asks for your AWS "
+                          f"sign-in, tap Sign in here: the companion opens with your phrase.",
+                    markup={"inline_keyboard": [[{"text": "Sign in", "web_app": {"url": request_url(url, payload)}}]]})
 
 
 def session_key(key: bytes, nonce: bytes) -> bytes:
@@ -202,21 +261,24 @@ def session_key(key: bytes, nonce: bytes) -> bytes:
     return hmac.new(prk, SEAL_INFO + b"\x01", hashlib.sha256).digest()
 
 
-def request_payload(key: bytes, nonce: bytes, ends: datetime, portal: int) -> str:
+def request_payload(key: bytes, nonce: bytes, ends: datetime, portal: int, bot: str) -> str:
     """
-    A sign-in request in the 64 base64url characters of a Mini App link's
-    `startapp`: version, the session's nonce, its end (Unix seconds), the
-    portal's index in the pairing, and an HMAC of all of it with the shared key.
+    A sign-in request, base64url, for the address of the session's Sign in
+    button: version, the session's nonce, its end (Unix seconds), the
+    portal's index in the pairing, the session bot the reply goes to, and an
+    HMAC of all of it with the shared key.
     """
-    if len(nonce) != NONCE_BYTES or not 0 <= portal < 256:
+    if len(nonce) != NONCE_BYTES or not 0 <= portal < 256 or not BOT_PATTERN.match(bot or ""):
         raise CompanionError("invalid request")
-    data = bytes([VERSION]) + nonce + int(ends.timestamp()).to_bytes(4, "big") + bytes([portal])
+    data = (bytes([VERSION]) + nonce + int(ends.timestamp()).to_bytes(4, "big") + bytes([portal, len(bot)])
+            + bot.encode("ascii"))
     mac = hmac.new(key, REQUEST_LABEL + data, hashlib.sha256).digest()[:MAC_BYTES]
     return b64u(data + mac)
 
 
-def request_link(companion: str, payload: str) -> str:
-    return f"{companion}?startapp={payload}"
+def request_url(page_url: str, payload: str) -> str:
+    """The address the session's Sign in button opens: the companion's page, with the request."""
+    return f"{page_url}?r={payload}"
 
 
 # --- the instance's side -----------------------------------------------------------

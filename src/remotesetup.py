@@ -14,6 +14,9 @@ What it makes, in the account and region of `remote.profile`:
   the settings.
 - **The security group and the VPC's EC2 Instance Connect Endpoint**
   (remote.py): free, kept.
+- **The companion's page**, when the mobile sign-in is on (`remote.mobile_signin`,
+  preselected then): a private S3 bucket behind CloudFront (deploy.py), kept;
+  the pairing makes it too when Set up did not.
 - **What costs, only when the user ticks it** (unticked by default):
   - the NAT gateway of a private network, kept; otherwise made at each
     start and deleted once no session of this computer needs it (its work
@@ -440,6 +443,7 @@ class Choice:
     keep_nat: bool = False
     keep_disk_key: bool = False
     image: bool = False
+    companion: bool = False  # the companion's page (remote.mobile_signin), free within CloudFront's free tier
     agents: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
 
@@ -448,6 +452,83 @@ class Choice:
             raise SetupError("network: config, public or private")
         if not all(AGENT_NAME.match(a) for a in self.agents) or not all(TOOL_NAME.match(t) for t in self.tools):
             raise SetupError("invalid agent or tool name")
+
+
+# --- the companion's page (remote.mobile_signin) ------------------------------------------
+
+PAGE_FILE = "companion-page.json"  # in ~/.cactus/channel: where the companion's page is hosted
+PAGE_READY_SECONDS = 180  # a new CloudFront address can take a moment to answer
+
+
+def hosted_page(layout: Layout) -> Optional[dict[str, str]]:
+    """Where the companion's page is hosted ({url, account, region}), as Set up or the pairing left it; else None."""
+    path = layout.channel / PAGE_FILE
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")[:4096])
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not re.match(r"^https://[a-z0-9.-]+\.cloudfront\.net/$", str(data.get("url", ""))):
+        return None
+    return {k: str(data.get(k, "")) for k in ("url", "account", "region")}
+
+
+def forget_page(layout: Layout) -> None:
+    (layout.channel / PAGE_FILE).unlink(missing_ok=True)
+
+
+def companion_page(layout: Layout, config: Config, say: Say = print, make: bool = False, session: Any = None,
+                   sleep: Callable[[float], None] = time.sleep) -> str:
+    """
+    The address of the companion's page, hosted in the account of
+    `remote.profile` (deploy.py): its hosting made when there is none and
+    `make` is on (Set up, the pairing), and this release's page sent again
+    when the one served differs (after an update of cactus). Checked before
+    it is returned: the buttons that open it are sent only then.
+    """
+    from . import remote as rm
+    from .companion import CompanionError, PageMismatch, check_page
+    from .deploy import SetupError as DeployError
+    from .deploy import companion_url, deploy_companion, send_companion_page
+
+    if not config.remote.profile:
+        raise SetupError("set remote.profile first: the companion's page is hosted in that account (Settings › "
+                         "Remote)")
+    session = session or rm.aws_session(config.remote.profile, config.remote.region)
+    try:
+        url = companion_url(session)
+        if url is None:
+            if not make:
+                raise SetupError("the companion's page is not hosted yet: Set up (Settings › Remote, with Sign in "
+                                 "on your mobile device ticked), or pair the companion on a terminal (cactus channel "
+                                 "companion), hosts it")
+            say("  Hosting the companion's page in your AWS account (a private S3 bucket and CloudFront; the first "
+                "time, some minutes)...")
+            url = deploy_companion(session, sleep)
+        deadline = time.monotonic() + PAGE_READY_SECONDS
+        sent = False
+        while True:
+            try:
+                check_page(url)
+                break
+            except PageMismatch as e:
+                if sent:
+                    raise SetupError(str(e)) from None
+                say("  Sending this release's companion page...")
+                send_companion_page(session)
+                sent = True
+            except CompanionError as e:
+                if time.monotonic() > deadline:
+                    raise SetupError(str(e)) from None
+                sleep(10)  # a new distribution's address, not answering yet
+    except DeployError as e:
+        raise SetupError(str(e)) from e
+    identity = session.client("sts").get_caller_identity()
+    layout.channel.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write(layout.channel / PAGE_FILE, json.dumps({"url": url, "account": identity["Account"],
+                                                         "region": session.region_name}) + "\n", 0o600)
+    return url
 
 
 def network_of(record: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -546,9 +627,13 @@ def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print,
         save_record(layout, remote.profile, region, record)
     if choice.keep_disk_key and remote.disk_key == "cactus":
         try:
-            record["disk_key"] = ensure(session, say, record=layout.remote / "disk-keys.json")
+            record["disk_key"] = ensure(session, say, record=layout.remote / "disk-keys.json",
+                                        allow_spot=config.remote.spot)
         except DiskKeyError as e:
             raise SetupError(str(e)) from e
+        save_record(layout, remote.profile, region, record)
+    if choice.companion:
+        record["companion"] = companion_page(layout, config, say, make=True, session=session)
         save_record(layout, remote.profile, region, record)
     if choice.image:
         if record.get("image"):
@@ -576,8 +661,11 @@ def describe(layout: Layout, config: Config, region: str) -> dict[str, Any]:
     return {
         "profile": config.remote.profile, "region": region, "subnet": config.remote.subnet,
         "network": network, "image": record.get("image"), "disk_key": record.get("disk_key"),
-        # No network is made unless the user opens the advanced part and asks for one.
-        "defaults": {"network": "config", "agents": agents, "tools": list(config.tools or [])},
+        "companion": record.get("companion"),
+        # No network is made unless the user opens the advanced part and asks for one; the companion's page is
+        # preselected when the mobile sign-in is on.
+        "defaults": {"network": "config", "agents": agents, "tools": list(config.tools or []),
+                     "companion": bool(config.remote.mobile_signin and config.remote.credentials == "user")},
         "suggested_network": "public" if config.remote.public_subnet else "private",
     }
 

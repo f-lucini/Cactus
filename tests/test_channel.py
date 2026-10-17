@@ -214,7 +214,7 @@ class TestStore:
         assert store.secret(PROVIDER) == TOKEN and store.pairing(PROVIDER) == PAIRING
         assert store.totp_seed() == RFC_SEED and store.totp_last_step() == 5
         assert (tmp_path / "channel" / "telegram-token").stat().st_mode & 0o777 == 0o600
-        assert sorted(store.files(PROVIDER)) == ["telegram-token", "telegram.json", "totp-seed"]
+        assert store.totp_seed_file() == tmp_path / "channel" / "totp-seed"
         assert store.paired(PROVIDER) and isinstance(connect("telegram", store), TelegramMessenger)
         store.save_totp_seed(totp.new_seed())
         assert store.totp_last_step() is None  # a new seed starts over
@@ -225,10 +225,13 @@ class TestStore:
         with pytest.raises(ChannelError):
             store.pairing(PROVIDER)
 
-    def test_pairing_written_with_numbers_still_reads(self, tmp_path):
+    @pytest.mark.parametrize("pairing", ['{"chat_id": 42, "user_id": 7}', '{"chat": 42, "user": 7}',
+                                         '{"chat": "", "user": "7"}'])
+    def test_a_pairing_without_string_ids_is_refused(self, tmp_path, pairing):
         store = ChannelStore(tmp_path)
-        (tmp_path / "telegram.json").write_text('{"chat_id": 42, "user_id": 7}')
-        assert (store.pairing(PROVIDER).chat, store.pairing(PROVIDER).user) == ("42", "7")
+        (tmp_path / "telegram.json").write_text(pairing)
+        with pytest.raises(ChannelError, match="channel setup again"):
+            store.pairing(PROVIDER)
 
     def test_the_config_knows_every_service_and_no_other(self):
         from cactus.channel import providers

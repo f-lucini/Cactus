@@ -47,7 +47,8 @@ def scan_report(session_id: str, workspace: str) -> str:
     events += [event(18, "DeleteBucket"), event(19, "PutBucketPolicy", "AccessDenied")]
     chat = {"requests": ["Tag the log buckets"], "messages": [], "truncated": False, "sources": []}
     meta = SessionMetadata(session_id=session_id, start_time=START.isoformat(), end_time=(START + timedelta(hours=1)).isoformat(),
-                           profiles=["ui-dev"], accounts=["123456789012"], workspace_path=workspace)
+                           profiles=["ui-dev"], accounts=["123456789012"], workspace_path=workspace,
+                           agents=["claude-code"])
     evidence = build_evidence(meta, chat, events, deterministic_findings(events, chat, []), {"start": "s", "end": "e"})
     analysis = {
         "verdict": "partially_consistent",

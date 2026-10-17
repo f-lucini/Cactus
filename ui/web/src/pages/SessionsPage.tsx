@@ -122,8 +122,8 @@ export function SessionsPage() {
   const handleEditAndRestart = async (sessionId: string) => {
     try {
       const detail = await api.getSession(sessionId);
-      const options = detail.start_options || { workspace: detail.workspace || '', permissions: detail.profiles.map((p) => p.name) };
-      setEditingOptions({ sessionId, options });
+      if (!detail.start_options) throw new Error('This session recorded no start options');
+      setEditingOptions({ sessionId, options: detail.start_options });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load session options');
     }
@@ -424,11 +424,11 @@ function SessionDetailView({
         </tbody>
       </table>
 
-      {finished && detail.workspace && (
+      {finished && detail.start_options && (
         <div style={{ marginTop: 10 }}>
-          <div style={s.label}>{detail.start_options ? 'Started with (what Start again runs)' : 'Start again runs (reconstructed: this session predates the options record)'}</div>
+          <div style={s.label}>Started with (what Start again runs)</div>
           <pre style={s.pre}>
-            {cliCommand(detail.start_options || { workspace: detail.workspace, permissions: detail.profiles.map((p) => p.name) })}
+            {cliCommand(detail.start_options)}
           </pre>
         </div>
       )}

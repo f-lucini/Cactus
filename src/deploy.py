@@ -70,13 +70,11 @@ from .config import (
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
+COMPANION_TEMPLATE = TEMPLATES_DIR / "cactus-companion.yaml"
+COMPANION_STACK = "cactus-companion"
 ROLE_TEMPLATE = TEMPLATES_DIR / "cactus-agent-role.yaml"
 ATHENA_TEMPLATE = TEMPLATES_DIR / "cactus-athena-audit.yaml"
 REMOTE_TEMPLATE = TEMPLATES_DIR / "cactus-remote-host.yaml"
-COMPANION_TEMPLATE = TEMPLATES_DIR / "cactus-companion.yaml"
-COMPANION_STACK = "cactus-companion"
-COMPANION_DIR = Path(__file__).resolve().parents[1] / "companion"
-COMPANION_FILES = {"index.html": "text/html; charset=utf-8", "companion.js": "text/javascript; charset=utf-8"}
 
 TARGETS = ("organization", "account")
 CALL_AS = ("SELF", "DELEGATED_ADMIN")
@@ -96,7 +94,7 @@ WORKGROUP_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,127}$")
 PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9!_.*'()/-]{0,512}$")
 
 SETUP_KEYS = {"target", "profile", "region", "call_as", "stack_prefix", "roles", "athena", "client", "remote"}
-ROLE_KEYS = {"name", "policy", "policy_file", "permission_set", "trust", "require_source_identity",
+ROLE_KEYS = {"name", "policy", "policy_file", "trust", "require_source_identity",
              "bind_source_identity", "ous", "accounts", "profiles", "stack_name"}
 # The remote instances' role (cactus setup remote): a plain role ARN of one account, no wildcard.
 REMOTE_TRUST_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
@@ -367,11 +365,9 @@ def _parse_role(data: Any, index: int, target: str, prefix: str, names: list[Any
         arn, document = str(path), policy_document(path, f"{where}: policy_file")
     else:
         arn = policy_arn(data.get("policy"), f"{where}: policy")
-    if ("permission_set" in data) == ("trust" in data):
-        raise SetupError(f"{where}: give trust (a permission set or an IAM principal ARN) or permission_set, "
-                         f"one of them")
-    key = "trust" if "trust" in data else "permission_set"
-    permission_set, trusted_arn = trust_of(data[key], f"{where}: {key}")
+    if "trust" not in data:
+        raise SetupError(f"{where}: give trust (a permission set or an IAM principal ARN)")
+    permission_set, trusted_arn = trust_of(data["trust"], f"{where}: trust")
     flags = {}
     for key, default in (("require_source_identity", False), ("bind_source_identity", True)):
         value = data.get(key, default)
@@ -1284,30 +1280,47 @@ def trust_remote(session: Any, deployed: DeployedRole, arn: str, sleep: Callable
     print(f"{deployed.name}: updated.")
 
 
-# --- the companion's hosting ----------------------------------------------------------
+# --- the companion's hosting (remote.mobile_signin) ---------------------------------------
+
+
+def companion_url(session: Any, stack_name: str = COMPANION_STACK) -> Optional[str]:
+    """The address of the companion's hosting in the session's account, or None when there is none (yet)."""
+    described = _stack(session.client("cloudformation"), stack_name)
+    if (described or {}).get("StackStatus") not in ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"):
+        return None
+    return {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("Url")
+
+
+def send_companion_page(session: Any, stack_name: str = COMPANION_STACK) -> None:
+    """This release's page (companion.page) as the bucket's index.html: CloudFront serves it at once (no cache)."""
+    from botocore.exceptions import ClientError
+
+    from .companion import page
+
+    described = _stack(session.client("cloudformation"), stack_name) or {}
+    bucket = {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("BucketName")
+    if not bucket:
+        raise SetupError(f"{stack_name}: no bucket to send the companion's page to")
+    try:
+        session.client("s3").put_object(Bucket=bucket, Key="index.html", Body=page(),
+                                        ContentType="text/html; charset=utf-8", CacheControl="no-cache")
+    except ClientError as e:
+        raise SetupError(f"{stack_name}: the companion's page could not be sent: {e}") from e
 
 
 def deploy_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
                      stack_name: str = COMPANION_STACK) -> str:
     """
-    `cactus setup remote --companion`: the companion's two files in a private
-    bucket of the session's account, served by CloudFront only
-    (templates/cactus-companion.yaml); made the first time, the files sent
-    again every time. Returns the address BotFather takes.
+    The companion's hosting: one page in a private bucket of the session's
+    account, served by CloudFront only (templates/cactus-companion.yaml);
+    made the first time, the page sent again every time. Returns its address.
     """
-    from botocore.exceptions import ClientError
-
-    cfn = session.client("cloudformation")
-    deploy_stack(cfn, stack_name, _read(COMPANION_TEMPLATE), {}, sleep)
-    outputs = {o["OutputKey"]: o["OutputValue"] for o in (_stack(cfn, stack_name) or {}).get("Outputs", [])}
-    s3 = session.client("s3")
-    try:
-        for name, kind in COMPANION_FILES.items():
-            s3.put_object(Bucket=outputs["BucketName"], Key=name, Body=_read(COMPANION_DIR / name).encode("utf-8"),
-                          ContentType=kind, CacheControl="no-cache")
-    except (ClientError, KeyError) as e:
-        raise SetupError(f"{stack_name}: the companion's files could not be sent: {e}") from e
-    return outputs["Url"]
+    deploy_stack(session.client("cloudformation"), stack_name, _read(COMPANION_TEMPLATE), {}, sleep)
+    send_companion_page(session, stack_name)
+    url = companion_url(session, stack_name)
+    if not url:
+        raise SetupError(f"{stack_name}: made, but it gives no address")
+    return url
 
 
 def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
@@ -1323,9 +1336,9 @@ def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
     if bucket:
         s3 = session.client("s3")
         try:
-            for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket):
+            for listed in s3.get_paginator("list_object_versions").paginate(Bucket=bucket):
                 objects = [{"Key": v["Key"], "VersionId": v["VersionId"]}
-                           for v in page.get("Versions", []) + page.get("DeleteMarkers", [])]
+                           for v in listed.get("Versions", []) + listed.get("DeleteMarkers", [])]
                 if objects:
                     s3.delete_objects(Bucket=bucket, Delete={"Objects": objects, "Quiet": True})
         except ClientError as e:
@@ -1334,8 +1347,7 @@ def remove_companion(session: Any, sleep: Callable[[float], None] = time.sleep,
     cfn.delete_stack(StackName=stack_name)
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
-        described = _stack(cfn, stack_name)
-        status = (described or {}).get("StackStatus", "DELETE_COMPLETE")
+        status = (_stack(cfn, stack_name) or {}).get("StackStatus", "DELETE_COMPLETE")
         if status == "DELETE_COMPLETE":
             return True
         if status == "DELETE_FAILED":

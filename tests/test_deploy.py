@@ -19,7 +19,7 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "setup"
 def minimal(**overrides):
     data = {
         "target": "organization", "profile": "mgmt", "region": "eu-west-1",
-        "roles": [{"name": "CactusDev", "policy": "PowerUserAccess", "permission_set": "Developers",
+        "roles": [{"name": "CactusDev", "policy": "PowerUserAccess", "trust": "Developers",
                    "ous": ["ou-abcd-dev00000"]}],
     }
     data.update(overrides)
@@ -47,7 +47,7 @@ class TestSetupFile:
 
     def test_trust_and_a_policy_file_relative_to_the_setup_file(self, tmp_path):
         (tmp_path / "ceiling.json").write_text('{"Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]}')
-        role = {k: v for k, v in minimal()["roles"][0].items() if k not in ("policy", "permission_set")}
+        role = {k: v for k, v in minimal()["roles"][0].items() if k not in ("policy", "trust")}
         setup = tmp_path / "setup.yaml"
         setup.write_text(yaml.safe_dump(minimal(roles=[{**role, "policy_file": "ceiling.json",
                                                         "trust": "arn:aws:iam::*:role/Ops"}])))
@@ -55,6 +55,8 @@ class TestSetupFile:
         assert spec.trusted_arn == "arn:aws:iam::*:role/Ops" and spec.policy_document.startswith('{"Statement"')
         with pytest.raises(SetupError, match="one of them"):
             parse_setup(minimal(roles=[{**minimal()["roles"][0], "policy_file": "x.json"}]))
+        with pytest.raises(SetupError, match="give trust"):
+            parse_setup(minimal(roles=[{**role, "policy": "PowerUserAccess"}]))
 
     def test_policy_paths_and_arns(self):
         role = minimal()["roles"][0]
@@ -83,7 +85,8 @@ class TestSetupFile:
     @pytest.mark.parametrize("change, match", [
         ({"name": "bad name"}, "IAM role name"),
         ({"policy": "Not A Policy!"}, "policy"),
-        ({"permission_set": "x" * 40}, "permission_set"),
+        ({"trust": "x" * 40}, "trust"),
+        ({"trust": None, "permission_set": "Developers"}, "unknown keys permission_set"),  # trust's earlier name
         ({"escalation_guard": "low"}, "unknown keys"),  # the role has no level: only sts:AssumeRole* is denied
         ({"ous": []}, "ous"),
         ({"ous": ["ou-../../etc"]}, "ous"),
@@ -93,7 +96,7 @@ class TestSetupFile:
         ({"profiles": ["../x"]}, "profiles"),
     ])
     def test_invalid_roles_are_refused(self, change, match):
-        role = {**minimal()["roles"][0], **change}
+        role = {k: v for k, v in {**minimal()["roles"][0], **change}.items() if v is not None}
         with pytest.raises(SetupError, match=match):
             parse_setup(minimal(roles=[role]))
 
@@ -581,7 +584,7 @@ class TestRemoteTrust:
 
     def test_deploy_makes_the_instances_role_then_the_roles_that_trust_it(self):
         plan = parse_setup(minimal(target="account", remote="my-ec2=AcmeAgents",
-                                   roles=[{"name": "CactusDev", "policy": "PowerUserAccess", "permission_set": "Dev"}]))
+                                   roles=[{"name": "CactusDev", "policy": "PowerUserAccess", "trust": "Dev"}]))
         roles_cfn, remote_cfn = FakeCfn(), RemoteCfn()
         clients = {"mgmt": roles_cfn, "my-ec2": remote_cfn}
         deploy.deploy(plan, lambda profile_name=None, region_name=None: AwsSession(clients[profile_name]),
@@ -719,25 +722,30 @@ class FindCfn:
 
 
 class TestCompanionHosting:
-    def test_made_then_its_files_sent(self):
+    URL = "https://d111111abcdef8.cloudfront.net/"
+
+    def test_made_then_its_one_page_sent(self):
+        from cactus.companion import page
+
         sent = []
+        outputs = [{"OutputKey": "Url", "OutputValue": self.URL},
+                   {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]
 
         class Cfn(FakeCfn):
             def describe_stacks(self, StackName):
                 described = super().describe_stacks(StackName)["Stacks"][0]
-                described["Outputs"] = [{"OutputKey": "Url", "OutputValue": "https://d111111abcdef8.cloudfront.net/"},
-                                        {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]
+                described["Outputs"] = outputs
                 return {"Stacks": [described]}
 
         cfn = Cfn()
-        s3 = SimpleNamespace(put_object=lambda **kw: sent.append((kw["Key"], kw["ContentType"], kw["Body"][:15])))
+        s3 = SimpleNamespace(put_object=lambda **kw: sent.append((kw["Key"], kw["ContentType"], kw["Body"])))
         session = SimpleNamespace(client=lambda name: {"cloudformation": cfn, "s3": s3}[name])
-        assert deploy.deploy_companion(session, sleep=lambda _: None) == "https://d111111abcdef8.cloudfront.net/"
+        assert deploy.deploy_companion(session, sleep=lambda _: None) == self.URL
         assert [c[1] for c in cfn.calls if c[0] == "create_stack"] == ["cactus-companion"]
-        assert sent == [("index.html", "text/html; charset=utf-8", b"<!doctype html>"),
-                        ("companion.js", "text/javascript; charset=utf-8", b"/*\n * The cactu")]
+        assert sent == [("index.html", "text/html; charset=utf-8", page())]  # this release's page, one file
+        assert deploy.companion_url(session) == self.URL
 
-    def test_removed_with_every_version_of_its_files(self):
+    def test_removed_with_every_version_of_its_page(self):
         deleted, stacks = [], {"cactus-companion": {"StackStatus": "CREATE_COMPLETE", "Outputs": [
             {"OutputKey": "BucketName", "OutputValue": "cactus-companion-bucket-x"}]}}
 
@@ -748,10 +756,12 @@ class TestCompanionHosting:
 
         cfn = SimpleNamespace(describe_stacks=describe_stacks, delete_stack=lambda StackName: stacks.pop(StackName))
         pages = [{"Versions": [{"Key": "index.html", "VersionId": "v1"}], "DeleteMarkers": [
-            {"Key": "companion.js", "VersionId": "d1"}]}]
+            {"Key": "index.html", "VersionId": "d1"}]}]
         s3 = SimpleNamespace(get_paginator=lambda name: SimpleNamespace(paginate=lambda **kw: pages),
                              delete_objects=lambda **kw: deleted.extend(kw["Delete"]["Objects"]))
         session = SimpleNamespace(client=lambda name: {"cloudformation": cfn, "s3": s3}[name])
+        assert deploy.companion_url(session) is None  # made, but no address: not usable
         assert deploy.remove_companion(session, sleep=lambda _: None)
-        assert deleted == [{"Key": "index.html", "VersionId": "v1"}, {"Key": "companion.js", "VersionId": "d1"}]
+        assert deleted == [{"Key": "index.html", "VersionId": "v1"}, {"Key": "index.html", "VersionId": "d1"}]
         assert not deploy.remove_companion(session, sleep=lambda _: None)  # nothing left
+        assert deploy.companion_url(session) is None

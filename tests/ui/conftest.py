@@ -356,6 +356,7 @@ def write_session(server: CactusServer, workspace: str, profiles: tuple[str, ...
         accounts=["123456789012"] * len(profiles),
         access_key_ids=list(access_keys),
         workspace_path=workspace,
+        agents=["claude-code"],
         start_options=start_options(workspace, permissions=list(profiles) or None,
                                     no_aws=None if profiles else True, launch_ide=False),
     )

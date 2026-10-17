@@ -154,14 +154,16 @@ class TestExampleConfig:
         assert config.profiles == ["default"]
         assert config.escalation_guard.session_level == "off"
 
-    def test_removed_settings_are_ignored_with_a_warning(self, tmp_path, capsys):
-        """An older file keeps loading: settings that no longer exist are dropped, not fatal."""
+    def test_removed_settings_are_unknown_keys(self, tmp_path, capsys):
+        """Settings that no longer exist are unknown keys: ignored with a warning at the top, refused in analysis."""
         path = tmp_path / "old.yaml"
-        path.write_text("forward_host_sockets: true\nanalysis:\n  image: my/img\n  token_file: /x\n  auto: true\n")
+        path.write_text("forward_host_sockets: true\n")
         config = Config.load(config_path=path)
-        assert config.analysis.auto is True and not hasattr(config, "forward_host_sockets")
-        err = capsys.readouterr().err
-        assert "forward_host_sockets" in err and "analysis.image" in err and "analysis.token_file" in err
+        assert not hasattr(config, "forward_host_sockets")
+        assert "ignoring unknown config keys: forward_host_sockets" in capsys.readouterr().err
+        path.write_text("analysis:\n  image: my/img\n  token_file: /x\n")
+        with pytest.raises(ValueError, match="analysis: unknown keys image, token_file"):
+            Config.load(config_path=path)
 
     def test_a_bare_yaml_off_is_the_off_level(self):
         """YAML 1.1 reads `escalation_guard: off` as false."""
@@ -433,7 +435,9 @@ class TestAnalysis:
     @pytest.mark.parametrize(
         "section",
         [{"auto": "yes"}, {"auto_minutes": -1}, {"auto_minutes": 10 ** 6}, {"monitor_minutes": 2},
-         {"level": "urgent"}, {"bogus": 1}, "x"],
+         {"level": "urgent"}, {"bogus": 1}, "x",
+         # the earlier spellings of auto_minutes, and `false` for 0
+         {"auto": True}, {"delay_minutes": 9}, {"auto_minutes": False}, {"monitor_minutes": False}],
     )
     def test_rejects_bad_analysis(self, section):
         with pytest.raises(ValueError, match="analysis"):
@@ -443,9 +447,7 @@ class TestAnalysis:
         config = Config._from_dict({"analysis": {"auto_minutes": 12, "level": "low"}})
         assert config.analysis.auto is True
         assert config.analysis.auto_minutes == 12
-        # The older `auto` + `delay_minutes` still read, as the one number.
-        assert Config._from_dict({"analysis": {"auto": True, "delay_minutes": 9}}).analysis.auto_minutes == 9
-        assert Config._from_dict({"analysis": {"auto": False, "delay_minutes": 9}}).analysis.auto_minutes == 0
+        assert Config._from_dict({"analysis": {"auto_minutes": 0}}).analysis.auto is False
         assert config.analysis.level == "low"
 
 
@@ -456,16 +458,14 @@ class TestClaudePermAndCli:
         assert Config.load(config_path=f, cli_overrides={"ask_access": True}).ask_access is True
         assert Config.load(config_path=f, cli_overrides={"ask_access": None}).ask_access is False
 
-    def test_old_keys_are_ignored_with_a_pointer(self, tmp_path, capsys):
-        """`sandbox_context` and `permission_requests` were merged into `ask_access`."""
+    def test_old_keys_are_unknown_keys(self, tmp_path, capsys):
+        """`sandbox_context`, `permission_requests` and `claude_cli`, the earlier names, are ignored as unknown."""
         f = tmp_path / "c.yaml"
-        f.write_text("sandbox_context: true\npermission_requests:\n  enabled: false\n")
+        f.write_text("sandbox_context: false\npermission_requests:\n  enabled: false\nclaude_cli: true\n")
         config = Config.load(config_path=f)
-        assert config.ask_access is True  # the default; the old keys change nothing
+        assert config.ask_access is True and config.agent_cli is False  # the defaults; the old keys change nothing
         err = capsys.readouterr().err
-        assert "`sandbox_context` was replaced by `ask_access`" in err
-        assert "`permission_requests` was replaced by `ask_access`" in err
-        assert "unknown config keys" not in err
+        assert "ignoring unknown config keys: claude_cli, permission_requests, sandbox_context" in err
 
 
 class TestEscalationGuard:
@@ -474,12 +474,6 @@ class TestEscalationGuard:
         assert guard.level == "medium" and guard.inline is True and guard.session_level == "medium"
         guard = Config._from_dict({"escalation_guard": "off"}).escalation_guard
         assert guard.inline is False and guard.session_level == "off"
-
-    def test_mapping_form_is_still_read(self):
-        guard = Config._from_dict({"escalation_guard": {"level": "medium", "inline": True}}).escalation_guard
-        assert guard.level == "medium" and guard.inline is True
-        # inline false is off, whatever the level says
-        assert Config._from_dict({"escalation_guard": {"level": "medium", "inline": False}}).escalation_guard.session_level == "off"
 
     def test_every_level_can_be_a_session_level(self):
         for level in ("off", "low", "medium", "high"):
@@ -495,11 +489,12 @@ class TestEscalationGuard:
     @pytest.mark.parametrize(
         "value,match",
         [
-            ("urgent", "escalation_guard.level must be one of off, low, medium, high"),
-            ({"level": "urgent"}, "escalation_guard.level must be"),
-            ({"inline": "yes"}, "escalation_guard.inline must be"),
-            ({"bogus": 1}, "unknown keys"),
-            (5, "escalation_guard must be"),
+            ("urgent", "escalation_guard must be one of off, low, medium, high"),
+            # the earlier mapping form
+            ({"level": "medium", "inline": True}, "escalation_guard must be one of"),
+            ({"level": "urgent"}, "escalation_guard must be one of"),
+            (5, "escalation_guard must be one of"),
+            (True, "escalation_guard must be one of"),
         ],
     )
     def test_rejects_bad_values(self, value, match):

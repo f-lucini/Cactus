@@ -35,9 +35,9 @@ class TestArgv:
         assert normalize_argv(["-p", "dev", "stop", "~/p"]) == ["-p", "dev", "stop", "~/p"]
         assert normalize_argv(["-c", "cfg", "scan"]) == ["-c", "cfg", "scan"]
 
-    def test_report_is_the_earlier_name_of_scan(self):
-        assert normalize_argv(["report", "cactus-abc"]) == ["scan", "cactus-abc"]
-        assert normalize_argv(["-c", "cfg", "report"]) == ["-c", "cfg", "scan"]
+    def test_report_is_no_command(self):
+        """`report`, the earlier name of `scan`, is no longer a command: it reads as a workspace."""
+        assert normalize_argv(["report", "cactus-abc"]) == ["start", "report", "cactus-abc"]
 
     def test_only_start_options_imply_start(self):
         assert normalize_argv(["-a", "false"]) == ["start", "-a", "false"]
@@ -366,10 +366,10 @@ class TestCommands:
         main(["start", str(tmp_path), "-a", "False"])
         assert not configs[-1].ask_access
 
-        # agent_cli (claude_cli, its older name, still read) is config-only: it is baked into the tools image.
+        # agent_cli is config-only: it is baked into the tools image.
         assert not configs[-1].agent_cli
         cli_cfg = tmp_path / "cli.yaml"
-        cli_cfg.write_text("claude_cli: true\n")
+        cli_cfg.write_text("agent_cli: true\n")
         main(["start", str(tmp_path), "-c", str(cli_cfg)])
         assert configs[-1].agent_cli
 
@@ -642,7 +642,7 @@ class TestCommands:
 
         session_dir = tmp_path / ".cactus" / "sessions" / "cactus-abc"
         save_metadata(SessionMetadata("cactus-abc", "2024-01-01T00:00:00+00:00", profiles=["default"]), session_dir)
-        assert main(["report"]) == 0  # the earlier name
+        assert main(["scan"]) == 0
         assert "cactus scan <session-id>" in capsys.readouterr().out
 
     def test_scan_dispatches(self, monkeypatch, tmp_path):
