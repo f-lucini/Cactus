@@ -4,7 +4,11 @@
 
 *Before using it for work:* your folder and AWS access can go to another AWS account that you configure, maybe in another region or country, and the AWS calls then come from there. Check that this fits your organisation's guidelines and internal standards. Cactus is provided as is: its use within those rules is up to you, and its authors take no responsibility for its misuse.
 
+**In short:** set `remote.profile` (and a subnet, or let *Set up* make a network), pair [Telegram](telegram.md) to follow the session on your phone, then *New session* › *A remote instance* with a task. The agent works alone on the instance; you answer its questions in a chat; when it is done you *Bring back* its work into your folder. The rest of this page is the detail behind those steps.
+
 ## Setting it up
+
+![Settings › Remote: the account, the subnet, the mobile sign-in, and Set up / Clean up](images/settings-remote.png)
 
 In the Web UI's Settings, section *Remote*, or in the config:
 
@@ -88,6 +92,10 @@ In the Web UI: *New session*, *Where it runs: A remote instance*, the agent's fi
 cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=poweruser
 ```
 
+Cactus shows what it will send and how the session runs, then starts the instance:
+
+![cactus start --remote: what is sent, then the instance starting](images/remote-start-terminal.png)
+
 **Which agent runs:**
 
 | Your setting | What the instance runs |
@@ -114,6 +122,8 @@ Reading files and `cactus-perm`, which asks you for AWS access, never need an an
 ## From your mobile device
 
 Each remote session has a chat of its own, with a bot your cactus bot made for it ([session bots](telegram.md#session-bots-made-for-you)), so sessions running at the same time never mix. At the end of each turn the agent's reply comes to the chat, as text: links defanged, credentials masked, and the agent is told its replies go there. Reply to give it the next instruction. With `channel.voice`, a voice message works too: it is transcribed on the instance, the text comes back, and `/y` sends it. The times in the chat are your computer's time zone.
+
+<img src="images/session-chat-android.png" alt="A remote session's chat: the agent's reply, a tool-call request, and Allow / Always / Deny buttons" width="360">
 
 | Command | What it does |
 |---|---|

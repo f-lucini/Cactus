@@ -20,7 +20,13 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🛡️ **Hardened**: tighten the container to what the task needs, from the network it reaches to the agent's tools and what git can do.
 - 💰 **Budgeted**: optionally, a limit per session on the agent's tokens and the estimated AWS spend, with an alert or an automatic stop.
 
-Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes. Experimental features can also run a [remote session](docs/remote.md) on an EC2 instance while your computer is off and keep you posted on [Telegram](docs/telegram.md).
+Cactus runs on your machine; in AWS it needs only the role. It does not replace your organization's guardrails or a review of the code the agent writes. Experimental features can also run a [remote session](docs/remote.md) on an EC2 instance while your computer is off and keep you posted on [Telegram](docs/telegram.md): the agent reports and asks to run commands in a chat, and signs in to AWS through a companion on your phone.
+
+<p>
+<img src="docs/images/session-chat-android.png" alt="A remote session's chat on a phone: the agent's reply and Allow / Always / Deny buttons" width="330">
+&nbsp;
+<img src="docs/images/companion-request.png" alt="The companion on a phone: an AWS sign-in request showing your phrase and portal" width="250">
+</p>
 
 ## Where to start
 

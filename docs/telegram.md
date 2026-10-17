@@ -7,6 +7,10 @@
 
 You make **one bot**, once. Cactus makes any others it needs.
 
+<img src="images/session-chat-android.png" alt="A remote session's chat on a phone: the agent's reply, a tool-call request, and Allow / Always / Deny buttons" width="340">
+
+*A remote session's chat on your phone: the agent reports, asks to run a command, and you tap* Allow*,* Always *or* Deny*.*
+
 ## Set up, once
 
 1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and username, and copy the token.
@@ -27,6 +31,10 @@ Only your account, in its private chat with the bot, is ever read. The token and
 
 What you can do from a session's chat: [From your mobile device](remote.md#from-your-mobile-device).
 
+The same settings are in the Web UI, *Settings › Mobile*:
+
+![Settings › Mobile: pairing, the authenticator, the companion, and the channel options](images/settings-mobile.png)
+
 ## Session bots, made for you
 
 Each remote session talks to you in a chat of its own, so sessions never mix. The bot for each is made by your cactus bot — you don't make it in BotFather.
@@ -45,11 +53,43 @@ The companion is your cactus bot's Mini App: a page it opens in Telegram, and on
 
 **What you need:** session profiles that sign in with IAM Identity Center (`sso_start_url`, or an `sso-session`), all on one portal for a session; `qrencode` on your computer.
 
-1. **Host its page.** *Settings › Remote › Set up*, with *Sign in on your mobile device* ticked, hosts it in the account of `remote.profile` (a private S3 bucket behind CloudFront; cents a month at most). Pairing it (next step) also hosts it if Set up did not. Cactus keeps the page to this release and checks it before every button that opens it.
+1. **Host its page.** *Settings › Remote › Set up*, with *Sign in on your mobile device* ticked, hosts it in the account of `remote.profile` (the same account that runs the instances). Pairing it (next step) also hosts it if Set up did not. See [Where the page lives](#where-the-companions-page-lives) below for what this makes and why. Cactus keeps the page to this release and checks it before every button that opens it.
 2. **Pair it.** *Settings › Mobile › Pair the companion* (or `cactus channel companion`) shows a QR code and puts a *Pair* button and a *Companion* menu button in your cactus chat. On your device, tap *Pair*, scan the code, check the four groups match, and choose a phrase you will recognise. The code holds a key shared with your computer; it is shown on your screen only, never in a chat. Pair again when you add an Identity Center portal (cactus says so), or with *New key* if you think someone saw the code.
 3. **Sign in when asked.** When a session needs it, tap *Sign in* under its message in your cactus chat. The companion opens with your phrase (no phrase: close it). Sign in to AWS and allow *cactus-companion*; the browser ends on a page that cannot load — copy its address (long-press the address bar), paste it in the companion, *Continue*. Then *Copy*, *Open the session's chat*, paste (`cactus-signin:...`) and send. The session answers *Signed in* and deletes your message.
 
 No *Sign in* button? Open *Companion* from your cactus chat's menu and paste the request the session's chat gives as text.
+
+<p>
+<img src="images/companion-pair.png" alt="The companion pairing screen: a fingerprint to compare and a phrase to choose" width="250">
+&nbsp;
+<img src="images/companion-request.png" alt="A sign-in request in the companion: your phrase, the portal, and Sign in to AWS" width="250">
+&nbsp;
+<img src="images/companion-signedin.png" alt="The companion after signing in: Copy, then Open the session's chat" width="250">
+</p>
+
+*Pairing (left): check the four groups match your computer and choose a phrase. A request (middle): it shows your phrase and the portal before you sign in. Done (right): copy the sealed reply and send it to the session's chat.*
+
+### Where the companion's page lives
+
+Telegram opens a Mini App from an **HTTPS address**, never from a file on your phone, so the page has to be served somewhere. Cactus serves it from **your own AWS account** — the `remote.profile` account that already runs your instances — so no outside party hosts it and only you decide who can change it. It is one small static file (`index.html`); it holds no secret (your pairing stays in your phone's keychain), so what matters is who can *change* it, not who can read it.
+
+Two AWS services hold it, both made for you by *Set up* (or the first pairing) as one CloudFormation stack, **`cactus-companion`**:
+
+- **Amazon S3** (object storage) keeps the page in a **private bucket** — Block Public Access is on, so nothing on the internet reaches the bucket directly, and every version of the file is kept, so a change can be seen and rolled back.
+- **Amazon CloudFront** (AWS's CDN) is the *only* thing allowed to read that bucket (through an Origin Access Control), and serves the page over HTTPS at an address like `https://d111abcdef.cloudfront.net/` — the address Telegram opens. It also adds the page's security headers (it can be framed only by Telegram).
+
+**How it's made and removed:**
+
+- *Set up* (Settings › Remote, *Sign in on your mobile device* ticked) deploys the `cactus-companion` stack and uploads the page. The first time, CloudFront takes a few minutes. On a terminal, pairing (`cactus channel companion`) makes it too if it is missing.
+- After an update of cactus that changes the page, the next *Set up* (or the next button, which re-checks) uploads the current page again; every version stays in the bucket.
+- **Cost:** within CloudFront's free tier for this tiny use; the bucket is a few cents a month.
+- **Removing it:** *Settings › Remote › Clean up* (or `cactus setup remote --cleanup`) empties the bucket and deletes the stack — and so the distribution and the bucket — once no open session may still ask for a sign-in.
+
+On a terminal, hosting and pairing in one step looks like this:
+
+![cactus channel companion: hosting the page, then the QR code and fingerprint to scan](images/companion-pairing-terminal.png)
+
+Why your own account and not Telegram's hosting: [the design note](design/remote.md#signing-in-on-the-mobile-device).
 
 ## One rule against phishing
 
