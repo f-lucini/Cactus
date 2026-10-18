@@ -85,8 +85,10 @@ class TestEscalationGuard:
 
         inline = load_metadata(session.layout.session_dir(session.session_id)).session_policies[PROFILE]["inline"]
         sids = [statement["Sid"] for statement in inline["Statement"]]
-        assert f"Grant{request_id}" in sids and sids[-1] == "CactusDenyLow", sids
-        assert "iam:*AccessKey" in inline["Statement"][-1]["Action"]
+        # After the grant: the guard's deny (and, in an account that runs remote instances, the denies that keep
+        # the agent off them).
+        assert f"Grant{request_id}" in sids and sids.index("CactusDenyLow") > sids.index(f"Grant{request_id}"), sids
+        assert "iam:*AccessKey" in inline["Statement"][sids.index("CactusDenyLow")]["Action"]
 
         result = session.aws(PROFILE, call)
         assert result.returncode != 0
