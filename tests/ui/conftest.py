@@ -324,7 +324,9 @@ def pick_profile(page, name: str) -> None:
     """Tick a host profile in the profile picker, as a user searching for it."""
     bar = page.get_by_placeholder(re.compile(r"host profiles|a profile name"))
     bar.fill(name)
-    page.locator("label").filter(has=page.get_by_text(name, exact=True)).locator("input").check()
+    # A checkbox's label: "A remote instance (profile <name>)" is a radio that names a profile too.
+    page.locator("label").filter(has=page.get_by_text(name, exact=True)) \
+        .locator("input[type=checkbox]").check()
     bar.press("Escape")
 
 
