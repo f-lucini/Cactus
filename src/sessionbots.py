@@ -358,18 +358,23 @@ def release(store: ChannelStore, bot_id: int, session_id: str, opener: Any = Non
     """
     The session's bot back in the pool, its token replaced (its instance's copy
     stops working). False when Telegram could not be reached: it is replaced
-    before the bot's next session anyway.
+    before the bot's next session anyway. Only while the pool still gives the
+    bot to this session, under the pool's lock: once another session leased
+    it, its token is that session's, and replacing it would cut that one off
+    (the lease replaced this session's token already).
     """
-    rotated = True
-    try:
-        cactus, _pairing = cactus_bot(store, opener)
-        cactus.call("replaceManagedBotToken", {"user_id": bot_id})
-    except ChannelError:
-        rotated = False
     with _Locked(store) as pool:
-        for bot in pool.bots:
-            if bot.id == bot_id and bot.session == session_id:
-                bot.session = None
+        mine = [b for b in pool.bots if b.id == bot_id and b.session == session_id]
+        if not mine:
+            return True
+        rotated = True
+        try:
+            cactus, _pairing = cactus_bot(store, opener)
+            cactus.call("replaceManagedBotToken", {"user_id": bot_id})
+        except ChannelError:
+            rotated = False
+        for bot in mine:
+            bot.session = None
         pool.save()
     return rotated
 
