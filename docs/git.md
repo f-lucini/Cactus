@@ -96,14 +96,14 @@ GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: 
   pushed    origin/agent/fix at 3f2a9c1e0b7d in /home/me/project/.git (or fetched: code others may run)
 ```
 
-- **Git**: hooks, risky settings (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, submodule and pack commands, proxies, `interactive`, `tar`, `trailer`, `browser`, `man`, `guitool`, `instaweb`, …), new repositories (also one level inside `node_modules`, `vendor`, `venv`, `.venv`), a `.git` replaced by another directory, and the `commondir` and `config.worktree` files the read-only mounts cannot cover. A config file with lines the review cannot read as git does is reported whole. Hooks and tool files are compared in full up to 16 MiB, by size beyond.
+- **Git**: hooks, risky settings (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, submodule and pack commands, proxies, `interactive`, `tar`, `trailer`, `browser`, `man`, `guitool`, `instaweb`, …), new repositories (also inside `node_modules`, `vendor`, `venv`, `.venv`: one level, two under npm scopes and `src`), a `.git` replaced by another directory, and the `commondir` and `config.worktree` files the read-only mounts cannot cover. A config file with lines the review cannot read as git does is reported whole. Hooks and tool files are compared in full up to 16 MiB, by size beyond.
 - **Agent and editor files** that an agent or editor opened outside Cactus runs or obeys: `.claude/`, `.mcp.json`, `.codex/`, `.cursor/`, `.kiro/`, `.gemini/`, `.vscode/`, a `.devcontainer` other than the workspace's own (its `initializeCommand` runs on your machine), `.pre-commit-config.yaml` and lefthook's.
 - **The agent's settings** kept for the next session on this workspace: hooks, MCP servers, permissions, instructions, skills.
 - **Remote branches that moved**: what the session pushed (or fetched), which your CI, a colleague or another session may run.
 
 Nothing is removed, since a legitimate `git init` or `.vscode/tasks.json` looks the same: review the list first. If the review itself fails, the session still stops and a warning says to check `.git` yourself. **While a session runs, do not run git on your machine in that workspace or a linked worktree, nor open it with an agent or editor outside Cactus**; use the attached editor, or clone mode.
 
-With [live monitoring](reports.md#live-monitoring) on, the review also runs at every check and alerts as soon as something appears. It is kept in the session record and report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
+With [live monitoring](reports.md#live-monitoring) on, the review also runs at every check and alerts as soon as something appears; a new repository alone (`git init`, a submodule) raises none. It is kept in the session record and report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
 
 ## Settings from your own git config
 

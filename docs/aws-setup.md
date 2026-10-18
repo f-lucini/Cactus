@@ -175,7 +175,7 @@ aws iam attach-role-policy --role-name CactusAgentRole \
   --policy-arn arn:aws:iam::<ACCOUNT_ID>:policy/CactusAgentRole-DenyPrivilegeEscalation
 ```
 
-**Keep the boundary and the deny policy**: they stop a session from widening or changing the role, or hopping to another. A role deployed before the deny on changing the role existed gets it at your next `cactus setup`. Until then, each session carries the role-assumption deny itself.
+**Keep the boundary and the deny policy**: they stop a session from widening or changing the role or its policies, or hopping to another. A role deployed before the current denies (changes to the role or to its policies' versions, `sts:AssumeRoot`) gets them at your next `cactus setup`. Until then, each session carries the role-assumption deny itself.
 
 ### Removing
 
