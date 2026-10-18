@@ -14,7 +14,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -522,8 +522,8 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
         raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task-file PATH")
     layout = Layout()
     try:
-        handoff = continue_locally_started(config, layout, workspace) if args.continue_session else None
-        launch(config, layout, workspace, task.strip(), options, handoff=handoff,
+        carry_on = continue_locally_started(config, layout, workspace) if args.continue_session else None
+        launch(config, layout, workspace, task.strip(), options, carry_on=carry_on,
                confirm_send=lambda plan: args.yes or input("Start the instance and send these files? [y/N] ")
                .strip().lower() in ("y", "yes"))
     except RemoteError as e:
@@ -535,21 +535,36 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
     return 0
 
 
-def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Any:
-    """--continue: the workspace's session stopped if it runs, and its last conversation to carry on."""
+def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Callable[[], Any]:
+    """
+    --continue: the workspace's last conversation must exist (checked now);
+    what `launch` calls once the plan's checks passed and the user said yes:
+    the workspace's session stopped if it runs, and that conversation read,
+    as it is once the session is over.
+    """
     from .devcontainer import workspace_hash
     from .remote import RemoteError, find_handoff, remote_agent
 
-    if layout.active_file(workspace_hash(str(workspace))).exists():
-        print("Stopping the session running on this workspace, so the remote one starts from its files...")
-        if not stop_workspace(str(workspace), layout):
-            raise ValueError("the running session did not stop: stop it, then start the remote one")
     remote_agent(config)
-    handoff = find_handoff(layout, workspace_hash(str(workspace)), config.agent_records[0])
-    if handoff is None:
-        raise RemoteError(f"--continue: no conversation of {config.agent_records[0].title} on this workspace to "
-                          f"carry on (a session of the editor's own AI has none cactus can resume)")
-    return handoff
+    ws_hash = workspace_hash(str(workspace))
+
+    def conversation() -> Any:
+        handoff = find_handoff(layout, ws_hash, config.agent_records[0])
+        if handoff is None:
+            raise RemoteError(f"--continue: no conversation of {config.agent_records[0].title} on this workspace to "
+                              f"carry on (a session of the editor's own AI has none cactus can resume)")
+        return handoff
+
+    conversation()
+
+    def carry_on() -> Any:
+        if layout.active_file(ws_hash).exists():
+            print("Stopping the session running on this workspace, so the remote one starts from its files...")
+            if not stop_workspace(str(workspace), layout):
+                raise RemoteError("the running session did not stop: stop it, then start the remote one")
+        return conversation()
+
+    return carry_on
 
 
 def print_remote_notices() -> None:
@@ -656,7 +671,7 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
             print("Nothing done.")
             return 1
     try:
-        page_url = companion_page(layout, config, make=True)
+        page_url = companion_page(layout, config, make=True, restore=new_key)
         api, chat = cactus_bot(store)
         open_from_chat(api, chat.chat, page_url)
     except (SetupError, CompanionError, ChannelError) as e:
@@ -1053,7 +1068,10 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
+    from .devcontainer import workspace_hash
+    from .host import process_alive
     from .remote import OPEN_STATUSES, REMOTE_ID_PATTERN, RemoteError, destroy, fetch, list_states
+    from .session import read_active
 
     layout = Layout()
     remote = None
@@ -1063,6 +1081,12 @@ def cmd_stop(args: argparse.Namespace) -> int:
         workspace = str(resolve_workspace(args.workspace))
         remote = next((s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES
                        and s.instance_id), None)
+        active = read_active(layout.active_file(workspace_hash(workspace)))
+        if remote is not None and active and str(active.get("pid", "")).isdigit() \
+                and process_alive(int(active["pid"])):
+            # A local session runs here too: it is the one stopped; the remote one by its id.
+            print(f"Remote session {remote} on this workspace is left as it is: cactus stop {remote}")
+            remote = None
         if remote is None:
             return 0 if stop_workspace(workspace) else 1
     try:

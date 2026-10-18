@@ -40,6 +40,7 @@ from cactus.remote import (
     load_state,
     new_remote_id,
     plan,
+    reap_launches,
     remote_agent,
     retrieve,
 )
@@ -101,6 +102,10 @@ def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: s
     layout = _layout()
     handoff = None
     if continue_session:
+        try:
+            plan(config, layout, workspace)  # the start's own checks, before the local session is stopped
+        except RemoteError as e:
+            raise ValueError(str(e)) from e
         handoff = _carry_on(config, layout, workspace, continue_session)
     remote_id = new_remote_id()
 
@@ -116,10 +121,16 @@ def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: s
 def _carry_on(config: Config, layout: Layout, workspace: Path, session_id: str) -> Any:
     """A local session to continue remotely: stopped if it runs, and its conversation found."""
     from cactus.devcontainer import workspace_hash
-    from cactus.session import stop_workspace
+    from cactus.session import list_sessions, stop_workspace
 
     from ..session_manager import get_session_manager
 
+    # The conversation carried on is the workspace's newest: only the workspace's latest session's.
+    latest = next((m for m in list_sessions(layout, limit=100_000)
+                   if m.workspace_path and Path(m.workspace_path).resolve() == workspace.resolve()), None)
+    if latest is not None and latest.session_id != session_id:
+        raise ValueError(f"{session_id} is not the latest session on this workspace ({latest.session_id} is): only "
+                         f"the latest one's conversation can be carried on")
     manager = get_session_manager()
     if manager.get_session(session_id) is not None:
         manager.stop_session(session_id)
@@ -180,6 +191,10 @@ def _instance_state(state: Any) -> Optional[str]:
 
 @router.get("", summary="The remote sessions of this computer, with what their jobs said")
 def list_remote() -> list[dict[str, Any]]:
+    try:
+        reap_launches(_layout(), say=lambda _: None)  # a start that died (its server killed): failed, not launching
+    except Exception:  # nosec B110: the list is shown whatever; Clean up and the next start try again
+        pass
     states = list_states(_layout())
     known = {s.id for s in states}
     with _lock:

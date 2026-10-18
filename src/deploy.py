@@ -1291,21 +1291,41 @@ def companion_url(session: Any, stack_name: str = COMPANION_STACK) -> Optional[s
     return {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("Url")
 
 
+def _companion_bucket(session: Any, stack_name: str) -> str:
+    described = _stack(session.client("cloudformation"), stack_name) or {}
+    bucket = {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("BucketName")
+    if not bucket:
+        raise SetupError(f"{stack_name}: no bucket to send the companion's page to")
+    return bucket
+
+
 def send_companion_page(session: Any, stack_name: str = COMPANION_STACK) -> None:
     """This release's page (companion.page) as the bucket's index.html: CloudFront serves it at once (no cache)."""
     from botocore.exceptions import ClientError
 
     from .companion import page
 
-    described = _stack(session.client("cloudformation"), stack_name) or {}
-    bucket = {o["OutputKey"]: o["OutputValue"] for o in described.get("Outputs", [])}.get("BucketName")
-    if not bucket:
-        raise SetupError(f"{stack_name}: no bucket to send the companion's page to")
+    bucket = _companion_bucket(session, stack_name)
     try:
         session.client("s3").put_object(Bucket=bucket, Key="index.html", Body=page(),
                                         ContentType="text/html; charset=utf-8", CacheControl="no-cache")
     except ClientError as e:
         raise SetupError(f"{stack_name}: the companion's page could not be sent: {e}") from e
+
+
+def companion_page_version(session: Any, stack_name: str = COMPANION_STACK) -> str:
+    """
+    The version of the page the bucket serves now (the bucket keeps every
+    version): another one than the version cactus sent means the page was
+    written since, even if it reads the same again.
+    """
+    from botocore.exceptions import ClientError
+
+    bucket = _companion_bucket(session, stack_name)
+    try:
+        return str(session.client("s3").head_object(Bucket=bucket, Key="index.html").get("VersionId") or "")
+    except ClientError as e:
+        raise SetupError(f"{stack_name}: the companion's page could not be looked at: {e}") from e
 
 
 def deploy_companion(session: Any, sleep: Callable[[float], None] = time.sleep,

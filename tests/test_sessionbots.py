@@ -200,6 +200,16 @@ def test_a_release_without_telegram_still_frees_the_bot(store):
     assert sessionbots.bots(store)[0].session is None
 
 
+
+def test_a_late_release_leaves_the_next_sessions_token_alone(store):
+    """CHAN-5: once another session leased the bot, its token is that session's: not replaced."""
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    sessionbots.lease(store, "r1", "app", busy=lambda _: False, say=print, opener=telegram, clock=no_wait())
+    second = sessionbots.lease(store, "r2", "app", busy=lambda _: False, say=print, opener=telegram, clock=no_wait())
+    token = second.files["telegram-token"].decode().strip()
+    assert sessionbots.release(store, 50001, "r1", opener=telegram)
+    assert token in telegram.tokens and sessionbots.bots(store)[0].session == "r2"
+
 def test_bots_no_session_uses_are_given_up_and_forgotten(store):
     telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
     first = sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())

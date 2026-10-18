@@ -748,7 +748,8 @@ class RemoteHost:
             session.profile_identities = dict(self.data.get("role_identities") or {})
         if self.data.get("instance_account"):
             from .remote import instance_deny_statements
-            session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
+            session.extra_deny = {str(self.data["instance_account"]):
+                                  instance_deny_statements(self.data.get("instance_role"))}
         self.session = session
         session.start()
         self.container = start_container(Path(session.folder))

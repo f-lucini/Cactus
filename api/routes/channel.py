@@ -204,7 +204,8 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     if pairing is None or not pairing.bot:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="pair Telegram first")
     try:
-        page_url = companion_page(Layout(), Config.load())  # hosted by Set up; sent again if not this release's
+        # Hosted by Set up; sent again if it is an older release's, or whatever it is with a new key.
+        page_url = companion_page(Layout(), Config.load(), restore=request.new_key)
         api, chat = cactus_bot(_store())
         open_from_chat(api, chat.chat, page_url)
     except SetupError as e:

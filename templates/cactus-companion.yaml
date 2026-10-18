@@ -50,6 +50,15 @@ Resources:
             Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
             Condition:
               Bool: {aws:SecureTransport: 'false'}
+          # No access point reaches the page: the sessions' policies name this bucket, not an access point's
+          # address, when they keep the agent away from it.
+          - Sid: NoAccessPoints
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
+            Condition:
+              'Null': {s3:DataAccessPointArn: 'false'}
 
   AccessControl:
     Type: AWS::CloudFront::OriginAccessControl
