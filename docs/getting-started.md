@@ -1,124 +1,55 @@
 # Getting started
 
-From nothing to a working session in one AWS account in about 5 minutes, plus the first image build (less than 10 minutes). The example uses Claude Code in VS Code; for the others, see [Agents and editors](agents-and-editors.md).
+From nothing to a first session in one AWS account: about 5 minutes, plus the first image build (under 10). The example uses Claude Code in VS Code; for the others, see [Agents and editors](agents-and-editors.md).
 
-**Topics**
-
-- [Prerequisites](#prerequisites)
-- [Step 1: Install Cactus](#step-1-install-cactus)
-- [Step 2: Sign in to AWS](#step-2-sign-in-to-aws)
-- [Step 3: Deploy the Cactus role](#step-3-deploy-the-cactus-role)
-- [Step 4: Start a session](#step-4-start-a-session)
-- [Step 5: Sign in to the agent](#step-5-sign-in-to-the-agent)
-- [Step 6: Stop the session](#step-6-stop-the-session)
-- [Next steps](#next-steps)
-
-## Prerequisites
-
-**The install script** checks every prerequisite below, installs what is missing (it asks first) and then installs Cactus (Step 1). From a clone of this repository, on Linux, macOS or, on Windows, in a WSL shell:
-
-```bash
-git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
-./install.sh                     # VS Code
-# ./install.sh --ide cursor      # or Cursor, or Kiro (--ide kiro)
-# ./install.sh --check           # only say what is missing
-# ./install.sh --yes             # install without asking
-```
-
-It uses apt on Debian and Ubuntu (WSL included) and Homebrew on macOS. The AWS CLI comes from AWS's own installer on Linux; on WSL the editor is installed on Windows with `winget`. What needs a permission the script does not have (no `sudo`) or a step on Windows' side is printed at the end, for you to run. It also puts `cactus` and `cactus-ui` on your `PATH`, adding `~/.local/bin` to your shell's startup file when it is missing. Run it again at any time: what is there is left alone. On another Linux distribution, `--check` lists what to install yourself.
-
-Or check them by hand:
-
-| Tool | Check |
-|---|---|
-| AWS CLI v2 | `aws --version` shows `aws-cli/2.x` |
-| A container engine reached with the `docker` CLI: Docker Engine, colima, Podman or Docker Desktop ([Container engines](platforms.md#container-engines)) | `docker run --rm hello-world` |
-| VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), or [Cursor](agents-and-editors.md#vs-code-and-cursor), or [Kiro](agents-and-editors.md#kiro) (the links give their extra steps) | `code --version` (or `cursor --version`, `kiro --version`), from the shell you will use |
-| Python 3.10 or later, with its `venv` module (on Debian and Ubuntu, WSL included: `sudo apt install python3-venv`) | `python3 -m venv --help` |
-
-You also need:
-
-- A configured AWS CLI profile for the account, allowed to deploy a CloudFormation stack that creates an IAM role (or an administrator who [deploys the role for you](aws-setup.md#deploying-from-the-aws-console)).
-- `"window.restoreWindows": "none"` in your editor's user settings, so it does not reopen ended sessions ([why](platforms.md#keep-the-editor-from-reopening-a-finished-session)).
-
-On Windows, all of these but the editor go inside WSL, and so does Cactus: it does not run from PowerShell. What your platform needs: [Platforms](platforms.md).
+You need Linux, macOS or WSL, and an AWS profile allowed to deploy a CloudFormation stack that creates an IAM role (or an administrator who [deploys it for you](aws-setup.md#deploying-from-the-aws-console)).
 
 ## Step 1: Install Cactus
 
-`./install.sh` does this step. By hand: Cactus installs in a Python virtual environment, on every platform: most systems refuse `pip install` outside one. Linking its two commands onto your `PATH` makes them work in every terminal, without activating the environment.
-
-On Linux, macOS and, on Windows, in a WSL shell:
-
 ```bash
-git clone https://github.com/f-lucini/Cactus.git cactus
-cd cactus
-python3 -m venv venv
-venv/bin/pip install -e '.[ui]'
-mkdir -p ~/.local/bin && ln -sf "$PWD/venv/bin/cactus" "$PWD/venv/bin/cactus-ui" ~/.local/bin/
-cactus --help                  # not found? open a new terminal; on macOS, add ~/.local/bin to PATH in ~/.zshrc
+git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
+./install.sh                     # --ide cursor or --ide kiro; --check only lists what is missing; --yes asks nothing
 ```
 
-`[ui]` also installs the [Web UI](ui.md)'s server. To update Cactus later, `git pull` and run the `pip install` line again.
+The script installs the missing prerequisites once you agree (apt, Homebrew, AWS's installer; on WSL, the editor on Windows with `winget`), then Cactus, and puts `cactus` and `cactus-ui` on your `PATH` (adding `~/.local/bin` to your shell's startup file if needed). What it cannot do (no `sudo`, a step on Windows) is printed at the end. It is safe to run again. On Windows, run it in a WSL shell: Cactus does not run from PowerShell. Another distribution, or by hand: [below](#installing-by-hand).
+
+Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md)).
 
 ## Step 2: Sign in to AWS
 
 ```bash
 aws sso login --profile <name>                    # if your profile needs a sign-in
-aws sts get-caller-identity --profile <name>      # note the account and the Arn
+aws sts get-caller-identity --profile <name>      # the permission set or ARN the role will trust
 ```
-
-By default, the Cactus role trusts the permission set or the ARN this shows.
 
 ## Step 3: Deploy the Cactus role
 
-With IAM Identity Center, Cactus needs a role of its own in each account: IAM Identity Center does not support session policies, roles do. It is all Cactus needs in AWS, and its policy is the **ceiling**: the most permissions any Cactus session can use in that account. (Some setups can do without it, though it is not recommended: [Without the cactus role](cli.md#without-the-cactus-role).)
-
 ```bash
-cactus setup -p <your profile>=poweruser
-# cactus setup -p <your profile>=readonly                                # a read-only ceiling instead
-# cactus setup -p <your profile>=poweruser -t DeveloperPermissionSet     # trusted by another permission set
+cactus setup -p <name>=poweruser      # =readonly for a read-only ceiling; -t <permission set> to trust another one
 ```
 
-Run one of these. Cactus shows the CloudFormation stack it will deploy and asks first: answer `y`.
-
-To deploy a StackSet for the whole organization, and for other options, see [Setting up AWS](aws-setup.md#deploying-with-flags). An administrator can also deploy the role [from the AWS console](aws-setup.md#deploying-from-the-aws-console), without Cactus.
+Answer `y` to the plan. This creates `CactusAgentRole`, the only thing Cactus needs in AWS. Its policy is the **ceiling**: the most any session can do in that account. IAM Identity Center cannot narrow a permission set's credentials; a role can. Organizations and other ways: [Setting up AWS](aws-setup.md). No role at all: [not recommended](cli.md#without-the-cactus-role).
 
 ## Step 4: Start a session
 
-Run one of these:
-
 ```bash
-cactus start ~/my-project                       # a session on that workspace: the `default` profile, read-only
-# cactus ~/my-project                           # the same thing: `start` is implied
-# cactus ~/my-project -p default=poweruser      # PowerUserAccess this session, within the role's ceiling
-# cactus ~/my-project -p 'dev-*=poweruser'      # every profile whose name matches, in the one session
-# cactus ~/my-project -p dev=poweruser -p prod  # two accounts at once; prod keeps the configured policy
+cactus ~/my-project -p <name>                 # read-only (ReadOnlyAccess); -p <name>=poweruser for more
 ```
 
-`-p` takes a profile name, and repeats. It narrows access within the ceiling, never widens it ([Session policies](session-policies.md)).
+Cactus asks before creating a missing folder, shows the accounts, role and policies, and waits for `y`:
 
-Cactus then:
+```
+Profile  Account       Role             Session policies (managed)  Inline
+default  111122223333  CactusAgentRole  ReadOnlyAccess              (deny sts:AssumeRole* only)
+```
 
-1. Asks before creating `~/my-project`, if it does not exist.
-2. Shows the session's profiles, accounts, role and policies, and asks you to confirm:
+It assumes the role with that session policy, builds the tools image the first time (a few minutes), and opens the editor on the container.
 
-   ```
-   Profile  Account       Role             Session policies (managed)  Inline
-   ------------------------------------------------------------------------------------------
-   default  111122223333  CactusAgentRole  ReadOnlyAccess              (deny sts:AssumeRole* only)
-   ```
-
-3. Assumes the role with that session policy and writes the credentials for the container.
-4. Builds the tools image, the first time only (AWS CLI, Terraform, git: a few minutes).
-5. Opens the editor on the container: VS Code, unless `--ide cursor`, `--ide kiro` or `ide:` in the configuration says otherwise.
-
-Leave the terminal open: it renews the credentials, which last at most an hour, and shows the agent's requests. With IAM Identity Center, Cactus warns you half an hour before your login ends: run `aws sso login` again and renewal carries on.
+**Leave the terminal open.** It renews the credentials (an hour at most) and shows the agent's requests. With IAM Identity Center it warns you half an hour before your sign-in ends: run `aws sso login` again. Every option: [Using the terminal](cli.md#starting-a-session).
 
 ## Step 5: Sign in to the agent
 
-The first time, click the Claude icon in the sidebar. Sign in with your claude.ai plan or a Claude Console account. Cactus keeps the login on your machine and reuses it in every session. If Claude Code is already signed in on your machine, the session starts signed in. For Codex, API keys and Amazon Bedrock, see [Agent sign-in](sign-in.md).
-
-Check the session from the container's terminal:
+Click the Claude icon in the sidebar and sign in with a claude.ai plan or a Claude Console account, once: every session reuses it, and a login already on your machine is picked up. Other ways: [Agent sign-in](sign-in.md). Then, in the container's terminal:
 
 ```bash
 aws sts get-caller-identity          # assumed-role/CactusAgentRole/session-<session id>
@@ -126,30 +57,42 @@ aws s3 ls                            # works: reads are allowed
 aws s3 mb s3://cactus-test-$RANDOM   # AccessDenied: the session is read-only
 ```
 
-Now ask the agent to do something in AWS. If it needs more access, a request appears in the terminal: see [Permission requests](permission-requests.md).
+When the agent needs more, a request appears in the terminal ([Permission requests](permission-requests.md)).
 
 ## Step 6: Stop the session
 
-Press `Ctrl+C` in the terminal that runs Cactus, or run this from any other terminal:
+`Ctrl+C` in Cactus's terminal, or `cactus stop ~/my-project`. Cactus deletes the credentials and the container, and keeps the session's record. About 5 minutes later (up to 15, for CloudTrail):
 
 ```bash
-cactus stop ~/my-project
+cactus scan                    # the recent sessions
+cactus scan <session id>       # what the agent asked and did, and anything risky or unasked for
 ```
 
-Cactus deletes the credentials and removes the container. It keeps the session record. Wait about 5 minutes (up to 15) for CloudTrail to catch up, then:
+## What you have now
 
-```bash
-cactus scan                    # lists recent sessions
-# cactus scan <session id>     # the activity report of one of them
-```
+By default the agent gets:
 
-The report compares what you asked the agent with what CloudTrail shows it did, and flags anything risky or unasked for ([Reports and monitoring](reports.md)).
+- **In AWS**: read-only access in the accounts you named, within the ceiling, rotated hourly. It can ask for more; only you approve.
+- **On your machine**: the workspace and its own agent home. Never your `~/.aws`, SSO login, SSH keys or git credentials.
+- **Git**: your git name and email; no push until you give it a [token](git.md).
+- **The network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist).
+- **The record**: every prompt and tool call on your machine before it runs; AWS calls in CloudTrail. No budget until you [set one](reports.md#session-budget).
+
+What this protects and what it does not: [Security at a glance](security.md).
 
 ## Next steps
 
-- [Using the terminal](cli.md): every option, or the [Web UI and VS Code](ui.md).
-- [Session policies](session-policies.md) and [permission requests](permission-requests.md).
-- [Reports and monitoring](reports.md), with live monitoring and the session budget.
-- [Network access](egress.md) and [Git security](git.md).
-- [Agents and editors](agents-and-editors.md) and [Platforms](platforms.md).
-- [Architecture and design](design/overview.md) and [Troubleshooting](troubleshooting.md).
+[Using the terminal](cli.md) or the [Web UI](ui.md) · [Session policies](session-policies.md) · [Reports and monitoring](reports.md) · [Network access](egress.md) · [Git security](git.md) · [Configuration](configuration.md) · [Troubleshooting](troubleshooting.md) · [Architecture and design](design/overview.md)
+
+## Installing by hand
+
+You need the AWS CLI v2 (`aws --version`), a container engine reached with the `docker` CLI (`docker run --rm hello-world`; see [Platforms](platforms.md)), VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), Cursor or Kiro (`code --version` from the shell you will use), and Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
+
+```bash
+git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
+python3 -m venv venv && venv/bin/pip install -e '.[ui]'      # [ui]: the Web UI's server
+mkdir -p ~/.local/bin && ln -sf "$PWD/venv/bin/cactus" "$PWD/venv/bin/cactus-ui" ~/.local/bin/
+cactus --help                  # not found? open a new terminal; on macOS, add ~/.local/bin to PATH in ~/.zshrc
+```
+
+A virtual environment because most systems refuse `pip install` outside one. To update: `cactus update` ([Updating](updating.md)).
