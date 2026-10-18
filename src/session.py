@@ -703,9 +703,12 @@ class Session:
         self.extra_context: list[str] = []
         # The instructions as last written: what a remote session gives an editor's own CLI first.
         self.instructions_text: Optional[str] = None
-        # Deny statements for the profiles of one account, by account id: a remote session's
-        # instance, when the session works in the account that runs it (remote.py).
-        self.extra_deny: dict[str, list[dict[str, Any]]] = {}
+        # Deny statements for the profiles of one account, by account id: the remote sessions'
+        # instances and the companion's page, when the session works in the account that runs them
+        # (remote.py: known on this computer from its remote sessions and Set up; remotehost.py sets
+        # the instance's own).
+        from .remote import local_deny
+        self.extra_deny: dict[str, list[dict[str, Any]]] = local_deny(self.layout, config)
         # A remote session that asks before the agent acts (remotehost.py): the journal's gate for tool calls.
         self.tool_gate: Optional[Callable[[str, dict[str, Any]], Optional[tuple[str, str]]]] = None
         # Remote sessions, the role way (remotehost.py): the profiles' credentials are the

@@ -636,14 +636,67 @@ class TestSecurityFixes:
     def test_the_agent_cannot_act_on_its_own_host(self):
         from cactus.remote import instance_deny_statements
 
-        host, key, tags = instance_deny_statements()
-        assert host["Action"] == "ec2:*" and key["Action"] == "kms:*"
-        for statement in (host, key):  # what carries the tag: the instance, its disk and network, the endpoint, the key
-            assert statement["Condition"] == {"Null": {"aws:ResourceTag/cactus:remote": "false"}}
+        host, tags, companion, role = instance_deny_statements()
+        assert host["Action"] == ["ec2:*", "kms:*", "cloudfront:*"]
+        # What carries the tag: the instance, its disk and network, the endpoint, the key, the companion's CloudFront.
+        assert host["Condition"] == {"Null": {"aws:ResourceTag/cactus:remote": "false"}}
         assert set(tags["Condition"]["ForAnyValue:StringEquals"]["aws:TagKeys"]) == {
             "cactus:remote", "cactus:remote-sg", "cactus:remote-eice-sg"}
-        assert not any(a.startswith("ssm:") for s in (host, key, tags) for a in ([s["Action"]] if isinstance(
+        assert not any(a.startswith("ssm:") for s in (host, tags, companion, role) for a in ([s["Action"]] if isinstance(
             s["Action"], str) else s["Action"]))  # nothing there for Systems Manager: the agent's other work is not hit
+        assert role == {"Sid": "CactusRemoteRole", "Effect": "Deny", "Action": "iam:PassRole",
+                        "Resource": "arn:*:iam::*:role/CactusRemoteHost"}
+        arn = "arn:aws:iam::123456789012:role/MyHost"
+        assert instance_deny_statements(arn)[3]["Resource"] == arn
+        assert instance_deny_statements("arn:aws:iam::123456789012:instance-profile/Other")[3]["Resource"] == \
+            "arn:*:iam::*:role/Other"
+        assert instance_deny_statements("bad name*")[3]["Resource"] == "arn:*:iam::*:role/CactusRemoteHost"
+
+    def test_the_companions_bucket_and_stack_are_denied_by_the_names_cloudformation_gives(self):
+        """COMP-1: the bucket has no name of its own: CloudFormation's is <stack>-<logical id>-<random>, lowercased."""
+        import fnmatch
+
+        from cactus.deploy import COMPANION_STACK, COMPANION_TEMPLATE
+        from cactus.remote import instance_deny_statements
+
+        resources_part = COMPANION_TEMPLATE.read_text().split("Outputs:")[0]
+        assert "  Bucket:\n    Type: AWS::S3::Bucket" in resources_part  # its logical id, lowercased in the name
+        assert "BucketName" not in resources_part  # no explicit name: CloudFormation makes it
+        bucket = f"{COMPANION_STACK}-bucket-1a2b3c4d5e6f".lower()
+        resources = instance_deny_statements()[2]["Resource"]
+        for arn in (f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/index.html",
+                    f"arn:aws:cloudformation:eu-west-1:123456789012:stack/{COMPANION_STACK}/0a1b2c3d-1111"):
+            assert any(fnmatch.fnmatchcase(arn, pattern) for pattern in resources), arn
+
+    def test_the_denies_fit_with_the_highest_guard(self):
+        """The inline session policy holds 2048 characters: guard high and these together leave room for grants."""
+        from cactus.escalation import inline_deny_statements
+        from cactus.policies import compose_inline
+        from cactus.remote import instance_deny_statements
+
+        deny = inline_deny_statements("high", enabled=True) + instance_deny_statements(
+            "arn:aws-us-gov:iam::123456789012:role/" + "R" * 64)
+        document, _ = compose_inline(None, [], deny)
+        assert len(document) <= 2048 - 300, len(document)
+
+    def test_a_local_session_gets_them_in_the_accounts_this_computer_knows(self, layout):
+        """COMP-1, RHOST-1: no AWS call: the remote sessions' states, Set up's record, the companion's address."""
+        from cactus.remote import local_deny
+        from cactus.remotesetup import PAGE_FILE, record_file
+
+        assert local_deny(layout, Config()) == {}
+        RemoteState(id="r20260101-100000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
+                    status="destroyed", instance_account="111111111111",
+                    instance_role="arn:aws:iam::111111111111:role/CactusRemoteHost").save(layout)
+        record_file(layout).write_text(json.dumps({"other/eu-west-1": {"account": "222222222222"},
+                                                   "bad/eu-west-1": {"account": "../x"}}))
+        layout.channel.mkdir(parents=True, exist_ok=True)
+        (layout.channel / PAGE_FILE).write_text(json.dumps({"url": "https://d111111abcdef8.cloudfront.net/",
+                                                            "account": "333333333333"}))
+        found = local_deny(layout, Config._from_dict({"remote": {"profile": "sandbox", "instance_profile": "Mine"}}))
+        assert set(found) == {"111111111111", "222222222222", "333333333333"}
+        assert found["111111111111"][3]["Resource"] == "arn:aws:iam::111111111111:role/CactusRemoteHost"
+        assert found["222222222222"][3]["Resource"] == "arn:*:iam::*:role/Mine"
 
     def test_the_bootstrap_makes_the_secrets_directory_and_holds_the_limits_at_every_boot(self):
         script = bootstrap_script(120)

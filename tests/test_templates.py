@@ -281,10 +281,13 @@ class TestCompanionHosting:
         bucket = resources["Bucket"]["Properties"]
         assert all(bucket["PublicAccessBlockConfiguration"].values())
         assert bucket["VersioningConfiguration"] == {"Status": "Enabled"}
-        allow, tls = resources["BucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        allow, tls, access_points = resources["BucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
         assert allow["Principal"] == {"Service": "cloudfront.amazonaws.com"} and allow["Action"] == "s3:GetObject"
         assert "AWS:SourceArn" in allow["Condition"]["StringEquals"]
         assert tls["Effect"] == "Deny" and tls["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+        # The sessions' denies name the bucket: no access point is a way around them.
+        assert access_points["Effect"] == "Deny" and access_points["Action"] == "s3:*"
+        assert access_points["Condition"] == {"Null": {"s3:DataAccessPointArn": "false"}}
         behavior = resources["Distribution"]["Properties"]["DistributionConfig"]["DefaultCacheBehavior"]
         assert behavior["ViewerProtocolPolicy"] == "https-only" and behavior["AllowedMethods"] == ["GET", "HEAD"]
 

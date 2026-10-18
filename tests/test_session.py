@@ -270,7 +270,7 @@ class TestLifecycle:
         session.start()
         try:
             sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
-            assert {"CactusRemoteHost", "CactusRemoteDiskKey", "CactusRemoteTag"} <= set(sids)
+            assert {"CactusRemoteHost", "CactusRemoteTag", "CactusCompanion", "CactusRemoteRole"} <= set(sids)
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -284,6 +284,23 @@ class TestLifecycle:
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             other.stop()
+
+    def test_a_local_session_in_the_remote_account_is_denied_it_too(self, monkeypatch, quiet_host, layout, workspace):
+        """COMP-1, RHOST-1: the accounts this computer runs remote sessions in, known with no AWS call."""
+        from cactus.remote import RemoteState
+
+        RemoteState(id="r20260101-100000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
+                    status="fetched", instance_account="123456789012").save(layout)
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert {"CactusRemoteHost", "CactusCompanion", "CactusRemoteRole"} <= set(sids)
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
 
     def test_broad_iam_privileges_raise_the_guard_to_medium(self, monkeypatch, quiet_host, layout, workspace):
         """Admin session on an admin role: medium is applied without a terminal (UI, --yes) and recorded."""

@@ -212,6 +212,10 @@ class RemoteState:
     session_key: Optional[str] = None  # a disk key of this session's own: deleted with its instance
     bot_id: Optional[int] = None  # its session bot (sessionbots.py), re-keyed and freed once its work is back
     bot: Optional[str] = None
+    # The account that runs its instance and the instances' role, if any: local sessions there get
+    # instance_deny_statements too (local_deny).
+    instance_account: Optional[str] = None
+    instance_role: Optional[str] = None
     nat: bool = False  # it needs the NAT gateway of cactus's private network, made at its start
     user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
@@ -369,6 +373,8 @@ class Resources:
     ssh_from: Optional[str] = None
     # The rule added to a group of the user's endpoint for this session: [that group, the instances' group].
     endpoint_rule: Optional[list[str]] = None
+    # The role way: the instances' role, as the stack names it (else the config's instance profile).
+    role: Optional[str] = None
 
 
 def _tagged_group(ec2: Any, vpc: str, tag: str) -> Optional[str]:
@@ -567,6 +573,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
     vpc, public = check_subnet(ec2, subnet, remote.public_subnet or bool(network),
                                way_out_later=bool(network) and network.get("kind") == "private")
     profile = None
+    role = remote.instance_profile
     if remote.credentials == "role":
         if remote.instance_profile:
             name = remote.instance_profile
@@ -577,6 +584,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
                 raise RemoteError("the role way needs the instances' role: cactus setup remote (or "
                                   "remote.instance_profile)")
             profile = {"Arn": outputs["InstanceProfileArn"]}
+            role = outputs.get("InstanceRoleArn") or outputs["InstanceProfileArn"]
     group = remote.security_group or security_group_for(ec2, vpc)
     endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, subnet, group, say)
     allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
@@ -587,7 +595,7 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
         say(f"  {subnet} is public: the instance gets a public address, closed to the internet by its security "
             f"group and by its own firewall (SSH from {ssh_from} only).")
     return Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
-                     ssh_from=ssh_from, endpoint_rule=[added, group] if added else None)
+                     ssh_from=ssh_from, endpoint_rule=[added, group] if added else None, role=role)
 
 
 def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None,
@@ -1034,27 +1042,87 @@ def _write_bytes(path: Path, data: bytes) -> None:
 # --- what the instance gets ----------------------------------------------------------------
 
 
-def instance_deny_statements() -> list[dict[str, Any]]:
+ROLE_NAME = re.compile(r"[\w+=,.@-]{1,64}")
+
+
+def instance_role_resource(role: Optional[str]) -> str:
     """
-    For the profiles of a session that works in the account that runs its
-    instance: the agent may not act on its own host or what serves it.
-    Nothing there lets it in (no Systems Manager agent, SSH with the
-    computer's key only, the disk on the user's key), but its session could
-    otherwise stop or terminate the instance, open its security group, delete
-    the endpoint the computer comes back through, or schedule the deletion of
-    the user's disk key. So every EC2 action on whatever carries the
-    `cactus:remote` tag (the instance, its volume and network interface, the
-    security groups, the endpoint) and every KMS action on a key that carries
-    it are denied, and the tag itself cannot be added or removed.
+    The instances' role (the role way's, `cactus setup remote`) as a policy
+    resource: its ARN when known, else any role of that name (the instance
+    profile's, which Set up names as the role), else the default name.
     """
+    from .config import DEFAULT_REMOTE_ROLE
+
+    if role and role.startswith("arn:") and ":role/" in role:
+        return role
+    name = (role or "").rsplit("/", 1)[-1]
+    return f"arn:*:iam::*:role/{name if ROLE_NAME.fullmatch(name) else DEFAULT_REMOTE_ROLE}"
+
+
+def instance_deny_statements(role: Optional[str] = None) -> list[dict[str, Any]]:
+    """
+    For the profiles of a session that works in the account that runs the
+    remote instances (on the instance, and in a local session too): the agent
+    may not act on a remote session's host or what serves it. Nothing there
+    lets it in (no Systems Manager agent, SSH with the computer's key only,
+    the disk on the user's key), but its session could otherwise stop or
+    terminate an instance, open its security group, delete the endpoint the
+    computer comes back through, schedule the deletion of the user's disk
+    key, or change the companion's page (the CloudFront distribution, its
+    bucket, its stack), which the user's mobile device trusts with the
+    pairing. So every EC2, KMS and CloudFront action on whatever carries the
+    `cactus:remote` tag is denied, the tag itself cannot be added or
+    removed, the companion's bucket and stack are out of reach (the bucket's
+    name is CloudFormation's: the stack's name, then the resource's), and the
+    instances' role (`role`, the role way's) cannot be passed to an instance
+    of the agent's own, whose role would then reach every cactus role that
+    trusts it. Compact: the inline session policy holds 2048 characters.
+    """
+    from .deploy import COMPANION_STACK
+
     return [
-        {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": "ec2:*", "Resource": "*",
-         "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
-        {"Sid": "CactusRemoteDiskKey", "Effect": "Deny", "Action": "kms:*", "Resource": "*",
+        {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": ["ec2:*", "kms:*", "cloudfront:*"], "Resource": "*",
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
          "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG, SG_TAG, ENDPOINT_SG_TAG]}}},
+        {"Sid": "CactusCompanion", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*"],
+         "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:s3:::{COMPANION_STACK}-*/*",
+                      f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*"]},
+        {"Sid": "CactusRemoteRole", "Effect": "Deny", "Action": "iam:PassRole",
+         "Resource": instance_role_resource(role)},
     ]
+
+
+def local_deny(layout: Layout, config: Config) -> dict[str, list[dict[str, Any]]]:
+    """
+    `instance_deny_statements` for a local session, by account: the accounts
+    this computer knows run remote instances or host the companion's page
+    (the remote sessions' states, Set up's record, the companion's address),
+    with no AWS call. A local session there gets the same denies as one on
+    an instance: the agent there could otherwise reach a remote session's
+    host, or the page the mobile device trusts.
+    """
+    from .remotesetup import hosted_page, record_file
+
+    roles: dict[str, Optional[str]] = {}
+    for state in list_states(layout):
+        if state.instance_account and re.fullmatch(r"\d{12}", state.instance_account):
+            roles[state.instance_account] = roles.get(state.instance_account) or state.instance_role
+    accounts = []
+    try:
+        records = json.loads(record_file(layout).read_text(encoding="utf-8")) \
+            if not record_file(layout).is_symlink() else {}
+    except (OSError, ValueError):
+        records = {}
+    for record in (records.values() if isinstance(records, dict) else []):
+        if isinstance(record, dict):
+            accounts.append(str(record.get("account", "")))
+    accounts.append(str((hosted_page(layout) or {}).get("account", "")))
+    for account in accounts:
+        if re.fullmatch(r"\d{12}", account):
+            roles.setdefault(account, None)
+    fallback = config.remote.instance_profile
+    return {account: instance_deny_statements(role or fallback) for account, role in roles.items()}
 
 
 def export_credentials(profile: str, hours: int, session_factory: Optional[Callable[..., Any]] = None) -> dict[str, Any]:
@@ -1179,7 +1247,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
                    identities: Optional[dict[str, tuple[str, str]]] = None,
                    handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
-                   say: Callable[[str], None] = print) -> Bundle:
+                   say: Callable[[str], None] = print, instance_role: Optional[str] = None) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
@@ -1275,7 +1343,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
-                            f"denies every way into the instance (by its tag {REMOTE_TAG})")
+                            f"denies every way into the instance (by its tag {REMOTE_TAG}), the companion's page "
+                            f"and passing the instances' role")
     session_config = remote_config(config, profiles, bundle, remote_id)
     bundle.data = {
         "version": 1,
@@ -1301,8 +1370,10 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "ends_by": ends_by.isoformat(),
         # The checks on permission requests, as here: analysis.auto_minutes turns them on.
         "checks": config.analysis.auto,
-        # The account that runs the instance: its profiles get instance_deny_statements.
+        # The account that runs the instance: its profiles get instance_deny_statements, with the
+        # instances' role (the role way's) as the one they may not pass.
         "instance_account": instance_account,
+        "instance_role": instance_role,
         # A local session's conversation, carried on: the agent's transcript and its id.
         "handoff": ({"agent": handoff.agent, "thread_id": handoff.thread_id,
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
@@ -1877,11 +1948,13 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         public_key = session_key(layout.remote_dir(remote_id))
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
+        state.instance_account, state.instance_role = instance_account, found.role
+        state.save(layout)
         identities = profile_identities(profiles)
         channel_lease = lease_bot(config, layout, state, say)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
-                                channel_lease=channel_lease, aws=session, say=say)
+                                channel_lease=channel_lease, aws=session, say=say, instance_role=found.role)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
