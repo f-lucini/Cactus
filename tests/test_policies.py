@@ -264,9 +264,9 @@ class TestInline:
         document, warnings = compose_inline(None)
         parsed = json.loads(document)
         assert parsed["Statement"] == [ASSUME_ROLE_DENY]
-        # One wildcard covers AssumeRole, AssumeRoleWithSAML/WebIdentity and AssumeRoot;
+        # One wildcard covers AssumeRole and AssumeRoleWithSAML/WebIdentity, not AssumeRoot;
         # GetFederationToken cannot be called with role credentials, so it is not listed.
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*", "sts:AssumeRoot"]
         assert warnings == []
 
     def test_compose_appends_the_deny_to_custom_statements(self):
@@ -426,7 +426,7 @@ class TestEffectiveEscalationActions:
 
 class TestRoleSelfDenies:
     def test_explicit_denies_only(self):
-        from cactus.escalation import ROLE_PROTECTION_CHECKED
+        from cactus.escalation import ROLE_CHANGE_CHECKED, ROLE_POLICY_CHANGE_CHECKED
         from cactus.policies import role_self_denies
         seen = {}
 
@@ -434,15 +434,18 @@ class TestRoleSelfDenies:
             def simulate_principal_policy(self, **kwargs):
                 seen.setdefault("calls", []).append(kwargs)
                 decisions = {"sts:AssumeRole": "explicitDeny", "iam:PutRolePolicy": "explicitDeny",
-                             "iam:DeleteRole": "implicitDeny"}
+                             "iam:DeleteRole": "implicitDeny", "iam:CreatePolicyVersion": "explicitDeny"}
                 return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": decisions.get(a, "allowed")}
                                               for a in kwargs["ActionNames"]]}
 
         role = "arn:aws:iam::123456789012:role/CactusAgentRole"
-        assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy"}
-        first, probe = seen["calls"]
+        assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy", "iam:CreatePolicyVersion"}
+        first, versions, probe = seen["calls"]
         assert first["PolicySourceArn"] == role and first["ResourceArns"] == [role]
-        assert first["ActionNames"] == ["sts:AssumeRole", *ROLE_PROTECTION_CHECKED]
+        assert first["ActionNames"] == ["sts:AssumeRole", "sts:AssumeRoot", *ROLE_CHANGE_CHECKED]
+        # A new version of the role's deny policy would rewrite its denies.
+        assert versions["ActionNames"] == ROLE_POLICY_CHANGE_CHECKED
+        assert versions["ResourceArns"] == ["arn:aws:iam::123456789012:policy/CactusAgentRole-DenyPrivilegeEscalation"]
         assert probe["ActionNames"] == ["sts:AssumeRole"]
         assert probe["ResourceArns"] == ["arn:aws:iam::999999999999:role/cactus-probe"]
 
@@ -465,5 +468,6 @@ class TestRoleSelfDenies:
     def test_the_role_protection_names_its_role_only(self):
         from cactus.escalation import role_protection_deny
         deny = role_protection_deny("arn:aws:iam::1:role/R")
-        assert deny["Effect"] == "Deny" and deny["Resource"] == "arn:aws:iam::1:role/R"
-        assert len(json.dumps(deny, separators=(",", ":"))) < 220
+        assert deny["Effect"] == "Deny" and deny["Resource"] == ["arn:aws:iam::1:role/R", "arn:aws:iam::1:policy/R-*"]
+        assert "iam:*PolicyVersion" in deny["Action"]  # its deny policy and ceiling, from the role template
+        assert len(json.dumps(deny, separators=(",", ":"))) < 260

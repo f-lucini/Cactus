@@ -197,14 +197,22 @@ class TestAgentRoleCeiling:
         stays possible. Changes to the role itself are denied on its ARN only,
         with the actions the session's own protection names (escalation.py).
         """
-        from cactus.escalation import ROLE_PROTECTION_ACTIONS
+        from cactus.escalation import ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_ACTIONS
         assert "EscalationGuardLevel" not in agent_role["Parameters"]
         policy = agent_role["Resources"]["DenyPrivilegeEscalationPolicy"]
         assert "Condition" not in policy
-        assume, itself = policy["Properties"]["PolicyDocument"]["Statement"]
-        assert assume["Action"] == ["sts:AssumeRole*", "sts:GetFederationToken"] and assume["Resource"] == "*"
-        assert itself["Action"] == ROLE_PROTECTION_ACTIONS
+        assume, itself, policies = policy["Properties"]["PolicyDocument"]["Statement"]
+        assert assume["Action"] == ["sts:AssumeRole*", "sts:AssumeRoot", "sts:GetFederationToken"]
+        assert assume["Resource"] == "*"
+        assert itself["Action"] == [a for a in ROLE_PROTECTION_ACTIONS if a != "iam:*PolicyVersion"]
         assert itself["Resource"] == {"Fn::GetAtt": "CactusAgentRole.Arn"}
+        # New versions of this policy or of the ceiling would rewrite them; the policy is named as
+        # role_policies_arn names it (escalation.py).
+        assert policies["Action"] == ROLE_POLICY_CHANGE_CHECKED
+        assert policies["Resource"] == [
+            {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${RoleName}-DenyPrivilegeEscalation"},
+            {"Fn::If": ["CustomCeiling", {"Ref": "CeilingPolicy"}, {"Ref": "RolePolicyArn"}]}]
+        assert policy["Properties"]["ManagedPolicyName"] == {"Fn::Sub": "${RoleName}-DenyPrivilegeEscalation"}
 
 
 class TestAthenaAuditTemplate:

@@ -20,7 +20,7 @@ Where they live:
 A deny beats an allow, so nothing here can be granted back during the session.
 The levels are graded by whether an action is *ever* legitimately needed:
 
-- **off**: only `sts:AssumeRole*` - the session cannot leave its policy behind.
+- **off**: only `sts:AssumeRole*` (and `sts:AssumeRoot`) - the session cannot leave its policy behind.
 - **low**: identities or credentials that outlive the session (IAM users,
   access keys, login profiles, service credentials, uploaded keys, new or
   rewired SAML/OIDC providers), plus stopping or deleting a trail.
@@ -68,29 +68,47 @@ def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
 
 # Always present, at every level and even when the guard is off: the agent must
 # not leave its session policy behind by assuming another role (the wildcard
-# covers AssumeRole, AssumeRoleWithSAML/WebIdentity and AssumeRoot).
-ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*"]
+# covers AssumeRole, AssumeRoleWithSAML/WebIdentity) or a member account's root
+# (AssumeRoot, from an organization's management or delegated account: no
+# "AssumeRole" in its name).
+ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*", "sts:AssumeRoot"]
 ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
 ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
 
 # The role a session runs on, kept as it is: rewriting its policies would drop
 # the role's own denies (sts:AssumeRole* among them) or the revocation entries
 # (CactusRevokedSessions, revoke.py). `iam:*RolePolicy` is Put/Delete/Attach/
-# Detach/GetRolePolicy, the boundary pattern Put/Delete. Added to a session
-# whose role allows IAM changes (session.py), on that role's ARN only; the
-# role template carries the same deny (templates/cactus-agent-role.yaml).
+# Detach/GetRolePolicy, the boundary pattern Put/Delete. `iam:*PolicyVersion`
+# (Create/Delete/SetDefault/GetPolicyVersion) on the role template's managed
+# policies, its denies and its ceiling: a new default version rewrites them.
+# Added to a session whose role allows IAM changes (session.py), on that role
+# and its policies only; the role template carries the same deny
+# (templates/cactus-agent-role.yaml).
 ROLE_PROTECTION_ACTIONS = ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy",
-                           "iam:DeleteRole"]
+                           "iam:DeleteRole", "iam:*PolicyVersion"]
 ROLE_PROTECTION_SID = f"{DENY_SID_PREFIX}RoleChange"
-# The concrete actions those patterns stand for, as the policy simulator asks them.
-ROLE_PROTECTION_CHECKED = ["iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy",
-                           "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary",
-                           "iam:DeleteRolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"]
+# The concrete actions those patterns stand for, as the policy simulator asks them: on the role, and on
+# its deny policy (role_policies_arn).
+ROLE_CHANGE_CHECKED = ["iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy",
+                       "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary",
+                       "iam:DeleteRolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"]
+ROLE_POLICY_CHANGE_CHECKED = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicyVersion"]
+ROLE_PROTECTION_CHECKED = ROLE_CHANGE_CHECKED + ROLE_POLICY_CHANGE_CHECKED
+
+
+def role_policies_arn(role_arn: str, suffix: str = "*") -> str:
+    """
+    The role template's managed policies of a role: `<role name>-DenyPrivilegeEscalation` and
+    `<role name>-Ceiling` (templates/cactus-agent-role.yaml), with the suffix `*` both of them.
+    """
+    head, _, path = role_arn.partition(":role/")
+    return f"{head}:policy/{path.rsplit('/', 1)[-1]}-{suffix}"
 
 
 def role_protection_deny(role_arn: str) -> dict[str, Any]:
-    """The deny on changing the session's own role (ROLE_PROTECTION_ACTIONS), for that role only."""
-    return {"Sid": ROLE_PROTECTION_SID, "Effect": "Deny", "Action": list(ROLE_PROTECTION_ACTIONS), "Resource": role_arn}
+    """The deny on changing the session's own role (ROLE_PROTECTION_ACTIONS), for that role and its policies only."""
+    return {"Sid": ROLE_PROTECTION_SID, "Effect": "Deny", "Action": list(ROLE_PROTECTION_ACTIONS),
+            "Resource": [role_arn, role_policies_arn(role_arn)]}
 
 
 # --- level low --------------------------------------------------------------

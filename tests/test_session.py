@@ -60,7 +60,7 @@ from cactus.session import (
 from .conftest import assume_role_response, stubbed_sts
 
 RO = DEFAULT_SESSION_POLICY_ARN
-ROLE_SELF_DENIES = {"sts:AssumeRole", *ROLE_PROTECTION_CHECKED}
+ROLE_SELF_DENIES = {"sts:AssumeRole", "sts:AssumeRoot", *ROLE_PROTECTION_CHECKED}
 
 
 def use_sts(monkeypatch, sts, region="us-east-1"):
@@ -365,7 +365,8 @@ class TestLifecycle:
             # Declined or not, the role itself cannot be changed by the session.
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyRoleChange"]
-            assert inline[1]["Resource"] == "arn:aws:iam::123456789012:role/CactusAgentRole"
+            assert inline[1]["Resource"] == ["arn:aws:iam::123456789012:role/CactusAgentRole",
+                                             "arn:aws:iam::123456789012:policy/CactusAgentRole-*"]
             assert "iam:*RolePolicy" in inline[1]["Action"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
@@ -375,6 +376,10 @@ class TestLifecycle:
         # The role template: it denies AssumeRole and changes to itself; nothing to add.
         (ROLE_SELF_DENIES, [], False, []),
         (ROLE_SELF_DENIES, ["iam:PassRole"], False, []),
+        # An older role template: no AssumeRoot, no deny on new versions of its policies.
+        (ROLE_SELF_DENIES - {"sts:AssumeRoot"}, [], False, ["CactusDenyAssumeRole"]),
+        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, ["iam:PassRole"], False,
+         ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
         # A role that denies AssumeRole but can be changed: the session keeps its own deny.
         ({"sts:AssumeRole"}, [], False, ["CactusDenyAssumeRole"]),
         ({"sts:AssumeRole"}, ["iam:PassRole"], False, ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
@@ -538,7 +543,7 @@ class TestLifecycle:
             assert "mgmt-sso" in asked  # the AssumeRole is made from the source profile
             inline = json.loads(state.params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
-            assert inline[0]["Action"] == ["sts:AssumeRole*"] and inline[0]["Effect"] == "Deny"
+            assert inline[0]["Action"] == ["sts:AssumeRole*", "sts:AssumeRoot"] and inline[0]["Effect"] == "Deny"
             assert load_metadata(session.session_dir).roles == {"mgmt-admin": role_arn}
             assert "no cactus role" in capsys.readouterr().out
             assert state.host_role is None  # the profile's own credentials are that role
