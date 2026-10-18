@@ -1149,8 +1149,8 @@ def local_deny(layout: Layout, config: Config) -> dict[str, list[dict[str, Any]]
     """
     `instance_deny_statements` for a local session, by account: the accounts
     this computer knows run remote instances or host the companion's page
-    (the remote sessions' states, Set up's record, the companion's address),
-    with no AWS call. A local session there gets the same denies as one on
+    (the remote sessions' states, Set up's record, the companion's address,
+    the disk keys it made), with no AWS call. A local session there gets the same denies as one on
     an instance: the agent there could otherwise reach a remote session's
     host, or the page the mobile device trusts.
     """
@@ -1170,6 +1170,10 @@ def local_deny(layout: Layout, config: Config) -> dict[str, list[dict[str, Any]]
         if isinstance(record, dict):
             accounts.append(str(record.get("account", "")))
     accounts.append(str((hosted_page(layout) or {}).get("account", "")))
+    # The disk keys this computer made ("<account>/<region>/<alias>"): every account it ever started an
+    # instance in, states from before they recorded their account included.
+    from .diskkey import _remembered
+    accounts += [where.split("/", 1)[0] for where in _remembered(layout.remote / "disk-keys.json")]
     for account in accounts:
         if re.fullmatch(r"\d{12}", account):
             roles.setdefault(account, None)

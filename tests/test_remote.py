@@ -684,7 +684,7 @@ class TestSecurityFixes:
         assert len(json.dumps(instance_deny_statements(), separators=(",", ":"))) <= 600
 
     def test_a_local_session_gets_them_in_the_accounts_this_computer_knows(self, layout):
-        """COMP-1, RHOST-1: no AWS call: the remote sessions' states, Set up's record, the companion's address."""
+        """COMP-1, RHOST-1: no AWS call: the remote sessions' states, Set up's record, the companion's address, the disk keys."""
         from cactus.remote import local_deny
         from cactus.remotesetup import PAGE_FILE, record_file
 
@@ -697,8 +697,10 @@ class TestSecurityFixes:
         layout.channel.mkdir(parents=True, exist_ok=True)
         (layout.channel / PAGE_FILE).write_text(json.dumps({"url": "https://d111111abcdef8.cloudfront.net/",
                                                             "account": "333333333333"}))
+        (layout.remote / "disk-keys.json").write_text(json.dumps(
+            {"444444444444/eu-west-1/alias/cactus-remote/jane-doe": "arn:aws:kms:eu-west-1:444444444444:key/k"}))
         found = local_deny(layout, Config._from_dict({"remote": {"profile": "sandbox", "instance_profile": "Mine"}}))
-        assert set(found) == {"111111111111", "222222222222", "333333333333"}
+        assert set(found) == {"111111111111", "222222222222", "333333333333", "444444444444"}
         assert found["111111111111"][2]["Resource"][-1] == "arn:aws:iam::111111111111:role/CactusRemoteHost"
         assert found["222222222222"][2]["Resource"][-1] == "arn:*:iam::*:role/Mine"
 
