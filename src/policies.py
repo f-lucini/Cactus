@@ -19,8 +19,9 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import atomic_write
-from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, ROLE_PROTECTION_CHECKED,
-                         ROLE_PROTECTION_SID, broad_iam_actions, guard_level, reserved_sid)
+from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, ROLE_CHANGE_CHECKED,
+                         ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_SID, broad_iam_actions, guard_level,
+                         reserved_sid, role_policies_arn)
 
 
 # The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
@@ -443,15 +444,20 @@ PROBE_ACCOUNT = "999999999999"
 def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
     """
     Which of sts:AssumeRole and the changes to the role itself
-    (escalation.ROLE_PROTECTION_CHECKED) the role's own policies deny, as
-    IAM's policy simulator evaluates them on that role: an explicit deny, so
-    no session policy can grant them back. Host credentials only.
+    (escalation.ROLE_PROTECTION_CHECKED: on the role, and new versions of its
+    deny policy) the role's own policies deny, as IAM's policy simulator
+    evaluates them: an explicit deny, so no session policy can grant them
+    back. Host credentials only.
 
     Raises:
         ClientError / BotoCoreError: an IAM call failed.
     """
     results = iam_client.simulate_principal_policy(
-        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_PROTECTION_CHECKED], ResourceArns=[role_arn],
+        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_CHANGE_CHECKED], ResourceArns=[role_arn],
+    )["EvaluationResults"]
+    results += iam_client.simulate_principal_policy(
+        PolicySourceArn=role_arn, ActionNames=list(ROLE_POLICY_CHANGE_CHECKED),
+        ResourceArns=[role_policies_arn(role_arn, "DenyPrivilegeEscalation")],
     )["EvaluationResults"]
     denied = {r["EvalActionName"] for r in results if r.get("EvalDecision") == "explicitDeny"}
     if "sts:AssumeRole" in denied:

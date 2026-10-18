@@ -30,7 +30,8 @@ class TestInlineDenyStatements:
         """Off: only the role-assumption deny, whatever the level says."""
         for level in ("low", "medium", "high"):
             assert inline_deny_statements(level, enabled=False) == [ASSUME_ROLE_DENY]
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]  # AssumeRole, WithSAML, WithWebIdentity, AssumeRoot
+        # AssumeRole, WithSAML, WithWebIdentity; not AssumeRoot, which only the role template denies.
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
 
     def test_each_level_is_one_statement_that_includes_assume_role(self):
         for level in ("low", "medium", "high"):

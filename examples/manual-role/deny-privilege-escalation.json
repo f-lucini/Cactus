@@ -4,7 +4,7 @@
     {
       "Sid": "DenyAssumeRole",
       "Effect": "Deny",
-      "Action": ["sts:AssumeRole*", "sts:GetFederationToken"],
+      "Action": ["sts:AssumeRole*", "sts:AssumeRoot", "sts:GetFederationToken"],
       "Resource": "*"
     },
     {
@@ -12,6 +12,12 @@
       "Effect": "Deny",
       "Action": ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"],
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/CactusAgentRole"
+    },
+    {
+      "Sid": "DenyChangingThisRolesPolicies",
+      "Effect": "Deny",
+      "Action": ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicyVersion"],
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:policy/CactusAgentRole-*"
     }
   ]
 }

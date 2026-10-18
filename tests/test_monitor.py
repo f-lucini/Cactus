@@ -247,6 +247,16 @@ class TestGitDuringTheSession:
         world.monitor.tick(START + timedelta(minutes=15))
         assert world.alerts == []
 
+    def test_git_init_of_the_workspace_is_ordinary_work(self, world):
+        """No .git at the start: the one `git init` makes is new, not a replaced one."""
+        workspace = Path(world.session.workspace_path)
+        world.session.metadata.git_state_at_start = sorted(snapshot_git_state(workspace))
+        (workspace / ".git" / "hooks").mkdir(parents=True)
+        (workspace / ".git" / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
+
+        world.monitor.tick(START + timedelta(minutes=15))
+        assert world.alerts == []
+
     def test_clone_mode_has_no_workspace_to_check(self, world):
         git_dir = self.plant(world)
         (git_dir / "commondir").write_text("../evil\n")

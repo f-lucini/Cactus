@@ -251,11 +251,11 @@ Resources:
   # The denies fixed on the role, whatever RolePolicyArn is: a session cannot
   # hop to another role and leave its session policy behind (PowerUserAccess
   # does not exclude STS, so without it any role trusting the account would be
-  # reachable), nor change this role: rewriting its policies would drop these
-  # denies or the revocation entries (CactusRevokedSessions), and a ceiling
-  # that allows IAM would otherwise allow that. The users' own revocations run
-  # with their credentials, not the role's, so they are not affected. With
-  # both, cactus leaves the AssumeRole deny out of the session policy (one
+  # reachable), nor change this role or its managed policies: rewriting them
+  # would drop these denies or the revocation entries (CactusRevokedSessions),
+  # or widen the ceiling, and a ceiling that allows IAM would otherwise allow
+  # that. The users' own revocations run with their credentials, not the
+  # role's, so they are not affected. With both, cactus leaves the AssumeRole deny out of the session policy (one
   # statement less in its 2048 characters). Everything else about privilege
   # escalation is decided per session (the escalation_guard levels in src/escalation.py, added to
   # the inline session policy), so a role deny never gets in the way of a
@@ -274,7 +274,8 @@ Resources:
           - Sid: DenyAssumeRole
             Effect: Deny
             Action:
-              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity, AssumeRoot
+              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity (not AssumeRoot)
+              - sts:AssumeRoot           # a member account's root (management or delegated account); here only
               - sts:GetFederationToken
             Resource: '*'
           - Sid: DenyChangingThisRole
@@ -285,6 +286,17 @@ Resources:
               - iam:UpdateAssumeRolePolicy
               - iam:DeleteRole
             Resource: !GetAtt CactusAgentRole.Arn
+          # A new default version of this policy, or of the ceiling, would rewrite
+          # them: this one's ARN is spelled out, a policy cannot !Ref itself.
+          - Sid: DenyChangingThisRolesPolicies
+            Effect: Deny
+            Action:
+              - iam:CreatePolicyVersion
+              - iam:SetDefaultPolicyVersion
+              - iam:DeletePolicyVersion
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${RoleName}-DenyPrivilegeEscalation'
+              - !If [CustomCeiling, !Ref CeilingPolicy, !Ref RolePolicyArn]
 
 Outputs:
   RoleArn:

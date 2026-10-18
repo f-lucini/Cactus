@@ -20,6 +20,11 @@ nothing any more. Each write drops those, and every session start tidies the
 roles it assumes (`prune_expired`): expired entries go, and the policy itself
 is deleted once nothing in it can match, so no cleanup job is needed.
 
+The policy is read, changed and written whole. Sessions on the same computer
+take a file lock per role around that (`role_lock`), so none writes over
+another's entry; against other computers, a revocation reads its write back
+and makes it again until its entry stays.
+
 Everything here runs on the HOST, with the user's own credentials (the host
 profile, i.e. the user's Identity Center permission set): never in the
 container, and never with the cactus role's credentials. That permission set
@@ -28,11 +33,15 @@ cactus roles (examples/identity-center/cactus-user-policy.json); the cactus
 role itself needs no IAM permission at all.
 """
 
+import fcntl
+import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
 
 from botocore.exceptions import ClientError
 
@@ -42,6 +51,10 @@ TOKEN_LIFETIME = timedelta(hours=1, minutes=5)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # Writes of CactusRevokedSessions until this session's entry stays in it.
 WRITE_ATTEMPTS = 3
+
+
+# Under the cactus directory: one lock file per role (role_lock).
+LOCK_DIR = "locks"
 
 
 class RevokeError(Exception):
@@ -77,6 +90,21 @@ def issued_at(expiration: datetime, duration_seconds: int) -> datetime:
     if expiration.tzinfo is None:
         expiration = expiration.replace(tzinfo=timezone.utc)
     return (expiration - timedelta(seconds=duration_seconds)).astimezone(timezone.utc).replace(microsecond=0)
+
+
+@contextmanager
+def role_lock(base: Path, role_arn: str) -> Iterator[None]:
+    """
+    Hold the computer's lock on the role's CactusRevokedSessions while it is
+    read, changed and written: two sessions here (a revocation, a start's
+    tidying) never write over each other's entries.
+    """
+    directory = base / LOCK_DIR
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = hashlib.sha256(role_arn.encode()).hexdigest()[:16]
+    with open(directory / f"revoke-{name}.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # released when the file is closed
+        yield
 
 
 def revoke_statement(session_name: str, cutoff: datetime) -> dict[str, Any]:
@@ -161,8 +189,10 @@ def revoke_older_credentials(iam: Any, role_name: str, session_name: str, cutoff
     Deny everything to `session_name`'s credentials issued before `cutoff`.
 
     The policy is read, changed and written whole, so two sessions writing at
-    once can each drop the other's entry: the write is read back, and made
-    again (from what is there now) until this session's entry is in it.
+    once can each drop the other's entry: the caller holds role_lock against
+    the sessions on this computer, and the write is read back, and made again
+    (from what is there now) until this session's entry is in it, against the
+    ones on other computers.
 
     Raises:
         RevokeError: the role's inline policy could not be read or written

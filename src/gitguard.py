@@ -65,7 +65,6 @@ DANGEROUS_CONFIG_PREFIXES = (
     "mergetool.",
     "sequence.editor",
     "core.alternaterefscommand",
-    "submodule.",  # submodule.<name>.update = !command
     "interactive.",  # interactive.diffFilter
     "tar.",  # tar.<format>.command
     "trailer.",  # trailer.<token>.command and .cmd
@@ -77,6 +76,7 @@ DANGEROUS_CONFIG_PREFIXES = (
 # The same for keys whose dangerous part is the name after a subsection:
 # (section prefix, name suffix) of "<section>.<subsection>.<name>".
 DANGEROUS_CONFIG_NAMES = (
+    ("submodule.", ".update"),  # submodule.<name>.update = !command (its url and the rest run nothing)
     ("remote.", ".uploadpack"),
     ("remote.", ".receivepack"),
     ("remote.", ".proxy"),
@@ -185,20 +185,34 @@ def _scan(workspace_path: Path) -> tuple[list[Path], list[Path]]:
     return git_dirs, tool_entries
 
 
+# Entries of those that hold packages one level further down: npm's scopes
+# (node_modules/@scope/pkg) and pip's editable checkouts (.venv/src/pkg).
+def _holds_packages(name: str) -> bool:
+    return name.startswith("@") or name == "src"
+
+
 def _shallow_entries(directory: Path) -> list[Path]:
-    """A skipped directory and its subdirectories, one level, never through a symlink (MAX_SHALLOW_ENTRIES)."""
+    """
+    A skipped directory and its subdirectories, one level (two under _holds_packages), never through a
+    symlink (MAX_SHALLOW_ENTRIES in all).
+    """
     if directory.is_symlink() or not directory.is_dir():
         return []
     found = [directory]
-    try:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if len(found) > MAX_SHALLOW_ENTRIES:
-                    break
-                if entry.is_dir(follow_symlinks=False):
-                    found.append(Path(entry.path))
-    except OSError:
-        pass
+    pending = [(directory, True)]
+    while pending:
+        parent, top = pending.pop(0)
+        try:
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    if len(found) > MAX_SHALLOW_ENTRIES:
+                        return found
+                    if entry.is_dir(follow_symlinks=False):
+                        found.append(Path(entry.path))
+                        if top and _holds_packages(entry.name):
+                            pending.append((Path(entry.path), False))
+        except OSError:
+            pass
     return found
 
 
@@ -440,17 +454,29 @@ def _linked_worktrees(git_dir: Path) -> list[Path]:
     return [e for e in entries if e.is_dir() and not e.is_symlink()]
 
 
+def introduced(now: set[str], start: set[str] | Sequence[str]) -> set[str]:
+    """
+    What a session introduced: the tokens of `now` not in the `start` snapshot. A `.git` that did not
+    exist at the start is a new repository (`git init`, reported as one), not a replaced one: its
+    identity counts only where the start had one.
+    """
+    start = set(start)
+    had = {_gitdir_path(token) for token in start if token.startswith("gitdir:")}
+    return {token for token in now - start if not token.startswith("gitdir:") or _gitdir_path(token) in had}
+
+
+def _gitdir_path(token: str) -> str:
+    return token.removeprefix("gitdir:").rsplit(":", 2)[0]
+
+
 def describe_findings(findings: set[str]) -> list[str]:
-    """Turn snapshot tokens into human-readable lines, most important first."""
+    """Turn the tokens introduced() returns into human-readable lines, most important first."""
     hooks, pointers, configs, tools, agent, remotes, repos = [], [], [], [], [], [], []
-    new_repos = {token.removeprefix("repo:") for token in findings if token.startswith("repo:")}
 
     for token in sorted(findings):
         kind, _, rest = token.partition(":")
         if kind == "gitdir":
-            path = rest.rsplit(":", 2)[0]
-            if path not in new_repos:  # a repository that did not exist is reported as new
-                pointers.insert(0, f"  replaced  {path} (another directory: git takes its config and hooks)")
+            pointers.insert(0, f"  replaced  {_gitdir_path(token)} (another directory: git takes its config and hooks)")
         elif kind == "commondir":
             path = rest.rsplit(":", 1)[0]
             pointers.append(f"  commondir {path} (git takes this repository's config and hooks from where it points)")

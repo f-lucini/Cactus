@@ -365,7 +365,8 @@ class TestLifecycle:
             # Declined or not, the role itself cannot be changed by the session.
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyRoleChange"]
-            assert inline[1]["Resource"] == "arn:aws:iam::123456789012:role/CactusAgentRole"
+            assert inline[1]["Resource"] == ["arn:aws:iam::123456789012:role/CactusAgentRole",
+                                             "arn:aws:iam::123456789012:policy/CactusAgentRole-*"]
             assert "iam:*RolePolicy" in inline[1]["Action"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
@@ -375,6 +376,10 @@ class TestLifecycle:
         # The role template: it denies AssumeRole and changes to itself; nothing to add.
         (ROLE_SELF_DENIES, [], False, []),
         (ROLE_SELF_DENIES, ["iam:PassRole"], False, []),
+        # An older role template: no deny on new versions of its policies.
+        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, [], False, ["CactusDenyAssumeRole"]),
+        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, ["iam:PassRole"], False,
+         ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
         # A role that denies AssumeRole but can be changed: the session keeps its own deny.
         ({"sts:AssumeRole"}, [], False, ["CactusDenyAssumeRole"]),
         ({"sts:AssumeRole"}, ["iam:PassRole"], False, ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
@@ -2317,6 +2322,25 @@ class TestRemovingPermissions:
             session.revoke_credentials()
             [deny] = json.loads(iam.document)["Statement"]
             assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2099-01-01T12:00:01Z"
+        finally:
+            session.stop()
+
+    def test_the_role_policy_is_written_under_this_computers_lock(self, monkeypatch, quiet_host, layout, workspace):
+        """Two sessions here must not write CactusRevokedSessions from each other's stale read."""
+        import fcntl
+
+        class LockCheckingIam(FakeIam):
+            def put_role_policy(self, **kwargs):
+                [lock] = (layout.base / "locks").glob("revoke-*.lock")
+                with open(lock, "a") as other:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                super().put_role_policy(**kwargs)
+
+        session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1, iam=LockCheckingIam())
+        try:
+            assert all("could not be revoked" not in w for w in session.revoke_credentials())
+            assert iam.calls == [("CactusAgentRole", "CactusRevokedSessions")]
         finally:
             session.stop()
 
