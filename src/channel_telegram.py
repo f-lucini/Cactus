@@ -275,11 +275,10 @@ def _retire_for(store: ChannelStore, old_token: str, new_bot: int, opener: Any =
     from .config import Layout
     from .remote import open_ids
 
-    try:
-        if int(TelegramAPI(old_token, opener).get_me().get("id", 0)) == new_bot:
-            return  # the same bot with a new token: its session bots stay its own
-    except ChannelError:
-        pass  # the old token no longer works: nothing can be done with its bots but forget them
+    if old_token.split(":", 1)[0] == str(new_bot):
+        # The same bot with a new token (a token starts with its bot's id): its session bots stay its own.
+        # Known without asking Telegram, which refuses the old token once it was replaced in @BotFather.
+        return
     if not sessionbots.bots(store):
         return
     open_now = open_ids(Layout(store.dir.parent))
