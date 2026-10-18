@@ -78,6 +78,8 @@ def test_the_git_review_reports_what_git_would_run_on_the_host(docker_env, tmp_p
         # The container cannot write the workspace's own hooks or config...
         assert container.sh(f"touch {folder}/.git/hooks/pre-commit", check=False).returncode != 0
         assert container.sh(f"echo '[alias]' >> {folder}/.git/config", check=False).returncode != 0
+        # ...nor move the repository aside to put a .git of its own in its place.
+        assert container.sh(f"mv {folder}/.git {folder}/.git-old", check=False).returncode != 0
         # ...but a repository it makes inside the workspace is all its own, and
         # git on the host runs that one's hooks too.
         container.sh(f"cd {folder} && git init -q nested && "

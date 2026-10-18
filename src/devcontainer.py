@@ -284,6 +284,12 @@ def generate_devcontainer_json(
     # and the session's HTTPS tokens with their helper when there are any.
     mounts.append(f"source={session}/git,target={GIT_MOUNT},type=bind,readonly")
     # Git hooks and config are executed by the *host* when you later run git here.
+    if git_dir.is_dir() and not git_dir.is_symlink():
+        # .git bound onto itself, read-write: a mount point cannot be renamed or removed (EBUSY), so the
+        # container cannot move the repository aside and put a .git of its own, with its own config and
+        # hooks, where the host's git looks. Docker mounts parents before children whatever the order here,
+        # so the read-only binds below stay on top of this one.
+        mounts.append(f"source={workspace_source}/.git,target={in_container}/.git,type=bind")
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
             mounts.append(
