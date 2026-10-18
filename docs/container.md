@@ -1,16 +1,8 @@
 # Container tools and extensions
 
-Every session runs in a container made from a **tools image**, built once and reused. You can add editor extensions, Ubuntu packages or your own tools.
+Every session runs in a container made from a **tools image**, built once on your machine and reused. You can add editor extensions, Ubuntu packages or your own tools.
 
-**Topics**
-
-- [What is in the container](#what-is-in-the-container)
-- [Extensions](#extensions)
-- [Ubuntu packages](#ubuntu-packages)
-- [Leaving out a built-in one](#leaving-out-a-built-in-one)
-- [Other tools](#other-tools)
-- [Generating IAM policies](#generating-iam-policies)
-- [Rebuilding the image](#rebuilding-the-image)
+**In short:** list editor extensions under `extensions:` and Ubuntu packages under `tools:`; the next start builds the image. For one session: `cactus ~/proj -w ext=ms-python.python,tool=jq`.
 
 ## What is in the container
 
@@ -35,7 +27,9 @@ extensions:
   - ms-python.python
 ```
 
-For one session: `cactus ~/proj -w ext=ms-python.python`. The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
+For one session: `cactus ~/proj -w ext=ms-python.python`.
+
+The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
 
 ## Ubuntu packages
 
@@ -43,7 +37,7 @@ For one session: `cactus ~/proj -w ext=ms-python.python`. The id is the Marketpl
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Agent, editor and the container**, or **Launch options → Container** for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
+For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. In the Web UI: *Settings › Agent, editor and the container*, or *Launch options › Container* for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`. Each set of packages gets its own image, built once (a few minutes).
 
 ## Leaving out a built-in one
 
@@ -54,7 +48,9 @@ extensions: [-ms-vscode.live-server]
 tools: [-terraform, jq]          # an image without Terraform, with jq
 ```
 
-For one session: `cactus ~/proj -w ext=-ms-vscode.live-server,tool=-terraform`. In the Web UI, hover the built-in chip and click ✕; ↺ gives it back. The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)); git and Python stay, because the session's git access and IAM Policy Autopilot need them.
+For one session: `cactus ~/proj -w ext=-ms-vscode.live-server,tool=-terraform`. In the Web UI, hover the built-in chip and click ✕; ↺ gives it back.
+
+The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)). git and Python always stay, because the session's git access and IAM Policy Autopilot need them.
 
 ## Other tools
 
@@ -71,7 +67,7 @@ Install as root into `/usr/local/bin`, with pinned versions, from a source you c
 
 ## Generating IAM policies
 
-`iam-policy-autopilot` (AWS open source) builds a first policy from code, for the agent to trim into a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing, but downloads AWS service data over HTTPS.
+`iam-policy-autopilot` (AWS open source) builds a first policy from code. The agent trims it into a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing, but it downloads AWS service data over HTTPS.
 
 ```bash
 # Python source using boto3 (files, not a directory)
@@ -96,3 +92,14 @@ cactus ~/my-project                  # builds the image again
 ```
 
 Then run **Dev Containers: Rebuild Container** in an open editor.
+
+## Security
+
+- **Few privileges**: no `sudo`, almost every Linux capability dropped, no new privileges.
+- **What you add runs with the session's access**: extensions, packages and tools see the workspace and the credentials. Pin and verify them.
+- **Extensions can reach your editor accounts** ([details](git.md#what-vs-code-would-otherwise-bring-in)).
+- **Containment, not a virtual machine**: the container shares the kernel, or the Docker engine's virtual machine.
+
+## How it works
+
+Cactus writes the container's configuration at every start, read-only inside. Design: [The container](design/container.md#the-container), in [Architecture and design](design/overview.md).
