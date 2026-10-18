@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
 from .agents import Agent
-from .journal import _read_regular
+from .journal import _open_regular, _read_regular
 
 
 # Config keys that let a repository run commands or redirect network/credentials
@@ -65,17 +65,40 @@ DANGEROUS_CONFIG_PREFIXES = (
     "mergetool.",
     "sequence.editor",
     "core.alternaterefscommand",
+    "submodule.",  # submodule.<name>.update = !command
+    "interactive.",  # interactive.diffFilter
+    "tar.",  # tar.<format>.command
+    "trailer.",  # trailer.<token>.command and .cmd
+    "browser.",  # browser.<tool>.cmd and .path
+    "man.",  # man.<tool>.cmd and .path
+    "guitool.",  # guitool.<name>.cmd
+    "instaweb.",  # instaweb.httpd
+)
+# The same for keys whose dangerous part is the name after a subsection:
+# (section prefix, name suffix) of "<section>.<subsection>.<name>".
+DANGEROUS_CONFIG_NAMES = (
+    ("remote.", ".uploadpack"),
+    ("remote.", ".receivepack"),
+    ("remote.", ".proxy"),
+    ("http.", ".proxy"),  # http.<url>.proxy
 )
 
 # Bounds so a hostile workspace cannot make the audit expensive.
 MAX_GIT_DIRS = 256
-MAX_HOOK_BYTES = 1024 * 1024
+# Files are hashed whole up to this size, in chunks; past it, only their size is recorded.
+MAX_DIGEST_BYTES = 16 * 1024 * 1024
+MAX_CONFIG_BYTES = 1024 * 1024
 MAX_POINTER_BYTES = 4096
 MAX_LINKED_WORKTREES = 64
 MAX_REMOTE_REFS = 256
 MAX_PACKED_REFS_BYTES = 1024 * 1024
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv"}
+# Not walked, for their size, but a repository directly in them or in one of
+# their entries is still found (a package installed from git keeps its .git,
+# and the host's git runs its hooks there too).
+SHALLOW_DIRS = {"node_modules", "vendor", ".venv", "venv"}
+MAX_SHALLOW_ENTRIES = 4096
 
 # Files and directories of a workspace that something on the host runs or
 # obeys when the folder is opened there, outside the container, with what that
@@ -105,7 +128,10 @@ MAX_SETTINGS_ENTRIES = 256
 # A section header, and what follows it on the same line (git accepts
 # `[alias] x = !cmd`).
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
-_SECTION_RE = re.compile(r'^\[([A-Za-z0-9.\-]+)(?:\s+"(.*?)")?\]\s*(.*)$')
+_SECTION_RE = re.compile(r'^\[([A-Za-z0-9.\-]+)(?:\s+"([^"\\]*)")?\]\s*(.*)$')
+_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
+# git's whitespace (isspace in C): Python's str.strip() would remove more.
+_GIT_SPACE = " \t\v\f\r"
 
 
 def find_git_dirs(workspace_path: Path) -> list[Path]:
@@ -130,33 +156,50 @@ def _scan(workspace_path: Path) -> tuple[list[Path], list[Path]]:
     tool_entries: list[Path] = []
     seen: set[Path] = set()
 
-    for root, dirs, files in _walk(workspace):
-        for name in sorted(HOST_TOOL_FILES.keys() & (set(dirs) | set(files))):
-            if root == workspace and name == ".devcontainer":
-                continue
-            tool_entries.append(root / name)
-        entry = root / ".git"
-
+    def add_git_dir(entry: Path) -> None:
         if entry.is_symlink():
-            # Never resolve a symlinked .git - it can point anywhere on the host.
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-            continue
-
+            return  # never resolve a symlinked .git - it can point anywhere on the host
         resolved = None
         if entry.is_dir():
             resolved = entry
         elif entry.is_file():
             resolved = _resolve_gitdir_pointer(entry, workspace)
-
         if resolved is not None and resolved not in seen and _is_inside(resolved, workspace) \
                 and len(git_dirs) < MAX_GIT_DIRS:
             seen.add(resolved)
             git_dirs.append(resolved)
 
+    for root, dirs, files in _walk(workspace):
+        for name in sorted(HOST_TOOL_FILES.keys() & (set(dirs) | set(files))):
+            if root == workspace and name == ".devcontainer":
+                continue
+            tool_entries.append(root / name)
+        add_git_dir(root / ".git")
+        for name in sorted(SHALLOW_DIRS & set(dirs)):
+            for entry in _shallow_entries(root / name):
+                add_git_dir(entry / ".git")
+
         # The tool directories are hashed whole by _tree_findings.
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d not in HOST_TOOL_FILES]
 
     return git_dirs, tool_entries
+
+
+def _shallow_entries(directory: Path) -> list[Path]:
+    """A skipped directory and its subdirectories, one level, never through a symlink (MAX_SHALLOW_ENTRIES)."""
+    if directory.is_symlink() or not directory.is_dir():
+        return []
+    found = [directory]
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if len(found) > MAX_SHALLOW_ENTRIES:
+                    break
+                if entry.is_dir(follow_symlinks=False):
+                    found.append(Path(entry.path))
+    except OSError:
+        pass
+    return found
 
 
 def snapshot_state(workspace_path: Path, agent_homes: Sequence[tuple[Path, Agent]] = ()) -> set[str]:
@@ -173,6 +216,9 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
         "repo:<git-dir>"
         "hook:<path>:<sha256 prefix>"
         "config:<path>:<key>#<sha256 prefix of the value>"
+            (or :(lines the review cannot read)#<sha256 prefix of the file>, :(too large to review)#<size>)
+        "gitdir:<git-dir>:<device>:<inode>" (the workspace's own .git: another
+            directory in its place is the same path with another inode)
         "commondir:<path>:<sha256 prefix>"
         "tool:<path>#<sha256 prefix>" (or #symlink, never followed)
         "remote:<git-dir>:<ref>#<commit>"
@@ -197,6 +243,13 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     state: set[str] = set()
     workspace = workspace_path.resolve()
     git_dirs, tool_entries = _scan(workspace_path)
+    own = workspace / ".git"
+    if not own.is_symlink() and own.is_dir():
+        # .git is a mount point in the container, which cannot be renamed (devcontainer.py); should it still
+        # be replaced, by a host process or an engine where that does not hold, the new directory's config
+        # and hooks would look like the old ones to a diff by path.
+        stat = own.stat()
+        state.add(f"gitdir:{own}:{stat.st_dev}:{stat.st_ino}")
 
     budget = [MAX_TOOL_FILES]
     for entry in tool_entries:
@@ -328,10 +381,19 @@ def _config_findings(config: Path, state: set[str]) -> list[tuple[str, str]]:
         return []
     if not config.is_file():
         return []
-    found = _dangerous_config_keys(config)
+    data = _read_regular(config, MAX_CONFIG_BYTES + 1)
+    if data is None:
+        return []
+    if len(data) > MAX_CONFIG_BYTES:
+        state.add(f"config:{config}:(too large to review)#{config.stat().st_size}")
+        return []
+    found, unread = _dangerous_config_keys(data)
     for key, value in found:
         # The value too: rewriting an existing alias or pager is as bad as adding one.
         state.add(f"config:{config}:{key}#{hashlib.sha256(value.encode()).hexdigest()[:8]}")
+    if unread:
+        # A line this parser does not read the way git does may hide any key: the whole file, by content.
+        state.add(f"config:{config}:(lines the review cannot read)#{hashlib.sha256(data).hexdigest()[:8]}")
     return found
 
 
@@ -340,11 +402,8 @@ def _pointer_finding(path: Path, state: set[str]) -> None:
     if path.is_symlink():
         state.add(f"commondir:{path}:symlink")
     elif path.is_file():
-        try:
-            data = path.read_bytes()[:MAX_POINTER_BYTES]
-        except OSError:
-            data = b"unreadable"
-        state.add(f"commondir:{path}:{hashlib.sha256(data).hexdigest()[:12]}")
+        data = _read_regular(path, MAX_POINTER_BYTES)
+        state.add(f"commondir:{path}:{hashlib.sha256(b'unreadable' if data is None else data).hexdigest()[:12]}")
 
 
 def _remote_refs(git_dir: Path, state: set[str]) -> None:
@@ -384,10 +443,15 @@ def _linked_worktrees(git_dir: Path) -> list[Path]:
 def describe_findings(findings: set[str]) -> list[str]:
     """Turn snapshot tokens into human-readable lines, most important first."""
     hooks, pointers, configs, tools, agent, remotes, repos = [], [], [], [], [], [], []
+    new_repos = {token.removeprefix("repo:") for token in findings if token.startswith("repo:")}
 
     for token in sorted(findings):
         kind, _, rest = token.partition(":")
-        if kind == "commondir":
+        if kind == "gitdir":
+            path = rest.rsplit(":", 2)[0]
+            if path not in new_repos:  # a repository that did not exist is reported as new
+                pointers.insert(0, f"  replaced  {path} (another directory: git takes its config and hooks)")
+        elif kind == "commondir":
             path = rest.rsplit(":", 1)[0]
             pointers.append(f"  commondir {path} (git takes this repository's config and hooks from where it points)")
         elif kind == "hook":
@@ -398,14 +462,13 @@ def describe_findings(findings: set[str]) -> list[str]:
             configs.append(f"  config    {path} -> {key.split('#', 1)[0]}")
         elif kind == "tool":
             path, _, digest = rest.rpartition("#")
-            tools.append(f"  file      {path} ({_tool_hint(path)}){' a symbolic link' if digest == 'symlink' else ''}")
+            tools.append(f"  file      {path} ({_tool_hint(path)}){_digest_note(digest)}")
         elif kind == "agentkey":
             path, _, key = rest.rpartition("#")[0].rpartition(":")
             agent.append(f"  agent     {path} -> {key} (every later session on this workspace)")
         elif kind == "agentfile":
             path, _, digest = rest.rpartition("#")
-            note = {"symlink": " a symbolic link", "too-large": " too large to read", "not-json": " not JSON"}
-            agent.append(f"  agent     {path} (every later session on this workspace){note.get(digest, '')}")
+            agent.append(f"  agent     {path} (every later session on this workspace){_digest_note(digest)}")
         elif kind == "remote":
             where, _, commit = rest.rpartition("#")
             git_dir, _, ref = where.rpartition(":")
@@ -417,9 +480,15 @@ def describe_findings(findings: set[str]) -> list[str]:
     return hooks + pointers + configs + tools + agent + remotes + repos
 
 
+def _digest_note(digest: str) -> str:
+    if digest.startswith("too-large"):
+        return " too large to read"
+    return {"symlink": " a symbolic link", "not-json": " not JSON"}.get(digest, "")
+
+
 def is_git_finding(token: str) -> bool:
     """A hook, a risky setting or a `commondir`: what the host's git runs at its next command."""
-    return token.startswith(("hook:", "config:", "commondir:"))
+    return token.startswith(("hook:", "config:", "commondir:", "gitdir:"))
 
 
 def _tool_hint(path: str) -> str:
@@ -445,10 +514,10 @@ def _is_inside(path: Path, workspace: Path) -> bool:
 
 def _resolve_gitdir_pointer(git_file: Path, workspace: Path) -> Optional[Path]:
     """Read a `.git` file ("gitdir: <path>") and resolve it, if it stays inside."""
-    try:
-        content = git_file.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+    data = _read_regular(git_file, MAX_POINTER_BYTES)
+    if data is None:
         return None
+    content = data.decode("utf-8", errors="replace").strip()
 
     if not content.startswith("gitdir:"):
         return None
@@ -466,25 +535,47 @@ def _resolve_gitdir_pointer(git_file: Path, workspace: Path) -> Optional[Path]:
 
 
 def _digest(path: Path) -> str:
-    """Short content hash, so an edited hook shows up as a new finding. A symlink is never read."""
-    data = _read_regular(path, MAX_HOOK_BYTES)
-    if data is None:
+    """
+    Content hash, so an edited hook shows up as a new finding: the whole file, read in chunks, up to
+    MAX_DIGEST_BYTES (past it, "too-large-<size>": only the size is told). A symlink is never read.
+    """
+    fd = _open_regular(path)
+    if fd is None:
         return "unreadable"
-    return hashlib.sha256(data).hexdigest()[:12]
-
-
-def _dangerous_config_keys(path: Path) -> list[tuple[str, str]]:
-    """Return the (key, value) pairs that can cause host-side execution or redirection."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        size = os.fstat(fd).st_size
+        if size > MAX_DIGEST_BYTES:
+            return f"too-large-{size}"
+        digest, read = hashlib.sha256(), 0
+        while read <= MAX_DIGEST_BYTES:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            read += len(chunk)
+        if read > MAX_DIGEST_BYTES:  # it grew while being read
+            return f"too-large-{read}"
+        return digest.hexdigest()[:12]
     except OSError:
-        return []
+        return "unreadable"
+    finally:
+        os.close(fd)
 
+
+def _dangerous_config_keys(data: bytes) -> tuple[list[tuple[str, str]], bool]:
+    """
+    The (key, value) pairs that can cause host-side execution or redirection, and whether any line was
+    not one this parser reads exactly as git does (a quoted subsection with escapes, a continued value,
+    a key git would not accept...): such a line may hide a key, so it is reported on its own.
+    """
+    # git skips a UTF-8 byte order mark at the start; it splits lines on "\n" only.
+    text = data.decode("utf-8", errors="replace").removeprefix("\ufeff")
     section = ""
     found = []
+    unread = False
 
-    for raw in text.splitlines():
-        line = raw.strip()
+    for raw in text.split("\n"):
+        line = raw.strip(_GIT_SPACE)
         if not line or line.startswith(("#", ";")):
             continue
 
@@ -494,17 +585,21 @@ def _dangerous_config_keys(path: Path) -> list[tuple[str, str]]:
                 section = match.group(1).lower()
                 if match.group(2):
                     section = f"{section}.{match.group(2).lower()}"
-                line = match.group(3).strip()
+                line = match.group(3).strip(_GIT_SPACE)
             else:
-                section, line = line.strip("[]").lower(), ""
+                section, line, unread = line.strip("[]").lower(), "", True
             if not line or line.startswith(("#", ";")):
                 continue
 
         # `key = value`, or a bare `key` (a boolean true).
         name, _, value = line.partition("=")
-        name = name.strip().lower()
+        name = name.strip(_GIT_SPACE).lower()
+        value = value.strip(_GIT_SPACE)
+        if not _KEY_RE.match(name) or (len(value) - len(value.rstrip("\\"))) % 2:
+            unread = True  # an odd number of backslashes at the end continues the value on the next line
         key = f"{section}.{name}" if section else name
-        if key.startswith(DANGEROUS_CONFIG_PREFIXES):
-            found.append((key, value.strip()))
+        if key.startswith(DANGEROUS_CONFIG_PREFIXES) or \
+                any(key.startswith(head) and key.endswith(tail) for head, tail in DANGEROUS_CONFIG_NAMES):
+            found.append((key, value))
 
-    return found
+    return found, unread

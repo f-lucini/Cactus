@@ -11,6 +11,9 @@ rather than somewhere inside a session:
 - a 0600 file of the host user, bind-mounted, is readable by a container that
   runs as the host user (credential, git token and proxy config files);
 - the host's time zone exists in a container;
+- a directory bound onto itself cannot be renamed or removed, and the
+  read-only binds inside it stay on top whatever their order (how .git's
+  hooks and config are kept from being swapped);
 - on WSL: the Windows side cactus talks to (UNC paths, PowerShell for closing
   the editor window); elsewhere: nothing Windows-side is attempted.
 
@@ -87,6 +90,30 @@ def test_the_host_time_zone_exists_in_a_container(docker):
     if zone is None:
         pytest.skip("the host's time zone cannot be told (the container then stays on UTC)")
     python_in_container(f"import zoneinfo; zoneinfo.ZoneInfo({zone!r})", "-e", f"TZ={zone}", check=True)
+
+
+def test_a_self_bound_git_directory_cannot_be_moved_aside(docker, tmp_path):
+    workspace = tmp_path / "ws"
+    (workspace / ".git" / "hooks").mkdir(parents=True)
+    (workspace / ".git" / "config").write_text("[core]\n")
+    (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    git = "/workspaces/ws/.git"
+    # Listed children first, as no engine needs them: the engine must still mount the parents first.
+    mounts = [f"{workspace}/.git/hooks:{git}/hooks:ro", f"{workspace}/.git/config:{git}/config:ro",
+              f"{workspace}/.git:{git}", f"{workspace}:/workspaces/ws"]
+    code = ("import os, sys\n"
+            "def refused(call, *args):\n"
+            "    try:\n        call(*args)\n    except OSError:\n        return True\n    return False\n"
+            f"g = {git!r}\n"
+            "open(g + '/HEAD', 'w').write('x')\n"  # git still writes inside it
+            "assert refused(os.rename, g, g + '-old'), 'renamed'\n"
+            "assert refused(os.rmdir, g), 'removed'\n"
+            "assert refused(open, g + '/config', 'a'), 'config written'\n"
+            "assert refused(open, g + '/hooks/pre-commit', 'w'), 'hook written'\n")
+    args = [arg for m in mounts for arg in ("-v", m)]
+    result = python_in_container(code, "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", *args)
+    assert result.returncode == 0, result.stderr
+    assert (workspace / ".git" / "HEAD").read_text() == "x"
 
 
 @pytest.mark.wsl

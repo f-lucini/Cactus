@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -69,8 +69,8 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
-from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, guard_level,
-                         inline_deny_statements, role_protection_deny)
+from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, ROLE_PROTECTION_SID,
+                         broad_iam_actions, guard_level, inline_deny_statements, role_protection_deny)
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitclone import (
     CloneError,
@@ -127,7 +127,7 @@ from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch
-from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, prune_expired, revoke_older_credentials
+from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, issued_at, prune_expired, revoke_older_credentials
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -683,6 +683,8 @@ class Session:
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
         self.grants: list[Grant] = []
+        # The profiles whose role denies changes to itself on its own (_guard_broad_profiles).
+        self._role_kept: set[str] = set()
         self.credentials_revoked = False
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
@@ -1363,6 +1365,8 @@ class Session:
                 else list(state.policy.deny_statements)
             denied = self_denies.get(state.name)
             role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
+            if role_kept:
+                self._role_kept.add(state.name)
             if denied is not None and "sts:AssumeRole" in denied and role_kept \
                     and not self.config.uses_profile_role(state.name):
                 deny = [d for d in deny if d.get("Sid") != ASSUME_ROLE_DENY_SID]
@@ -2146,7 +2150,7 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
-        cutoff = cutoff_now()
+        candidate = self._protect_role(state, candidate)
         previous = state.policy
         failed: Optional[Exception] = None
         # The policy changes under the lock, rollback included: a renewal in
@@ -2178,7 +2182,8 @@ class Session:
                 if warning:
                     removal_notes.append(warning)
             self.grants = [g for g in self.grants if g not in removed]
-            warning = self._revoke_older_credentials(state, cutoff)
+            # Everything issued before the credentials just written, by STS's clock (revoke.issued_at).
+            warning = self._revoke_older_credentials(state, self._issued_at(state))
             if warning:
                 removal_notes.append(warning)
             for note in removal_notes:
@@ -2390,7 +2395,6 @@ class Session:
             state = next(s for s in self._states if s.name == profile)
             mine = [g for g in chosen if g.profile == profile]
             removed = [st for g in mine for st in g.statements]
-            cutoff = cutoff_now()
             previous = state.policy
             failed: Optional[Exception] = None
             with self._lock:  # as in _handle_request: no renewal between the change and its rollback
@@ -2414,7 +2418,7 @@ class Session:
                     warnings.append(warning)
             self.grants = [g for g in self.grants if g not in mine]
             self.metadata.session_policies[profile] = state.policy.to_dict()
-            warning = self._revoke_older_credentials(state, cutoff)
+            warning = self._revoke_older_credentials(state, self._issued_at(state))
             if warning:
                 warnings.append(warning)
             revoked = "" if warning else " and the previous credentials revoked"
@@ -2446,7 +2450,11 @@ class Session:
         # Under the lock: a renewal in progress finishes first, and every key it
         # issued is older than the cutoff, so it is revoked below with the rest.
         with self._lock:
-            cutoff = cutoff_now()
+            # Past the latest credentials by STS's clock as well as by the host's, whichever is later: a
+            # host clock that is behind must not leave the newest ones valid (revoke.issued_at).
+            now = cutoff_now()
+            cutoffs = {s.name: max([now] + ([self._issued_at(s) + timedelta(seconds=1)] if s.credentials else []))
+                       for s in self._states}
             self.credentials_revoked = True
             for state in self._states:
                 try:
@@ -2455,7 +2463,7 @@ class Session:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
         if self._rotator and not self._agent_profile:  # the agent's Bedrock access keeps renewing
             self._rotator.stop()
-        warnings = [w for w in (self._revoke_older_credentials(s, cutoff) for s in self._states) if w]
+        warnings = [w for w in (self._revoke_older_credentials(s, cutoffs[s.name]) for s in self._states) if w]
         if remove_git_tokens(self.layout.git_dir(self.session_id)):
             warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
                             "have been copied (the container could read them)")
@@ -2469,6 +2477,31 @@ class Session:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
                               extra={"revocation_failed": [w for w in warnings]})
         return warnings
+
+    def _protect_role(self, state: ProfileState, candidate: ResolvedPolicy) -> ResolvedPolicy:
+        """
+        A grant that lets the session change its own role gets the deny on that
+        (escalation.role_protection_deny), as the start gives it to a role that
+        allows IAM changes: the start only looked at what the role allowed then.
+        Not when the role denies it on its own, or the guard already does.
+        """
+        deny = candidate.deny_statements
+        if state.name in self._role_kept or guard_level(deny) in ("medium", "high") \
+                or any(d.get("Sid") == ROLE_PROTECTION_SID for d in deny) \
+                or not broad_iam_actions([{"Statement": candidate.grants}], tuple(ROLE_PROTECTION_CHECKED)):
+            return candidate
+        try:
+            protected = replace(candidate, deny_statements=[*deny, role_protection_deny(state.params.role_arn)])
+            return protected.with_grants(candidate.grants)
+        except PolicyError as e:
+            print(f"  Warning: [{state.name}] the deny on changing the session's own role does not fit ({e}); "
+                  f"the grant lets the session change its role.")
+            return candidate
+
+    @staticmethod
+    def _issued_at(state: ProfileState) -> datetime:
+        """When STS issued the profile's current credentials, by its own clock."""
+        return issued_at(state.credentials.expiration, state.params.duration_seconds)
 
     def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
         """Deny this session's credentials issued before `cutoff`; a warning when that fails."""
@@ -2676,8 +2709,12 @@ class Session:
               f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:
-        self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
-                                                      self.agent_homes())
+        try:
+            self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
+                                                          self.agent_homes())
+        except Exception as e:  # the workspace was written by the container: the stop must still remove it
+            print(f"\nWarning: the git review failed ({e}); check this workspace's .git and the agent and editor "
+                  f"files in it before running git, an agent or an editor here on your host.")
 
 
 def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],

@@ -70,6 +70,9 @@ CONTAINER_BIN_DIR = Path(__file__).resolve().parent / "container-bin"
 # directories stay writable, so nothing else in the container is affected.
 FORWARDED_SOCKETS = ("/tmp/.X11-unix/X0", "/home/vscode/.gnupg/S.gpg-agent")  # paths inside the container  # nosec B108
 SOCKET_BLOCK_FILE = "blocked-socket"
+# Set in the container so the editor forwards no display at all (see containerEnv).
+NO_DISPLAY = ":0"
+NO_WAYLAND_DISPLAY = "cactus-no-display"
 
 # The tools image is built once by the tool from this Dockerfile (aws + terraform,
 # the agent's CLI with agent_cli, and the config's `tools` packages), then reused:
@@ -284,6 +287,12 @@ def generate_devcontainer_json(
     # and the session's HTTPS tokens with their helper when there are any.
     mounts.append(f"source={session}/git,target={GIT_MOUNT},type=bind,readonly")
     # Git hooks and config are executed by the *host* when you later run git here.
+    if git_dir.is_dir() and not git_dir.is_symlink():
+        # .git bound onto itself, read-write: a mount point cannot be renamed or removed (EBUSY), so the
+        # container cannot move the repository aside and put a .git of its own, with its own config and
+        # hooks, where the host's git looks. Docker mounts parents before children whatever the order here,
+        # so the read-only binds below stay on top of this one.
+        mounts.append(f"source={workspace_source}/.git,target={in_container}/.git,type=bind")
     for git_path in ("hooks", "config"):
         if (git_dir / git_path).exists():
             mounts.append(
@@ -332,6 +341,12 @@ def generate_devcontainer_json(
         # A credential prompt must fail rather than be answered by the host: no
         # terminal prompt, and no VS Code askpass (also off in the settings below).
         "GIT_TERMINAL_PROMPT": "0",
+        # Dev Containers forwards the host's display only into a container whose
+        # environment has none: with X0 blocked (FORWARDED_SOCKETS) it would take
+        # the next free one, X1, and Wayland has no fixed path to block. These
+        # point at nothing a client can reach (X0 is the blocked file).
+        "DISPLAY": NO_DISPLAY,
+        "WAYLAND_DISPLAY": NO_WAYLAND_DISPLAY,
     }
     timezone = host_timezone()
     if timezone:

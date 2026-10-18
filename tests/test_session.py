@@ -411,6 +411,33 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000011")
             session.stop()
 
+    @pytest.mark.parametrize("self_denies, statement, protected", [
+        (set(), {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, True),
+        (set(), {"Effect": "Allow", "Action": "iam:*", "Resource": "*"}, True),
+        (set(), {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}, False),
+        (ROLE_SELF_DENIES, {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, False),
+    ])
+    def test_a_grant_that_can_change_the_role_gets_its_protection(self, monkeypatch, quiet_host, layout, workspace,
+                                                                  self_denies, statement, protected):
+        """The start decided on what the role allowed then; a grant of IAM changes comes later."""
+        sts, _ = stubbed_sts(assume_role_responses=2)
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: [])
+        monkeypatch.setattr(session_module, "role_self_denies", lambda iam, role_arn: set(self_denies))
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(perm_config(), workspace, layout,
+                               options=start_options(str(workspace), escalation_guard="off"))
+        session.start()
+        try:
+            drop_request(session, "100", {**REQUEST, "statements": [statement]})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert read_response(session, "100")["status"] == "approved"
+            sids = [st.get("Sid") for st in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert ("CactusDenyRoleChange" in sids) is protected
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000012")
+            session.stop()
+
     def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):
         """With the guard not applied inline (default), nothing new is denied inline: deploys are not blocked."""
         sts, stubber = stubbed_sts()
@@ -982,6 +1009,21 @@ class TestLifecycle:
 
         assert "GIT REVIEW" in capsys.readouterr().out
         assert any(f.startswith("hook:") for f in load_metadata(session.session_dir).git_findings)
+
+    def test_a_failed_git_review_still_removes_the_container(self, monkeypatch, quiet_host, layout, workspace,
+                                                              capsys):
+        """The workspace was written by the container: whatever makes the review fail, the stop goes on."""
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        quiet_host.container_for(str(workspace), "c0ffee0000aa")  # what the editor started
+        monkeypatch.setattr(session_module, "snapshot_state", lambda ws, homes=(): 1 / 0)
+        session.stop()
+
+        assert "git review failed" in capsys.readouterr().out
+        assert quiet_host.containers == {}
+        assert not layout.active_file(session.ws_hash).exists()
 
     def test_agent_and_editor_files_are_reported_at_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts, _ = stubbed_sts()
@@ -2231,6 +2273,50 @@ class TestRemovingPermissions:
                                              reasons=["The session is being stopped (budget.enforce)."]))
             assert session.handle_alerts(prompt_input=lambda _q: pytest.fail("asked")) == 1
             assert "being stopped" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def sts_clock(self, monkeypatch, issued: datetime, responses: int) -> None:
+        """STS issuing every key at `issued` (by its own clock, whatever the host's says)."""
+        from datetime import timedelta
+
+        sts, stubber = stubbed_sts(assume_role_responses=0)
+        for i in range(responses):
+            response = assume_role_response(f"ASIAEXAMPLE{i:06d}")
+            response["Credentials"]["Expiration"] = issued + timedelta(seconds=3600)
+            stubber.add_response("assume_role", response)
+        use_sts(monkeypatch, sts)
+
+    def test_the_cutoff_of_a_removal_is_the_new_credentials_issue_time_by_sts(self, monkeypatch, quiet_host,
+                                                                                layout, workspace):
+        """The host's clock may be off (WSL2 after a sleep): ahead, it would deny the new credentials too."""
+        issued = datetime(2020, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
+        self.sts_clock(monkeypatch, issued, responses=3)
+        iam = FakeIam()
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert session.remove_grants(["100"]) == []
+            [deny] = json.loads(iam.document)["Statement"]
+            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2020-01-01T12:00:00Z"
+        finally:
+            session.stop()
+
+    def test_a_full_revocation_reaches_past_the_latest_credentials(self, monkeypatch, quiet_host, layout, workspace):
+        """A host clock behind STS's must not leave the newest credentials valid."""
+        issued = datetime(2099, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
+        self.sts_clock(monkeypatch, issued, responses=1)
+        iam = FakeIam()
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            session.revoke_credentials()
+            [deny] = json.loads(iam.document)["Statement"]
+            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2099-01-01T12:00:01Z"
         finally:
             session.stop()
 

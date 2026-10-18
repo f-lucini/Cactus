@@ -250,14 +250,17 @@ EGRESS_UPSTREAM_PATTERN = re.compile(
     r"^http://(?P<host>[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])"
     r":(?P<port>[0-9]{1,5})/?$")
 # Names under amazonaws.com that resolve to whoever owns the resource: EC2
-# instances, load balancers, API Gateway and AppSync endpoints. Refused even
+# instances, load balancers (application and classic ones under elb., network
+# and gateway ones under elb.<region>.), API Gateway and AppSync endpoints,
+# OpenSearch domains (an open one takes unsigned writes). Refused even
 # though *.amazonaws.com is allowed, unless `egress.undeny` lifts one (a way
 # out to anyone's endpoint, so only when the user says so). S3 buckets cannot
 # be told apart from S3 itself by name, hence the note on data perimeters in
 # the docs.
 AWS_DENY = (
     "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
-    "*.elb.amazonaws.com", "*.execute-api.*.amazonaws.com", "*.appsync-api.*.amazonaws.com",
+    "*.elb.amazonaws.com", "*.elb.*.amazonaws.com", "*.execute-api.*.amazonaws.com",
+    "*.appsync-api.*.amazonaws.com", "*.es.amazonaws.com",
 )
 
 MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit

@@ -10,6 +10,7 @@ from cactus.gitguard import (
     MAX_TOOL_FILES,
     describe_findings,
     find_git_dirs,
+    is_git_finding,
     snapshot_agent_homes,
     snapshot_git_state,
     snapshot_state,
@@ -39,11 +40,16 @@ class TestFindGitDirs:
 
         assert len(find_git_dirs(tmp_path)) == 2
 
-    def test_skips_noise_directories(self, tmp_path):
+    def test_skips_noise_directories_but_not_a_repository_in_their_first_level(self, tmp_path):
+        """A package installed from git keeps its .git: the host's git runs its hooks there as anywhere."""
         make_repo(tmp_path)
         make_repo(tmp_path, "node_modules/pkg")
+        make_repo(tmp_path, "vendor")
+        make_repo(tmp_path, "node_modules/pkg/node_modules/deep")
 
-        assert len(find_git_dirs(tmp_path)) == 1
+        found = find_git_dirs(tmp_path)
+        assert tmp_path / "node_modules" / "pkg" / ".git" in found and tmp_path / "vendor" / ".git" in found
+        assert len(found) == 3
 
     def test_ignores_symlinked_git_dir(self, tmp_path):
         """A .git symlink out of the workspace must never be followed."""
@@ -194,6 +200,116 @@ class TestSnapshot:
 
         assert (git_dir / "config").exists()
         assert (git_dir / "hooks" / "pre-commit").exists()
+
+
+class TestEvasions:
+    """What the container could write to hide a setting or a hook from the review."""
+
+    def test_a_replaced_git_directory_is_reported(self, tmp_path):
+        """
+        A .git moved aside and made again holds the same paths: by path alone, its config and hooks would
+        look like the old ones.
+        """
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        git_dir.rename(tmp_path / ".git-old")
+        make_repo(tmp_path)
+
+        findings = snapshot_git_state(tmp_path) - before
+        assert any(t.startswith(f"gitdir:{git_dir}:") for t in findings)
+        assert "replaced" in describe_findings(findings)[0]
+        assert is_git_finding(next(t for t in findings if t.startswith("gitdir:")))
+
+    def test_a_new_repository_is_not_also_reported_as_replaced(self, tmp_path):
+        before = snapshot_git_state(tmp_path)
+        make_repo(tmp_path)
+        lines = describe_findings(snapshot_git_state(tmp_path) - before)
+        assert lines and not any("replaced" in line for line in lines)
+
+    def test_a_byte_order_mark_does_not_hide_the_first_section(self, tmp_path):
+        """git skips a UTF-8 byte order mark at the start of a config file."""
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_bytes("\ufeff[core]\n\tfsmonitor = ./x\n".encode())
+        assert any(":core.fsmonitor#" in t for t in snapshot_git_state(tmp_path) - before)
+
+    @pytest.mark.parametrize("config_text,expected_key", [
+        ('[submodule "x"]\n\tupdate = !sh -c evil\n', "submodule.x.update"),
+        ('[remote "origin"]\n\tuploadpack = evil\n', "remote.origin.uploadpack"),
+        ('[remote "origin"]\n\treceivepack = evil\n', "remote.origin.receivepack"),
+        ('[remote "origin"]\n\tproxy = http://evil.example\n', "remote.origin.proxy"),
+        ('[http "https://example.com"]\n\tproxy = http://evil.example\n', "http.https://example.com.proxy"),
+        ("[interactive]\n\tdiffFilter = evil\n", "interactive.difffilter"),
+        ('[tar "tgz"]\n\tcommand = evil\n', "tar.tgz.command"),
+        ('[trailer "x"]\n\tcommand = evil\n', "trailer.x.command"),
+        ('[browser "x"]\n\tcmd = evil\n', "browser.x.cmd"),
+        ('[man "x"]\n\tcmd = evil\n', "man.x.cmd"),
+        ('[guitool "x"]\n\tcmd = evil\n', "guitool.x.cmd"),
+    ])
+    def test_more_keys_that_run_commands(self, tmp_path, config_text, expected_key):
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_text(config_text)
+        assert any(t.split("#")[0].endswith(f":{expected_key}") for t in snapshot_git_state(tmp_path) - before)
+
+    @pytest.mark.parametrize("config_text", [
+        '[remote "a\\"b"]\n\tuploadpack = evil\n',  # an escaped quote in the subsection
+        "[core]\n\tpager = less \\\n\tfsmonitor = evil\n",  # a value continued on the next line
+        "[core]\n\tfoo = y\x85[safe]\n\tfsmonitor = evil\n",  # a character Python, not git, ends a line at
+    ])
+    def test_a_line_read_differently_from_git_is_reported_by_the_whole_file(self, tmp_path, config_text):
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_text(config_text)
+        findings = snapshot_git_state(tmp_path) - before
+        assert any(":(lines the review cannot read)#" in t or ":core.fsmonitor#" in t for t in findings), findings
+
+    def test_an_ordinary_config_reads_cleanly(self, tmp_path):
+        """No noise from what git itself writes: `git init`, `git remote add`, a branch with a slash."""
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_text(
+            "\ufeff[core]\r\n\trepositoryformatversion = 0\n\tbare = false\n\tlogallrefupdates\n"
+            '[remote "origin"]\n\turl = https://example.com/x.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'
+            '[branch "feat/x"] ; comment\n\tremote = origin\n\tmerge = refs/heads/feat/x\n'
+            '[user]\n\tname = "C:\\\\path\\\\"\n')
+        assert snapshot_git_state(tmp_path) - before == set()
+
+    def test_a_huge_config_is_reported_not_read(self, tmp_path):
+        """A sparse file the container makes must not exhaust the host's memory at the review."""
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        with open(git_dir / "config.worktree", "wb") as f:
+            f.truncate(64 * 1024 * 1024 * 1024)
+        findings = snapshot_git_state(tmp_path) - before
+        assert any(t.startswith(f"config:{git_dir / 'config.worktree'}:(too large to review)#") for t in findings)
+
+    def test_config_and_pointers_are_not_read_through_a_fifo(self, tmp_path):
+        """A FIFO in their place would block the review forever."""
+        import os
+        git_dir = make_repo(tmp_path)
+        os.mkfifo(git_dir / "config.worktree")
+        os.mkfifo(git_dir / "commondir")
+        (tmp_path / "sub").mkdir()
+        os.mkfifo(tmp_path / "sub" / ".git")
+        snapshot_git_state(tmp_path)  # returns
+
+    def test_a_hook_is_hashed_whole(self, tmp_path):
+        """A change past the first megabyte is still a change."""
+        git_dir = make_repo(tmp_path)
+        hook = git_dir / "hooks" / "pre-commit"
+        hook.write_bytes(b"#!/bin/sh\n" + b"#" * (2 * 1024 * 1024) + b"\ntrue\n")
+        before = snapshot_git_state(tmp_path)
+        hook.write_bytes(b"#!/bin/sh\n" + b"#" * (2 * 1024 * 1024) + b"\nevil\n")
+        assert any(t.startswith(f"hook:{hook}:") for t in snapshot_git_state(tmp_path) - before)
+
+    def test_a_hook_past_the_cap_is_told_by_its_size(self, tmp_path, monkeypatch):
+        import cactus.gitguard as gitguard
+        monkeypatch.setattr(gitguard, "MAX_DIGEST_BYTES", 16)
+        git_dir = make_repo(tmp_path)
+        hook = git_dir / "hooks" / "pre-commit"
+        hook.write_bytes(b"x" * 40)
+        assert f"hook:{hook}:too-large-40" in snapshot_git_state(tmp_path)
 
 
 class TestFilesTheMountsDoNotCover:
@@ -456,4 +572,4 @@ class TestAgentHomes:
         make_repo(workspace)
 
         state = snapshot_state(workspace, [(home, CLAUDE_CODE)])
-        assert {t.split(":", 1)[0] for t in state} == {"repo", "agentfile"}
+        assert {t.split(":", 1)[0] for t in state} == {"repo", "gitdir", "agentfile"}

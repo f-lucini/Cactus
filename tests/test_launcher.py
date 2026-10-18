@@ -119,6 +119,18 @@ class TestOpen:
         assert calls[0][:2] == ["/usr/bin/code", "--folder-uri"]  # the resolved path
         assert decode_uri(calls[0][2])[0] == {"hostPath": "/home/u/p"}
 
+    def test_the_editor_gets_no_ssh_agent_to_forward(self, monkeypatch):
+        """Dev Containers forwards the editor's SSH agent into the container; an editor started here has none."""
+        monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
+        monkeypatch.setattr(launcher, "docker_context", lambda: None)
+        monkeypatch.setattr(launcher, "editor_cli_env", lambda: {"PATH": "/usr/bin", "SSH_AUTH_SOCK": "/tmp/agent"})
+        envs = []
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: envs.append(k["env"]) or
+                            subprocess.CompletedProcess(cmd, 0, "", ""))
+        assert open_in_devcontainer("/home/u/p")[0]
+        assert "SSH_AUTH_SOCK" not in envs[0] and envs[0]["PATH"] == "/usr/bin"
+
     def test_code_failure_reports_stderr(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")

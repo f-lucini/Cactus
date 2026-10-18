@@ -131,6 +131,19 @@ class TestGenerate:
             mount = mount_for(config, f"/workspaces/${{localWorkspaceFolderBasename}}/.git/{path}")
             assert mount.endswith("readonly")
 
+    def test_the_git_directory_is_a_mount_point_so_it_cannot_be_moved_aside(self, tmp_path):
+        """
+        Renaming .git and making a new one would escape the read-only hooks and config: a mount point cannot be
+        renamed, so .git is bound onto itself (read-write: git writes inside it).
+        """
+        (tmp_path / ".git" / "hooks").mkdir(parents=True)
+        mount = mount_for(generate_devcontainer_json(tmp_path, "h"), "/workspaces/${localWorkspaceFolderBasename}/.git")
+        assert mount == f"source={tmp_path.as_posix()}/.git,target=/workspaces/${{localWorkspaceFolderBasename}}/.git,type=bind"
+
+        (tmp_path / "pointer").mkdir()
+        (tmp_path / "pointer" / ".git").write_text("gitdir: ../.git\n")  # a submodule or a linked worktree
+        assert not any(m.endswith("/.git,type=bind") for m in generate_devcontainer_json(tmp_path / "pointer")["mounts"])
+
     def test_network_pinned_when_available(self, tmp_path):
         assert "--network=cactus-h" in generate_devcontainer_json(tmp_path, "h", "cactus-h")["runArgs"]
         assert not any(a.startswith("--network=") for a in generate_devcontainer_json(tmp_path, "h", None)["runArgs"])
@@ -187,6 +200,15 @@ class TestForwardedSockets:
             mount = mount_for(config, socket_path)
             assert f"/sessions/cactus-s1/{SOCKET_BLOCK_FILE}" in mount
             assert mount.endswith("readonly")
+
+    def test_no_display_is_forwarded_at_another_number(self, tmp_path):
+        """
+        Dev Containers forwards the host's X11 display at the next free number when X0 is taken, and Wayland
+        too, unless the container already has a display: it gets one that leads nowhere.
+        """
+        env = generate_devcontainer_json(tmp_path)["containerEnv"]
+        assert env["DISPLAY"] == ":0" and "/tmp/.X11-unix/X0" in FORWARDED_SOCKETS  # the blocked path
+        assert env["WAYLAND_DISPLAY"]
 
     def test_ensure_mount_sources_creates_a_file_not_a_directory(self, tmp_path):
         """Docker turns a missing bind source into a directory, which shadows nothing."""
