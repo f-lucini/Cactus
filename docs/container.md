@@ -1,16 +1,8 @@
 # Container tools and extensions
 
-Every session runs in a container made from a **tools image**, built once and reused. You can add editor extensions, Ubuntu packages or your own tools.
+Every session runs in a container made from a **tools image**, built once on your machine and reused. You can add extensions, packages and tools.
 
-**Topics**
-
-- [What is in the container](#what-is-in-the-container)
-- [Extensions](#extensions)
-- [Ubuntu packages](#ubuntu-packages)
-- [Leaving out a built-in one](#leaving-out-a-built-in-one)
-- [Other tools](#other-tools)
-- [Generating IAM policies](#generating-iam-policies)
-- [Rebuilding the image](#rebuilding-the-image)
+**In short:** list extensions under `extensions:` and Ubuntu packages under `tools:`. For one session: `-w ext=…,tool=…` ([syntax](cli.md#options)).
 
 ## What is in the container
 
@@ -19,80 +11,55 @@ Every session runs in a container made from a **tools image**, built once and re
 | Base image | Microsoft's devcontainers image |
 | AWS CLI v2 | The official installer, GPG-checked |
 | Terraform | HashiCorp's signed APT repository |
-| git, curl, Python 3 with pip, `sshd` | Ubuntu. `sshd` runs only for [Kiro](agents-and-editors.md#kiro), never as a service |
+| git, curl, Python 3, pip, `sshd` | Ubuntu (`sshd` only for [Kiro](agents-and-editors.md#kiro), not as a service) |
 | IAM Policy Autopilot | A pinned release ([below](#generating-iam-policies)) |
 | The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
-| Extensions | The agent's, Live Preview, *Cactus session window* (closes the window at stop), and yours |
-| `cactus-record` | Mounted read-only: the [journal](reports.md#the-chat-journal)'s hook |
+| Extensions | The agent's, Live Preview (VS Code only), *Cactus session window* (closes the window at stop), yours |
+| `cactus-record` | The [journal](reports.md#the-chat-journal)'s hook, mounted read-only |
 
-The container runs as the user `vscode`, without `sudo`. `pip install <package>` still works, under `~/.local`, until the container is recreated. Anything every session needs goes in the image.
+The container runs as `vscode`, without `sudo`. `pip install` works under `~/.local` until the container is recreated; put what every session needs in the image.
 
-## Extensions
-
-```yaml
-extensions:
-  - hashicorp.terraform
-  - ms-python.python
-```
-
-For one session: `cactus ~/proj -w ext=ms-python.python`. The id is the Marketplace's *Unique Identifier*, as `code --list-extensions` lists it. Cursor installs from its own marketplace, Kiro from Open VSX.
-
-## Ubuntu packages
+## Extensions and Ubuntu packages
 
 ```yaml
+extensions: [hashicorp.terraform, ms-python.python]
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-For one session: `cactus ~/proj -w tool=jq,tool=ripgrep`. Each set of packages gets its own image, built once (a few minutes). In the Web UI: **Settings → Agent, editor and the container**, or **Launch options → Container** for one session. For a project with its own set: `--config ~/work/infra/cactus.yaml`.
+Extension ids are as `code --list-extensions` lists them; Cursor installs from its own marketplace, Kiro from Open VSX. Each package set gets its own image, built once (a few minutes). Web UI: *Settings › Agent, editor and the container*, or *Launch options › Container*. Per project: `--config ~/work/infra/cactus.yaml`.
 
 ## Leaving out a built-in one
 
-An entry that starts with `-` leaves a built-in one out: Live Preview among the extensions, the AWS CLI and Terraform among the tools.
-
-```yaml
-extensions: [-ms-vscode.live-server]
-tools: [-terraform, jq]          # an image without Terraform, with jq
-```
-
-For one session: `cactus ~/proj -w ext=-ms-vscode.live-server,tool=-terraform`. In the Web UI, hover the built-in chip and click ✕; ↺ gives it back. The agents' extensions go with the agents ([Agents and editors](agents-and-editors.md)); git and Python stay, because the session's git access and IAM Policy Autopilot need them.
+An entry starting with `-` leaves out Live Preview (`-ms-vscode.live-server`), the AWS CLI or Terraform (`-terraform`); in the Web UI, ✕ on the built-in chip, ↺ to restore. The agents' extensions go with the [agents](agents-and-editors.md). git and Python always stay: the session's git access and IAM Policy Autopilot need them.
 
 ## Other tools
 
-Other tools go in [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile). The next session rebuilds the image.
-
-```dockerfile
-RUN set -eux; \
-    curl -fsSL https://github.com/terraform-linters/tflint/releases/download/v0.53.0/tflint_linux_amd64.zip -o /tmp/tflint.zip; \
-    unzip -q /tmp/tflint.zip -d /usr/local/bin; rm /tmp/tflint.zip; \
-    tflint --version
-```
-
-Install as root into `/usr/local/bin`, with pinned versions, from a source you can verify (a signed repository, a published checksum).
+Add them to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile) as root, into `/usr/local/bin`, with pinned versions from a source you can verify. The next session rebuilds the image.
 
 ## Generating IAM policies
 
-`iam-policy-autopilot` (AWS open source) builds a first policy from code, for the agent to trim into a [permission request](permission-requests.md). It needs no AWS credentials and changes nothing, but downloads AWS service data over HTTPS.
+`iam-policy-autopilot` (AWS open source) drafts a policy from code for a [permission request](permission-requests.md). It needs no credentials and changes nothing, but downloads AWS service data.
 
 ```bash
-# Python source using boto3 (files, not a directory)
-iam-policy-autopilot generate-policies lambda/handler.py --pretty
-
-# Terraform: from a plan in JSON form (`plan` changes nothing in AWS)
-terraform plan -out=plan.tfplan
-terraform show -json plan.tfplan > plan.json
+iam-policy-autopilot generate-policies lambda/handler.py --pretty     # boto3 files, not a directory
+terraform plan -out=plan.tfplan && terraform show -json plan.tfplan > plan.json
 iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
 ```
 
-Trim its output to what the task needs, and replace the placeholder ARNs. Do not use `--upload-policies` or `fix-access-denied` in a session: they call AWS and can create IAM policies.
+Trim the output and replace placeholder ARNs. Avoid `--upload-policies` and `fix-access-denied`: they call AWS and can create IAM policies.
 
 ## Rebuilding the image
 
-The image is rebuilt when its Dockerfile changes. To update a tool or the agent's CLI anyway:
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway:
 
-```bash
-docker images 'cactus-devcontainer*'
-docker rmi cactus-devcontainer cactus-devcontainer-cli cactus-devcontainer-cli-codex
-cactus ~/my-project                  # builds the image again
-```
+1. List the images with `docker images 'cactus-devcontainer*'` and remove them with `docker rmi`.
+2. Start a session and run **Dev Containers: Rebuild Container**.
 
-Then run **Dev Containers: Rebuild Container** in an open editor.
+## Security
+
+- **What you add runs with the session's access**: workspace and credentials.
+- **Extensions you add can ask your editor for your accounts** ([Git security](git.md#security)).
+
+## How it works
+
+The host writes the container's configuration, read-only inside. Design: [The container](design/container.md#the-container).

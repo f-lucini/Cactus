@@ -34,6 +34,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
     "aws-setup": ("Get started", "Setting up AWS", DOCS_DIR / "aws-setup.md"),
+    "security": ("Get started", "Security at a glance", DOCS_DIR / "security.md"),
     "session-policies": ("Features", "Session policies", DOCS_DIR / "session-policies.md"),
     "permission-requests": ("Features", "Permission requests", DOCS_DIR / "permission-requests.md"),
     "reports": ("Features", "Reports and monitoring", DOCS_DIR / "reports.md"),
