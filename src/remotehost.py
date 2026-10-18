@@ -38,6 +38,7 @@ instance, as a systemd unit, from start to shutdown:
 import hashlib
 import json
 import os
+import posixpath
 import queue
 import re
 import shutil
@@ -85,11 +86,20 @@ PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
 ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 
-# remote.agent_permissions: ask. The tools never asked about: they read, edit files (what `edits` lets
-# through anyway), plan or follow a subagent, whose own calls come through here too.
+# remote.agent_permissions: ask. The tools not asked about: they read, edit the folder's files (what `edits`
+# lets through anyway; EDIT_TOOLS below for the files that are asked about), plan or follow a subagent, whose
+# own calls come through here too.
 SAFE_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit",
               "TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "BashOutput", "KillShell",
               "apply_patch", "update_plan", "view_image"}
+# The tools among them that write files, and where their input names the file (apply_patch: its patch's
+# file lines). Such a call is asked about after all when it writes outside the folder (the agent's home among
+# it, where Codex reads a config that can run commands) or the agent's settings in the folder: both can run
+# commands later, outside any tool call, so nobody would be asked about them.
+EDIT_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+              "apply_patch": ""}
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.MULTILINE)
+SETTINGS_NAMES = {".codex", ".claude", ".git", ".mcp.json", ".vscode", ".devcontainer"}
 # The shell tools, whose command is what the user is shown. "Always" allows the tool (every command) for the
 # rest of the session: asking about each exact command again was more than anyone answers on a phone.
 SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
@@ -306,6 +316,40 @@ def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
     return raw, tool
 
 
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
+
+
+def edit_targets(event: dict[str, Any]) -> Optional[list[str]]:
+    """The files a file-writing tool call writes, as its input names them; None when that cannot be told."""
+    if event.get("tool_input_clipped"):
+        return None
+    tool = str(event.get("tool_name", ""))
+    try:
+        data = json.loads(str(event.get("tool_input", "")))
+    except (ValueError, RecursionError):
+        return None
+    if EDIT_TOOLS.get(tool):
+        path = data.get(EDIT_TOOLS[tool]) if isinstance(data, dict) else None
+        return [path] if isinstance(path, str) and path else None
+    found = [match.group(1) for text in _strings(data) for match in PATCH_FILE.finditer(text)]
+    return found or None
+
+
+def writes_beyond(path: str, folder: str) -> bool:
+    """Whether a file a tool writes is outside `folder` (the container's) or among the agent's settings in it."""
+    if path.startswith("~") or "\0" in path:
+        return True
+    full = posixpath.normpath(posixpath.join(folder, path))
+    if not full.startswith(folder.rstrip("/") + "/"):
+        return True
+    return any(part in SETTINGS_NAMES for part in full[len(folder.rstrip("/")) + 1:].split("/"))
+
+
 def tool_label(tool: str) -> str:
     """A tool's name on a button: the container chose it, so letters, digits and _.:- only."""
     return re.sub(r"[^\w.:-]", "", tool)[:30] or "this tool"
@@ -502,6 +546,11 @@ class RemoteHost:
     def totp_on(self) -> bool:
         """`channel.totp`, or with it unset, whether the computer sent an authenticator's seed."""
         return self.config.channel.totp_on(self.store.totp_seed() is not None)
+
+    @property
+    def container_folder(self) -> str:
+        """The folder as the container sees it: where the agent works."""
+        return f"/workspaces/{self.workspace.name}"
 
     @property
     def channel_user(self) -> Optional[str]:
@@ -874,7 +923,13 @@ class RemoteHost:
         """
         tool = str(event.get("tool_name", ""))
         shown, always = tool_detail(event)
-        if tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
+        if tool in EDIT_TOOLS:
+            targets = edit_targets(event)
+            if targets is not None and not any(writes_beyond(t, self.container_folder) for t in targets):
+                return None
+            shown = (f"Writes {', '.join(targets)}" if targets else "Writes files cactus cannot tell") + \
+                f" (outside the folder, or the agent's settings):\n{shown}"
+        elif tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
             return None
         if always in self.always:
             return ("allow", self.allow_text())
@@ -1114,7 +1169,7 @@ class RemoteHost:
         if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
             # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
             text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
-        workdir = f"/workspaces/{self.workspace.name}"
+        workdir = self.container_folder
         command = agent_command(self.agent, self.container or "", workdir, self.thread_id, self.permissions,
                                 self.config.models.get(self.agent), text)
         timeout = (self.ends_by - _now()).total_seconds()

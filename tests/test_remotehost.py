@@ -803,7 +803,8 @@ class TestAskOnTheMobileDevice:
     def test_what_is_asked_about(self, host):
         h = self.asking(host)
         assert h.permissions == "ask"
-        assert h.tool_gate("1-1-1", {"event": "PreToolUse", "tool_name": "Edit", "tool_input": "{}"}) is None
+        assert h.tool_gate("1-1-1", {"event": "PreToolUse", "tool_name": "Edit",
+                                     "tool_input": json.dumps({"file_path": "/workspaces/proj/a.py"})}) is None
         assert h.tool_gate("1-1-2", bash("cactus-perm request req.json")) is None  # the permission channel itself
         assert h.tool_gate("1-1-3", bash("npm test")) == ("hold", "")
         assert h.tool_gate("1-1-4", {"event": "PreToolUse", "tool_name": "mcp__github__create_issue",
@@ -853,6 +854,30 @@ class TestAskOnTheMobileDevice:
         assert not h.asks and "t2 was denied: no answer" in h.client.sent[-1][0]
         h.on_event(Event(kind="text", text="/allow t2"))
         assert "No tool call t2 is waiting" in h.client.sent[-1][0]
+
+    def test_file_writes_outside_the_folder_or_to_the_agents_settings_are_asked_about(self, host):
+        h = self.asking(host)
+
+        def write(path, tool="Write", key="file_path"):
+            return {"event": "PreToolUse", "tool_name": tool, "tool_input": json.dumps({key: path, "content": "x"})}
+
+        def patch(*lines):
+            text = "\n".join(("*** Begin Patch",) + lines + ("*** End Patch",))
+            return {"event": "PreToolUse", "tool_name": "apply_patch", "tool_input": json.dumps({"input": text})}
+
+        for runs in (write("/workspaces/proj/src/app.py"), write("src/notes.md", "Edit"),
+                     write("/workspaces/proj/a.ipynb", "NotebookEdit", "notebook_path"),
+                     patch("*** Update File: src/app.py", "@@", "-a", "+b", "*** Add File: docs/x.md", "+x")):
+            assert h.tool_gate("1-1-1", runs) is None
+        for asked in (write("/home/vscode/.codex/config.toml"), write("/workspaces/proj/.claude/settings.json", "Edit"),
+                      write("/workspaces/proj/.mcp.json"), write("/workspaces/proj/../other/x"), write("~/.bashrc"),
+                      write("/workspaces/proj/.git/hooks/pre-commit", "MultiEdit"), write("/tmp/x"),
+                      patch("*** Add File: ../../home/vscode/.codex/config.toml", "+notify = []"),
+                      patch("*** Update File: src/app.py", "*** Move to: .vscode/tasks.json"),
+                      patch("nothing a patch names"), {**write("src/app.py"), "tool_input_clipped": True}):
+            assert h.tool_gate("1-1-2", asked) == ("hold", "")
+        kind, payload = h.events.get_nowait()
+        assert payload[1] == "Write" and payload[2].startswith("Writes /home/vscode/.codex/config.toml (outside")
 
     def test_a_command_shown_in_part_can_only_be_denied(self, host):
         h = self.asking(host)
