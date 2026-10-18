@@ -34,6 +34,8 @@ the role's policy (ceiling and permissions boundary)  ∩  SCPs, resource polici
 
 A session policy narrows credentials only when they are issued by `AssumeRole`. IAM Identity Center hands out a permission set's credentials as they are, with no way to pass one. So Cactus assumes a dedicated role from your sign-in, with the session's policy, and the agent gets a CloudTrail identity of its own, separate from yours. The role denies `sts:AssumeRole*`, its own included, so a session cannot hop to another role; the other denies (the escalation guard) belong to the session policy, sized to fit its 2,048-character limit.
 
+At start, Cactus asks IAM's policy simulator whether the role already denies `sts:AssumeRole*` and changes to itself. If it does, the session policy leaves that deny out, keeping room for your statements. Otherwise (another role, an older Cactus role, a profile's own role, or a host profile not allowed to run the check) the session policy carries it. A session whose policy and role both allow IAM escalation also gets a deny on changing its own role, whatever the guard level: rewriting the role's policies would drop its denies, the revocation deny included.
+
 ### Your user name on the agent's role
 
 The session name in CloudTrail (`session-<session id>`) is chosen by whoever calls `AssumeRole`, so it proves nothing. Who started a session comes from the **source identity**: Cactus passes your user name to `AssumeRole`, STS stamps it on every event of the session, and it cannot be changed afterwards, not even by a further role assumption.
