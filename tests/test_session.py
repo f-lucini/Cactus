@@ -966,6 +966,21 @@ class TestLifecycle:
         assert "GIT REVIEW" in capsys.readouterr().out
         assert any(f.startswith("hook:") for f in load_metadata(session.session_dir).git_findings)
 
+    def test_a_failed_git_review_still_removes_the_container(self, monkeypatch, quiet_host, layout, workspace,
+                                                              capsys):
+        """The workspace was written by the container: whatever makes the review fail, the stop goes on."""
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        quiet_host.container_for(str(workspace), "c0ffee0000aa")  # what the editor started
+        monkeypatch.setattr(session_module, "snapshot_state", lambda ws, homes=(): 1 / 0)
+        session.stop()
+
+        assert "git review failed" in capsys.readouterr().out
+        assert quiet_host.containers == {}
+        assert not layout.active_file(session.ws_hash).exists()
+
     def test_agent_and_editor_files_are_reported_at_stop(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)

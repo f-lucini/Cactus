@@ -2673,8 +2673,12 @@ class Session:
               f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
 
     def _report_git_findings(self) -> None:
-        self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
-                                                      self.agent_homes())
+        try:
+            self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
+                                                          self.agent_homes())
+        except Exception as e:  # the workspace was written by the container: the stop must still remove it
+            print(f"\nWarning: the git review failed ({e}); check this workspace's .git and the agent and editor "
+                  f"files in it before running git, an agent or an editor here on your host.")
 
 
 def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],
