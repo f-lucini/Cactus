@@ -638,6 +638,7 @@ class TestCommands:
         from cactus.config import Layout
         from cactus.devcontainer import workspace_hash
 
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")  # never the real ~/.cactus
         layout = Layout()
         workspace = str(tmp_path.resolve())
         remote.RemoteState(id="r20300101-000000-abcdef", workspace=workspace, ws_hash="h", profile="sandbox",
@@ -671,6 +672,7 @@ class TestCommands:
         from cactus.config import Layout
         from cactus.devcontainer import workspace_hash
 
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")  # never the real ~/.cactus
         layout_active = Layout().active_file(workspace_hash(str(tmp_path.resolve())))
         layout_active.parent.mkdir(parents=True, exist_ok=True)
         layout_active.write_text("{}")
