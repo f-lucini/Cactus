@@ -214,6 +214,14 @@ class TestAgentRoleCeiling:
             {"Fn::If": ["CustomCeiling", {"Ref": "CeilingPolicy"}, {"Ref": "RolePolicyArn"}]}]
         assert policy["Properties"]["ManagedPolicyName"] == {"Fn::Sub": "${RoleName}-DenyPrivilegeEscalation"}
 
+    def test_the_manual_role_denies_what_the_template_does(self, agent_role):
+        """examples/manual-role is the same role without CloudFormation (docs/aws-setup.md)."""
+        import json
+        manual = json.loads((TEMPLATES.parent / "examples" / "manual-role" / "deny-privilege-escalation.json").read_text())
+        template = agent_role["Resources"]["DenyPrivilegeEscalationPolicy"]["Properties"]["PolicyDocument"]
+        assert [(st["Sid"], st["Action"]) for st in manual["Statement"]] == \
+            [(st["Sid"], st["Action"]) for st in template["Statement"]]
+
 
 class TestAthenaAuditTemplate:
     def test_the_table_carries_source_identity(self):
