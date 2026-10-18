@@ -394,6 +394,33 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000011")
             session.stop()
 
+    @pytest.mark.parametrize("self_denies, statement, protected", [
+        (set(), {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, True),
+        (set(), {"Effect": "Allow", "Action": "iam:*", "Resource": "*"}, True),
+        (set(), {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}, False),
+        (ROLE_SELF_DENIES, {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, False),
+    ])
+    def test_a_grant_that_can_change_the_role_gets_its_protection(self, monkeypatch, quiet_host, layout, workspace,
+                                                                  self_denies, statement, protected):
+        """The start decided on what the role allowed then; a grant of IAM changes comes later."""
+        sts, _ = stubbed_sts(assume_role_responses=2)
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: [])
+        monkeypatch.setattr(session_module, "role_self_denies", lambda iam, role_arn: set(self_denies))
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(perm_config(), workspace, layout,
+                               options=start_options(str(workspace), escalation_guard="off"))
+        session.start()
+        try:
+            drop_request(session, "100", {**REQUEST, "statements": [statement]})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert read_response(session, "100")["status"] == "approved"
+            sids = [st.get("Sid") for st in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert ("CactusDenyRoleChange" in sids) is protected
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000012")
+            session.stop()
+
     def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):
         """With the guard not applied inline (default), nothing new is denied inline: deploys are not blocked."""
         sts, stubber = stubbed_sts()

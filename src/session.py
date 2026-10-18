@@ -69,8 +69,8 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
-from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, guard_level,
-                         inline_deny_statements, role_protection_deny)
+from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, ROLE_PROTECTION_SID,
+                         broad_iam_actions, guard_level, inline_deny_statements, role_protection_deny)
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitclone import (
     CloneError,
@@ -683,6 +683,8 @@ class Session:
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
         self.grants: list[Grant] = []
+        # The profiles whose role denies changes to itself on its own (_guard_broad_profiles).
+        self._role_kept: set[str] = set()
         self.credentials_revoked = False
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
@@ -1360,6 +1362,8 @@ class Session:
                 else list(state.policy.deny_statements)
             denied = self_denies.get(state.name)
             role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
+            if role_kept:
+                self._role_kept.add(state.name)
             if denied is not None and "sts:AssumeRole" in denied and role_kept \
                     and not self.config.uses_profile_role(state.name):
                 deny = [d for d in deny if d.get("Sid") != ASSUME_ROLE_DENY_SID]
@@ -2143,6 +2147,7 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
+        candidate = self._protect_role(state, candidate)
         previous = state.policy
         failed: Optional[Exception] = None
         # The policy changes under the lock, rollback included: a renewal in
@@ -2469,6 +2474,26 @@ class Session:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
                               extra={"revocation_failed": [w for w in warnings]})
         return warnings
+
+    def _protect_role(self, state: ProfileState, candidate: ResolvedPolicy) -> ResolvedPolicy:
+        """
+        A grant that lets the session change its own role gets the deny on that
+        (escalation.role_protection_deny), as the start gives it to a role that
+        allows IAM changes: the start only looked at what the role allowed then.
+        Not when the role denies it on its own, or the guard already does.
+        """
+        deny = candidate.deny_statements
+        if state.name in self._role_kept or guard_level(deny) in ("medium", "high") \
+                or any(d.get("Sid") == ROLE_PROTECTION_SID for d in deny) \
+                or not broad_iam_actions([{"Statement": candidate.grants}], tuple(ROLE_PROTECTION_CHECKED)):
+            return candidate
+        try:
+            protected = replace(candidate, deny_statements=[*deny, role_protection_deny(state.params.role_arn)])
+            return protected.with_grants(candidate.grants)
+        except PolicyError as e:
+            print(f"  Warning: [{state.name}] the deny on changing the session's own role does not fit ({e}); "
+                  f"the grant lets the session change its role.")
+            return candidate
 
     @staticmethod
     def _issued_at(state: ProfileState) -> datetime:

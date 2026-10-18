@@ -436,6 +436,10 @@ def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_a
     return [r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"]
 
 
+# An account id for a role that is not the session's own (role_self_denies).
+PROBE_ACCOUNT = "999999999999"
+
+
 def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
     """
     Which of sts:AssumeRole and the changes to the role itself
@@ -449,7 +453,18 @@ def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
     results = iam_client.simulate_principal_policy(
         PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_PROTECTION_CHECKED], ResourceArns=[role_arn],
     )["EvaluationResults"]
-    return {r["EvalActionName"] for r in results if r.get("EvalDecision") == "explicitDeny"}
+    denied = {r["EvalActionName"] for r in results if r.get("EvalDecision") == "explicitDeny"}
+    if "sts:AssumeRole" in denied:
+        # Denied on the role itself is not denied on every role: the session's sts:AssumeRole* deny is
+        # dropped for all of them, so a role in another account (one that cannot exist) must be denied too.
+        partition = role_arn.split(":")[1] if role_arn.count(":") >= 5 else "aws"
+        probe = iam_client.simulate_principal_policy(
+            PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole"],
+            ResourceArns=[f"arn:{partition}:iam::{PROBE_ACCOUNT}:role/cactus-probe"],
+        )["EvaluationResults"]
+        if not any(r.get("EvalDecision") == "explicitDeny" for r in probe):
+            denied.discard("sts:AssumeRole")
+    return denied
 
 
 def describe_managed(arn: str) -> str:

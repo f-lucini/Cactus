@@ -432,7 +432,7 @@ class TestRoleSelfDenies:
 
         class Iam:
             def simulate_principal_policy(self, **kwargs):
-                seen.update(kwargs)
+                seen.setdefault("calls", []).append(kwargs)
                 decisions = {"sts:AssumeRole": "explicitDeny", "iam:PutRolePolicy": "explicitDeny",
                              "iam:DeleteRole": "implicitDeny"}
                 return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": decisions.get(a, "allowed")}
@@ -440,8 +440,23 @@ class TestRoleSelfDenies:
 
         role = "arn:aws:iam::123456789012:role/CactusAgentRole"
         assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy"}
-        assert seen["PolicySourceArn"] == role and seen["ResourceArns"] == [role]
-        assert seen["ActionNames"] == ["sts:AssumeRole", *ROLE_PROTECTION_CHECKED]
+        first, probe = seen["calls"]
+        assert first["PolicySourceArn"] == role and first["ResourceArns"] == [role]
+        assert first["ActionNames"] == ["sts:AssumeRole", *ROLE_PROTECTION_CHECKED]
+        assert probe["ActionNames"] == ["sts:AssumeRole"]
+        assert probe["ResourceArns"] == ["arn:aws:iam::999999999999:role/cactus-probe"]
+
+    def test_assuming_only_the_role_itself_denied_is_not_denied(self):
+        """The session's sts:AssumeRole* deny is dropped for every role: the role's own must cover others too."""
+        from cactus.policies import role_self_denies
+
+        class Iam:
+            def simulate_principal_policy(self, **kwargs):
+                own = kwargs["ResourceArns"] == ["arn:aws:iam::123456789012:role/R"]
+                return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": "explicitDeny" if own else
+                                               "allowed"} for a in kwargs["ActionNames"]]}
+
+        assert "sts:AssumeRole" not in role_self_denies(Iam(), "arn:aws:iam::123456789012:role/R")
 
     def test_no_statement_is_no_inline_policy(self):
         from cactus.policies import compose_inline
