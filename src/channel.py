@@ -38,7 +38,9 @@ instance's memory-only file system for as long as it runs, and the
 authenticator's seed.
 """
 
+import itertools
 import json
+import os
 import re
 import secrets
 import threading
@@ -59,6 +61,7 @@ MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
 MAX_BUTTON_DATA_BYTES = 64
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
+MAX_REQUEST_ENTRIES = 1000  # a local session's request directory, looked at by the notifications
 
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 # What a messaging app turns into a link or a tappable command: a scheme, any
@@ -413,7 +416,7 @@ class NotificationForwarder:
         self._requests_dir, self._workspace = requests_dir, workspace
         self._interval = interval
         self._seen: set[str] = set(self._notification_ids())
-        self._requests: set[str] = set(self._request_names())
+        self._requests: set[str] = self._request_names()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.failures = 0
@@ -435,11 +438,22 @@ class NotificationForwarder:
     def _notification_ids(self) -> list[str]:
         return [str(r.get("id")) for r in self._records()]
 
-    def _request_names(self) -> list[str]:
+    def _request_names(self) -> set[str]:
+        """
+        The request files waiting now. The container writes that directory,
+        so the listing is bounded (MAX_REQUEST_ENTRIES looked at) and only
+        names a request has count.
+        """
+        from .permissions import REQUEST_NAME
+
         directory = self._requests_dir
         if directory is None or not directory.is_dir():
-            return []
-        return sorted(p.name for p in directory.iterdir() if re.match(r"^req-\d{1,20}\.json$", p.name))[:50]
+            return set()
+        try:
+            with os.scandir(directory) as entries:
+                return {e.name for e in itertools.islice(entries, MAX_REQUEST_ENTRIES) if REQUEST_NAME.match(e.name)}
+        except OSError:
+            return set()
 
     def pending(self) -> list[str]:
         """The texts not sent yet; marks them sent."""
@@ -452,12 +466,15 @@ class NotificationForwarder:
             texts.append(message(f"cactus · {Path(self._workspace).name} · {str(record.get('severity', 'info'))}",
                                  untrusted(str(record.get("title", "")), 300),
                                  untrusted("\n".join(reasons), 900) if reasons else ""))
-        for name in self._request_names():
-            if name not in self._requests:
-                self._requests.add(name)
-                texts.append(message(f"cactus · {Path(self._workspace).name}",
-                                     f"A permission request ({name[:-5]}) is waiting for your answer on your "
-                                     f"computer."))
+        # One line a pass, however many new names the container made: the phone is not the container's to
+        # flood. Those seen are the ones listed now, so the set stays as small as the listing.
+        names = self._request_names()
+        new = len(names - self._requests)
+        self._requests = names
+        if new:
+            texts.append(message(f"cactus · {Path(self._workspace).name}",
+                                 "A permission request is waiting for your answer on your computer." if new == 1 else
+                                 f"{new} permission requests are waiting for your answer on your computer."))
         return texts
 
     def run_once(self) -> None:
