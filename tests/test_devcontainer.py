@@ -201,6 +201,15 @@ class TestForwardedSockets:
             assert f"/sessions/cactus-s1/{SOCKET_BLOCK_FILE}" in mount
             assert mount.endswith("readonly")
 
+    def test_no_display_is_forwarded_at_another_number(self, tmp_path):
+        """
+        Dev Containers forwards the host's X11 display at the next free number when X0 is taken, and Wayland
+        too, unless the container already has a display: it gets one that leads nowhere.
+        """
+        env = generate_devcontainer_json(tmp_path)["containerEnv"]
+        assert env["DISPLAY"] == ":0" and "/tmp/.X11-unix/X0" in FORWARDED_SOCKETS  # the blocked path
+        assert env["WAYLAND_DISPLAY"]
+
     def test_ensure_mount_sources_creates_a_file_not_a_directory(self, tmp_path):
         """Docker turns a missing bind source into a directory, which shadows nothing."""
         devcontainer.ensure_mount_sources(tmp_path)
