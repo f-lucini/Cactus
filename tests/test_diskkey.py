@@ -127,7 +127,12 @@ def test_an_older_policy_is_brought_up_to_date_and_a_disabled_key_refused(tmp_pa
     stub.add_response("put_key_policy", {}, {"KeyId": "0123abcd-0000-4000-8000-000000000001", "PolicyName": "default",
                                              "Policy": json.dumps(key_policy(owner(SSO, SSO_ID)))})
     stub.add_response("describe_key", {"KeyMetadata": {**metadata["KeyMetadata"], "KeyState": "PendingDeletion"}})
+    stub.add_response("describe_key", {"KeyMetadata": {**metadata["KeyMetadata"], "KeyState": "PendingDeletion"}})
     with stub:
         assert ensure(FakeSession(kms), say=lambda _: None, record=record) == arn
         with pytest.raises(DiskKeyError, match="PendingDeletion"):
             ensure(FakeSession(kms), say=lambda _: None, record=record)
+        # A start only looks for a kept key: one being deleted is none, and the session gets its own.
+        said = []
+        assert ensure(FakeSession(kms), say=said.append, record=record, make=False) is None
+        assert "PendingDeletion" in said[0]

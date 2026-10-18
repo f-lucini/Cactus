@@ -182,6 +182,11 @@ def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: 
                                f"yours (made from another computer), delete the alias and cactus makes a new key; "
                                f"if not, someone else made it")
         if described.get("KeyState") != "Enabled":
+            if not make:
+                # Ours, but not usable (its deletion scheduled by Clean up, say): no kept key, so the session
+                # gets one of its own. The alias goes with the key; meanwhile nobody else can take it.
+                say(f"  {alias} is {described.get('KeyState')}: this session gets a disk key of its own.")
+                return None
             raise DiskKeyError(f"{alias} is {described.get('KeyState')}: enable it, or delete the alias for a new key")
         current = json.loads(kms.get_key_policy(KeyId=described["KeyId"], PolicyName="default")["Policy"])
         if current != policy:
