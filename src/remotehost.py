@@ -350,6 +350,19 @@ class Pending:
     alias: str = ""  # r<n>: what the chat calls it
 
 
+def _attempt(action: Callable[[], Any]) -> Any:
+    """
+    One step of a session's end, whose failure is printed and stops none
+    of the steps after it (the secrets wiped, the state, the shutdown).
+    None when it failed.
+    """
+    try:
+        return action()
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
 def _eof(_prompt: str) -> str:
     """No one to answer on: what a session with no terminal says."""
     raise EOFError
@@ -578,13 +591,24 @@ class RemoteHost:
             self.thread_id = handoff["thread_id"]
 
     def remove_logins(self) -> None:
+        """
+        The agents' logins out of their homes, which the container writes:
+        whatever it left at those paths (a directory, a link) goes too, a
+        link never followed, and one that cannot be removed is said, not fatal.
+        """
         from .devcontainer import workspace_hash
 
         ws_hash = workspace_hash(str(self.workspace))
         for agent in self.config.agent_records:
             for path in (self.layout.agent_auth(agent) / agent.login_file,
                          self.layout.agent_data_dir(ws_hash, agent) / agent.login_file):
-                path.unlink(missing_ok=True)
+                try:
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path)  # links inside are removed, not followed
+                    else:
+                        path.unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"logins: {path.name}: {e}", flush=True)
 
     def reply_context(self) -> list[str]:
         """
@@ -1338,9 +1362,14 @@ class RemoteHost:
         return result.commit, result.secrets + result.too_large
 
     def wipe_secrets(self) -> None:
-        self.remove_logins()
+        """
+        Each step on its own, so none stops the others: the mobile sign-in
+        logged out first (it reaches the user's accounts), the logins, then
+        the memory-only directory.
+        """
         if self.tokens is not None:
-            self.tokens.logout()  # the mobile sign-in ends with the session
+            _attempt(self.tokens.logout)  # the mobile sign-in ends with the session
+        _attempt(self.remove_logins)
         shutil.rmtree(self.secrets, ignore_errors=True)
 
     def finish(self, reason: str, shutdown: bool = True) -> None:
@@ -1355,15 +1384,16 @@ class RemoteHost:
                 self.session.stop()
         except Exception:
             traceback.print_exc()
-        result, left_out = self.commit_result()
+        # Whatever fails on the way, the secrets go, the state says "ended" and the instance stops.
+        result, left_out = _attempt(self.commit_result) or (None, [])
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
-        self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
-                  + ("Its work is on its way to your computer." if not shutdown else
-                     "Its work waits on the instance, stopped: Bring back from your computer."))
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
+                                   + ("Its work is on its way to your computer." if not shutdown else
+                                      "Its work waits on the instance, stopped: Bring back from your computer.")))
         self.wipe_secrets()
-        self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
-                         last_reply=self.last_reply[:4000])
+        _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
+                                          last_reply=self.last_reply[:4000]))
         if shutdown:
             self.shutdown()
 
@@ -1376,11 +1406,11 @@ class RemoteHost:
         except Exception:
             traceback.print_exc()
         # Whatever the agent did before the failure is kept, to be brought back.
-        result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
-        self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance stops; what was done "
-                  f"comes back with Bring back.")  # before "failed", as in finish
+        result, left_out = (_attempt(self.commit_result) if self.workspace.is_dir() else None) or (None, [])
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance "
+                                   f"stops; what was done comes back with Bring back."))  # before "failed", as in finish
         self.wipe_secrets()
-        self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])
+        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
         self.shutdown()
 
     def shutdown(self) -> None:
@@ -1407,7 +1437,7 @@ def finalize(bundle: Path) -> int:
         previous = json.loads((host.root / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    result, left_out = host.commit_result() if host.workspace.is_dir() else (None, [])
+    result, left_out = (_attempt(host.commit_result) if host.workspace.is_dir() else None) or (None, [])
     host.wipe_secrets()
     record = {"status": "ended", "time": _now().isoformat(timespec="seconds"),
               "reason": "the session's process stopped before its end (a reboot, an interruption, a crash)",

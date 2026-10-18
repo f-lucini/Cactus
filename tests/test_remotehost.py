@@ -359,6 +359,42 @@ class TestTurnsAndLimits:
         assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
         assert "Bring back" in h.client.sent[-1][0]
 
+    def test_whatever_the_container_left_at_a_login_path_the_end_completes(self, host, monkeypatch, tmp_path):
+        from cactus.devcontainer import workspace_hash
+
+        h = host()
+        h.session = FakeSession()
+        monkeypatch.setattr(h, "commit_result", lambda: ("a" * 40, []))
+        agent = h.config.agent_records[0]
+        home = h.layout.agent_data_dir(workspace_hash(str(h.workspace)), agent)
+        made = home / agent.login_file  # the container's own: a directory where the login was
+        (made / "inner").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("x")
+        (made / "inner" / "link").symlink_to(outside)
+        auth = h.layout.agent_auth(agent)
+        auth.mkdir(parents=True, exist_ok=True)
+        (auth / agent.login_file).symlink_to(outside / "keep")
+        h.finish("stopped from the channel")
+        assert json.loads((h.root / "state.json").read_text())["status"] == "ended" and not h.secrets.exists()
+        assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
+        assert not made.exists() and not (auth / agent.login_file).is_symlink()
+        assert (outside / "keep").read_text() == "x"  # no link followed
+
+    def test_a_failing_step_does_not_stop_the_end(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+
+        def broken():
+            raise OSError("disk full")
+        monkeypatch.setattr(h, "commit_result", broken)
+        monkeypatch.setattr(h, "remove_logins", broken)
+        h.finish("the time limit (remote.max_hours)")
+        state = json.loads((h.root / "state.json").read_text())
+        assert (state["status"], state["result"]) == ("ended", None) and not h.secrets.exists()
+        assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
+
     def test_stopped_from_the_computer_it_stays_up(self, host, monkeypatch):
         h = host()
         h.session = FakeSession()
