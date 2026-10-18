@@ -23,20 +23,28 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 
 - **Permissions**: CloudTrail is read with your own profiles (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 - **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (`0`, the default: off; one session: `--scan after=5`, or *Launch options › Scans and budget*). It logs to `auto-report.log`; if it finds 0 events, raise the delay. It also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer).
-- **No AWS credentials** (`-p none`): scanned automatically as soon as it ends. The report covers the chat, commands, tool calls, requests and refused connections.
+- **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
 - **A failed scan** says why, usually an expired sign-in: `aws sso login --profile <name>`, then scan again. You see it in `cactus scan`, in *Reports*, in the session's timeline and in VS Code's Reports view. If only the model analysis failed, the report is still written, with the reason on top.
 
 ### What a report contains
 
 `~/.cactus/sessions/<id>/report.md` has three parts:
 
-- **Deterministic findings**, made without a model: write events and their success, `AccessDenied`, high-impact actions (destructive, IAM/STS/KMS, network exposure, audit changes, code execution, and code or settings other principals run: function code, container images, SSM documents and parameters, build projects, pipelines), permission requests and answers, connections the [allowlist](egress.md) refused, changed files that run outside the container, and who ran the session.
+- **Deterministic findings**, made without a model: write events and their success, `AccessDenied`, permission requests and answers, connections the [allowlist](egress.md) refused, changed files that run outside the container, and who ran the session. They also flag high-impact actions:
+  - destructive actions, IAM/STS/KMS, network exposure, audit changes and code execution;
+  - code or settings other principals run: function code, container images, SSM documents and parameters, build projects, pipelines.
 - **The chat**, from the [journal](#the-chat-journal). For the editor's own AI, only your prompts and its tool calls ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The analysis**, by a model: each discrepancy between what you asked and what was done, with its severity. Also dangerous actions, resources against AWS best practices, attempts to get around the session's limits, suspected prompt injection, and [rewritten transcripts](#a-transcript-changed-after-the-fact).
 
 Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy).
 
-**In the Web UI**, *Reports* lists the sessions with their verdicts (filter by workspace, profile or verdict). A report opens on its verdict, its counts (coloured when one needs a look; click for the table), the findings *To review*, most severe first, and the session's workspace, user, times and accounts. Section links stay on top while you scroll. Long tables show 15 rows, with a filter (`DeleteBucket`, a bucket name) and **Show all**; long parameters fold under **more**; **Markdown**, **Copy** and **Download .md** give the file as written. `#/reports/<session id>` reopens it.
+**In the Web UI**, *Reports* lists the sessions with their verdicts; filter by workspace, profile or verdict. A report opens on:
+
+- its verdict and counts (coloured when one needs a look; click one for its table);
+- the findings *To review*, most severe first;
+- the session's workspace, user, times and accounts.
+
+Section links stay on top while you scroll. Long tables show 15 rows, with a filter (`DeleteBucket`, a bucket name) and **Show all**. Long parameters fold under **more**. **Markdown**, **Copy** and **Download .md** give the file as written. `#/reports/<session id>` reopens it.
 
 ### Events from Athena
 
@@ -49,7 +57,7 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)). For one report: `--athena true|false`. A failed query falls back to LookupEvents. Live monitoring always uses LookupEvents.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)). For one report: `--athena true|false`. A failed query falls back to LookupEvents. Live monitoring always uses LookupEvents, so data events reach only the report.
 
 ## Which model runs the analyses
 
@@ -61,7 +69,7 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer), liv
 | `codex` | Codex in the analysis sandbox | The Codex login your sessions share (sign in once in a session); with `auth: bedrock`, the agent's profile |
 | `bedrock` | Amazon Nova, one call from your machine | `analysis.profile`, a host profile of its own |
 
-- **Not set**: the session's own agent (Claude Code if it has both); Nova if `analysis.profile` is set. With only the editor's AI: the configuration's `agent:`, else Claude Code. `claude` or `codex` chooses only when a session has both agents.
+- **Not set**: the session's own agent (Claude Code if it has both); Nova if `analysis.profile` is set. With only the editor's AI: the configuration's `agent:`, else Claude Code. Setting `claude` or `codex` chooses only when a session has both agents or none.
 - **One report**: `--engine claude|codex|bedrock`. The analysis names its engine.
 - **On Bedrock** (`auth: bedrock`), the sandbox gets the agent profile's temporary credentials, read-only, for the run, and reaches only Bedrock in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)). The quick checks use Claude Haiku: the profile needs access to it.
 
@@ -85,13 +93,13 @@ One session: `--scan every=15` or *Launch options › Scans and budget*. Every N
 
 - **Alerts** come only on an anomaly: actions the task does not need, attempts to get around the limits, data sent to unrelated places, planted instructions. Without the model, deterministic checks decide.
 - **Revoking**: the alert offers **Revoke AWS session** in the Web UI and VS Code; a terminal asks. The container keeps running without AWS access ([Taking permissions back](permission-requests.md#taking-permissions-back)).
-- **Files that run outside the container**: each check also runs, with no model, the [git and workspace review](git.md#protecting-your-machines-git) of the session's end. A planted hook, risky setting or `commondir` alerts as high, a changed `.claude/`, `.vscode/`… or agent setting as medium, each once. New repositories and moved remote branches are listed at stop only.
+- **Files that run outside the container**: each check also runs the [git and workspace review](git.md#protecting-your-machines-git), with no model. A planted hook, risky setting or `commondir` alerts as high. A changed `.claude/`, `.vscode/`… or agent setting alerts as medium. Each alerts once. New repositories and moved remote branches are listed at stop only.
 
 ### Costly commitments and the AWS budget
 
 Calls that spend a lot at once or start a charge hard to stop alert at once, whatever the budget or the model says, and appear in the report: reserved capacity, Savings Plans, Dedicated Hosts, Shield Advanced, domains, Bedrock Provisioned Throughput (high); SageMaker endpoints, GuardDuty, Macie, AWS Config recorders, FSx (medium).
 
-With an AWS budget, each window is also priced: your machine prices the resources agents start most from their create and delete events and the AWS Price List, and the model estimates every other call ([how](design/overview.md#the-budget)). `budget.pricing_profile`, else the session's profiles, must allow `pricing:GetProducts`.
+With an AWS budget, each window is also priced: your machine prices the resources agents start most from their create and delete events and the AWS Price List, and the model estimates every other call ([how](design/overview.md#the-budget)). Allow `pricing:GetProducts` to `budget.pricing_profile` or the session's profiles for exact prices; without it, only EC2 instances are priced from AWS's public price data.
 
 ## Session budget
 
@@ -133,7 +141,7 @@ Each session has its own CloudTrail name (`session-<session id>`) and keys, so s
 1. **The source identity** STS stamps on every event. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set or IAM policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json)) and a trust policy that allows it (the default of `cactus setup`).
 2. **Otherwise the `AssumeRole` event** that issued the keys.
 
-A conflict with Cactus's own record is flagged. `require_source_identity: true` on the role refuses sessions without a name ([Setup file reference](aws-setup.md#setup-file-reference)). A [remote session](remote.md) with your own credentials is named the same way. With the instances' role (`remote.credentials: role`), the name is a claim until the report finds who launched the instance (with `remote.profile`): you, established; someone else, a conflict.
+A conflict with Cactus's own record is flagged. `require_source_identity: true` on the role refuses sessions without a name ([Setup file reference](aws-setup.md#setup-file-reference)). A [remote session](remote.md) with your own credentials is named the same way. With the instances' role (`remote.credentials: role`), the name is only a claim. The report then looks up who launched the instance, with `remote.profile`. If it was you, the name is established; if someone else, it is a conflict.
 
 ## The chat journal
 

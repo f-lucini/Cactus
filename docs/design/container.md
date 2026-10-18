@@ -25,15 +25,19 @@ The Dev Containers extension would copy your `~/.gitconfig`, forward your git cr
 
 Two sessions never share credentials, a container, a network or an agent home; only the host answers their requests. What can pass between them is a file one writes and the other runs:
 
-- **Nested workspaces are refused.** The outer container can write the inner workspace's `.git/hooks`, `.git/config` and `.devcontainer`, read-only only to the inner container. A hook planted there runs with the inner session's AWS access, or on your machine when clone mode's git runs. A warning would come too late and two clones cost little, so the second start is refused. Workspaces are compared as resolved paths.
+- **Nested workspaces are refused.** The inner workspace's `.git/hooks`, `.git/config` and `.devcontainer` are read-only only in the inner container: the outer container can write them. A hook planted there runs with the inner session's AWS access, or on your machine when clone mode's git runs. A warning would come too late and two clones cost little, so the second start is refused. Workspaces are compared as resolved paths.
 - **Workspace files that run outside the container are reviewed, not blocked.** These are the files that agents, editors and commit tools on your machine run or obey (`.claude/`, `.mcp.json`, `.vscode/`, `.cursor/`, `.kiro/`, a nested `.devcontainer`...). Read-only would break ordinary work (a task often needs a `.vscode/launch.json`). So they are hashed at start and listed at stop when changed; live monitoring alerts as they change.
 - **A shared repository is a warning and a list.** Two sessions with tokens for the same repositories can hand code to each other through the server. Pushing is ordinary work, so the start only warns when another running session's `remotes` overlap, and the review at stop lists the remote-tracking branches that moved. The boundary stays the token's scope and branch protection; clone mode removes the path.
-- **The agent's home is monitored.** Kept per workspace so a project keeps its history, its hooks, MCP servers, permissions and instructions run in every later session there. They may be yours, so nothing is removed: the start names those it finds, the stop review and live monitoring those the session changed. Only keys that run commands or grant permissions are compared, skills the agent installs or syncs excluded, so ordinary use stays quiet.
+- **The agent's home is monitored.** It is kept per workspace, so a project keeps its history. So its hooks, MCP servers, permissions and instructions also run in every later session there. They may be yours, so nothing is removed. The start names those it finds; the stop review and live monitoring name those the session changed. Only keys that run commands or grant permissions are compared, skills the agent installs or syncs excluded, so ordinary use stays quiet.
 - **AWS resources are monitored.** Function code, an image, an SSM document or parameter, a build project or a pipeline the session writes runs later with someone else's access. The session policy decides whether it may write there; reports and live monitoring mark those writes deterministically.
 - **The agent's sign-in stays shared** ([Signing in once](#signing-in-once)). A session could replace it with another account's, which the next session's chats would use. It is scoped to the model provider, not AWS, and one sign-in per workspace would cost more than it protects.
-- **The network falls back, loudly.** On Docker's default bridge containers reach each other, so the start says so in the terminal and as a notification (the Web UI's server has no reader for the terminal).
+- **The network falls back, loudly.** Containers on Docker's default bridge reach each other. When a session falls back to it, the start says so in the terminal and as a notification, since the Web UI's server has no reader for the terminal.
 
-Known limits: the review cannot tell a push from a fetch and misses one that moves no remote-tracking branch; shared tokens are found by `remotes` globs, not the token; what passes through AWS shows only in the writing session's events.
+Known limits:
+
+- The review cannot tell a push from a fetch, and misses one that moves no remote-tracking branch.
+- Shared tokens are found by their `remotes` globs, not by the token itself.
+- What passes through AWS shows only in the writing session's events.
 
 ### The network allowlist
 
@@ -65,7 +69,7 @@ Each agent and editor is one short description in the code, and the AWS side doe
 
 ### Signing in once
 
-Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**, each workspace's copy kept equal to the shared one while a session runs. The copy that expires last wins, and a logged-out file never replaces a login.
+Logins live in `~/.cactus/<agent>-auth` and are **copied, not mounted**. Each workspace's copy is kept equal to the shared one while a session runs, so a token refreshed in one container reaches the others. The copy that expires last wins, and a logged-out file never replaces a login.
 
 Expiry says nothing about the account: when the API refuses the shared Claude login, the analysis tries up to three others valid for 15 minutes or more (a CLI refreshes closer to expiry, and a refresh in a discarded copy would be lost). The first that works replaces it. With `auth: bedrock`, the host turns the agent's profile into temporary credentials; its configuration and keys stay on your machine.
 

@@ -86,7 +86,7 @@ What this protects and what it does not: [Security at a glance](security.md).
 
 ## Installing by hand
 
-You need the AWS CLI v2 (`aws --version`), a container engine reached with the `docker` CLI (`docker run --rm hello-world`; see [Platforms](platforms.md)), VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), Cursor or Kiro (`code --version` from the shell you will use), and Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
+You need the AWS CLI v2 (`aws --version`), a container engine reached with the `docker` CLI (`docker run --rm hello-world`; see [Platforms](platforms.md)), VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), [Cursor](agents-and-editors.md#vs-code-and-cursor) or [Kiro](agents-and-editors.md#kiro) (`code --version`, `cursor --version` or `kiro --version` from the shell you will use), and Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
 
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus

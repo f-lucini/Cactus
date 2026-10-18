@@ -5,9 +5,11 @@ Issues and pull requests are welcome. Setup and commands are in [Development](de
 ## Tests for a change
 
 - **On your own platform**: the [unit tests](development.md#unit-tests) for every change, and an [end-to-end test](development.md#end-to-end-tests) for anything touching the container, an agent, an editor or a platform. Say in the pull request which platform you ran them on.
-- **On GitHub's Linux runner**, at every push and pull request (`.github/workflows/tests.yml`), all required to merge: the unit tests and type checks, the [static analysis](#static-analysis), CodeQL and the review of the dependencies it adds, the commits' sign-off, the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code.
+- **On GitHub's Linux runner**, all required to merge:
+  - at every push and pull request (`.github/workflows/tests.yml`): the unit tests and type checks, the [static analysis](#static-analysis), the commits' sign-off, the end-to-end set without AWS on real Docker, the Web UI's browser tests (a live session included) and the extension's tests in VS Code;
+  - in `.github/workflows/security.yml`: CodeQL, on pull requests, pushes to `main` and weekly; the review of the dependencies a pull request adds or changes.
 - **The [platform runs](development.md#platform-test-runs)** are not needed for a contribution. They are worth their cost for changes to what differs between platforms or devices (the container engine, how an editor attaches and closes, the host's paths, processes and desktop); the maintainer runs them before a release.
-- **AWS tests create nothing** but an opt-in inline policy they remove ([what they call](development.md#what-the-aws-tests-call)). Tests on paid infrastructure run only on purpose.
+- **AWS tests create only** an opt-in inline policy, and remove it ([what they call](development.md#what-the-aws-tests-call)). Tests on paid infrastructure run only on purpose.
 
 ## Static analysis
 
@@ -18,7 +20,7 @@ python3 -m venv ~/venv-lint && ~/venv-lint/bin/pip install ruff bandit pip-audit
 export PATH=~/venv-lint/bin:$PATH
 ```
 
-From the repository's root, each should report nothing. GitHub's runner checks all but the audits and semgrep, whose findings change with each day's advisories; a pull request failing its checks cannot be merged.
+From the repository's root, each should report nothing. GitHub's runner runs them all except the audits and semgrep, whose findings change with each day's advisories. A pull request failing its checks cannot be merged.
 
 | What | Command |
 |---|---|
@@ -58,7 +60,7 @@ Not yet supported: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 You can work on Cactus with an agent in a Cactus session: `cactus ~/cactus`. The agent edits, tests and commits as in any project.
 
-**The risk**: if that checkout, or its virtual environment, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review its changes (`git status`, `git diff`, its commits, untracked files) before running Cactus again or `cactus-ui --stop && cactus-ui`. Or use [clone mode](git.md#clone-mode) (`--git clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
+**The risk**: if that checkout, or its virtual environment, is the one your machine runs Cactus from, the agent can change the code your next `cactus` command or Web UI start runs. Review its changes (`git status`, `git diff`, its commits, ignored or untracked files such as a virtual environment) before running Cactus again or `cactus-ui --stop && cactus-ui`. Or use [clone mode](git.md#clone-mode) (`--git clone=true`): the agent works on a copy, and its branches reach your checkout only when you approve them.
 
 Inside the session:
 
@@ -84,7 +86,7 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 - **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
 - **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
 - **The VS Code extension**: the Web UI's update banner, and an update that rebuilds it.
-- **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram, its managed session bots and the companion (its page on Telegram Serverless) on a real mobile device; answers from the mobile device for local sessions; Set up's network, NAT gateway and image run for real; whether the Spot service's use of the disk key can be narrowed ([How remote sessions work](design/remote.md)).
+- **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram, its managed session bots and the companion on a real mobile device (the companion's page is hosted in S3 behind CloudFront, in the `remote.profile` account); answers from the mobile device for local sessions; Set up's network, NAT gateway and image run for real; whether the Spot service's use of the disk key can be narrowed ([How remote sessions work](design/remote.md)).
 
 ## Reporting a vulnerability
 

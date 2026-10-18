@@ -37,7 +37,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 | `y` Approve | Added to the profile's inline session policy, with new credentials at once |
 | `a` Always | The same, and saved for this workspace: later sessions start with it (`N granted statement(s)` in the start table) |
 | `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them. You see the diff and answer again |
-| `n` Deny | Denied (also when nobody can answer); the agent will not ask again |
+| `n` Deny | Denied (also when nobody can answer); the agent is told not to ask again |
 
 - **Warnings**: lines starting with `!` flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, or a missing reason or expected calls. Nothing is refused for you.
 - **Rejected**: only a request Cactus cannot apply goes back to the agent: not JSON, an unknown profile, a statement without `Action` or `Resource`, or too large for the inline policy.
@@ -56,7 +56,13 @@ With `egress: allowlist`, the agent can also ask for up to 10 hosts the proxy re
 
 `y` lets the hosts through at once, with nothing restarted. `a` also saves them for later sessions in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete the file, or a line, to stop). `n` denies.
 
-Nothing to edit: deny, and the agent can ask for a narrower host. Cactus returns a request unasked when a host is on the deny list (only `egress.undeny` lifts it), already allowed (the proxy's `403` gave the real reason, such as a private address or port), or the network is open. Approved hosts never reach private addresses; use `egress.allow`.
+Nothing to edit: deny, and the agent can ask for a narrower host. Cactus sends a request back to the agent without asking you when:
+
+- a host is on the deny list (only `egress.undeny` lifts it);
+- a host is already allowed (the proxy's `403` gave the real reason, such as a private address or port);
+- the network is open.
+
+Approved hosts never reach private addresses; use `egress.allow`.
 
 ## Requests to push a branch
 

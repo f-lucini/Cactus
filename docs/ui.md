@@ -11,7 +11,7 @@ cactus-ui                                     # starts the server and opens the 
 
 ## Installing
 
-[Installing Cactus](getting-started.md#step-1-install-cactus) installs the server and `cactus-ui`. The page and the extension need Node.js with npm (Node 20 or later for the extension). Without the page build, the address shows only JSON with the API links.
+[Installing Cactus](getting-started.md#step-1-install-cactus) installs the server and `cactus-ui`. The page and the extension need Node.js with npm (Node 22 or later to package the extension, as CI does). Without the page build, the address shows only JSON with the API links.
 
 ## Starting the Web UI
 
@@ -39,7 +39,7 @@ Five pages, and the [help assistant](#the-help-assistant) at the bottom of the s
 
 - **Workspace**, **coding agents** (none ticked: the configuration's) and **editor**.
 - **Configuration**: an [organization](cli.md#settings-per-organization) laid over yours (`--org`), preselected as in **Settings**, or **Main config only** (`--org ''`).
-- **AWS profiles**, each with a [session policy](session-policies.md). **Role and inline policy per profile** adds each profile's role and inline policy file, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). **Each profile's own role** (`-n`, in the **AWS** tab) is [without the cactus role](cli.md#without-the-cactus-role), not recommended; in **Settings** it is `no_role`.
+- **AWS profiles**, each with a [session policy](session-policies.md). **Role and inline policy per profile** adds, for each profile, its role, its inline policy file, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). **Each profile's own role** (`-n`, in the **AWS** tab) runs [without the cactus role](cli.md#without-the-cactus-role), which is not recommended. In **Settings** it is `no_role`.
 - **Launch options**: every other `cactus start` option, in tabs: **AWS** (role, region, requests, escalation guard, inline policy), **Container** (extensions, tools, agent CLI, no editor), **Network**, **Git** ([clone mode](git.md#clone-mode), branches it may push, identity, tokens), **Scans and budget**, and **More** (config file, any key as `KEY=VALUE`).
 
 These apply to this session only: an empty field keeps the configuration's value, **Reset all** goes back, ✕ removes a built-in entry and ↺ restores it.
@@ -83,7 +83,7 @@ npm run package                                 # writes cactus-<version>.vsix
 code --install-extension cactus-*.vsix          # or: cursor / kiro --install-extension cactus-*.vsix
 ```
 
-Node older than 20 (Ubuntu 24.04 ships 18): `npx -p node@20 -- node node_modules/@vscode/vsce/vsce package`. Cursor and Kiro take the same file (tested in VS Code only).
+With an older Node (Ubuntu 24.04 ships 18): `npx -p node@22 -- node node_modules/@vscode/vsce/vsce package`. Cursor and Kiro take the same file (tested in VS Code only).
 
 It calls the API at `cactus.apiUrl` (default `http://127.0.0.1:8420`, loopback only) with the token in `~/.cactus/api-token`; **Cactus: Start API Server** starts the server. From Windows with the server in WSL, see [The Web UI and the extension from Windows](platforms.md#the-web-ui-and-the-extension-from-windows).
 
@@ -109,7 +109,7 @@ Both front ends say when their version differs from the server's. After reinstal
 ## Security
 
 - **Every call needs a token**: on some engines, containers reach `127.0.0.1`. Programs running as you can read it, as they can your SSO cache.
-- **`--ui-port`** gives up the new port per start, which keeps a page another program left on an old address away from the token.
+- **`--ui-port`** fixes the port. You then lose the new port at each start, which keeps the token away from a page another program left on an old address.
 - **On a shared Linux machine**, another user can glimpse the browser's one-time sign-in code: mount `/proc` with `hidepid=2`, or do not run the Web UI there.
 
 ## How it works

@@ -21,7 +21,7 @@ Nobody is there to answer a prompt, and a CLI run without a terminal refuses wha
 3. An *allow* comes back printed as Claude Code's own `permissionDecision`, which skips its prompt (its deny rules still apply). A refusal comes back with its reason, which the agent reads.
 4. The hook refuses by itself before its own timeout, since a hook that times out lets the call through.
 
-*Always* allows the tool, every call of it, for the rest of the session. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
+*Always* allows the tool, every call of it, for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
 
 ## The account, the network, the instance
 
@@ -55,11 +55,11 @@ Instances from the image still run their own user data (cloud-init goes off at t
 
 **Renewed from the mobile device:** the session gets an Identity Center token of its own ([Signing in on the mobile device](#signing-in-on-the-mobile-device)). `credential_process` then gives that token's role credentials, and the computer's until there is one.
 
-**The instances' role:** the cactus role of each account trusts it in a separate statement: `session-*` sessions with a source identity only, SetSourceIdentity apart. The instance's host assumes it with its own credentials, renewed by the metadata service; the session policy still applies, within the role's ceiling. Only this way gives the instance a role.
+**The instances' role:** the cactus role of each account trusts it in statements of its own. They allow AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity in a statement apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the role's ceiling. Only this way gives the instance a role.
 
 - **The source identity is stated, not proven:** anything on the instance's host could state another, so the role must be cactus's alone. The report marks such a source identity as stated until the instances' account's CloudTrail shows the same user launched the instance (RunInstances, read with `remote.profile`). A different launcher is a conflict.
 - **Deploying the trust:** in the same plan, the instances' role first (IAM refuses a trust in a role that does not exist); or later, updating only that parameter of the stacks and StackSets found, each confirmed. A StackSet's stack in a member account is never updated, since the StackSet would undo it.
-- **The role's name** is the user's (`PROFILE=ROLE`), since the trusts name it. It keeps the list of cactus role names it may assume, so separate setups add to it.
+- **The role's name** is the user's (`PROFILE=ROLE`), since the trusts name it. The instances' role keeps the list of cactus role names it may assume, so separate setups add to it.
 
 ## Keeping the instance to the user
 
@@ -83,9 +83,15 @@ The disk is encrypted with a KMS key of the user's own (`diskkey.py`), whose pol
 - **EC2's Spot service,** what EC2 needs to restart an interrupted instance, only with `remote.spot`.
 - **The account,** through IAM: reading the key and scheduling or cancelling its deletion. Never using, granting or changing it.
 
-The principal is `*` narrowed by conditions on the ARN's text: a principal would keep the id of a permission set's role, which Identity Center may make again, and the policy needs no IAM permission on the user's side. Starting an instance with such a volume needs `kms:CreateGrant`, so nobody else can start it with other user data, or attach or copy the volume.
+The principal is `*`, narrowed by conditions on the ARN's text. A named principal would be stored as the id of the permission set's role, which Identity Center may make again. The conditions also need no IAM permission on the user's side. Starting an instance with such a volume needs `kms:CreateGrant`. So nobody else can start it with other user data, or attach or copy the volume.
 
-**The spot residual.** The Spot service's access cannot be scoped to one instance: a snapshot keeps the volume's encryption context, so KMS cannot tell "restart this volume" from "read a snapshot of it". So a principal allowed to run spot instances could have the Spot service read the disk. On demand needs no such access, and the owner's own StartInstances brings the instance back. Either way the account's admins cannot use the key directly, CreateVolume, or launch on demand with it. They can snapshot the live volume, through EC2's grant, but not read the snapshot.
+**The spot residual.** The Spot service's access cannot be scoped to one instance: a snapshot keeps the volume's encryption context, so KMS cannot tell "restart this volume" from "read a snapshot of it". So a principal allowed to run spot instances could have the Spot service read the disk. On demand needs no such access, and the owner's own StartInstances brings the instance back. Either way, the account's admins cannot:
+
+- use the key directly;
+- create a volume with it;
+- launch an on-demand instance with it.
+
+They can snapshot the live volume, through EC2's grant, but not read the snapshot.
 
 ### User data, the alias, what is left to the account
 
@@ -123,7 +129,7 @@ A bot's token is all it takes to act as the bot: read and write its chats, and o
 
 Before every session, the computer replaces the bot's token, resets what an old token could set (webhook, menu button, name, description) and restricts the bot to its owner. When the work is back, or the instance gone, the token is replaced again. A bot whose session is no longer open is free, so a missed release costs only a later rotation.
 
-A session bot's token gives that session's chat while it runs, and no page that can read the companion's storage: any page it opens gets its own, empty storage. Each session has its own chat because a bot's updates have one reader at a time. Bots other Telegram users make through the management link are ignored: only bots the paired account made join the pool.
+A session bot's token gives access to that session's chat while it runs. It gives no page that can read the companion's storage: any page the session bot opens gets that bot's own, empty storage. Each session has its own chat because a bot's updates have one reader at a time. Bots other Telegram users make through the management link are ignored: only bots the paired account made join the pool.
 
 ### A transport, not an authority
 
@@ -164,7 +170,7 @@ Only the cactus bot's buttons open the companion: its menu button in the paired 
 
 ### Its hosting
 
-Telegram opens a Mini App only from an HTTPS address, so the page must be served, and whoever can change it reads the pairing at the next opening. The page is one file, its script inline and allowed by its hash in the content security policy. It lives in the `remote.profile` account (`templates/cactus-companion.yaml`, `deploy.py`): a private S3 bucket with Block Public Access and every version kept, readable only by CloudFront through an Origin Access Control. CloudFront serves it over HTTPS with security headers that let only Telegram frame it.
+Telegram opens a Mini App only from an HTTPS address, so the page must be served, and whoever can change it reads the pairing at the next opening. The page is one file, its script inline and allowed by its hash in the content security policy. The policy also allows Telegram's own script, from `https://telegram.org` (its Mini App script). It lives in the `remote.profile` account (`templates/cactus-companion.yaml`, `deploy.py`): a private S3 bucket with Block Public Access and every version kept, readable only by CloudFront through an Origin Access Control. CloudFront serves it over HTTPS with security headers that let only Telegram frame it.
 
 Before any button that opens the companion, the computer fetches the page and compares it with the installed release's (SHA-256), and sends nothing if they differ. What remains is a change between that check and the opening, by a principal allowed to change the bucket or distribution: the account-only-yours rule keeps them out. Restricting who can load the page would protect nothing: it holds no secret.
 

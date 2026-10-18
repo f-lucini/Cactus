@@ -25,7 +25,7 @@ cactus setup -m org-management -o r-abcd=readonly -a org-logging=my-org-cloudtra
 
 - **Role names**: with one ceiling, `CactusAgentRole`, and the client needs no setting. With several, each role is named after its policy (`CactusPowerUserAccess`, `CactusReadOnlyAccess`); OUs with the same policy share one role and one StackSet.
 - **The management account** never gets a StackSet's role: use `-p` (or `target: account`) there.
-- **`-a`** adds [the Athena table](#the-athena-table); **`--org`** writes the [client settings](#client-settings). Team roles, single accounts of an OU and source identity need a setup file.
+- **`-a`** adds [the Athena table](#the-athena-table), if you can read the organization trail's bucket. **`--org`** writes the [client settings](#client-settings). Team roles, single accounts of an OU, source identity and `profiles:` (a `roles:` mapping by profile glob) need a setup file.
 
 ## Deploying from a setup file
 
@@ -60,7 +60,7 @@ Commented in the files: [developer.yaml](../examples/setup/developer.yaml) (one 
 
 ### Client settings
 
-`--org <name>` (or `client.org`) writes `~/.cactus/orgs/<name>.yaml`, never over an existing one: the Athena table and `role_name`, or a `roles:` mapping from the roles' `profiles:` (else a comment listing them), no session policies. Use it with `--org <name>` or in **Settings** ([Settings per organization](cli.md#settings-per-organization)). Deployed another way, set a role name other than `CactusAgentRole` yourself (*Settings › AWS access*):
+`--org <name>` (or `client.org`) writes `~/.cactus/orgs/<name>.yaml`, never over an existing one. It holds the Athena table and `role_name`. With several roles, it holds a `roles:` mapping from their `profiles:`, or a comment listing them for you to map. It holds no session policies. Use it with `--org <name>` or in **Settings** ([Settings per organization](cli.md#settings-per-organization)). If you deployed another way and the role is not `CactusAgentRole`, set its name yourself (*Settings › AWS access*):
 
 ```yaml
 role_name: CactusReadOnly        # one role everywhere
@@ -97,7 +97,7 @@ Keep the `Cactus` name prefix, or edit the policy. Name profiles so one glob cov
 
 ## Remote sessions, the role way
 
-`--remote PROFILE=ROLE` (or a role ARN; in a file, `remote:`) first deploys the [remote instances'](remote.md) role (default `CactusRemoteHost`), then cactus roles trusting it for sessions named `session-*` with a source identity. Roles deployed before: `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` updates their trust, after asking. No role at all: [not recommended](cli.md#without-the-cactus-role).
+`--remote PROFILE=ROLE` (in a file, `remote:`) first deploys the [remote instances'](remote.md) role (default `CactusRemoteHost`), then cactus roles trusting it for sessions named `session-*` with a source identity. Roles deployed before: `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` updates their trust, after asking. With a role ARN instead, nothing is deployed for the instances: the cactus roles only trust that existing role. No role at all: [not recommended](cli.md#without-the-cactus-role).
 
 ## Reference
 
@@ -175,7 +175,7 @@ aws iam attach-role-policy --role-name CactusAgentRole \
   --policy-arn arn:aws:iam::<ACCOUNT_ID>:policy/CactusAgentRole-DenyPrivilegeEscalation
 ```
 
-**Keep the boundary and the deny policy**: they stop a session from widening or changing the role, or hopping to another. Older roles get the deny on changing the role at the next `cactus setup`; meanwhile sessions carry the role-assumption deny.
+**Keep the boundary and the deny policy**: they stop a session from widening or changing the role, or hopping to another. A role deployed before the deny on changing the role existed gets it at your next `cactus setup`. Until then, each session carries the role-assumption deny itself.
 
 ### Removing
 

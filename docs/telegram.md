@@ -22,7 +22,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | `channel.type` | none | `telegram`: on |
 | `channel.notify` | `true` | Local sessions' notifications too |
 | `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
-| `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code |
+| `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code. Off, or with no authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 
 ![Settings › Mobile: pairing, the authenticator, the companion, and the channel options](images/settings-mobile.png)
@@ -51,7 +51,7 @@ With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentia
 1. **Host its page:** *Settings › Remote › Set up* with *Sign in on your mobile device* ticked. Pairing also does it.
 2. **Pair it:** *Settings › Mobile › Pair the companion* (`cactus channel companion`) shows a QR code, and puts *Pair* and a *Companion* menu button in your cactus chat. Tap *Pair*, scan, check the four groups match, and choose a phrase you will recognise.
 3. **Sign in when asked:** tap *Sign in* under the session's message in your cactus chat. The companion opens with your phrase (no phrase: close it). Sign in to AWS and allow *cactus-companion*.
-4. **Send the reply:** the browser ends on a page that cannot load. Copy its address (long-press the address bar) into the companion, *Continue*, *Copy*, *Open the session's chat*, paste (`cactus-signin:...`) and send. The session answers *Signed in*.
+4. **Send the reply:** the browser ends on a page that cannot load. Long-press the address bar and copy its address. Paste it into the companion and tap *Continue*, then *Copy*. Tap *Open the session's chat*, paste the reply (`cactus-signin:...`) and send it. The session answers *Signed in*.
 
 - **The QR code** holds a key shared with your computer, shown on your screen only. Pair again when you add a portal, or with *New key* if someone saw it.
 - **No *Sign in* button?** Open *Companion* from the chat's menu and paste the request the session's chat shows.

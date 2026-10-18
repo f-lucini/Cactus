@@ -53,7 +53,7 @@ The [analyses](reports.md#which-model-runs-the-analyses) on the agent sign in as
 ## Security
 
 - **A shared login is readable in every container**: the agent could use that account (Claude, Codex or Kiro). Use one you accept everywhere.
-- **Model logins, not AWS access**: a Kiro Identity Center token is scoped to Kiro (Amazon Q and CodeWhisperer). Your `~/.aws` and AWS CLI SSO tokens never reach the container. Kiro's replies are not journaled ([why](agents-and-editors.md#the-editors-own-ai)).
+- **Model logins, not AWS access**: a Kiro Identity Center token is scoped to Kiro (Amazon Q and CodeWhisperer). Nothing else from your `~/.aws` reaches the container, and no AWS CLI SSO token. Kiro's replies are not journaled ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The Bedrock profile reaches the container with all its permissions**, not narrowed by a session policy, and keeps working after you revoke the session.
 
 ## How it works

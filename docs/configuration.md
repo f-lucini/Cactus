@@ -6,7 +6,7 @@ Every setting, with its default. All are optional; most people set only the firs
 
 Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. The Web UI's **Settings** page edits the same file, in the same sections as below and as the annotated [examples/cactus.yaml](../examples/cactus.yaml).
 
-Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), for any key), the organization file, the main file, the defaults. An unknown key in the file is ignored with a warning; an invalid value stops the command before any AWS call.
+Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), for any key), the organization file, the main file, the defaults. An unknown top-level key in the file is ignored with a warning. An unknown key inside a section (`remote`, `git`, `egress`, …) or an invalid value stops the command before any AWS call.
 
 ## 1. AWS access
 
@@ -118,7 +118,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
-| `remote.subnet` | none | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only. *Set up* can make a network and write its subnet here |
+| `remote.subnet` | none | A subnet with a way out to the internet: best behind a NAT gateway, where the instance gets a private address only (a public subnet needs `remote.public_subnet`). *Set up* can make a network and write its subnet here |
 | `remote.credentials` | `user` | `user`: your temporary credentials. `role`: the instances' role, trusted by the cactus role of each account ([Remote sessions](remote.md)) |
 | `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your mobile device renews them ([Telegram](telegram.md)) |
 | `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
@@ -143,7 +143,7 @@ models:
 | `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/`, not here (Settings, or `cactus channel setup`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answered on the computer) |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
-| `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code; `false` turns it off |
+| `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code. `false` does not relax that: high-risk requests then cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile` ([Telegram](telegram.md)).

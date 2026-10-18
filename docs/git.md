@@ -38,7 +38,7 @@ git:
 2. **Save it where only you can read it:** `mkdir -p ~/.cactus/git; (umask 077; printf '%s\n' '<token>' > ~/.cactus/git/github.token)`.
 3. **Add the entry** (or *Git* in *Settings › Network and git*) and start. The start line shows `Git: <identity>; HTTPS tokens for github.com (acme/*, acme-tools/cli)`.
 
-Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only, and the agent is told where it can push. It is read at start (a missing file stops it), delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
+Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only, and the agent is told where it can push. It is read at start, and a missing file stops the start. It is delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 
 **For one session**: in the start form's *Launch options › Git*, tick the tokens it gets, or add one under **Tokens for this session** (the form sends the file's path, never the token). On the command line: `--git token=HOST` or `token=none`, and `-s 'git.credentials+={…}'` ([syntax](cli.md#options)).
 
@@ -73,8 +73,9 @@ For one session: `--git clone=true` ([syntax](cli.md#options)), *Launch options 
    PUSH REQUEST 1726560000789  (branch agent/fix-login -> your repository, creates agent/fix-login)
    Reason:
      Task: fix the login bug. Two commits, tests pass.
-   Commits (1):
+   Commits (2):
      3f2a9c1 Check the session's expiry before the redirect
+     b81e004 Add a test for an expired session
    Files, Diff: ...
    Push it to your repository? [y] yes  [N] no:
    ```
@@ -87,7 +88,7 @@ A push never moves a branch outside `push_branches`, or one checked out in your 
 
 ## Protecting your machine's git
 
-Your machine's git runs its repositories' hooks and some settings. So `.git/hooks` and `.git/config` are read-only in the container, and at the end of each session Cactus lists what was added or changed in the workspace, nested repositories and [linked worktrees](https://git-scm.com/docs/git-worktree) included:
+Your machine's git runs its repositories' hooks and some settings. So `.git/hooks` and `.git/config` are read-only in the container, and at the end of each session Cactus lists what was added or changed in the workspace, nested repositories and [linked worktrees](https://git-scm.com/docs/git-worktree) included (their folders may be anywhere on your machine):
 
 ```
 GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: ...
@@ -102,7 +103,7 @@ GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: 
 
 Nothing is removed, since a legitimate `git init` or `.vscode/tasks.json` looks the same: review the list first. **While a session runs, do not run git on your machine in that workspace or a linked worktree, nor open it with an agent or editor outside Cactus**; use the attached editor, or clone mode.
 
-The review also runs at every [live monitoring](reports.md#live-monitoring) check, is kept in the session record and report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
+With [live monitoring](reports.md#live-monitoring) on, the review also runs at every check and alerts as soon as something appears. It is kept in the session record and report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
 
 ## Settings from your own git config
 

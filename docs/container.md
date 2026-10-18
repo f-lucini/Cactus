@@ -14,7 +14,7 @@ Every session runs in a container made from a **tools image**, built once on you
 | git, curl, Python 3, pip, `sshd` | Ubuntu (`sshd` only for [Kiro](agents-and-editors.md#kiro), not as a service) |
 | IAM Policy Autopilot | A pinned release ([below](#generating-iam-policies)) |
 | The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
-| Extensions | The agent's, Live Preview, *Cactus session window* (closes the window at stop), yours |
+| Extensions | The agent's, Live Preview (VS Code only), *Cactus session window* (closes the window at stop), yours |
 | `cactus-record` | The [journal](reports.md#the-chat-journal)'s hook, mounted read-only |
 
 The container runs as `vscode`, without `sudo`. `pip install` works under `~/.local` until the container is recreated; put what every session needs in the image.
@@ -50,7 +50,10 @@ Trim the output and replace placeholder ARNs. Avoid `--upload-policies` and `fix
 
 ## Rebuilding the image
 
-It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway, `docker rmi` the images `docker images 'cactus-devcontainer*'` lists, start a session, and run **Dev Containers: Rebuild Container**.
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway:
+
+1. List the images with `docker images 'cactus-devcontainer*'` and remove them with `docker rmi`.
+2. Start a session and run **Dev Containers: Rebuild Container**.
 
 ## Security
 

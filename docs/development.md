@@ -87,7 +87,7 @@ cd ui/vscode-extension && npm ci
 CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/ext xvfb-run -a npm test
 ```
 
-- **On Windows** (Cactus in WSL), also set `CACTUS_WSL_DISTRO` and `CACTUS_PYTHON` (the Python path inside the distribution).
+- **On Windows** (Cactus in WSL), also set `CACTUS_WSL_DISTRO` (the distribution's name) and `CACTUS_PYTHON` (the Python path inside it).
 - **In Cursor or Kiro**, set `CACTUS_EXT_EDITOR` to the editor's executable.
 - **Without `CACTUS_EXT_TESTS=1`**, `npm test` only compiles.
 - **Versions**: the runner (mocha 12) needs Node.js 20.19 or 22.12 and later, and VS Code 1.101 or later.
@@ -98,13 +98,13 @@ CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/
 
 ## Platform test runs
 
-What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for changes to what differs between platforms, and before a release.
+What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `tests/infra/scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for changes to what differs between platforms, and before a release.
 
-They create billable resources. **Never run them unless the user explicitly asks.** Before creating anything:
+They create billable resources, so run them only on purpose. Before creating anything:
 
-1. Have the user name the **AWS profile**. There is no default.
-2. Agree on the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: a test role in that account, trusted by the machines' instance role).
-3. Give the **expected cost** (`tests/infra/scripts/full-run.sh --estimate` prints current prices and creates nothing) and wait for confirmation.
+1. Choose the **AWS profile**. There is no default.
+2. Choose the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: a test role in that account, trusted by the machines' instance role).
+3. Check the **expected cost** (`tests/infra/scripts/full-run.sh --estimate` prints current prices and creates nothing).
 4. **Destroy everything** at the end. `full-run.sh` does it unless told `--keep`.
 
 A Mac is billed 24 hours at least, on EC2 or Scaleway (cheaper; limited availability, no prepaid cards).
@@ -154,8 +154,11 @@ The workflows in `.github/workflows` run pull requests' code, so they hold nothi
 - **No secrets, read-only token.** `tests.yml` and `security.yml` get `contents: read`; `actions/checkout` leaves no token in `.git/config`. Only CodeQL (to code scanning; it runs no code) and the docs deploy (to Pages, from the `github-pages` environment) write. A step needing a secret or write permission goes in a workflow that never runs a pull request's code: never `pull_request_target` or `workflow_run` with its checkout.
 - **No cache.** One run's cache is read by the next, on other branches too; installs take a minute without one.
 - **Pinned.** Actions by full commit SHA (release in a comment), updated monthly by Dependabot (`.github/dependabot.yml`) for releases a week old: read their notes before merging. Analysers, Playwright and the Dev Containers CLI by version; npm from lock files with `--ignore-scripts`. Python dependencies from `pyproject.toml`'s ranges, as users get them.
-- **Checked.** `zizmor` checks the workflows: change one only with it clean. `security.yml` runs CodeQL (Python, TypeScript, workflows; not tests) on pull requests, pushes to `main` and weekly; dismiss a false positive in the **Security** tab with its reason. The dependency review fails a pull request adding a dependency with a known high or critical vulnerability.
-- **Not removed unnoticed.** A pull request runs its own copy of the workflows, so: required checks are named jobs (a missing one leaves it waiting; CodeQL has its own rule); `.github/CODEOWNERS` requires the maintainer's approval for the workflows, release signers and analyser configuration (`pyproject.toml`, `.hadolint.yaml`); the diff marks every line that silences a check (`nosec`, `nosemgrep`, `noqa`, …) and every change to those files.
+- **Checked.** `zizmor` checks the workflows: change one only with it clean. `security.yml` runs CodeQL (Python, TypeScript, workflows; not tests) on pull requests, pushes to `main` and weekly; dismiss a false positive in the **Security** tab with its reason. The dependency review fails a pull request that adds or changes a dependency with a known high or critical vulnerability.
+- **Not removed unnoticed.** A pull request runs its own copy of the workflows, which it could weaken. So:
+  - required checks are named jobs: a missing one leaves the pull request waiting (CodeQL has its own rule);
+  - `.github/CODEOWNERS` requires the maintainer's approval for the workflows, release signers and analyser configuration (`pyproject.toml`, `.hadolint.yaml`);
+  - the diff marks every line that silences a check (`nosec`, `nosemgrep`, `noqa`, …) and every change to those files.
 
 Once, in the repository's settings on GitHub (names change on GitHub's side; what matters is what each row asks for):
 

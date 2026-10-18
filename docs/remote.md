@@ -15,7 +15,7 @@
 ## What you need
 
 - **An AWS account for the instances** (`remote.profile`): best a personal sandbox only you can reach ([why](#who-can-do-what-in-the-aws-account)), if your organisation allows it.
-- **A subnet with a NAT gateway:** the instance gets a private address only. An internet gateway's subnet is refused, unless you allow [a public subnet](#a-public-subnet).
+- **A subnet with a way out:** best behind a NAT gateway, where the instance gets a private address only. A public subnet works only if you allow it ([A public subnet](#a-public-subnet)). [Set up](#set-up) can make either.
 - **The AWS CLI v2**, 2.12 or later, on your computer.
 - **The [permissions](#permissions-your-profile-needs)** in that account.
 - **[Telegram](telegram.md)**, or nobody can answer the agent until you bring it back.
@@ -33,7 +33,7 @@ remote:
 ```
 
 - **The instance:** a spot `t3.large` running Debian by default (`remote.instance_type`, `remote.spot`). Other keys: [Configuration](configuration.md).
-- **Where the calls come from:** the NAT gateway's AWS address, in the subnet's region. Monitoring, or policies limited to your company's addresses, may flag or refuse them.
+- **Where the calls come from:** the NAT gateway's AWS address, in the subnet's region. In a public subnet, CloudTrail records the instance's own address, a new one at each start. Monitoring, or policies limited to your company's addresses, may flag or refuse them.
 - **At the first start,** cactus makes a security group and the VPC's EC2 Instance Connect Endpoint (a few minutes, once), or reuses the VPC's endpoint, adding an SSH-out rule for the session if needed. Each session also gets its own disk key.
 
 ### Set up
@@ -46,10 +46,10 @@ remote:
 | A network: VPC and subnet, public (the instance gets a public address) or private (a NAT gateway) | Only from *Advanced* (`--network public\|private`). Kept, and written to your settings |
 | The private network's NAT gateway and Elastic IP | Made at each start, deleted when no session needs it. Tick it to keep it |
 | *Keep a disk key*: one key for every session | Unticked: each session gets its own |
-| *Build an image* (AMI) with Docker, the Dev Containers CLI and the tools images | Unticked: each instance installs them at its start |
+| *Build an image* (AMI) with Docker, the Dev Containers CLI and the tools images | Unticked: each instance installs them at its start, which takes some minutes |
 | The companion's page, for `remote.mobile_signin` | Hosted when the mobile sign-in is on |
 
-The image holds the tools images of your agents and `tools` (editable), and nothing of yours. If it lacks what a session needs, or a newer cactus changed the tools image, the start builds it; run *Set up* again to rebuild it. Costs: [What stays in the account](#what-stays-in-the-account).
+The image holds the tools images of your agents and `tools` (editable), and nothing of yours. When the image lacks a session's agent or tools, or a newer cactus changed the tools image, that start installs them as without an image. Run *Set up* again to rebuild the image. Costs: [What stays in the account](#what-stays-in-the-account).
 
 ## The session's AWS credentials
 
@@ -65,7 +65,7 @@ The image holds the tools images of your agents and `tools` (editable), and noth
 
 **Renewed from your mobile device** (`remote.mobile_signin`, off by default): about 20 minutes before your credentials end, the session asks you to sign in to AWS in [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device), and renews its access while that sign-in lasts. It needs session profiles on one IAM Identity Center portal. Its risk: [The mobile sign-in](#your-credentials-the-role-the-mobile-sign-in).
 
-**The instances' role** is set up once by whoever deploys the cactus role, adding `--remote PROFILE=ROLE` (role default `CactusRemoteHost`, or an existing role's ARN; in a setup file `remote: my-sandbox=CactusRemoteHost`). Cactus deploys that role, then the cactus role trusting it. Then set `remote.credentials: role`.
+**The instances' role** is set up once, by whoever deploys the cactus role. They add `--remote PROFILE=ROLE` (default role `CactusRemoteHost`; in a setup file `remote: my-sandbox=CactusRemoteHost`). Cactus deploys that role, then the cactus roles that trust it. With an existing role's ARN instead, cactus deploys nothing for the instances and only makes the cactus roles trust it. Then set `remote.credentials: role`.
 
 ```bash
 cactus setup -p dev=poweruser --remote my-sandbox=CactusRemoteHost
@@ -73,7 +73,7 @@ cactus setup -p dev=poweruser --remote my-sandbox=CactusRemoteHost
 cactus setup remote --remote my-sandbox=CactusRemoteHost --roles-in <profile>
 ```
 
-*Check with your organisation first:* from an account outside it, the sessions assume its cactus roles from another organisation, which audits readily spot. Do it only where its guidelines allow, at your own responsibility; a resource control policy (RCP) can rule it out.
+*Check with your organisation first:* if the instances' account is outside your organisation, the sessions assume your organisation's cactus roles from outside it. Audits readily spot that. Do it only where your guidelines allow, at your own responsibility. A resource control policy (RCP) can rule it out.
 
 ## Starting a remote session
 
@@ -98,15 +98,17 @@ A running local session can move with *Continue on a remote instance…* in its 
 
 | Setting | File edits | Other tool calls (commands, fetches, MCP) |
 |---|---|---|
-| `ask` (default with Telegram) | Allowed | Asked in the chat: *Allow*, *Always* (that tool, every call, for the rest of the session) or *Deny*. No answer in 15 minutes: denied |
+| `ask` (default with Telegram) | Allowed | Asked in the chat: *Allow*, *Always* or *Deny*. No answer in 15 minutes: denied |
 | `edits` (default without Telegram) | Allowed | Refused |
 | `all` | Allowed | Allowed |
+
+**\*Always\* allows the tool, not the call:** one *Always* on a shell command allows every shell command for the rest of the session.
 
 Reading files and `cactus-perm` are never asked. `ask` needs Claude Code or Codex. The container, session policy, egress allowlist and `allowed_tools` stay the limits.
 
 ## Following it on Telegram
 
-Each session has its own chat, with a [session bot](telegram.md#session-bots-made-for-you). The agent's reply arrives at each turn's end, links defanged and credentials masked; reply with the next instruction. With `channel.voice`, a voice message is transcribed on the instance and `/y` sends it. Times are your computer's.
+Each session has its own chat, with a [session bot](telegram.md#session-bots-made-for-you). The agent's reply arrives at each turn's end, links defanged and credentials masked; reply with the next instruction. With `channel.voice`, a voice message is transcribed on the instance and the text comes back to you; `/y` sends it. Times are your computer's.
 
 <img src="images/session-chat-android.png" alt="A remote session's chat: the agent's reply, a tool-call request, and Allow / Always / Deny buttons" width="360">
 
@@ -119,7 +121,10 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 | `/approve r<n> [code]`, `/deny r<n>` | Answer permission request `r<n>` |
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer tool call `t<n>`; its buttons do the same |
 
-**Permission requests:** one with no warning, whose checks (`analysis.auto_minutes`) found nothing, is approved with its button. Any other needs a code from your authenticator app (`channel.totp`): reply to the request with it, or `/approve r1 123456`. The code approves only that request, and is deleted from the chat.
+**Permission requests:** one with no warning, whose checks (`analysis.auto_minutes`) found nothing, is low risk and approved with its button. Any other is high risk and needs a code from your authenticator app (`channel.totp`): reply to the request with it, or `/approve r1 123456`. The code approves only that request, and is deleted from the chat.
+
+- **With `auto_minutes: 0`** (the default) the checks are off, so every AWS request is high risk.
+- **Without an authenticator**, a high-risk request cannot be approved from your phone: deny it there, or answer it back at your computer.
 
 ## When it ends, and bringing the work back
 
@@ -135,7 +140,7 @@ In *Sessions*, under *Remote*:
 | Ended | *Bring back* | The instance starts, the work comes back, it stops |
 | Brought back | *Apply*, *Terminate* | The changes go into your folder; instance and disk are deleted |
 
-On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops the work); until then cactus reminds you, and *Terminate* asks first. If you changed the same files meanwhile, the changes go to `proj.cactus-<id>` instead. The records come back too, for `cactus scan`.
+On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops the work); until then cactus reminds you, and *Terminate* on a session not brought back asks first and offers to bring it back. If you changed the same files meanwhile, the changes go to `proj.cactus-<id>` instead. The records come back too, for `cactus scan`.
 
 ## Security
 
@@ -143,8 +148,9 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 
 | Where | What | Until |
 |---|---|---|
-| Memory | Your temporary credentials or mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's) | The session's end; the bot's token dies once the work is back |
-| Disk, encrypted with your key | Your folder, the session's records, the agent's login | Terminate |
+| Memory | Your temporary credentials or mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's), the pairing, the authenticator seed | The session's end; the bot's token dies once the work is back |
+| Disk, encrypted with your key | The agent's login | The session's end |
+| Disk, encrypted with your key | Your folder, the session's records | Terminate |
 | User data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 
 ### Who can do what in the AWS account
@@ -158,14 +164,14 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 | Stop or terminate it, delete its key | Whoever the account allows, so someone can end the costs if you are cut off. Neither reads anything |
 
 - **A session profile in the instances' account** is denied EC2 and KMS on what carries the `cactus:remote` tag: the agent cannot touch its host or key.
-- **A shared account:** an administrator can add a service control policy denying everyone but you EC2 Instance Connect on `cactus:remote` (not stop or terminate).
+- **A shared account:** an administrator can add a service control policy that denies EC2 Instance Connect on `cactus:remote` to everyone but you. Leave stop and terminate allowed, so others can still end the costs.
 
 ### The disk key
 
 `remote.disk_key: cactus` (default) gives each session a KMS key of its own, deleted with its instance; *Keep a disk key* makes one, `alias/cactus-remote/<your user>`, for every session.
 
 - **Only you use it:** your role; with a permission set, only your own user of it. The account may only read it and schedule its deletion.
-- **Spot weakens it:** EC2's Spot service must use the key to restart an interrupted instance, for any instance. So anyone the account lets run spot instances could have EC2 read the disk. On demand (`remote.spot: false`), only you can.
+- **Spot weakens it:** EC2's Spot service must use the key to restart an interrupted instance. The key cannot limit that to one instance. So anyone the account lets run spot instances could have EC2 read the disk. On demand (`remote.spot: false`), only you can.
 - **Other keys:** a key ARN or alias, or `account`: the default EBS key, which anyone allowed EBS there can use.
 
 ### A public subnet
@@ -175,7 +181,7 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 - **One barrier less:** behind a NAT, the internet cannot reach the instance whatever its security group says. Here, anyone allowed to change the group could open it; the firewall and the SSH key still stand.
 - **A new address at every start:** a policy or alert limited to known addresses cannot name it.
 - **Your organisation's checks:** a service control policy may refuse public addresses, and posture tools flag them.
-- **Cost:** a public IPv4 address is billed by the hour, far less than a NAT gateway.
+- **Cost:** a public IPv4 address is billed by the hour while the instance runs, far less than a NAT gateway.
 
 ### Your credentials, the role, the mobile sign-in
 
@@ -208,7 +214,7 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them: if the work mus
 | A rule on your own endpoint's group | None | Terminate, if no other session needs it |
 | Cactus's network (Set up) | None | Clean up |
 | Its NAT gateway and Elastic IP | By the hour and by the GB | When no session needs it; if kept, Clean up |
-| A public IPv4 address (public subnet) | By the hour | Terminate |
+| A public IPv4 address (public subnet) | By the hour | Released when the instance stops |
 | Cactus's image (Set up) | Its snapshot, by the GB-month | Clean up |
 | The companion's page: S3 and CloudFront (Set up or pairing) | Cents a month | Clean up |
 | Stack `cactus-remote`, the instances' role | None | Delete the stack |

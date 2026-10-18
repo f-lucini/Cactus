@@ -72,11 +72,11 @@ Each agent has its own extension, home, login and managed configuration; the rep
 
 ## The editor's own AI
 
-With Cursor or Kiro, a session installs **no agent** (and no Live Preview) unless you choose one; `agent: none` does the same with VS Code. A chosen agent works next to the editor's AI, recorded separately. The editor's AI gets the session's rules and the journal's hooks in read-only files:
+With Cursor or Kiro, a session installs **no agent** (and no Live Preview) unless you choose one. `agent: none` installs no agent with VS Code either, but Live Preview stays. A chosen agent works next to the editor's AI, recorded separately. The editor's AI gets the session's rules and the journal's hooks in read-only files:
 
 | | Kiro | Cursor |
 |---|---|---|
-| Rules (`ask_access`, `cactus-perm`) | Global steering, `~/.kiro/steering/cactus.md` | Its `sessionStart` hook's additional context |
+| Rules (`ask_access`, `cactus-perm`) | Global steering, `~/.kiro/steering/cactus.md`, always included | Its `sessionStart` hook's additional context |
 | Journal hooks | `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
 | Status | Checked in the end-to-end suite | Not yet checked in the Cursor window |
 

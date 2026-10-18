@@ -69,7 +69,7 @@ STS credentials cannot be cancelled: an issued copy stays valid up to an hour. S
 
 ### Without the cactus role
 
-With `/n`, Cactus makes the AssumeRole a `role_arn` profile would make (from its `source_profile`, or from `@SOURCE`, the profile's account then naming the role's ARN) and adds the session policy. Its own IAM calls on that role, revoking and the checks before the start, run on the host as the same role assumed without the session policy; the container never sees those credentials. Revocation writes the same `CactusRevokedSessions` inline policy as on a cactus role. Nothing caps the session but that role's policy, which is why a deployed role stays the recommendation.
+With `/n` on a profile (`-n` for every profile, `no_role` in the config), Cactus makes the AssumeRole a `role_arn` profile would make (from its `source_profile`, or from `@SOURCE`, the profile's account then naming the role's ARN) and adds the session policy. Its own IAM calls on that role, revoking and the checks before the start, run on the host as the same role assumed without the session policy; the container never sees those credentials. Revocation writes the same `CactusRevokedSessions` inline policy as on a cactus role. Nothing caps the session but that role's policy, which is why a deployed role stays the recommendation.
 
 ## The journal
 
@@ -144,7 +144,7 @@ The Web UI's assistant answers on the analyses' engine and cheapest model, with 
 
 Choices, not gaps: each would make Cactus bigger or take a decision away from you.
 
-- **Nothing runs in AWS for it**: no Lambda, no CloudWatch pipeline, no IAM Roles Anywhere. The optional Athena table only reads logs your organization already keeps. A remote session's instance is the session's host moved to an account you chose, started and terminated with the session.
+- **Nothing runs in AWS for it**: no Lambda, no CloudWatch pipeline, no IAM Roles Anywhere. The optional Athena table only reads logs your organization already keeps. A remote session's instance is the session's host moved to an account you chose, started and terminated with the session. The mobile sign-in adds one static page there, in an S3 bucket behind CloudFront, which runs no logic.
 - **No proxy that re-signs AWS requests**: the session policy, applied by STS, is the limit.
 - **No listener on the network**: the Web UI listens on `127.0.0.1` only. The one listener a container reaches is its session's egress proxy, on the session's internal network.
 - **No automatic update**: knowing of a release runs on its own, installing it (`cactus update`) never does.

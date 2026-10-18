@@ -71,7 +71,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `identity=host\|none\|Name <email>` | The commit identity (quote it: `--git 'identity=Ada <ada@example.com>'`) |
 | `ssh_key=false` | Leave `git.ssh_key` out |
 | `host_config=KEY` | One more key of your own git config |
-| `clone=true`, `push_branches=GLOB` | [Clone mode](git.md), and the branches it may push back |
+| `clone=true`, `push_branches=GLOB` | [Clone mode](git.md), and the branches it may push back (replaces the configuration's) |
 
 ### Changing a setting for one session
 
@@ -82,8 +82,10 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 ```bash
 cactus ~/proj -s 'policy_validation.critical_actions+=s3:DeleteBucket'
 cactus ~/proj -s 'git.credentials+={host: gitlab.example.com, token_file: ~/.tokens/gitlab}'
-cactus ~/proj --egress 'undeny=*.execute-api.*.amazonaws.com'   # read the warning in Network access first
+cactus ~/proj --egress 'undeny=*.execute-api.*.amazonaws.com'
 ```
+
+Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refused-by-default).
 
 ## Stopping a session
 
@@ -112,9 +114,9 @@ cactus ~/proj --egress 'undeny=*.execute-api.*.amazonaws.com'   # read the warni
 
 | Command | What it does |
 |---|---|
-| `--remote PROFILE[=ROLE] [--roles-in PROFILE]` | The instances' role, and the roles that profile deployed before updated to trust it |
-| `--prepare [--network config\|public\|private]` | Makes once what sessions need: with `public` or `private`, a VPC of cactus's (its subnet written to your settings). What costs, only when asked: |
-| `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway, or one disk key (else one per start, per session) |
+| `--remote PROFILE[=ROLE]\|ROLE_ARN [--roles-in PROFILE]` | Deploys the instances' role (with an ARN, uses that existing role) and updates the roles that profile deployed before to trust it |
+| `--prepare [--network config\|public\|private]` | Makes once what sessions need: with `public` or `private`, a VPC of cactus's (its subnet written to your settings). The options below cost money and are off by default |
+| `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway (else one is made at each start) or one disk key (else one per session) |
 | `--prepare --image [--image-agents A,B]` | An image (AMI) with the tools images of these agents (`claude-code`, `codex`, `editor`; default: your settings') |
 | `--cleanup` | Lists what cactus keeps there, with its cost, and removes what no session needs |
 

@@ -6,9 +6,9 @@ What Cactus protects, what it leaves to you, and what each optional setting chan
 
 These hold whatever the agent, editor or platform. A way around one of them is a vulnerability: report it privately ([SECURITY.md](../SECURITY.md)).
 
-- **Your credentials stay on your machine.** Your `~/.aws`, SSO login and Cactus's configuration never enter a container. Only the agents' logins (and Kiro's) do, scoped to the model provider, not to AWS.
+- **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login and Cactus's configuration never enter a container. Only the agents' logins do, Kiro's copied from `~/.aws/sso/cache`, scoped to the model provider, not to AWS.
 - **Only the session's profiles, each narrowed.** Each gets a session policy decided on your machine; one whose policy cannot be resolved gets no credentials. Credentials last an hour at most, and only while the session runs.
-- **You decide.** The agent can only ask for more; only you approve. Checks and reviews advise. Cactus acts on its own only through `budget.enforce`, if you set it.
+- **You decide.** The agent can only ask for more; only you approve. Checks and reviews advise. Cactus never approves or widens access on its own. The one action against your session that you set beforehand is `budget.enforce`. Timeouts also act: a remote tool call unanswered in 15 minutes is denied, and a remote session ends on its own ([When it ends](remote.md#when-it-ends-and-bringing-the-work-back)).
 - **No hopping, no self-escalation.** A session cannot assume another role, nor change its own.
 - **Revoking works at once.** It also denies the credentials already issued, not just the next ones.
 - **The container is hostile input.** Your machine reads what it writes without following symbolic links, with sizes capped.
@@ -25,7 +25,8 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 - **The journal against additions.** The agent can add a forged record, not remove one. Killing the recording hook lets a call through, marked unrecorded. Codex's web search appears only in its transcript. Cursor's and Kiro's own AI have weaker hooks and no recorded replies.
 - **Secrets you hand the container.** Git tokens, an SSH key and the Bedrock agent profile are readable inside it.
 - **The network, by default.** It is open until you turn on the [allowlist](egress.md#turning-on-the-allowlist). Even then, allowed services such as S3 are a way out.
-- **The Web UI's token from programs running as you**, as with your SSO cache. On a shared Linux machine, mount `/proc` with `hidepid=2` or skip the Web UI.
+- **The Web UI's token from programs running as you**, as with your SSO cache.
+- **The Web UI's sign-in code from other users** of a shared Linux machine: mount `/proc` with `hidepid=2`, or skip the Web UI there.
 - **The kernel.** A container shares it: containment, not a virtual machine.
 - **Revocation without IAM rights.** Without `iam:PutRolePolicy` on the role, issued credentials last until they expire ([Setting up AWS](aws-setup.md#prerequisites-and-permissions)).
 
@@ -45,8 +46,8 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 | **`budget.enforce`** | A hard stop | Cactus stops the session or its AWS access, on an estimate | `false`: alerts ([Session budget](reports.md#session-budget)) |
 | **Sessions side by side** | Parallel work | What one writes, another may run | Same access level, separate tokens ([Several sessions](cli.md#several-sessions-at-once)) |
 | **Remote sessions** (*experimental*) | Work while your computer is off | Your folder and AWS access go to another account, maybe another region | An account only you control, if your organization allows it ([Remote sessions](remote.md)) |
-| **Instance credentials** (`remote.credentials`) | `role`: lasts the whole session | Whoever can launch an instance with that role can assume your cactus roles, as anyone | `user` (default): your temporary credentials, in memory |
-| **A public subnet** (`remote.public_subnet`) | No NAT gateway | A public address, kept out only by the security group; a new one each start | `false`: behind a NAT gateway |
+| **Instance credentials** (`remote.credentials`) | `role`: lasts the whole session | Whoever can launch an instance with that role can assume your cactus roles, as any user | `user` (default): your temporary credentials, in memory |
+| **A public subnet** (`remote.public_subnet`) | No NAT gateway | A public address, kept out by the security group and the instance's firewall, not by a NAT; a new one each start | `false`: behind a NAT gateway |
 | **Spot** (`remote.spot`) | `true` (default): lower price | Whoever may run spot instances there could have EC2 read the disk | `false`: only you can use the disk key |
 | **Mobile sign-in** (`remote.mobile_signin`) | The session outlives your sign-in | The instance holds a sign-in to every account and role you have | `false`: sign in before the start ([Telegram](telegram.md)) |
 | **Remote agent permissions** (`remote.agent_permissions`) | `all`: no questions | Every tool call runs unasked | `ask` with Telegram, else `edits` |
