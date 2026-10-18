@@ -159,10 +159,18 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
 
 
 def message(*parts: str) -> str:
-    """The host's own text, its parts one per paragraph, within one message."""
+    """
+    The host's own text, its parts one per paragraph, within one message.
+    Its length as Telegram counts it: in UTF-16 units, where an emoji or a
+    letter outside the basic plane takes two.
+    """
     text = "\n\n".join(p for p in parts if p)
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    if len(encoded) // 2 <= MAX_MESSAGE_CHARS:
+        return text
     cut = "\n[... cut]"
-    return text if len(text) <= MAX_MESSAGE_CHARS else text[:MAX_MESSAGE_CHARS - len(cut)] + cut
+    kept = encoded[:(MAX_MESSAGE_CHARS - len(cut)) * 2].decode("utf-16-le", errors="ignore")  # no half a pair
+    return kept + cut
 
 
 # --- what comes back -------------------------------------------------------------

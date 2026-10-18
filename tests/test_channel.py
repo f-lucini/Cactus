@@ -130,6 +130,11 @@ class TestUntrusted:
     def test_message_fits_one_telegram_message(self):
         assert len(message("a" * 3000, "b" * 3000)) <= MAX_MESSAGE_CHARS
 
+    def test_message_length_is_telegrams_utf16_count(self):
+        text = message("\U0001f600" * 3000)  # each one two UTF-16 units
+        assert len(text.encode("utf-16-le")) // 2 <= MAX_MESSAGE_CHARS and text.endswith("[... cut]")
+        assert message("\U0001f600" * 10) == "\U0001f600" * 10
+
 
 class TestTelegram:
     def test_rejects_what_is_not_a_token(self):
