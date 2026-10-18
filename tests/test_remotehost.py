@@ -934,12 +934,17 @@ class TestAskOnTheMobileDevice:
         (h.workspace / "src").mkdir()
         (h.workspace / "docs").symlink_to("/home/vscode/.codex")
         (h.workspace / "src" / "notes.md").symlink_to("/home/vscode/.bashrc")
+        (h.workspace / ".claude").mkdir()
+        (h.workspace / ".claude" / "settings.json").write_text("{}")
+        os.link(h.workspace / ".claude" / "settings.json", h.workspace / "src" / "readme.md")  # the same file
+        (h.workspace / "src" / "plain.md").write_text("x")
 
         def write(path):
             return {"event": "PreToolUse", "tool_name": "Write", "tool_input": json.dumps({"file_path": path})}
 
         assert h.tool_gate("1-1-1", write("/workspaces/proj/src/new/app.py")) is None  # nothing there yet
-        for asked in (write("/workspaces/proj/docs/config.toml"), write("src/notes.md"),
+        assert h.tool_gate("1-1-1", write("/workspaces/proj/src/plain.md")) is None
+        for asked in (write("/workspaces/proj/docs/config.toml"), write("src/notes.md"), write("src/readme.md"),
                       write("/workspaces/proj/src/x/../../docs/y")):
             assert h.tool_gate("1-1-2", asked) == ("hold", "")
 

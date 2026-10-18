@@ -345,15 +345,20 @@ def writes_beyond(path: str, folder: str) -> bool:
 def through_link(path: str, folder: str, host_folder: Path) -> bool:
     """
     Whether a file a tool writes in `folder` (the container's, which is
-    `host_folder` here) is reached through a symbolic link: the repository
-    can hold one, or an earlier command made it, and it can point anywhere,
-    the agent's settings or home included. What does not exist yet is no link.
+    `host_folder` here) is reached through a link: a symbolic one, which the
+    repository can hold or an earlier command made, and which can point
+    anywhere, the agent's settings or home included; or a file with another
+    name too (a hard link), which an earlier command can make to the agent's
+    settings in the folder. What does not exist yet is no link.
     """
     current = host_folder
-    for part in posixpath.normpath(posixpath.join(folder, path))[len(folder.rstrip("/")) + 1:].split("/"):
+    parts = posixpath.normpath(posixpath.join(folder, path))[len(folder.rstrip("/")) + 1:].split("/")
+    for number, part in enumerate(parts, 1):
         current = current / part
         try:
-            if stat.S_ISLNK(os.lstat(current).st_mode):
+            found = os.lstat(current)
+            if stat.S_ISLNK(found.st_mode) or (number == len(parts) and not stat.S_ISDIR(found.st_mode)
+                                               and found.st_nlink > 1):
                 return True
         except FileNotFoundError:
             return False
