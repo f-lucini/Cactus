@@ -84,7 +84,7 @@ from .gitclone import (
     remove as gitclone_remove,
     valid_branch,
 )
-from .gitguard import describe_findings, snapshot_state
+from .gitguard import describe_findings, introduced, snapshot_state
 from .host import detached, process_alive
 from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
@@ -2729,7 +2729,7 @@ def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],
     normal stop and by `cactus stop` after a crashed session, whose container
     wrote to the workspace just the same.
     """
-    findings = snapshot_state(Path(workspace_path), agent_homes) - set(state_at_start)
+    findings = introduced(snapshot_state(Path(workspace_path), agent_homes), state_at_start)
     if findings:
         print("\n" + "=" * 60)
         print("GIT REVIEW: this session added or changed files that run")

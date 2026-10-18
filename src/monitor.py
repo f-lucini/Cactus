@@ -62,7 +62,7 @@ from .analyzer import (ANALYZER_DIR, AnalysisError, _check_objects, analysis_san
                        run_analysis, wrap_evidence)
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
-from .gitguard import describe_findings, is_git_finding, snapshot_agent_homes, snapshot_state
+from .gitguard import describe_findings, introduced, is_git_finding, snapshot_agent_homes, snapshot_state
 from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
 from .permissions import read_log
 
@@ -334,7 +334,7 @@ class Monitor:
         homes = session.agent_homes()
         start = set(session.metadata.git_state_at_start or [])
         now = snapshot_agent_homes(homes) if clone else snapshot_state(Path(session.workspace_path), homes)
-        new = now - start - self.git_reported
+        new = introduced(now, start) - self.git_reported
         risky = {token for token in new if not token.startswith(("repo:", "remote:"))}
         if not risky:
             return None

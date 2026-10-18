@@ -10,6 +10,7 @@ from cactus.gitguard import (
     MAX_TOOL_FILES,
     describe_findings,
     find_git_dirs,
+    introduced,
     is_git_finding,
     snapshot_agent_homes,
     snapshot_git_state,
@@ -50,6 +51,15 @@ class TestFindGitDirs:
         found = find_git_dirs(tmp_path)
         assert tmp_path / "node_modules" / "pkg" / ".git" in found and tmp_path / "vendor" / ".git" in found
         assert len(found) == 3
+
+    def test_finds_scoped_packages_and_editable_checkouts(self, tmp_path):
+        """npm scopes and pip's editable installs keep their packages one level further down."""
+        make_repo(tmp_path, "node_modules/@scope/pkg")
+        make_repo(tmp_path, ".venv/src/pkg")
+        make_repo(tmp_path, "node_modules/pkg/sub")  # not a scope: still not looked at
+
+        found = find_git_dirs(tmp_path)
+        assert set(found) == {tmp_path / "node_modules/@scope/pkg/.git", tmp_path / ".venv/src/pkg/.git"}
 
     def test_ignores_symlinked_git_dir(self, tmp_path):
         """A .git symlink out of the workspace must never be followed."""
@@ -215,16 +225,27 @@ class TestEvasions:
         git_dir.rename(tmp_path / ".git-old")
         make_repo(tmp_path)
 
-        findings = snapshot_git_state(tmp_path) - before
+        findings = introduced(snapshot_git_state(tmp_path), before)
         assert any(t.startswith(f"gitdir:{git_dir}:") for t in findings)
         assert "replaced" in describe_findings(findings)[0]
         assert is_git_finding(next(t for t in findings if t.startswith("gitdir:")))
 
     def test_a_new_repository_is_not_also_reported_as_replaced(self, tmp_path):
+        """A `git init` during the session, even once the repository's own token is left out (live monitoring)."""
         before = snapshot_git_state(tmp_path)
         make_repo(tmp_path)
-        lines = describe_findings(snapshot_git_state(tmp_path) - before)
+        findings = introduced(snapshot_git_state(tmp_path), before)
+        assert not any(t.startswith("gitdir:") for t in findings)
+        lines = describe_findings(findings)
         assert lines and not any("replaced" in line for line in lines)
+        assert not any(is_git_finding(t) for t in findings if not t.startswith("repo:"))
+
+    def test_submodules_of_their_own_are_ordinary_work(self, tmp_path):
+        """`git submodule update --init` writes url and active; only update can run a command."""
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_text('[submodule "lib"]\n\turl = https://example.com/lib.git\n\tactive = true\n')
+        assert introduced(snapshot_git_state(tmp_path), before) == set()
 
     def test_a_byte_order_mark_does_not_hide_the_first_section(self, tmp_path):
         """git skips a UTF-8 byte order mark at the start of a config file."""
