@@ -91,7 +91,8 @@ class TestAllowlist:
 class TestPolicyCheck:
     policy = proxy.Policy(["*.amazonaws.com", "pypi.org"], deny=tuple(egress.AWS_DENY), ports=(443,))
 
-    @pytest.mark.parametrize("host", ["sts.amazonaws.com", "s3.eu-west-1.amazonaws.com", "pypi.org"])
+    @pytest.mark.parametrize("host", ["sts.amazonaws.com", "s3.eu-west-1.amazonaws.com", "pypi.org",
+                                      "elasticloadbalancing.eu-west-1.amazonaws.com", "es.eu-west-1.amazonaws.com"])
     def test_allowed(self, host):
         assert self.policy.check(host, 443) is None
 
@@ -101,6 +102,9 @@ class TestPolicyCheck:
         ("amazonaws.com.evil.io", 443, "allowlist"),
         ("ec2-1-2-3-4.compute-1.amazonaws.com", 443, "deny list"),
         ("abc.execute-api.eu-west-1.amazonaws.com", 443, "deny list"),
+        ("my-alb-123.eu-west-1.elb.amazonaws.com", 443, "deny list"),
+        ("my-nlb-0123456789abcdef.elb.eu-west-1.amazonaws.com", 443, "deny list"),  # network and gateway ones
+        ("search-logs-abc123.eu-west-1.es.amazonaws.com", 443, "deny list"),  # an OpenSearch domain
         ("sts.amazonaws.com", 22, "port"),
         ("1.2.3.4", 443, "IP address"),
         ("bad host", 443, "valid host"),
