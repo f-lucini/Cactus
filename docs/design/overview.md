@@ -76,7 +76,7 @@ With `/n`, Cactus makes the AssumeRole a `role_arn` profile would make (from its
 The container can write the agent's transcript, so the host keeps its own copy, never mounted.
 
 - **A hook before every call.** Agents write a tool call to the transcript before its hook runs, and hook every prompt. The managed hook, `cactus-record`, waits until the host has copied that far, so every command is on your machine before it runs. A timed-out hook or a full journal refuses the call.
-- **Checked as it grows.** The host copies new lines about once a second and records a file that shrank or changed, with what it lost (`journal/hidden/`). `events.jsonl` holds the hooks' records and the changes.
+- **Checked as it grows.** The host copies new lines of Claude Code's sessions and subagents, Codex's rollouts and both agents' prompt history about once a second and records a file that shrank or changed, with what it lost (`journal/hidden/`). `events.jsonl` holds the hooks' records and the changes.
 - **Why not a read-only file.** Tools run as the agent's user and can write what it can. Append-only files need a capability and file system not every platform has.
 
 Limits:
@@ -100,6 +100,7 @@ The engine and the agent's sign-in are separate choices.
 - **Deterministic findings.** Cactus, not the model, finds high-impact actions, denied access and identity conflicts.
 - **Fewer calls.** Monitoring skips quiet windows; the final report reuses earlier verdicts.
 - **One report file**, `report.md`, readable anywhere. The Web UI renders that same file as a page to scan (verdict, counts, sections, filterable tables), with no second copy that could disagree, and shows a partly unreadable report section by section. Text the container wrote stays escaped and is only rendered as text.
+- **Timing.** The sandbox images are `cactus-analyzer` (Claude Code) and `cactus-analyzer-codex`. A report there takes about half a minute with Claude, a minute or more for a busy session, almost all of it the model writing. On Nova it takes a few seconds.
 
 ## The budget
 
@@ -112,7 +113,7 @@ Counted on the host, like everything that decides something. Tokens come from th
 | RDS, DocumentDB, Neptune, ElastiCache, Redshift, OpenSearch, EKS control planes | `CreateDBInstance`, `CreateCacheCluster`, `CreateCluster`, `CreateDomain`… | The matching stop, pause or delete |
 | KMS keys, Secrets Manager secrets, Route 53 hosted zones (monthly fee, per hour) | `CreateKey`, `CreateSecret`, `CreateHostedZone` | `ScheduleKeyDeletion`, `DeleteSecret`, `DeleteHostedZone` |
 
-- **Prices** come from the AWS Price List on a host profile (never the agent's credentials), or for EC2 from the public data AWS's pricing pages load.
+- **Prices** come from the AWS Price List on a host profile (never the agent's credentials), or for EC2 from the public data AWS's pricing pages load; otherwise the model estimates it, and it checks the host's figures too. Prices are cached for a week in `~/.cactus/pricing-cache.json`.
 - **Everything else** (resources the session did not create, other calls) is estimated by live monitoring's model in its existing review, with no tool or web access.
 - **Costly commitments** are flagged deterministically, whatever the budget.
 - **Only with `budget.enforce`** does Cactus act on its own, and only as you could: stopping the session or revoking its AWS credentials.
