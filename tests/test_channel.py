@@ -114,6 +114,12 @@ class TestUntrusted:
         assert "is[.]gd" in text and "10[.]0[.]0[.]1" in text and "main[.]py" in text
         assert "/approve" not in text and "/y" not in text and "\u2215approve" in text
 
+    def test_any_scripts_domain_and_a_command_after_a_bracket_or_quote(self):
+        text = untrusted('see evil.\u0440\u0444 (/revoke) "/stop" [/approve r1] but src/app stays')
+        assert "evil[.]\u0440\u0444" in text
+        assert "/revoke" not in text and "/stop" not in text and "/approve" not in text
+        assert "src/app" in text
+
     def test_control_and_direction_characters_removed(self):
         assert untrusted("a\u202eb\x1bc\u200bd") == "│ abcd"
 

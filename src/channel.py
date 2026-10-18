@@ -64,11 +64,12 @@ _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2
 # What a messaging app turns into a link or a tappable command: a scheme, any
 # name with a dot before letters (every top-level domain, short-link services
 # included: file names become main[.]py, the price of never missing one), an
-# IP address, and a word that starts with a slash (Telegram's /commands).
+# IP address, and a slash that starts a word (Telegram's /commands, also after a bracket or a quote).
+# Letters are any script's: a top-level domain need not be ASCII.
 _SCHEME = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15})://")
-_DOMAIN_DOT = re.compile(r"(?i)([a-z0-9-])\.(?=[a-z])")
+_DOMAIN_DOT = re.compile(r"([\w-])\.(?=[^\W\d_])")
 _IP_DOT = re.compile(r"(\d)\.(?=\d)")
-_COMMAND = re.compile(r"(^|\s)/(?=[A-Za-z])")
+_COMMAND = re.compile(r"(?<![\w/])/(?=[A-Za-z])")
 _MENTION = re.compile(r"(?<![\w@])@(\w)")
 # What a credential looks like when an agent prints one: masked before it
 # leaves, whatever the agent was told (the managed instructions ask it not to).
@@ -146,7 +147,7 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
     cleaned = _SCHEME.sub(r"\1[:]//", cleaned)
     cleaned = _DOMAIN_DOT.sub(r"\1[.]", cleaned)
     cleaned = _IP_DOT.sub(r"\1[.]", cleaned)
-    cleaned = _COMMAND.sub("\\1\u2215", cleaned)  # a division slash: reads as one, is not a command
+    cleaned = _COMMAND.sub("\u2215", cleaned)  # a division slash: reads as one, is not a command
     cleaned = _MENTION.sub("@\u200c\\1", cleaned)  # a zero-width non-joiner: no mention, still readable
     if len(cleaned) > limit:
         cleaned = cleaned[:limit].rstrip() + "\n[... cut]"
