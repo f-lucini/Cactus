@@ -713,3 +713,42 @@ class TestBanner:
         out = capsys.readouterr().out
         assert "C A C T U S" in out and "usage: cactus" in out
         assert "\033[" not in out  # not a terminal: no colour codes
+
+
+def test_companion_pairing_records_the_page_only_with_its_new_key(monkeypatch, layout):
+    """S4: a new key that fails half-way (the cactus bot, say) leaves the page unrecorded: the next check fails."""
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    import botocore.session
+
+    from cactus import companion, remotesetup, sessionbots
+    from cactus.channel import ChannelError
+    from cactus.config import Config
+
+    monkeypatch.setattr(cli, "Layout", lambda: layout)
+    store = SimpleNamespace(pairing=lambda service: SimpleNamespace(bot="cactus_bot"), dir=layout.channel)
+    monkeypatch.setattr(botocore.session, "get_session", lambda: SimpleNamespace(full_config={"profiles": {"dev": {
+        "sso_start_url": "https://d-1234567890.awsapps.com/start", "sso_region": "eu-west-1",
+        "sso_account_id": "111122223333", "sso_role_name": "Dev"}}}))
+    monkeypatch.setattr(remotesetup, "hosted_page", lambda layout: {"url": "https://d1.cloudfront.net/"})
+    done = []
+    monkeypatch.setattr(remotesetup, "prepare_page", lambda *a, **k: done.append(("prepared", k["restore"])) or (
+        "https://d1.cloudfront.net/", {}))
+    monkeypatch.setattr(remotesetup, "record_page", lambda layout, record: done.append("recorded"))
+    monkeypatch.setattr(companion.Pairing, "ensure", classmethod(lambda cls, *a: done.append("new key") or (
+        SimpleNamespace(text=lambda: "cactus-pair:x", fingerprint=lambda: "AAAA", portals=[]), True)))
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert cli.companion_pairing(store, None, True, Config()) == 1 and done == []  # checked before anything is sent
+
+    def bot_down(api, chat, url):
+        raise ChannelError("the cactus bot is down")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/qrencode")
+    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: ("api", SimpleNamespace(chat="42")))
+    monkeypatch.setattr(companion, "open_from_chat", bot_down)
+    assert cli.companion_pairing(store, None, True, Config()) == 1 and done == [("prepared", True)]
+    monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    assert cli.companion_pairing(store, None, True, Config()) == 0
+    assert done[1:] == [("prepared", True), "new key", "recorded"]

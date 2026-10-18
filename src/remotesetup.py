@@ -507,26 +507,57 @@ def _changed_outside(url: str, recorded: dict[str, str]) -> SetupError:
                           f"cactus): pair the companion again with a new key (Settings › Mobile, New key; or cactus "
                           f"channel companion --new-key), which sends this release's page and records it")
     return SetupError(f"the companion's page at {url} was changed outside cactus: no button opens it. Whoever changed "
-                      f"it may have read the companion's pairing on your mobile device: pair it again with a new key "
+                      f"it (cactus of another release on another computer that uses this account, or someone else) "
+                      f"may have read the companion's pairing on your mobile device: pair it again with a new key "
                       f"(Settings › Mobile, New key; or cactus channel companion --new-key), which sends this "
                       f"release's page again")
 
 
+def _sent_again(url: str) -> SetupError:
+    """The page served is cactus's own, written again since this computer sent it: by cactus elsewhere, usually."""
+    return SetupError(f"the companion's page at {url} was sent again since this computer last did: by cactus on "
+                      f"another computer that uses this account (a new key, or another release), most likely. This "
+                      f"computer cannot tell what was served in between, so it opens no button until the companion "
+                      f"is paired again with a new key here (Settings › Mobile, New key; or cactus channel companion "
+                      f"--new-key)")
+
+
 def companion_page(layout: Layout, config: Config, say: Say = print, make: bool = False, session: Any = None,
-                   sleep: Callable[[float], None] = time.sleep, restore: bool = False) -> str:
+                   sleep: Callable[[float], None] = time.sleep) -> str:
+    """
+    The address of the companion's page (prepare_page), recorded as what
+    cactus sent: Set up, and the start of a remote session.
+    """
+    url, record = prepare_page(layout, config, say, make=make, session=session, sleep=sleep)
+    record_page(layout, record)
+    return url
+
+
+def record_page(layout: Layout, record: dict[str, str]) -> None:
+    """What cactus sent to the companion's page (prepare_page), checked against it next time."""
+    layout.channel.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write(layout.channel / PAGE_FILE, json.dumps(record) + "\n", 0o600)
+
+
+def prepare_page(layout: Layout, config: Config, say: Say = print, make: bool = False, session: Any = None,
+                 sleep: Callable[[float], None] = time.sleep, restore: bool = False,
+                 pairing: bool = False) -> tuple[str, dict[str, str]]:
     """
     The address of the companion's page, hosted in the account of
     `remote.profile` (deploy.py): its hosting made when there is none and
     `make` is on (Set up, the pairing), and this release's page sent again
     when the one served is the one cactus sent before (an older release).
     Checked before it is returned: the buttons that open it are sent only
-    then.
+    then. With it, what to record (record_page) once the buttons can go.
 
     The page holds the pairing on the mobile device, so a page cactus did
     not send (other content, a version of the bucket's own since, another
     address than the one recorded) opens no button: the companion must be
     paired again with a new key, which is `restore` (it sends this release's
-    page whatever is there, and records it).
+    page whatever is there). The pairing (`pairing`, or `make` on a
+    terminal) records the page only once its key is there: recorded before,
+    a failure in between would leave the old key trusted with a page sent
+    again.
     """
     from . import remote as rm
     from .companion import CompanionError, PageMismatch, check_page, page
@@ -556,7 +587,7 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
             raise SetupError(f"the companion's page is now at {url}, not at {recorded['url']}, where it was "
                              f"paired: pair the companion again with a new key (Settings › Mobile, New key; or cactus "
                              f"channel companion --new-key)")
-        if not (make or restore) and recorded is None:
+        if not (make or restore or pairing) and recorded is None:
             raise SetupError("the companion is not paired on this computer: Settings › Mobile, or cactus channel "
                              "companion")
         deadline = time.monotonic() + PAGE_READY_SECONDS
@@ -567,9 +598,12 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
             except PageMismatch as e:
                 if sent:
                     raise SetupError(str(e)) from None
-                if recorded is not None and _served_digest(url) != recorded["sha256"]:
-                    if not restore:
+                if recorded is not None and not restore:
+                    if _served_digest(url) != recorded["sha256"]:
                         raise _changed_outside(url, recorded) from None
+                    if companion_page_version(session) != recorded["version"]:
+                        raise _sent_again(url) from None  # the page this computer sent, but written again since
+                elif recorded is not None and _served_digest(url) != recorded["sha256"]:
                     say("  The companion's page had been changed outside cactus: this release's is sent again, "
                         "and the companion paired with a new key.")
                 say("  Sending this release's companion page...")
@@ -582,15 +616,12 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
         version = companion_page_version(session)
         if not sent and not restore and recorded is not None and version != recorded["version"]:
             # The same page as sent, but written again since: what was served in between is unknown.
-            raise _changed_outside(url, recorded)
+            raise _sent_again(url) if recorded["sha256"] else _changed_outside(url, recorded)
     except DeployError as e:
         raise SetupError(str(e)) from e
     identity = session.client("sts").get_caller_identity()
-    layout.channel.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write(layout.channel / PAGE_FILE, json.dumps({
-        "url": url, "account": identity["Account"], "region": session.region_name,
-        "sha256": hashlib.sha256(page()).hexdigest(), "version": version}) + "\n", 0o600)
-    return url
+    return url, {"url": url, "account": identity["Account"], "region": session.region_name,
+                 "sha256": hashlib.sha256(page()).hexdigest(), "version": version}
 
 
 def network_of(record: dict[str, Any]) -> Optional[dict[str, Any]]:

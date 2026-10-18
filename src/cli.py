@@ -646,7 +646,7 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
 
     from .channel import ChannelError
     from .companion import CompanionError, Pairing, open_from_chat, portals
-    from .remotesetup import SetupError, companion_page, hosted_page
+    from .remotesetup import SetupError, hosted_page, prepare_page, record_page
     from .sessionbots import cactus_bot
 
     pairing = store.pairing(service)
@@ -671,8 +671,8 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
             print("Nothing done.")
             return 1
     try:
-        page_url = companion_page(layout, config, make=True, restore=new_key)
         api, chat = cactus_bot(store)
+        page_url, record = prepare_page(layout, config, make=True, restore=new_key)
         open_from_chat(api, chat.chat, page_url)
     except (SetupError, CompanionError, ChannelError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -681,6 +681,8 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
     companion, created = Pairing.ensure(store.dir, found, new_key)
+    # Only now: a page sent again with the old key still there would otherwise pass the next check.
+    record_page(layout, record)
     print(f"In Telegram, in your cactus chat (@{pairing.bot}), tap Pair (or Companion in the chat's menu), then "
           f"\"Pair: scan the code\", and scan this one."
           + (" A new key: a companion paired before has to scan it again." if created else ""))
