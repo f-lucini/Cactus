@@ -164,7 +164,9 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
     - Claude Code: file edits without asking (`edits`, plus cactus-perm), or
       every tool (`all`).
     - Codex: full access in the container, as in a local session (its
-      requirements, agents.py); it never asks.
+      requirements, agents.py); it never asks, so `edits` is refused for
+      it before the start (remote.py): `ask` holds its calls through the
+      hooks, `all` does not.
     - Kiro's CLI: read and write tools trusted (`edits`), or every tool;
       resumes the last conversation of the folder.
     - Cursor's CLI: proposes changes (`edits`), or applies them and runs
