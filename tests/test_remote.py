@@ -634,23 +634,24 @@ class TestSecurityFixes:
         assert found.files[0][1] == b"mine"
 
     def test_the_agent_cannot_act_on_its_own_host(self):
-        from cactus.remote import instance_deny_statements
+        import fnmatch
 
-        host, tags, companion, role = instance_deny_statements()
-        assert host["Action"] == ["ec2:*", "kms:*", "cloudfront:*"]
+        from cactus.remote import ENDPOINT_SG_TAG, REMOTE_TAG, SG_TAG, instance_deny_statements
+
+        host, tags, names = instance_deny_statements()
+        assert host["Action"] == ["ec2:*", "ec2-instance-connect:*", "kms:*", "cloudfront:*"]  # S6: no SSH key pushed
         # What carries the tag: the instance, its disk and network, the endpoint, the key, the companion's CloudFront.
         assert host["Condition"] == {"Null": {"aws:ResourceTag/cactus:remote": "false"}}
-        assert set(tags["Condition"]["ForAnyValue:StringEquals"]["aws:TagKeys"]) == {
-            "cactus:remote", "cactus:remote-sg", "cactus:remote-eice-sg"}
-        assert not any(a.startswith("ssm:") for s in (host, tags, companion, role) for a in ([s["Action"]] if isinstance(
-            s["Action"], str) else s["Action"]))  # nothing there for Systems Manager: the agent's other work is not hit
-        assert role == {"Sid": "CactusRemoteRole", "Effect": "Deny", "Action": "iam:PassRole",
-                        "Resource": "arn:*:iam::*:role/CactusRemoteHost"}
+        assert tags["Condition"] == {"ForAnyValue:StringLike": {"aws:TagKeys": "cactus:remote*"}}
+        assert all(fnmatch.fnmatchcase(tag, "cactus:remote*") for tag in (REMOTE_TAG, SG_TAG, ENDPOINT_SG_TAG))
+        assert not any(a.startswith("ssm:") for s in (host, tags, names) for a in s["Action"])
+        # nothing there for Systems Manager: the agent's other work is not hit
+        assert "iam:PassRole" in names["Action"] and names["Resource"][-1] == "arn:*:iam::*:role/CactusRemoteHost"
         arn = "arn:aws:iam::123456789012:role/MyHost"
-        assert instance_deny_statements(arn)[3]["Resource"] == arn
-        assert instance_deny_statements("arn:aws:iam::123456789012:instance-profile/Other")[3]["Resource"] == \
+        assert instance_deny_statements(arn)[2]["Resource"][-1] == arn
+        assert instance_deny_statements("arn:aws:iam::123456789012:instance-profile/Other")[2]["Resource"][-1] == \
             "arn:*:iam::*:role/Other"
-        assert instance_deny_statements("bad name*")[3]["Resource"] == "arn:*:iam::*:role/CactusRemoteHost"
+        assert instance_deny_statements("bad name*")[2]["Resource"][-1] == "arn:*:iam::*:role/CactusRemoteHost"
 
     def test_the_companions_bucket_and_stack_are_denied_by_the_names_cloudformation_gives(self):
         """COMP-1: the bucket has no name of its own: CloudFormation's is <stack>-<logical id>-<random>, lowercased."""
@@ -664,6 +665,7 @@ class TestSecurityFixes:
         assert "BucketName" not in resources_part  # no explicit name: CloudFormation makes it
         bucket = f"{COMPANION_STACK}-bucket-1a2b3c4d5e6f".lower()
         resources = instance_deny_statements()[2]["Resource"]
+        assert "s3:*" in instance_deny_statements()[2]["Action"]
         for arn in (f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/index.html",
                     f"arn:aws:cloudformation:eu-west-1:123456789012:stack/{COMPANION_STACK}/0a1b2c3d-1111"):
             assert any(fnmatch.fnmatchcase(arn, pattern) for pattern in resources), arn
@@ -677,7 +679,9 @@ class TestSecurityFixes:
         deny = inline_deny_statements("high", enabled=True) + instance_deny_statements(
             "arn:aws-us-gov:iam::123456789012:role/" + "R" * 64)
         document, _ = compose_inline(None, [], deny)
-        assert len(document) <= 2048 - 300, len(document)
+        assert len(document) <= 2048 - 400, len(document)
+        # R4: 709 characters before the statements were merged, with no EC2 Instance Connect in them
+        assert len(json.dumps(instance_deny_statements(), separators=(",", ":"))) <= 600
 
     def test_a_local_session_gets_them_in_the_accounts_this_computer_knows(self, layout):
         """COMP-1, RHOST-1: no AWS call: the remote sessions' states, Set up's record, the companion's address."""
@@ -695,8 +699,8 @@ class TestSecurityFixes:
                                                             "account": "333333333333"}))
         found = local_deny(layout, Config._from_dict({"remote": {"profile": "sandbox", "instance_profile": "Mine"}}))
         assert set(found) == {"111111111111", "222222222222", "333333333333"}
-        assert found["111111111111"][3]["Resource"] == "arn:aws:iam::111111111111:role/CactusRemoteHost"
-        assert found["222222222222"][3]["Resource"] == "arn:*:iam::*:role/Mine"
+        assert found["111111111111"][2]["Resource"][-1] == "arn:aws:iam::111111111111:role/CactusRemoteHost"
+        assert found["222222222222"][2]["Resource"][-1] == "arn:*:iam::*:role/Mine"
 
     def test_the_bootstrap_makes_the_secrets_directory_and_holds_the_limits_at_every_boot(self):
         script = bootstrap_script(120)
