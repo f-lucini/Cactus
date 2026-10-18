@@ -729,6 +729,38 @@ class TestCodes:
         h.on_event(Event(kind="text", text=f"/approve 7 {good}"))
         assert h.session.handled == [] and "no more codes" in h.client.sent[-1][0]  # even a right one now
 
+    def test_a_code_never_stays_in_the_chat(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-1"), incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        h.on_event(Event(kind="text", text="/approve r9 123456", message_id="40"))  # no such request
+        h.on_event(Event(kind="text", text="/approve r1 123456", message_id="41"))  # low risk: no code needed
+        h.on_event(Event(kind="text", text="12345", message_id="42", reply_to=h.sent["2"].message_id))  # mistyped
+        h.code_failures = remotehost.MAX_CODE_FAILURES
+        h.on_event(Event(kind="text", text="/approve r2 123456", message_id="43"))  # after the lockout
+        assert h.client.deleted == ["40", "41", "42", "43"]
+        off = host(channel={"totp": False})
+        off.session = FakeSession([incoming("req-3", statement("iam:PassRole", "*"))])
+        off.scan_requests()
+        off.on_event(Event(kind="text", text="/approve r1 123456", message_id="44"))
+        assert off.client.deleted == ["44"] and off.session.handled == []
+
+    def test_slips_and_a_used_code_are_not_wrong_codes(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*")),
+                                 incoming("req-3", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        for _ in range(remotehost.MAX_CODE_FAILURES + 1):
+            h.on_event(Event(kind="text", text="/approve r1"))
+        assert h.code_failures == 0 and "approve it with a code" in h.client.sent[-1][0]
+        code = totp.code_at(SEED, int(time.time()) // totp.STEP_SECONDS)
+        h.on_event(Event(kind="text", text=f"/approve r1 {code}"))
+        h.on_event(Event(kind="text", text=f"/approve r2 {code}"))
+        assert [answer[:2] for answer in h.session.handled] == [("2", "y")]
+        assert "already used" in h.client.sent[-1][0] and h.code_failures == 0
+        h.on_event(Event(kind="text", text="/approve r2 000000" if code != "000000" else "/approve r2 000001"))
+        assert h.code_failures == 1
+
 
 def test_no_sign_in_once_access_was_revoked(mobile_host):
     h = mobile_host()

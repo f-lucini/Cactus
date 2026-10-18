@@ -796,6 +796,8 @@ class RemoteHost:
         elif answer.lower().lstrip("/") in ("deny", "no", "n"):
             self.answer(request_id, approve=False, code=None)
         else:
+            if answer.isdigit():
+                self.forget_code(event.message_id)  # a code mistyped is still most of one
             self.send(f"{self.sent[request_id].alias}: reply with a code from your authenticator app to approve it, "
                       f"or deny it.")
         return True
@@ -1283,18 +1285,34 @@ class RemoteHost:
             text = message(head, body)
         pending.message_id = self.send(text, buttons)
 
-    def check_code(self, code: Optional[str], message_id: Optional[str]) -> bool:
-        seed = self.store.totp_seed()
+    def forget_code(self, message_id: Optional[str]) -> None:
+        """
+        A message that carries a code, deleted whatever becomes of it (a
+        request unknown, low risk or not approvable here): the authenticator's
+        seed is the same for every remote session, each of which remembers
+        only the codes it took itself.
+        """
         messenger = self.messenger
-        if message_id and messenger and code:
-            self._quietly(lambda: messenger.delete(message_id))  # the code does not stay in the chat
-        if not seed or not code:
-            return False
-        step = totp.verify(seed, code, self.store.totp_last_step())
-        if step is None:
-            return False
-        self.store.save_totp_step(step)
-        return True
+        if message_id and messenger:
+            self._quietly(lambda: messenger.delete(message_id))
+
+    def check_code(self, code: str) -> str:
+        """
+        "ok" (taken: not again in this session), "used" (right, but its time
+        step was taken already: not a wrong code, the next one will do), or
+        "wrong".
+        """
+        seed = self.store.totp_seed()
+        if not seed:
+            return "wrong"
+        last = self.store.totp_last_step()
+        step = totp.verify(seed, code, last)
+        if step is not None:
+            self.store.save_totp_step(step)
+            return "ok"
+        if last is not None and (earlier := totp.verify(seed, code)) is not None and earlier <= last:
+            return "used"
+        return "wrong"
 
     def request_of(self, name: str) -> Optional[str]:
         """The waiting request a name means: its alias (r1), or its own id (with or without req-)."""
@@ -1305,6 +1323,8 @@ class RemoteHost:
         return found.group(1) if found and found.group(1) in self.sent else None
 
     def answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
+        if code:
+            self.forget_code(message_id)  # the code does not stay in the chat, whatever the answer
         request_id = self.request_of(name)
         if request_id is None:
             self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
@@ -1323,11 +1343,21 @@ class RemoteHost:
                 self.send(f"{pending.alias} is high risk, and this session takes no more codes after "
                           f"{MAX_CODE_FAILURES} wrong ones: /deny it, or answer it at your computer.")
                 return
-            if not self.check_code(code, message_id):
+            if not code or not CODE.match(code):
+                # Not a try at a code: a slip, not counted against the session.
+                self.send(f"{pending.alias} is high risk: approve it with a code from your authenticator app, "
+                          f"in reply to its message (or /approve {pending.alias} <code>).")
+                return
+            verdict = self.check_code(code)
+            if verdict == "used":
+                self.send("That code was already used: nothing was approved. Wait for the next one in your "
+                          "authenticator app (a new one every 30 seconds).")
+                return
+            if verdict != "ok":
                 self.code_failures += 1
                 self.log_decision(action="wrong-code", request=request_id, channel_user=self.channel_user)
                 left = MAX_CODE_FAILURES - self.code_failures
-                self.send("That code is wrong, expired or already used: nothing was approved."
+                self.send("That code is wrong or expired: nothing was approved."
                           + (f" {left} more wrong codes and this session takes none." if left else
                              " This session takes no more codes: if you did not type them, someone else holds "
                              "this chat; /revoke takes the session's AWS access away."))
