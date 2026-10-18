@@ -2262,6 +2262,8 @@ class Layout:
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
         update-check.json                      the last check for a new release (updates.py), host only
+        locks/                                 file locks: one per role, so this computer's sessions revise its
+                                               revocation policy in turn (revoke.py)
 
     Credentials are per session, so two sessions on the same project can run
     with different policies; agent state is per workspace, so a project keeps

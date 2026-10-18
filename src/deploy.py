@@ -839,7 +839,7 @@ def describe_plan(plan: SetupPlan) -> list[str]:
         if role.accounts:
             where += f" (only accounts {', '.join(role.accounts)})"
         lines.append(f"  {role.stack_name}: role {role.name}")
-        lines.append(f"      ceiling {role.ceiling}, assumable from {role.trust}, denies sts:AssumeRole*")
+        lines.append(f"      ceiling {role.ceiling}, assumable from {role.trust}, denies sts:AssumeRole*, sts:AssumeRoot and changes to itself")
         if role.remote_trust:
             lines.append(f"      and from the remote instances' role {role.remote_trust} (remote sessions, the role way)")
         lines.append(f"      deployed to {where}")

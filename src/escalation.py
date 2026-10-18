@@ -9,9 +9,9 @@ cheapest, most fundamental audit actions are kept here.
 
 Where they live:
 
-- the CloudFormation role template (`templates/cactus-agent-role.yaml`) carries ONLY
-  the role-assumption deny, always: it cannot be lifted by any session policy,
-  and nothing else is fixed on the role;
+- the CloudFormation role template (`templates/cactus-agent-role.yaml`) carries
+  the denies no session should ever lift: assuming any role (and AssumeRoot),
+  and changing the role itself or the managed policies its denies live in;
 - the inline session policy carries the levels below (`escalation_guard` in the
   config, `--escalation-guard` per session). AssumeRole's inline policy is
   capped at 2048 characters and must also carry the user's inline statements

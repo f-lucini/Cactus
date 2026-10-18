@@ -181,3 +181,4 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `remote/shadow/` | Shadow repositories: remote sessions' snapshots and results | Never |
 | `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seed, the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the seed, in memory) |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
+| `locks/` | Locks that make this computer's sessions update a role's revocation policy one at a time | Never |
