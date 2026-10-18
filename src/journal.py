@@ -106,6 +106,18 @@ MAX_HIDDEN_BYTES = 64 * 1024 * 1024
 RECORD_NAME = re.compile(r"^(\d{10,20}-\d{1,10}-\d{1,10})(?:\.(kiro|cursor))?\.json$")
 RECORD_ID = re.compile(r"^\d{10,20}-\d{1,10}-\d{1,10}$")
 RECORDED_EVENTS = ("UserPromptSubmit", "PreToolUse")
+# The tools that write files, and where their input names the file (apply_patch: its patch's file lines,
+# PATCH_FILE). A remote session's gate (remotehost.py) asks about such a call when it writes outside the
+# folder; a clipped input keeps its files uncut beside it (`tool_input_targets`), so a long file written
+# in the folder is not asked about for its length alone.
+EDIT_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+              "apply_patch": ""}
+# Codex reads a patch's file lines trimmed: so are they here. A line that looks like one but does not
+# read as one (another spacing, another case) means the files cannot be told.
+PATCH_FILE = re.compile(r"\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)")
+PATCH_LIKE = re.compile(r"(?i)\*\s*\*\s*\*.*?(?:(?:add|update|delete)\s*file|move\s*to)")
+MAX_TARGETS = 100
+MAX_TARGET_CHARS = 4096
 
 
 @dataclass
@@ -420,6 +432,9 @@ class Journal:
             event["tool_input"] = _clip(text, MAX_FIELD_CHARS)
             if len(text) > MAX_FIELD_CHARS:
                 event["tool_input_clipped"] = True  # what a gate shows is then not the whole call
+                targets = written_files(str(event.get("tool_name", "")), data["tool_input"])
+                if targets is not None:
+                    event["tool_input_targets"] = targets
         transcript = data.get("transcript_path")
         for agent in self.agents:
             if isinstance(transcript, str) and transcript.startswith(agent.home + "/"):
@@ -851,6 +866,44 @@ def _read_regular(path: Path, limit: int) -> Optional[bytes]:
         return None
     finally:
         os.close(fd)
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
+
+
+def written_files(tool: str, tool_input: Any) -> Optional[list[str]]:
+    """
+    The files a file-writing tool call (EDIT_TOOLS) writes, as its input
+    names them; None when that cannot be told (no file named, a line that
+    looks like a patch's file line and is not one, too many or too long).
+    """
+    if tool not in EDIT_TOOLS:
+        return None
+    if EDIT_TOOLS[tool]:
+        path = tool_input.get(EDIT_TOOLS[tool]) if isinstance(tool_input, dict) else None
+        found = [path] if isinstance(path, str) and path else []
+    else:
+        found = []
+        try:
+            texts = _strings(tool_input)
+        except RecursionError:
+            return None
+        for text in texts:
+            for line in text.split("\n"):
+                line = line.strip()
+                match = PATCH_FILE.fullmatch(line)
+                if match:
+                    found.append(match.group(1))
+                elif PATCH_LIKE.search(line):
+                    return None
+    if not found or len(found) > MAX_TARGETS or any(len(path) > MAX_TARGET_CHARS for path in found):
+        return None
+    return found
 
 
 def _clip(text: str, limit: int) -> str:
