@@ -118,7 +118,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
-| `remote.subnet` | none (required) | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only |
+| `remote.subnet` | none | A subnet with a way out to the internet (its NAT gateway); the instance gets a private address only. *Set up* can make a network and write its subnet here |
 | `remote.credentials` | `user` | `user`: your temporary credentials. `role`: the instances' role, trusted by the cactus role of each account ([Remote sessions](remote.md)) |
 | `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your mobile device renews them ([Telegram](telegram.md)) |
 | `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |

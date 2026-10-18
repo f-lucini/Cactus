@@ -36,7 +36,7 @@ The session chat's commands: [Following it on Telegram](remote.md#following-it-o
 Each remote session has a bot of its own, made by your cactus bot, so sessions never mix.
 
 1. **Once:** turn on **Bot Management Mode** for your cactus bot: @BotFather's Mini App (*Open* in its chat), the bot, *Bot Settings*, *Bot Management Mode*. Telegram can take about 20 minutes to apply it.
-2. **When a session needs a bot,** tap *New session bot* in your cactus chat, check the name and confirm. Later sessions reuse it; sessions at the same time get one each.
+2. **When a session needs a bot,** tap *New session bot* in your cactus chat, check the name and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten bots.
 
 Each bot gets a new token at its session's start, dead once the work is back, and answers only you.
 

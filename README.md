@@ -33,6 +33,7 @@ Cactus runs on your machine; in AWS it needs only the role. It does not replace 
 <!-- cards -->
 - [Getting started](docs/getting-started.md): install (`./install.sh` checks and installs the prerequisites), deploy the role, run a first session.
 - [Setting up AWS](docs/aws-setup.md): one account or a whole organization.
+- [Security at a glance](docs/security.md): what Cactus protects, what it does not, and what each setting changes.
 - [Using the terminal](docs/cli.md): every command and option, or [the Web UI and VS Code](docs/ui.md).
 - [Session policies](docs/session-policies.md): what a session may do, and [how the agent asks for more](docs/permission-requests.md).
 - [Reports and monitoring](docs/reports.md): what a session did, live alerts and the budget.
