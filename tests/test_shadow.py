@@ -141,3 +141,39 @@ def test_a_file_never_sent_is_never_overwritten(tmp_path, folder):
     outcome = repo.apply(base, result, tmp_path / "elsewhere")
     assert "local.yaml" in outcome.conflicts and outcome.elsewhere is not None
     assert (folder / "local.yaml").read_text() == "mine\n"
+
+
+def test_a_file_never_sent_is_never_replaced_by_a_directory(tmp_path, folder):
+    """The agent makes a directory where the folder has a file that stayed home: a conflict, nothing deleted."""
+    (folder / ".gitignore").write_text("data.db\nlinked\n")
+    (folder / "data.db").write_text("mine\n")
+    (folder / "linked").symlink_to(folder / "src")
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit
+
+    def change(work):
+        (work / ".gitignore").write_text("")
+        for name in (".env", "deploy/terraform.tfstate", "data.db", "linked"):
+            (work / name).mkdir(parents=True)
+            (work / name / "x").write_text("the agent's\n")
+
+    result = result_from(tmp_path, repo, base, change)
+    outcome = repo.apply(base, result, tmp_path / "elsewhere")
+    assert {".env/x", "deploy/terraform.tfstate/x", "data.db/x", "linked/x"} <= set(outcome.conflicts)
+    assert outcome.elsewhere is not None
+    assert (folder / ".env").read_text() == "TOKEN=secret\n" and (folder / "data.db").read_text() == "mine\n"
+    assert (folder / "deploy" / "terraform.tfstate").read_text() == "{}" and (folder / "linked").is_symlink()
+
+
+def test_a_sent_file_the_result_turns_into_a_directory_is_applied(tmp_path, folder):
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit
+
+    def change(work):
+        (work / "README.md").unlink()
+        (work / "README.md").mkdir()
+        (work / "README.md" / "index.md").write_text("readme\n")
+
+    result = result_from(tmp_path, repo, base, change)
+    outcome = repo.apply(base, result, tmp_path / "elsewhere")
+    assert not outcome.conflicts and (folder / "README.md" / "index.md").read_text() == "readme\n"
