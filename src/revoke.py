@@ -30,8 +30,9 @@ role itself needs no IAM permission at all.
 
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from botocore.exceptions import ClientError
 
@@ -39,6 +40,8 @@ REVOKE_POLICY_NAME = "CactusRevokedSessions"
 # Role chaining caps a session at one hour; a few minutes of margin for clock skew.
 TOKEN_LIFETIME = timedelta(hours=1, minutes=5)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# Writes of CactusRevokedSessions until this session's entry stays in it.
+WRITE_ATTEMPTS = 3
 
 
 class RevokeError(Exception):
@@ -87,6 +90,13 @@ def revoke_statement(session_name: str, cutoff: datetime) -> dict[str, Any]:
             "DateLessThan": {"aws:TokenIssueTime": cutoff.strftime(TIME_FORMAT)},
         },
     }
+
+
+def _cutoff_of(statement: dict[str, Any]) -> Optional[str]:
+    try:
+        return statement["Condition"]["DateLessThan"]["aws:TokenIssueTime"]
+    except (KeyError, TypeError):
+        return None
 
 
 def _still_needed(statement: dict[str, Any], now: datetime) -> bool:
@@ -145,31 +155,47 @@ def prune_expired(iam: Any, role_name: str, now: Optional[datetime] = None) -> s
     return "pruned"
 
 
-def revoke_older_credentials(iam: Any, role_name: str, session_name: str, cutoff: datetime) -> None:
+def revoke_older_credentials(iam: Any, role_name: str, session_name: str, cutoff: datetime,
+                             sleep: Callable[[float], None] = time.sleep) -> None:
     """
     Deny everything to `session_name`'s credentials issued before `cutoff`.
 
+    The policy is read, changed and written whole, so two sessions writing at
+    once can each drop the other's entry: the write is read back, and made
+    again (from what is there now) until this session's entry is in it.
+
     Raises:
         RevokeError: the role's inline policy could not be read or written
-            (typically AccessDenied: the host principal lacks the IAM actions).
+            (typically AccessDenied: the host principal lacks the IAM actions),
+            or this session's entry was not there once written.
     """
+    sid, issued = statement_id(session_name), cutoff.strftime(TIME_FORMAT)
+    for attempt in range(WRITE_ATTEMPTS):
+        if attempt:
+            sleep(attempt)
+        statements = merged_statements(_read_statements(iam, role_name), session_name, cutoff)
+        try:
+            iam.put_role_policy(
+                RoleName=role_name, PolicyName=REVOKE_POLICY_NAME,
+                PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":")),
+            )
+        except ClientError as e:
+            raise RevokeError(f"cannot write {REVOKE_POLICY_NAME} on role {role_name}: {e}") from e
+        if any(st.get("Sid") == sid and _cutoff_of(st) == issued for st in _read_statements(iam, role_name)):
+            return
+    raise RevokeError(f"{REVOKE_POLICY_NAME} on role {role_name} was written but did not keep this session's entry "
+                      f"(another session writing it at the same time)")
+
+
+def _read_statements(iam: Any, role_name: str) -> list[dict[str, Any]]:
+    """The statements of the role's CactusRevokedSessions, [] when there is none (RevokeError if unreadable)."""
     try:
         document = iam.get_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)["PolicyDocument"]
-        if isinstance(document, str):  # boto3 decodes it; a stub may not
-            document = json.loads(document)
-        existing = document.get("Statement") or []
-        if isinstance(existing, dict):
-            existing = [existing]
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") != "NoSuchEntity":
             raise RevokeError(f"cannot read {REVOKE_POLICY_NAME} on role {role_name}: {e}") from e
-        existing = []
-
-    statements = merged_statements(existing, session_name, cutoff)
-    try:
-        iam.put_role_policy(
-            RoleName=role_name, PolicyName=REVOKE_POLICY_NAME,
-            PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":")),
-        )
-    except ClientError as e:
-        raise RevokeError(f"cannot write {REVOKE_POLICY_NAME} on role {role_name}: {e}") from e
+        return []
+    if isinstance(document, str):  # boto3 decodes it; a stub may not
+        document = json.loads(document)
+    existing = document.get("Statement") or []
+    return [existing] if isinstance(existing, dict) else existing
