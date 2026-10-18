@@ -536,7 +536,12 @@ def instance_connect_endpoint(ec2: Any, vpc: str, subnet: str, instance_group: s
             raise RemoteError(f"{endpoint_id} could not be made: {endpoint.get('StateMessage', '')}")
         return endpoint.get("State") == "create-complete"
 
-    wait_for(ready, ENDPOINT_TIMEOUT, f"the EC2 Instance Connect Endpoint {endpoint_id}", sleep, every=15)
+    try:
+        wait_for(ready, ENDPOINT_TIMEOUT, f"the EC2 Instance Connect Endpoint {endpoint_id}", sleep, every=15)
+    except BaseException:
+        if added:  # nobody knows of it yet: it would stay in the user's group for good
+            _take_back_rule(ec2, [added, instance_group], say)
+        raise
     return endpoint_id, list(endpoint.get("SecurityGroupIds") or []), str(endpoint.get("SubnetId") or subnet), added
 
 
@@ -551,6 +556,15 @@ def remove_endpoint_rule(ec2: Any, rule: Optional[list[str]]) -> None:
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") not in ("InvalidPermission.NotFound", "InvalidGroup.NotFound"):
             raise
+
+
+def _take_back_rule(ec2: Any, rule: list[str], say: Callable[[str], None]) -> None:
+    """The rule a start added, removed as that start fails: the failure is what is said, not this."""
+    try:
+        remove_endpoint_rule(ec2, rule)
+    except Exception as e:  # botocore's errors: the start's own error goes on
+        say(f"  The SSH rule added to {rule[0]} (out to {rule[1]}) could not be removed ({type(e).__name__}): "
+            f"remove it in the EC2 console.")
 
 
 def resources(session: Any, config: Config, say: Callable[[str], None] = print,
@@ -587,13 +601,19 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
             role = outputs.get("InstanceRoleArn") or outputs["InstanceProfileArn"]
     group = remote.security_group or security_group_for(ec2, vpc)
     endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, subnet, group, say)
-    allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
     ssh_from = None
-    if public:
-        # The endpoint reaches the instance from its own private address (PreserveClientIp off): its subnet's range.
-        ssh_from = ec2.describe_subnets(SubnetIds=[endpoint_subnet])["Subnets"][0]["CidrBlock"]
-        say(f"  {subnet} is public: the instance gets a public address, closed to the internet by its security "
-            f"group and by its own firewall (SSH from {ssh_from} only).")
+    try:
+        allow_endpoint(ec2, group, endpoint_groups, ours=not remote.security_group)
+        if public:
+            # The endpoint reaches the instance from its own private address (PreserveClientIp off): its subnet's
+            # range.
+            ssh_from = ec2.describe_subnets(SubnetIds=[endpoint_subnet])["Subnets"][0]["CidrBlock"]
+            say(f"  {subnet} is public: the instance gets a public address, closed to the internet by its security "
+                f"group and by its own firewall (SSH from {ssh_from} only).")
+    except BaseException:
+        if added:  # not in any state yet: the start that added it takes it away
+            _take_back_rule(ec2, [added, group], say)
+        raise
     return Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
                      ssh_from=ssh_from, endpoint_rule=[added, group] if added else None, role=role)
 
@@ -631,6 +651,10 @@ def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = ""
 set -eu
 # A failure is said at once to the computer, which waits for {READY_FILE}.
 trap 'mkdir -p /var/lib/cactus; touch {FAILED_FILE}' ERR
+# The session's time limit, first, whatever fails after it or the session itself does; kept at every
+# boot (a spot instance AWS starts again, a fetch), with ten minutes at least.
+echo $(( $(date +%s) + {max_minutes} * 60 )) > /etc/cactus-deadline
+shutdown -h +{max_minutes} "cactus: the remote session's time limit"
 # First, the only way in: SSH with this session's key. Debian's image has no Systems Manager agent and no
 # EC2 Instance Connect key lookup; whatever another image (or the account) put there goes, so nobody else
 # in the account can run a command or push a key here. The computer checks it before it sends anything.
@@ -670,10 +694,6 @@ fi
 # The memory-only directory for the session's secrets, made again at every boot.
 install -d -o {OS_USER} -g {OS_USER} -m 0700 {SECRETS_ROOT}
 echo "d {SECRETS_ROOT} 0700 {OS_USER} {OS_USER} -" > /etc/tmpfiles.d/cactus.conf
-# The session's time limit, whatever the session itself does; kept at every boot
-# (a spot instance AWS starts again, a fetch), with ten minutes at least.
-echo $(( $(date +%s) + {max_minutes} * 60 )) > /etc/cactus-deadline
-shutdown -h +{max_minutes} "cactus: the remote session's time limit"
 export DEBIAN_FRONTEND=noninteractive
 # cactus's image (Set up) has them: its instances skip the installs.
 if [ ! -f {IMAGE_MARKER} ]; then
@@ -768,8 +788,10 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
     containers' reach, the volume encrypted (with `disk_key`, the user's own,
     when there is one), this session's public key in the user data, no
     instance role except the role way's. Spot by default, as a persistent
-    request whose interruption stops the instance (it can then be started
-    again, by AWS or by a fetch) instead of terminating it.
+    request whose interruption stops the instance instead of terminating it:
+    its disk and the work on it stay, and only EC2 starts it again, once it
+    has the capacity (a fetch cannot until then; one the session or a fetch
+    stopped from inside, it can).
     `public_address` is for tests only, never set by a user's start.
     `image`: cactus's own (Set up), else Debian's latest.
     """
@@ -818,6 +840,9 @@ def cancel_spot_request(ec2: Any, state: "RemoteState") -> None:
     """
     A persistent spot request starts a new instance when its own is
     terminated: cancelled on every way out, whatever the instance's state.
+    Only a request already gone is let be: any other failure stops the
+    termination that would follow, rather than leave a request that brings
+    an instance back.
     """
     from botocore.exceptions import ClientError
 
@@ -825,15 +850,38 @@ def cancel_spot_request(ec2: Any, state: "RemoteState") -> None:
     if request:
         try:
             ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[request])
-        except ClientError:
-            pass  # gone already
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "InvalidSpotInstanceRequestID.NotFound":
+                raise
+
+
+def describe_instance(ec2: Any, instance_id: str) -> Optional[dict[str, Any]]:
+    """The instance as EC2 describes it, or None once it is gone (terminated long enough to be forgotten)."""
+    from botocore.exceptions import ClientError
+
+    try:
+        reservations = ec2.describe_instances(InstanceIds=[instance_id]).get("Reservations", [])
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "InvalidInstanceID.NotFound":
+            return None
+        raise
+    return reservations[0]["Instances"][0] if reservations else None
 
 
 def instance_state(ec2: Any, instance_id: str) -> str:
-    reservations = ec2.describe_instances(InstanceIds=[instance_id]).get("Reservations", [])
-    if not reservations:
-        return "terminated"
-    return reservations[0]["Instances"][0]["State"]["Name"]
+    """Its state's name; "terminated" when EC2 no longer knows it."""
+    found = describe_instance(ec2, instance_id)
+    return found["State"]["Name"] if found else "terminated"
+
+
+def starting_state(ec2: Any, instance_id: str) -> str:
+    """
+    `instance_state` while it starts: just after RunInstances, EC2 may not
+    know the new instance yet (its API is eventually consistent), which is
+    not a termination.
+    """
+    found = describe_instance(ec2, instance_id)
+    return found["State"]["Name"] if found else "pending"
 
 
 def wait_for(check: Callable[[], bool], timeout: float, what: str, sleep: Callable[[float], None] = time.sleep,
@@ -1814,6 +1862,8 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     approvals = "need an authenticator code" if channel.totp_on(store_has_seed) else "cannot be approved from it"
     ends = ("the session ends with them" if remote.end_with_credentials
             else "then the agent goes on without AWS")
+    # Sent the user's way whatever remote.credentials says (prepare_bundle): the role way's are the instance's.
+    bedrock_profile = bool(config.auth.bedrock and config.auth.agent_profile)
     lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
              f"stops {remote.idle_minutes} min after a turn with no reply",
@@ -1835,11 +1885,16 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
              "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
                                     if remote.credentials == "role" else
                                     "yours, temporary; before they end, a sign-in on your mobile device renews them"
-                                    if mobile else f"yours, temporary, until your profiles' sessions end: {ends}"),
+                                    if mobile else f"yours, temporary, until your profiles' sessions end: {ends}")
+             + (f"; the agent's model (Bedrock): your temporary credentials of {config.auth.agent_profile}, until "
+                f"that profile's session ends (the agent then has no model"
+                + (", and the session ends" if remote.end_with_credentials else "") + ")" if bedrock_profile else ""),
              "Who else could read it while it runs ("
              + ("the sessions of the cactus role" if remote.credentials == "role" else
                 "your temporary credentials, then your sign-in, good for every account of your Identity Center"
                 if mobile else "your temporary credentials")
+             + (f", your temporary credentials of {config.auth.agent_profile}"
+                if bedrock_profile and remote.credentials == "role" else "")
              + f", your folder, the agent's login): only who can change the instance or its key in the account of "
              f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
     return lines
@@ -1887,11 +1942,14 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
 
 def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
            confirm_send: Callable[[Plan], bool], say: Say = print, handoff: Optional[Handoff] = None,
-           remote_id: Optional[str] = None, public_address: bool = False) -> RemoteState:
+           remote_id: Optional[str] = None, public_address: bool = False,
+           carry_on: Optional[Callable[[], Handoff]] = None) -> RemoteState:
     """
     `cactus start --remote`, and the Web UI's: everything up to a running
     session on the instance. `confirm_send` sees the plan before anything
-    leaves; `handoff` continues a local session's conversation there.
+    leaves; `handoff` continues a local session's conversation there, or
+    `carry_on` gives it once the user confirmed (it stops the local session
+    first: never before the plan's checks and the user's yes).
     """
     from .shadow import ShadowRepo
 
@@ -1912,14 +1970,22 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         say(f"  {line}")
     if handoff:
         say(f"  The agent's conversation goes too: it carries on from where it was ({handoff.thread_id}).")
+    elif carry_on:
+        say("  The agent's conversation goes too: the session on this workspace is stopped first, and it carries "
+            "on from where it was.")
     if not confirm_send(the_plan):
         raise RemoteError("aborted by the user")
+    if carry_on:
+        handoff = carry_on()
+    reap_launches(layout, say)  # a start killed before: what it held (its bot first) is free again
     snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}", f"cactus: {remote_id}, the folder at the start")
 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
                         region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled)
+    launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
+    sent = False  # whether anything of the user's reached the instance
     try:
         from .remotesetup import cactus_network, load_record, nat_up, usable_image
 
@@ -1929,7 +1995,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         record = load_record(layout, remote.profile, state.region)
         network = cactus_network(remote, record)
         found = resources(session, config, say, network=network)
-        state.endpoint, state.endpoint_rule = found.endpoint, found.endpoint_rule
+        state.endpoint, state.endpoint_rule = found.endpoint, shared_endpoint_rule(layout, state, found)
         state.save(layout)
         if network and network.get("kind") == "private":
             state.nat = True
@@ -1972,7 +2038,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         say(f"  {state.instance_id}: waiting for it to boot...")
         state.spot_request = spot_request_of(ec2, state.instance_id) if remote.spot else None
         state.save(layout)
-        wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
+        wait_for(lambda: starting_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
         connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
                                 found.endpoint)
         connection.prepare()
@@ -1982,10 +2048,10 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
                  "the instance's setup (its /var/log/cloud-init-output.log says why)")
         open_ways = other_ways_in(connection)
         if open_ways:
-            raise RemoteError(f"the instance still has another way in ({', '.join(open_ways)}): nothing was sent. "
-                              f"Terminate it: cactus stop --discard {remote_id}")
+            raise RemoteError(f"the instance still has another way in ({', '.join(open_ways)}): nothing was sent")
         say("  Only this computer's key opens it (no Systems Manager agent, no Instance Connect key lookup).")
         say("  Sending cactus, the session and the folder...")
+        sent = True
         upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
         upload(connection, tar_directory(bundle.public), f"{REMOTE_ROOT}/{remote_id}")
         upload(connection, tar_directory(bundle.secret), f"{SECRETS_ROOT}/{remote_id}")
@@ -2030,13 +2096,87 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
             except Exception as cleanup_error:  # botocore's errors: Clean up removes it later
                 say(f"What this start made stays for now ({type(cleanup_error).__name__}): Clean up removes it.")
         state.save(layout)
-        if state.instance_id:
+        if state.instance_id and not sent:
+            # Nothing of the user's reached it (its user data holds a public key only): it goes now, with what
+            # was made for it, rather than wait for its time limit.
+            try:
+                destroy(layout, remote_id, say=say)
+            except Exception as cleanup_error:  # botocore's errors
+                say(f"The instance {state.instance_id} is left as it is ({type(cleanup_error).__name__}), with "
+                    f"nothing of yours on it: cactus stop --discard {remote_id}")
+        elif state.instance_id:
             what = "goes on by itself" if interrupted and state.status == STATUS_LAUNCHED else "is left as it is"
             say(f"The instance {state.instance_id} {what}: cactus stop {workspace} "
                 f"(or cactus stop --discard {remote_id})")
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        launcher.close()
+
+
+LAUNCH_LOCK = "launch.lock"
+
+
+def hold_launch(layout: Layout, remote_id: str) -> Any:
+    """
+    The start's lock on its session, held while it runs (closed, or its
+    process gone, it is free): a state still launching whose lock is free
+    belongs to a start that was killed, or a computer that went off.
+    """
+    import fcntl
+
+    directory = layout.remote_dir(remote_id)
+    layout.ensure_dirs(layout.remote, directory)
+    handle = open(directory / LAUNCH_LOCK, "a")  # noqa: SIM115 (closed when the start ends)
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def launcher_gone(layout: Layout, state: RemoteState) -> bool:
+    """Whether `state` is still launching but no start on this computer runs it any more."""
+    import fcntl
+
+    if state.status != STATUS_LAUNCHING:
+        return False
+    path = layout.remote_dir(state.id) / LAUNCH_LOCK
+    try:
+        if path.is_symlink():
+            return False
+        with open(path, "a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False  # its start holds it
+            return True
+    except OSError:
+        return False
+
+
+def reap_launches(layout: Layout, say: Say = print) -> None:
+    """
+    The starts that died on this computer (killed, the computer off): one
+    with no instance yet is failed, and what it held released (its bot, the
+    endpoint's rule, its disk key, the NAT gateway), as its own failure
+    would have; one with an instance is left for the user to bring back or
+    terminate, as said.
+    """
+    for state in list_states(layout):
+        if not launcher_gone(layout, state):
+            continue
+        if state.instance_id:
+            if not state.error:
+                state.error = "the start stopped on this computer: bring it back, or terminate its instance"
+                state.save(layout)
+            continue
+        state.status = STATUS_FAILED
+        state.error = state.error or "the start stopped on this computer before its instance existed"
+        release_bot(layout, state, say)
+        try:
+            release_endpoint_rule(layout, state)
+            release_session_resources(layout, state, say=say, retire_key=True)
+        except Exception as e:  # botocore's errors: Clean up removes it later
+            say(f"What the start of {state.id} made stays for now ({type(e).__name__}): Clean up removes it.")
+        state.save(layout)
 
 
 def other_ways_in(connection: Connection) -> list[str]:
@@ -2141,13 +2281,18 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     ec2 = session.client("ec2")
     current = instance_state(ec2, state.instance_id)
     if current in ("terminated", "shutting-down"):
-        cancel_spot_request(ec2, state)
-        state.status = STATUS_DESTROYED
-        state.save(layout)
+        # What it held goes with it: its spot request, the endpoint's rule, its disk key, its bot, the NAT.
+        destroy(layout, remote_id, session, say=say)
         raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
     if current in ("stopping", "stopped"):
-        say(f"Starting {state.instance_id} again (it stopped when the session ended)...")
         wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
+        reason = ((describe_instance(ec2, state.instance_id) or {}).get("StateReason") or {}).get("Code")
+        if reason == "Server.SpotInstanceShutdown":
+            # Only EC2 starts an interrupted spot instance again, once it has the capacity.
+            raise RemoteError(f"{state.instance_id} was stopped by EC2 (a spot interruption): EC2 starts it again "
+                              f"when capacity returns. Bring it back then, or terminate it and lose its work "
+                              f"(cactus stop --discard {remote_id}).")
+        say(f"Starting {state.instance_id} again (it stopped when the session ended)...")
         check_user_data(ec2, state)
         ec2.start_instances(InstanceIds=[state.instance_id])
     else:
@@ -2164,19 +2309,21 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     if open_ways:
         raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have changed "
                           f"it, so nothing is read from it. Terminate it: cactus stop --discard {remote_id}")
-    connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
-
     status = remote_status(connection, remote_id)
-    if status.get("status") not in ("ended", "failed"):
-        alive = connection.ssh(f"systemctl is-active --quiet cactus-{remote_id}", check=False).returncode == 0
+    ended = status.get("status") in ("ended", "failed")
+    alive = not ended and connection.ssh(f"systemctl is-active --quiet cactus-{remote_id}",
+                                         check=False).returncode == 0
+    if alive and not stop_running:
+        # Left as it is: a fetch's time limit now would stop the running session within the hour.
+        raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
+    connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
+    if not ended:
         if not alive:
             # Its process is gone (a reboot, a spot interruption, a crash): its end is made now.
             say("The session's process stopped before its end: finishing it...")
             connection.ssh(f"PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost finalize "
                            f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
             status = remote_status(connection, remote_id)
-        elif not stop_running:
-            raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
         else:
             say("Stopping the session on the instance (it stays up until its work is here)...")
             connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
@@ -2216,10 +2363,12 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         if found.changes:
             found.stat = shadow.stat(state.snapshot, found.ref).rstrip()
             found.symlinks = shadow.symlinks(found.ref, [p for s, p in found.changes if s != "D"])
+    # The session is over: its bot is re-keyed, so the instance's copy is worthless. Before its state says so:
+    # until then no other start takes the bot (open_ids), whose new token the release would undo.
+    release_bot(layout, state, say)
     state.status = STATUS_FETCHED
     state.fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state.save(layout)
-    release_bot(layout, state, say)  # the session is over: its bot is re-keyed, so the instance's copy is worthless
     # Everything is here: the NAT gateway (no session needing it) goes, and the instance stops at once rather
     # than at the fetch's time limit (its disk stays, with the work, until Terminate).
     try:
@@ -2314,6 +2463,21 @@ def release_session_resources(layout: Layout, state: RemoteState, session: Any =
         state.session_key = None
 
 
+def shared_endpoint_rule(layout: Layout, state: RemoteState, found: Resources) -> Optional[list[str]]:
+    """
+    The endpoint rule this session needs: the one it added, else the one
+    another session of this computer added to the same endpoint for the same
+    instances' group, which this session uses as well (it found SSH let out
+    already) and must hold too, or that session's end would remove it from
+    under this one.
+    """
+    if found.endpoint_rule:
+        return found.endpoint_rule
+    return next((list(s.endpoint_rule) for s in list_states(layout) if s.id != state.id and s.endpoint_rule
+                 and len(s.endpoint_rule) == 2 and s.endpoint_rule[1] == found.security_group
+                 and (s.profile, s.region, s.endpoint) == (state.profile, state.region, found.endpoint)), None)
+
+
 def release_endpoint_rule(layout: Layout, state: RemoteState, session: Any = None) -> bool:
     """
     The SSH rule this session added to the user's endpoint, removed unless
@@ -2323,8 +2487,7 @@ def release_endpoint_rule(layout: Layout, state: RemoteState, session: Any = Non
     rule = state.endpoint_rule
     if not rule:
         return False
-    if any(s.id != state.id and s.status in OPEN_STATUSES + (STATUS_FETCHED,) and s.endpoint_rule == rule
-           for s in list_states(layout)):
+    if _rule_held(layout, state):
         state.endpoint_rule = None  # the other session's, from now on
         return False
     remove_endpoint_rule((session or aws_session(state.profile, state.region)).client("ec2"), rule)
@@ -2434,8 +2597,8 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
         if not item.removable:
             busy_vpcs.add(item.vpc)
         found.append(item)
-    for state in list_states(layout):
-        if state.endpoint_rule and state.status in (STATUS_DESTROYED, STATUS_FAILED):
+    for state in _ended_holding(layout, "endpoint_rule", profile, region):
+        if not _rule_held(layout, state):
             found.append(Leftover("endpoint-rule", state.endpoint_rule[0],
                                   f"SSH out to {state.endpoint_rule[1]}, added for session {state.id}"))
     running_nat = any(s.nat and s.status in OPEN_STATUSES and s.region == region for s in list_states(layout))
@@ -2451,10 +2614,9 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
     if image:
         found.append(Leftover("image", image["id"], f"cactus's image (AMI), built {image.get('built_at', '')[:10]}",
                               cost="its snapshot, by the GB-month"))
-    for state in list_states(layout):
-        if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED) and state.region == region:
-            found.append(Leftover("session-key", state.session_key, f"the disk key of session {state.id}, its "
-                                  f"deletion not scheduled yet", cost="about 1 USD a month, by the hour"))
+    for state in _ended_holding(layout, "session_key", profile, region):
+        found.append(Leftover("session-key", state.session_key, f"the disk key of session {state.id}, its "
+                              f"deletion not scheduled yet", cost="about 1 USD a month, by the hour"))
     for endpoint in ec2.describe_instance_connect_endpoints(Filters=[{"Name": "tag-key", "Values": [REMOTE_TAG]}]).get(
             "InstanceConnectEndpoints", []):
         if endpoint.get("State") not in ("create-in-progress", "create-complete"):
@@ -2509,6 +2671,23 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
     return found
 
 
+def _ended_holding(layout: Layout, name: str, profile: str, region: str) -> list[RemoteState]:
+    """
+    The ended sessions (destroyed, failed) of this profile and region that
+    still hold `name` (endpoint_rule, session_key): what Clean up may take
+    away in the account it looks at, never another's of the same name.
+    """
+    return [s for s in list_states(layout) if getattr(s, name) and s.status in (STATUS_DESTROYED, STATUS_FAILED)
+            and s.region == region and (not profile or s.profile == profile)]
+
+
+def _rule_held(layout: Layout, state: RemoteState) -> bool:
+    """Whether a session that may still need it holds the same endpoint rule (it is the same rule)."""
+    return any(s.id != state.id and s.status in OPEN_STATUSES + (STATUS_FETCHED,) and s.endpoint_rule
+               == state.endpoint_rule and (s.profile, s.region) == (state.profile, state.region)
+               for s in list_states(layout))
+
+
 def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") -> list[Leftover]:
     """
     Remove what `leftovers` says can go: instances this computer terminated
@@ -2524,6 +2703,7 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
     from .remotesetup import load_record, network_of, remove_image, remove_network, save_record
 
     ec2 = session.client("ec2")
+    reap_launches(layout, say)  # a start that died holds nothing any more
     found = leftovers(layout, session, profile)
     kept = [item for item in found if not item.removable]
     record = load_record(layout, profile, session.region_name) if profile else {}
@@ -2538,10 +2718,12 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
 
     from .deploy import SetupError as StackError
 
-    def attempt(item: Leftover, action: Callable[[], Any], done: str) -> None:
+    def attempt(item: Leftover, action: Callable[[], Any], done: str) -> bool:
+        """True once done; otherwise the item is kept, with why."""
         try:
             action()
             say(f"{item.id}: {done}")
+            return True
         except StackError as e:  # the companion's stack: CloudFormation said why
             item.why_kept = str(e)[:300]
             kept.append(item)
@@ -2550,18 +2732,24 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
             item.why_kept = ("still in use: Clean up again in a few minutes" if code == "DependencyViolation"
                              else f"{code or 'refused'}: {e.response.get('Error', {}).get('Message', '')[:200]}")
             kept.append(item)
+        return False
 
     for item in [i for i in found if i.removable and i.kind == "instance"]:
         state = next((s for s in list_states(layout) if s.instance_id == item.id), None)
-        if state is not None:
-            cancel_spot_request(ec2, state)
-        attempt(item, lambda i=item: ec2.terminate_instances(InstanceIds=[i.id]), "terminating")
-    for state in list_states(layout):
-        if state.endpoint_rule and state.status in (STATUS_DESTROYED, STATUS_FAILED):
-            item = next(i for i in found if i.kind == "endpoint-rule" and i.id == state.endpoint_rule[0])
-            attempt(item, lambda s=state: remove_endpoint_rule(ec2, s.endpoint_rule), "its SSH rule removed")
-            state.endpoint_rule = None
-            state.save(layout)
+
+        def terminate(i: Leftover = item, s: Optional[RemoteState] = state) -> None:
+            if s is not None:
+                cancel_spot_request(ec2, s)  # first, and in the same attempt: a request left brings an instance back
+            ec2.terminate_instances(InstanceIds=[i.id])
+        attempt(item, terminate, "terminating")
+    for state in _ended_holding(layout, "endpoint_rule", profile, session.region_name):
+        if not _rule_held(layout, state):
+            item = next((i for i in found if i.kind == "endpoint-rule" and i.id == state.endpoint_rule[0]), None)
+            if item is None or not attempt(item, lambda s=state: remove_endpoint_rule(ec2, s.endpoint_rule),
+                                           "its SSH rule removed"):
+                continue  # kept in this state: the next Clean up tries again
+        state.endpoint_rule = None  # removed, or a session that may still run holds it: it goes with that one
+        state.save(layout)
     for item in [i for i in found if i.removable and i.kind == "nat"]:
         def delete_nat(i: Leftover = item) -> None:
             nat = ec2.describe_nat_gateways(NatGatewayIds=[i.id])["NatGateways"][0]
@@ -2588,13 +2776,11 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
                 forget_page(layout)  # the next pairing or Set up hosts it again; the device's pairing stays
             forget("companion")
         attempt(item, remove_page, "deleted (its bucket and CloudFront distribution)")
-    for state in list_states(layout):
-        if state.session_key and state.status in (STATUS_DESTROYED, STATUS_FAILED):
-            item = next((i for i in found if i.kind == "session-key" and i.id == state.session_key), None)
-            if item is not None:
-                attempt(item, lambda s=state: retire(session, s.session_key), "deleted in 7 days")
-                state.session_key = None
-                state.save(layout)
+    for state in _ended_holding(layout, "session_key", profile, session.region_name):
+        item = next((i for i in found if i.kind == "session-key" and i.id == state.session_key), None)
+        if item is not None and attempt(item, lambda s=state: retire(session, s.session_key), "deleted in 7 days"):
+            state.session_key = None  # only once it is: until then Clean up finds it in this state
+            state.save(layout)
     for item in [i for i in found if i.removable and i.kind == "endpoint"]:
         attempt(item, lambda i=item: ec2.delete_instance_connect_endpoint(InstanceConnectEndpointId=i.id),
                 "deleting (a few minutes)")

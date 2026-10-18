@@ -40,6 +40,7 @@ from cactus.remote import (
     load_state,
     new_remote_id,
     plan,
+    reap_launches,
     remote_agent,
     retrieve,
 )
@@ -180,6 +181,10 @@ def _instance_state(state: Any) -> Optional[str]:
 
 @router.get("", summary="The remote sessions of this computer, with what their jobs said")
 def list_remote() -> list[dict[str, Any]]:
+    try:
+        reap_launches(_layout(), say=lambda _: None)  # a start that died (its server killed): failed, not launching
+    except Exception:  # nosec B110: the list is shown whatever; Clean up and the next start try again
+        pass
     states = list_states(_layout())
     known = {s.id for s in states}
     with _lock:

@@ -363,7 +363,7 @@ def build_image(session: Any, layout: Layout, config: Config, network: Optional[
                                                                {"Key": "Name", "Value": "cactus-image-builder"}]}
                                for kind in ("instance", "volume")],
         )["Instances"][0]["InstanceId"]
-        rm.wait_for(lambda: rm.instance_state(ec2, instance) == "running", rm.BOOT_TIMEOUT, "the builder's start",
+        rm.wait_for(lambda: rm.starting_state(ec2, instance) == "running", rm.BOOT_TIMEOUT, "the builder's start",
                     sleep)
         connection = rm.Connection(workdir, instance, config.remote.profile or "", session.region_name, session,
                                    resources.endpoint)
