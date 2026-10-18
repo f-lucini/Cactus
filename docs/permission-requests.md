@@ -41,6 +41,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 - **Warnings**: lines starting with `!` flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, or a missing reason or expected calls. Nothing is refused for you.
 - **Rejected**: only a request Cactus cannot apply goes back to the agent: not JSON, an unknown profile, a statement without `Action` or `Resource`, or too large for the inline policy.
+- **The session's own role**: a grant that would allow changing it also brings a deny on that, so the session cannot rewrite its role's denies.
 - **Long-running tools**: the AWS CLI sees a grant at once, but a process that loaded credentials at start (an MCP server, a notebook, an SDK client) needs a restart; the agent is told so.
 
 ## Checks before you answer
@@ -84,7 +85,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 The agent can also give back its own grant in a request (`"remove": ["<id>"]`), which you approve as usual. It can name only grants, by request id, not session policies or [escalation guard](session-policies.md#escalation-guard) denies.
 
-Each action also revokes credentials already issued (otherwise valid up to an hour), within seconds. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns.
+Each action also revokes credentials already issued (otherwise valid up to an hour), within seconds, cut off by AWS's clock, not your machine's. If the revocation does not stay in the role's policy (another writer keeps removing it), it is reported as failed. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns.
 
 In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 

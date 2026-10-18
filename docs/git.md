@@ -8,7 +8,7 @@ Git works in the container for everyday use and, with a token you give it, for p
 
 A read-only file Cactus writes for the session (`GIT_CONFIG_GLOBAL`), plus the repository's own `.git/config`. So `git config --global` fails, as does `git config` in the workspace's repository ([why](#protecting-your-machines-git)).
 
-The Dev Containers extension (VS Code's, Cursor's) would bring in your git access; Cactus keeps it out, Kiro included. Your `~/.gitconfig`, credential helpers, SSH agent, gpg-agent and X11 forwarding are not used, and git prompts get no answer from your signed-in editor account (`GIT_ASKPASS`). A push uses the session's token or fails.
+The Dev Containers extension (VS Code's, Cursor's) would bring in your git access; Cactus keeps it from git, Kiro included. Git does not use your `~/.gitconfig`, credential helpers or SSH agent, and git prompts get no answer from your signed-in editor account (`GIT_ASKPASS`). A push uses the session's token or fails. Other programs can still reach what VS Code and Cursor forward ([Security](#security)).
 
 ## Identity
 
@@ -88,7 +88,7 @@ A push never moves a branch outside `push_branches`, or one checked out in your 
 
 ## Protecting your machine's git
 
-Your machine's git runs its repositories' hooks and some settings. So `.git/hooks` and `.git/config` are read-only in the container, and at the end of each session Cactus lists what was added or changed in the workspace, nested repositories and [linked worktrees](https://git-scm.com/docs/git-worktree) included (their folders may be anywhere on your machine):
+Your machine's git runs its repositories' hooks and some settings. So `.git/hooks` and `.git/config` are read-only in the container, `.git` itself cannot be renamed or removed (git still writes in it), and at the end of each session Cactus lists what was added or changed in the workspace, nested repositories and [linked worktrees](https://git-scm.com/docs/git-worktree) included (their folders may be anywhere on your machine):
 
 ```
 GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: ...
@@ -96,12 +96,12 @@ GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: 
   pushed    origin/agent/fix at 3f2a9c1e0b7d in /home/me/project/.git (or fetched: code others may run)
 ```
 
-- **Git**: hooks, risky settings (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, …), new repositories, and the `commondir` and `config.worktree` files the read-only mounts cannot cover.
+- **Git**: hooks, risky settings (`core.sshCommand`, `core.pager`, aliases, filters, credential helpers, submodule and pack commands, proxies, `interactive`, `tar`, `trailer`, `browser`, `man`, `guitool`, `instaweb`, …), new repositories (also one level inside `node_modules`, `vendor`, `venv`, `.venv`), a `.git` replaced by another directory, and the `commondir` and `config.worktree` files the read-only mounts cannot cover. A config file with lines the review cannot read as git does is reported whole. Hooks and tool files are compared in full up to 16 MiB, by size beyond.
 - **Agent and editor files** that an agent or editor opened outside Cactus runs or obeys: `.claude/`, `.mcp.json`, `.codex/`, `.cursor/`, `.kiro/`, `.gemini/`, `.vscode/`, a `.devcontainer` other than the workspace's own (its `initializeCommand` runs on your machine), `.pre-commit-config.yaml` and lefthook's.
 - **The agent's settings** kept for the next session on this workspace: hooks, MCP servers, permissions, instructions, skills.
 - **Remote branches that moved**: what the session pushed (or fetched), which your CI, a colleague or another session may run.
 
-Nothing is removed, since a legitimate `git init` or `.vscode/tasks.json` looks the same: review the list first. **While a session runs, do not run git on your machine in that workspace or a linked worktree, nor open it with an agent or editor outside Cactus**; use the attached editor, or clone mode.
+Nothing is removed, since a legitimate `git init` or `.vscode/tasks.json` looks the same: review the list first. If the review itself fails, the session still stops and a warning says to check `.git` yourself. **While a session runs, do not run git on your machine in that workspace or a linked worktree, nor open it with an agent or editor outside Cactus**; use the attached editor, or clone mode.
 
 With [live monitoring](reports.md#live-monitoring) on, the review also runs at every check and alerts as soon as something appears. It is kept in the session record and report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
 
@@ -120,6 +120,7 @@ They are read from your global git config at start (unset ones skipped), before 
 
 - **The token's scope is the real limit**: the container can read the token or key, and `remotes` only guides an honest agent. Keep tokens narrow and short-lived, and protect your default branches.
 - **The workspace is riskier than clone mode**: planted files are only listed afterwards.
+- **What VS Code and Cursor forward**: your editor's SSH agent and its git and Docker credential helpers stay reachable from the container, by programs other than git. Keep no keys or credentials there for that editor, or use Kiro ([Security at a glance](security.md#what-it-does-not-protect)).
 - **Extensions you add** (`-w ext=`, `extensions`) can ask your editor for an account you are signed in to. The editor asks once (*Accounts › Manage Trusted Extensions* takes it back); Cactus names them at start: add only trusted ones.
 
 ### Limits

@@ -141,7 +141,7 @@ Each session has its own CloudTrail name (`session-<session id>`) and keys, so s
 1. **The source identity** STS stamps on every event. It needs `sts:SetSourceIdentity` on the Cactus roles in your permission set or IAM policy ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json)) and a trust policy that allows it (the default of `cactus setup`).
 2. **Otherwise the `AssumeRole` event** that issued the keys.
 
-A conflict with Cactus's own record is flagged. `require_source_identity: true` on the role refuses sessions without a name ([Setup file reference](aws-setup.md#setup-file-reference)). A [remote session](remote.md) with your own credentials is named the same way. With the instances' role (`remote.credentials: role`), the name is only a claim. The report then looks up who launched the instance, with `remote.profile`. If it was you, the name is established; if someone else, it is a conflict.
+A conflict with Cactus's own record is flagged. `require_source_identity: true` on the role refuses sessions without a name ([Setup file reference](aws-setup.md#setup-file-reference)). A [remote session](remote.md) with your own credentials is named the same way. With the instances' role (`remote.credentials: role`), the name is only a claim, whenever any trace of an instance shows (a cross-account `AssumeRole` with no caller included). The report then looks up who launched the instance, with `remote.profile`. If it was you, the name is established; if someone else, it is a conflict.
 
 ## The chat journal
 

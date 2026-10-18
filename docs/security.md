@@ -6,14 +6,15 @@ What Cactus protects, what it leaves to you, and what each optional setting chan
 
 These hold whatever the agent, editor or platform. A way around one of them is a vulnerability: report it privately ([SECURITY.md](../SECURITY.md)).
 
-- **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login and Cactus's configuration never enter a container. Only the agents' logins do, Kiro's copied from `~/.aws/sso/cache`, scoped to the model provider, not to AWS.
+- **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login and Cactus's configuration never enter a container. Only the agents' logins do, Kiro's copied from `~/.aws/sso/cache`, scoped to the model provider, not to AWS. VS Code and Cursor forward some access of their own ([below](#what-it-does-not-protect)).
 - **Only the session's profiles, each narrowed.** Each gets a session policy decided on your machine; one whose policy cannot be resolved gets no credentials. Credentials last an hour at most, and only while the session runs.
 - **You decide.** The agent can only ask for more; only you approve. Checks and reviews advise. Cactus never approves or widens access on its own. The one action against your session that you set beforehand is `budget.enforce`. Timeouts also act: a remote tool call unanswered in 15 minutes is denied, and a remote session ends on its own ([When it ends](remote.md#when-it-ends-and-bringing-the-work-back)).
 - **No hopping, no self-escalation.** A session cannot assume another role, nor change its own.
-- **Revoking works at once.** It also denies the credentials already issued, not just the next ones.
+- **Revoking works at once.** It also denies the credentials already issued, not just the next ones, cut off by AWS's clock, not your machine's. A revocation that does not stay in the role's policy is reported as failed.
+- **Remote hosts out of reach.** In an account that runs remote instances or hosts the companion, every session, local too, is denied their instances, keys, page and role.
 - **The container is hostile input.** Your machine reads what it writes without following symbolic links, with sizes capped.
 - **The record comes first.** Every prompt and tool call reaches your machine before it runs. Reports read that copy, not the agent's transcript.
-- **The container cannot loosen its confinement.** `.devcontainer/`, `.git/config` and `.git/hooks` are read-only. No Docker socket, gpg-agent or X11; git uses only the tokens you name. Nested workspaces never run at once.
+- **The container cannot loosen its confinement.** `.devcontainer/`, `.git/config` and `.git/hooks` are read-only, and `.git` cannot be moved aside. No Docker socket, gpg-agent or display (X11, Wayland): graphical programs cannot open a window on your desktop. Git uses only the tokens you name. Nested workspaces never run at once.
 - **Cactus never uses the agent's credentials.** Revocation, pricing and analyses use your profiles.
 - **Session data reaches a model only if you turn it on**, in a sandbox with no tools or as one tool-less Bedrock call.
 
@@ -24,6 +25,7 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 - **What sessions share.** What one session pushes, writes to AWS or leaves in the agent's home can run in another. Cactus flags it; it blocks only nested workspaces ([Several sessions at once](cli.md#several-sessions-at-once)).
 - **The journal against additions.** The agent can add a forged record, not remove one. Killing the recording hook lets a call through, marked unrecorded. Codex's web search appears only in its transcript. Cursor's and Kiro's own AI have weaker hooks and no recorded replies.
 - **Secrets you hand the container.** Git tokens, an SSH key and the Bedrock agent profile are readable inside it.
+- **What VS Code and Cursor forward.** Their Dev Containers extension forwards the editor's SSH agent into the container and answers git and Docker credential requests there with your credential helpers (Docker's can include ECR tokens). Git ignores them; other programs need not. Cactus starts these editors without your SSH agent, but that misses an editor already running, and WSL. Keep no keys or credentials there for that editor, or use Kiro, attached over SSH with every forwarding refused.
 - **The network, by default.** It is open until you turn on the [allowlist](egress.md#turning-on-the-allowlist). Even then, allowed services such as S3 are a way out.
 - **The Web UI's token from programs running as you**, as with your SSO cache.
 - **The Web UI's sign-in code from other users** of a shared Linux machine: mount `/proc` with `hidepid=2`, or skip the Web UI there.
@@ -50,7 +52,7 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 | **A public subnet** (`remote.public_subnet`) | No NAT gateway | A public address, kept out by the security group and the instance's firewall, not by a NAT; a new one each start | `false`: behind a NAT gateway |
 | **Spot** (`remote.spot`) | `true` (default): lower price | Whoever may run spot instances there could have EC2 read the disk | `false`: only you can use the disk key |
 | **Mobile sign-in** (`remote.mobile_signin`) | The session outlives your sign-in | The instance holds a sign-in to every account and role you have | `false`: sign in before the start ([Telegram](telegram.md)) |
-| **Remote agent permissions** (`remote.agent_permissions`) | `all`: no questions | Every tool call runs unasked | `ask` with Telegram, else `edits` |
+| **Remote agent permissions** (`remote.agent_permissions`) | `all`: no questions | Every tool call runs unasked | `ask` with Telegram, else `edits` (which Codex lacks) |
 | **Telegram replies** (`channel.agent_replies`) | `true` (default): replies on your phone | Bot chats are not end-to-end encrypted; Telegram keeps them | `false` if the work must not leave the company; an authenticator (`channel.totp`) |
 
 Cactus never asks you in a chat for a password or a sign-in code, and never sends you a sign-in link. A message that does is not from Cactus ([Telegram](telegram.md)).

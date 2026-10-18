@@ -65,7 +65,7 @@ The image holds the tools images of your agents and `tools` (editable), and noth
 
 **Renewed from your mobile device** (`remote.mobile_signin`, off by default): about 20 minutes before your credentials end, the session asks you to sign in to AWS in [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device), and renews its access while that sign-in lasts. It needs session profiles on one IAM Identity Center portal. Its risk: [The mobile sign-in](#your-credentials-the-role-the-mobile-sign-in).
 
-**The instances' role** is set up once, by whoever deploys the cactus role. They add `--remote PROFILE=ROLE` (default role `CactusRemoteHost`; in a setup file `remote: my-sandbox=CactusRemoteHost`). Cactus deploys that role, then the cactus roles that trust it. With an existing role's ARN instead, cactus deploys nothing for the instances and only makes the cactus roles trust it. Then set `remote.credentials: role`.
+**The instances' role** is set up once, by whoever deploys the cactus role. They add `--remote PROFILE=ROLE` (default role `CactusRemoteHost`; in a setup file `remote: my-sandbox=CactusRemoteHost`). Cactus deploys that role, then the cactus roles that trust it. With an existing role's ARN instead, cactus deploys nothing for the instances and only makes the cactus roles trust it. Then set `remote.credentials: role`. With `auth: bedrock`, its `agent_profile` still goes as your temporary credentials and ends with them: the plan says so.
 
 ```bash
 cactus setup -p dev=poweruser --remote my-sandbox=CactusRemoteHost
@@ -85,7 +85,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 
 ![cactus start --remote: what is sent, then the instance starting](images/remote-start-terminal.png)
 
-A running local session can move with *Continue on a remote instance…* in its details (`--continue`): the agent resumes the same conversation remotely.
+A running local session can move with *Continue on a remote instance…* in its details (`--continue`): the agent resumes the same conversation remotely. Only the workspace's latest session can move, and it stops only once the plan's checks pass and you confirm.
 
 | Your setting | What the instance runs |
 |---|---|
@@ -98,11 +98,13 @@ A running local session can move with *Continue on a remote instance…* in its 
 
 | Setting | File edits | Other tool calls (commands, fetches, MCP) |
 |---|---|---|
-| `ask` (default with Telegram) | Allowed | Asked in the chat: *Allow*, *Always* or *Deny*. No answer in 15 minutes: denied |
-| `edits` (default without Telegram) | Allowed | Refused |
+| `ask` (default with Telegram) | Allowed, except those below: asked | Asked in the chat: *Allow*, *Always* or *Deny*. No answer in 15 minutes: denied |
+| `edits` (default without Telegram) | Allowed | Refused. Not with Codex, which would run every command unasked: without Telegram, Codex needs `all` |
 | `all` | Allowed | Allowed |
 
 **\*Always\* allows the tool, not the call:** one *Always* on a shell command allows every shell command for the rest of the session.
+
+**`ask` still asks before an edit** outside the folder, to `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode` or `.devcontainer` (what they set could run commands later, outside any tool call), or whose target cannot be told.
 
 Reading files and `cactus-perm` are never asked. `ask` needs Claude Code or Codex. The container, session policy, egress allowlist and `allowed_tools` stay the limits.
 
@@ -121,10 +123,12 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 | `/approve r<n> [code]`, `/deny r<n>` | Answer permission request `r<n>` |
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer tool call `t<n>`; its buttons do the same |
 
-**Permission requests:** one with no warning, whose checks (`analysis.auto_minutes`) found nothing, is low risk and approved with its button. Any other is high risk and needs a code from your authenticator app (`channel.totp`): reply to the request with it, or `/approve r1 123456`. The code approves only that request, and is deleted from the chat.
+**Permission requests:** one with no warning, whose checks (`analysis.auto_minutes`) found nothing, is low risk and approved with its button. Any other is high risk and needs a code from your authenticator app (`channel.totp`): reply to the request with it, or `/approve r1 123456`. The code approves only that request. Any message carrying a code is deleted.
 
 - **With `auto_minutes: 0`** (the default) the checks are off, so every AWS request is high risk.
 - **Without an authenticator**, a high-risk request cannot be approved from your phone: deny it there, or answer it back at your computer.
+- **Five wrong codes** and the session takes no more. A missing code, or one already used in its 30 seconds, does not count: wait for the next one.
+- **Too long to show in full,** a request or tool call can only be denied from the phone: answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
 
 ## When it ends, and bringing the work back
 
@@ -140,7 +144,7 @@ In *Sessions*, under *Remote*:
 | Ended | *Bring back* | The instance starts, the work comes back, it stops |
 | Brought back | *Apply*, *Terminate* | The changes go into your folder; instance and disk are deleted |
 
-On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops the work); until then cactus reminds you, and *Terminate* on a session not brought back asks first and offers to bring it back. If you changed the same files meanwhile, the changes go to `proj.cactus-<id>` instead. The records come back too, for `cactus scan`.
+On a terminal, `cactus stop <id>` does it all, asking first (`--discard` drops the work). So does `cactus stop ~/proj`, unless a local session runs there: that one stops, and the remote one's command is printed. Declining to stop a running session leaves it running as before. Until the work is back cactus reminds you, and *Terminate* on a session not brought back asks first and offers to bring it back. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. The records come back too, for `cactus scan`.
 
 ## Security
 
@@ -163,7 +167,7 @@ On a terminal, `cactus stop ~/proj` does it all, asking first (`--discard` drops
 | Start it again, maybe with other user data | Only you, and EC2's Spot service after an interruption |
 | Stop or terminate it, delete its key | Whoever the account allows, so someone can end the costs if you are cut off. Neither reads anything |
 
-- **A session profile in the instances' account** is denied EC2 and KMS on what carries the `cactus:remote` tag: the agent cannot touch its host or key.
+- **A session profile in the instances' account,** in a local session too, is denied EC2, KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, the companion's bucket and stack, and passing the instances' role: the agent cannot touch its host, key or companion.
 - **A shared account:** an administrator can add a service control policy that denies EC2 Instance Connect on `cactus:remote` to everyone but you. Leave stop and terminate allowed, so others can still end the costs.
 
 ### The disk key
@@ -198,11 +202,11 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them: if the work mus
 - **Your identity's administrators** (Identity Center, or the account's IAM) can sign in as you.
 - **The instance's software** comes unpinned from Debian, npm and PyPI at first boot.
 - **The records brought back** are as trustworthy as the instance.
-- **The companion's page** could be altered by whoever can change its bucket or distribution in your account, or by Telegram, whose script it loads.
+- **The companion's page** could be altered, between cactus's check and its opening, by whoever can change its bucket or distribution in your account (not the agent's sessions), or by Telegram, whose script it loads.
 
 ## What stays in the account
 
-**Clean up** (*Settings › Remote*, *Sessions › Remote*, or `cactus setup remote --cleanup`) lists what cactus keeps in the account and region, with its cost, and removes what no session needs. It never terminates an instance whose work is not back or that another computer started, nor deletes a key a disk uses. After the last session, cactus says what remains.
+**Clean up** (*Settings › Remote*, *Sessions › Remote*, or `cactus setup remote --cleanup`) lists what cactus keeps in the current profile's account and region, with its cost, and removes what no session needs; what it could not remove is kept for the next run. It never terminates an instance whose work is not back, that another computer started, or whose spot request it could not cancel, nor deletes a key a disk uses. A start killed on your computer (a closed Web UI, a crash) is marked failed by the next start, Clean up or *Sessions › Remote*, freeing what it held. After the last session, cactus says what remains.
 
 | What | Cost | Removed by |
 |---|---|---|
@@ -231,6 +235,8 @@ Prices: AWS pricing pages.
 | *needs the AWS CLI v2, 2.12 or later* | Update the AWS CLI. |
 | *… lets in more than SSH from …*, *… needs one inbound rule: TCP 22 from …* | `remote.security_group` must let in only SSH from the endpoint's group. Leave it empty and cactus makes one. |
 | Bring back: `Client.InvalidKMSKey` | The disk key is disabled, being deleted, or not yours. |
+| Bring back: *stopped by EC2 (a spot interruption)* | Only EC2 starts it again, when capacity returns: bring it back then, or *Terminate* and lose the work. |
+| *edits cannot hold Codex to file edits* | Set `remote.agent_permissions` to `ask` (with Telegram) or `all`. |
 | The endpoint cannot be made | One per VPC, five per account and region: reuse or free one. |
 | Clean up: *still in use* | Something is still terminating: retry in a few minutes. |
 

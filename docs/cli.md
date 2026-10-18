@@ -54,7 +54,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `--region REGION` | STS region (default: the profile's) |
 | `--org NAME` | [Organization settings](#settings-per-organization) (default: the Web UI's choice; `''`: none) |
 | `--no-ide` | Do not open the editor: open it yourself or with the `devcontainer` CLI (Kiro's container still starts) |
-| `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance, the agent alone on the task; `--continue`: the last conversation, stopping a running session ([Remote sessions](remote.md)) |
+| `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance, the agent alone on the task; `--continue`: the last conversation, stopping a running session once you confirm ([Remote sessions](remote.md)) |
 
 ### The -p option
 
@@ -89,7 +89,7 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 
 ## Stopping a session
 
-`Ctrl+C` in the session's terminal, the Web UI, or `cactus stop <workspace>` from any terminal. For a [remote session](remote.md) (by workspace or id), its work and records come back, you are asked before they touch the folder, and the instance is terminated: `--discard` brings nothing back, `-y` does not ask.
+`Ctrl+C` in the session's terminal, the Web UI, or `cactus stop <workspace>` from any terminal. For a [remote session](remote.md) (by id, or by workspace when no local session runs there), its work and records come back, you are asked before they touch the folder, and the instance is terminated: `--discard` brings nothing back, `-y` does not ask.
 
 ## Scanning a session
 

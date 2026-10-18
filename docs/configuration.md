@@ -131,7 +131,7 @@ models:
 | `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
 | `remote.idle_minutes` | `15` | End this long after the agent's last unanswered turn |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
-| `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits; other tool calls asked on your phone), `edits` (edits only) or `all` (every tool, in the container) |
+| `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits, except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
 
 ## 8. Mobile
@@ -141,7 +141,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/`, not here (Settings, or `cactus channel setup`) |
-| `channel.notify` | `true` | Local sessions' notifications too (answered on the computer) |
+| `channel.notify` | `true` | Local sessions' notifications too (answered on the computer); waiting requests in one message, with their number |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code. `false` does not relax that: high-risk requests then cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |

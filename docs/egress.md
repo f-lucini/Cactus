@@ -51,9 +51,10 @@ Anyone can create these resources, so session data could leave through them disg
 | Refused | What it is |
 |---|---|
 | `*.compute.amazonaws.com`, `*.compute-1.amazonaws.com`, `*.compute.internal` | EC2 instance names |
-| `*.elb.amazonaws.com` | Load balancers |
+| `*.elb.amazonaws.com`, `*.elb.*.amazonaws.com` | Load balancers (application and classic; network and gateway) |
 | `*.execute-api.*.amazonaws.com` | API Gateway invoke URLs |
 | `*.appsync-api.*.amazonaws.com` | AppSync endpoints |
+| `*.es.amazonaws.com` | OpenSearch domains |
 
 The APIs (`ec2.<region>.amazonaws.com`, `elasticloadbalancing.…`, `apigateway.…`) keep working; only the resources are refused, yours included. `allow` does not reopen them. To reach your own endpoint, list the entry exactly as above in `egress.undeny` (default `[]`; other values are an error), preferably for one session:
 

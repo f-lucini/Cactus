@@ -20,7 +20,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | Setting | Default | What it does |
 |---|---|---|
 | `channel.type` | none | `telegram`: on |
-| `channel.notify` | `true` | Local sessions' notifications too |
+| `channel.notify` | `true` | Local sessions' notifications too; waiting requests in one message (*N permission requests are waiting*) |
 | `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
 | `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code. Off, or with no authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
@@ -70,7 +70,9 @@ With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentia
 
 In your `remote.profile` account, stack **`cactus-companion`**: a private S3 bucket (every version kept) that only CloudFront reads, at an address like `https://d111abcdef.cloudfront.net/`. It holds no secret.
 
-- **Checked:** before every button that opens it, your computer checks it is this release's page. After an update, *Set up* uploads the new one.
+- **Checked:** before every button that opens it, your computer checks the page is the one it sent. After an update of cactus, the next session start sends the new one.
+- **Changed outside cactus,** it opens no button: pair again with a new key (*Settings › Mobile › New key*, `cactus channel companion --new-key`), since the change may have read your pairing.
+- **Between the check and the opening** (the *Companion* menu button, a *Sign in* tapped later), only someone allowed to change its bucket or distribution could change it; the agent's sessions cannot.
 - **Cost:** CloudFront's free tier, and cents a month for the bucket. The first deployment takes a few minutes.
 - **Removed** by *Clean up* (`cactus setup remote --cleanup`), once no open session may ask for a sign-in.
 
@@ -89,7 +91,7 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 - **Not end-to-end encrypted:** Telegram keeps bot chats; `channel.agent_replies: false` keeps the agent's words out.
 - **Only you are read,** in your private chat with each bot.
 - **Tokens:** your cactus bot's stays on your computer; an instance gets only its session bot's, worth that chat.
-- **Whoever holds your chat** can answer the agent and approve low-risk requests. High-risk ones need your authenticator code, and five wrong codes end that.
+- **Whoever holds your chat** can answer the agent and approve low-risk requests. High-risk ones need your authenticator code, and five wrong codes end that. Any message carrying a code is deleted.
 - **Still possible:** a phisher getting you to sign in from their link and send them the address it ends on. Your phrase and the rule make it harder.
 
 ## When something goes wrong
@@ -101,6 +103,8 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 | *was not started* | Open the session bot, tap *Start*, start the session again. |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion. |
 | *is not this release's companion* | *Set up* again. |
+| *was changed outside cactus*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Settings › Mobile › New key* (`cactus channel companion --new-key`). |
+| *an address that is not CloudFront's* | *Clean up*, then *Set up*. |
 | *This request did not come from the computer this companion is paired with* | Pair again; unexpected, ignore it. |
 | *pair it again* when a session starts | A portal was added to your AWS config: pair again. |
 | *This Telegram keeps no data for Mini Apps* | Update Telegram. |

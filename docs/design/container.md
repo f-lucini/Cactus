@@ -6,7 +6,7 @@ Part of [Architecture and design](overview.md). User guide: [Container tools](..
 
 - **Configured by the host.** Cactus writes `.devcontainer/devcontainer.json` at every start, and the container sees it read-only, so it cannot change its own mounts or capabilities. A `.devcontainer` that is a symbolic link is refused.
 - **Built once** on your machine, fingerprinted with its sources: an update rebuilds the image; a session downloads nothing.
-- **Hardened.** Capabilities dropped but the few the start needs, no new privileges, no `sudo`; empty read-only files cover the editor's gpg-agent and X11 forwarding.
+- **Hardened.** Capabilities dropped but the few the start needs, no new privileges, no `sudo`; an empty read-only file covers the editor's gpg-agent forwarding. `DISPLAY` names the blocked `:0` and `WAYLAND_DISPLAY` leads nowhere, so the editor forwards no display: blocking the socket alone made it pick the next free number.
 - **A network per session**, so sessions cannot reach each other. If Docker cannot create it, the session falls back to the default bridge (never with the allowlist) and says so.
 - **Refused workspaces.** Your home, any directory above it, anything inside a private directory such as `~/.aws`, `~/.ssh` or `~/.cactus`, and a workspace inside, or around, a running session's.
 - **Containment, not a virtual machine.** A container shares the kernel, or the engine's virtual machine.
@@ -17,9 +17,13 @@ The Dev Containers extension would copy your `~/.gitconfig`, forward your git cr
 
 - **Git reads only the session's read-only config.** A small credential helper serves only the tokens and repositories you listed. With no token for a remote, a push fails instead of using your account.
 - **`.git/hooks` and `.git/config` are read-only.** At stop, Cactus lists hooks, risky settings and repositories the session added, before your machine's git runs them. The rest of `.git` stays writable, because git in the container writes there.
+- **`.git` is bound onto itself**, read-write, so it cannot be renamed or removed and replaced by one with its own config and hooks: a mount point cannot move. The read-only binds stay on top, since the engine mounts parents first.
+- **The review assumes a hostile workspace.** `.git` is recorded by device and inode, so a replaced one shows. Config is read with git's own line rules; a file it cannot parse is reported by digest. Settings that run commands or redirect traffic include `submodule.*.update`, `remote.*.uploadpack`, `receivepack` and `proxy`, `http.*.proxy`, `interactive`, `tar`, `trailer`, `browser`, `man`, `guitool` and `instaweb`. Repositories one level inside `node_modules`, `vendor` and virtual environments count. Files are read capped, never through a link or FIFO. A failed review warns and never stops the clean-up.
 - **`commondir` and `config.worktree` are reviewed, not locked.** They can steer your machine's git (`commondir` says where the config and hooks are). Making them read-only would mean creating them in your repository, which breaks git or `git sparse-checkout`. So they are reviewed at stop, in the repository and its linked worktrees, and live monitoring alerts on them at once. Until then, keep your machine's git out of the workspace.
 
 **Clone mode** removes that exposure: the container gets a copy of the repository, never the workspace. The copy is made without hardlinks, which would share object files the container could rewrite in place. Your machine never runs git inside the copy, whose config, hooks and attributes the container controls. Your repository fetches from it over git's ordinary transport, designed for untrusted repositories, into a ref of its own, and the diff is computed there before any branch of yours moves.
+
+**What the editor forwards, a known limit.** VS Code's and Cursor's Dev Containers forward the SSH agent of the editor's process and answer git and Docker credential requests from inside the container with the host's helpers; no setting turns that off. Git in the container never asks them, but another program can. Cactus starts these editors without `SSH_AUTH_SOCK`; that does not reach an editor already running, nor the Windows editor on WSL. Kiro is attached over SSH with every forwarding refused.
 
 ### Sessions side by side
 
@@ -46,7 +50,7 @@ With `egress: allowlist`, the container sits on an internal network with no rout
 - **No route but the proxy**, so the limit does not rely on the agent using `HTTPS_PROXY`.
 - **Why a proxy container.** In-container firewall rules need privileges it lacks; host firewalls differ per platform. A proxy container is plain Docker everywhere, with no host listener.
 - **Minimal.** Standard-library Python, read-only, unprivileged. It resolves each name itself and connects to the address it checked, refusing built-in names that resolve to private addresses or the metadata service.
-- **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints), since data could leave through them. Only you lift one, with `egress.undeny`.
+- **AWS names anyone can own are denied** (EC2, load balancer, API Gateway and AppSync endpoints, OpenSearch domains), since data could leave through them. Only you lift one, with `egress.undeny`.
 - **Hosts approved mid-session.** The host rewrites the proxy's allowlist file, in a directory mounted read-only, and the proxy rereads it when it changes. The request travels on the `cactus-perm` channel: no new listener or command, and the agent cannot write the file.
 - **No DNS out**, since a lookup can carry data in its name. The container's DNS server is a documentation-only address (never loopback) that leads nowhere, so Docker's resolver answers only names on the container's network. Without it, engines older than 26.0.0 forwarded such lookups through the host (CVE-2024-29018). Only the proxy resolves, and only names it lets through.
 - **Behind a company proxy** (`egress.upstream`), the proxy checks the allowlist, then asks that proxy for a tunnel, by name. Such networks often resolve no outside name, so the address check is the company proxy's. Its own rules apply on top. The setting holds no credentials: the allowlist file outlives the session for its report, and a password would too. A local helper (Px, Cntlm) signs in instead, which also covers NTLM and Kerberos.

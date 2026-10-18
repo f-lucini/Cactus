@@ -73,7 +73,7 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 By default the agent gets:
 
 - **In AWS**: read-only access in the accounts you named, within the ceiling, rotated hourly. It can ask for more; only you approve.
-- **On your machine**: the workspace and its own agent home. Never your `~/.aws`, SSO login, SSH keys or git credentials.
+- **On your machine**: the workspace and its own agent home. Never your `~/.aws`, SSO login, SSH keys or git credentials, except what VS Code and Cursor forward ([see](security.md#what-it-does-not-protect)).
 - **Git**: your git name and email; no push until you give it a [token](git.md).
 - **The network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist).
 - **The record**: every prompt and tool call on your machine before it runs; AWS calls in CloudTrail. No budget until you [set one](reports.md#session-budget).

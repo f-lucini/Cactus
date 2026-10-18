@@ -11,15 +11,15 @@ See also [The container and the platforms](container.md) and [How remote session
 
 What Cactus promises, whatever the agent, editor or platform. A change that breaks one is a bug. A way around one is a vulnerability ([SECURITY.md](../../SECURITY.md)).
 
-- **Your credentials and configuration stay on the host.** Your `~/.aws`, the SSO token cache and Cactus's configuration are never mounted or copied into a container. Exceptions, shared by copying: the agents' logins, and Kiro's own login (its token and the client registration it names, nothing else of the cache), because Kiro's AI runs in the container. That login is scoped to Kiro, not to AWS accounts.
+- **Your credentials and configuration stay on the host.** Your `~/.aws`, the SSO token cache and Cactus's configuration are never mounted or copied into a container. Exceptions, shared by copying: the agents' logins, and Kiro's own login (its token and the client registration it names, nothing else of the cache), because Kiro's AI runs in the container. That login is scoped to Kiro, not to AWS accounts. Not covered: what VS Code's and Cursor's Dev Containers forward from the running editor, its SSH agent and credential helpers ([a known limit](container.md#git)).
 - **Only session profiles, each with its policy, fail-closed.** Each profile the container sees is narrowed by a session policy resolved on the host, or gets no credentials. Credentials exist only while the session runs.
 - **The host decides, you approve.** The container can only ask for a policy change, and only you approve it. Checks and reviews advise. The one decision Cactus takes for you is the one you set beforehand, `budget.enforce`.
 - **Everything the container writes is hostile input.** It shares with the host the workspace, its agent home, Kiro's login directory (with Kiro), the request directory and the journal's record directory. The host reads them without following symbolic links, with sizes capped.
 - **The record comes first.** The analyses read the host's journal, never the agent's transcript, and every prompt and tool call runs only once the host holds its record.
-- **The container cannot change its own confinement.** `.devcontainer/`, `.git/config` and `.git/hooks` are read-only. `commondir` and `config.worktree`, which git also reads and the container can create, are reviewed at stop and at every check of live monitoring. No Docker socket, gpg-agent or X11 socket. Git uses only the tokens you name, never your git credentials or an SSH agent the editor forwards. Nested workspaces never run together, so no other session's container can change it either.
+- **The container cannot change its own confinement.** `.devcontainer/`, `.git/config` and `.git/hooks` are read-only. `commondir` and `config.worktree`, which git also reads and the container can create, are reviewed at stop and at every check of live monitoring. `.git` is a mount point, so it cannot be moved aside. No Docker socket or gpg-agent, and no display: `DISPLAY` and `WAYLAND_DISPLAY` lead nowhere. Git uses only the tokens you name, never your git credentials or an SSH agent the editor forwards; other programs can still reach what VS Code and Cursor forward. Nested workspaces never run together, so no other session's container can change it either.
 - **The agent's credentials are never Cactus's.** Revocation, pricing and the analyses use your profiles or the analysis profile.
 - **Model calls on session data only in the sandbox, only when enabled.** The report, the review of a request and live monitoring run in the analysis sandbox or as one tool-less Bedrock call, only when you turned them on. The help assistant runs the same way and gets no session data.
-- **No hopping, no self-escalation.** The role always denies `sts:AssumeRole*` and changes to itself. The session policy repeats the AssumeRole deny, unless the policy simulator shows the role already denies it. A session whose role and policy both allow IAM escalation gets a deny on changing its own role, whatever the guard level.
+- **No hopping, no self-escalation.** The role always denies `sts:AssumeRole*` and changes to itself. The session policy repeats the AssumeRole deny, unless the policy simulator shows the role already denies assuming any role, not just itself (the shipped template does). A session whose role and policy both allow IAM escalation gets a deny on changing its own role, whatever the guard level, as does one given a grant that allows such changes.
 
 ## AWS access
 
@@ -33,7 +33,7 @@ the role's policy (ceiling and permissions boundary)  ∩  SCPs, resource polici
 
 A session policy narrows only credentials that `AssumeRole` issues, and IAM Identity Center hands out a permission set's credentials with no way to pass one. So Cactus assumes a dedicated role from your sign-in, with the session's policy, and the agent gets a CloudTrail identity separate from yours. The role denies `sts:AssumeRole*`, its own included, so a session cannot hop. The escalation guard's other denies sit in the session policy, sized to fit its 2,048-character limit.
 
-At start, Cactus asks IAM's policy simulator whether the role already denies `sts:AssumeRole*` and changes to itself. If it does, the session policy leaves that deny out, keeping room for your statements. Otherwise (another role, an older Cactus role, a profile's own role, or a host profile not allowed to run the check) the session policy carries it. A session whose policy and role both allow IAM escalation also gets a deny on changing its own role, whatever the guard level: rewriting the role's policies would drop its denies, the revocation deny included.
+At start, Cactus asks IAM's policy simulator whether the role already denies `sts:AssumeRole*`, on itself and on a role in another account, and changes to itself. If it does, the session policy leaves that deny out, keeping room for your statements. Otherwise (another role, an older Cactus role, a profile's own role, or a host profile not allowed to run the check) the session policy carries it. A session whose policy and role both allow IAM escalation also gets a deny on changing its own role, whatever the guard level: rewriting the role's policies would drop its denies, the revocation deny included. A later grant that allows changing the role brings that deny with it, unless the role or the guard already denies it.
 
 ### Your user name on the agent's role
 
@@ -65,7 +65,10 @@ Access Analyzer and the AI review are advice shown next to the request.
 
 ### Taking access back
 
-STS credentials cannot be cancelled: an issued copy stays valid up to an hour. So removing a grant or revoking a session leaves it out of the next credentials and adds a deny to the role, with your credentials. The deny covers that session's credentials issued before now (`aws:TokenIssueTime`, scoped by `aws:userid`), names only that session, and is removed once they have expired.
+STS credentials cannot be cancelled: an issued copy stays valid up to an hour. So removing a grant or revoking a session leaves it out of the next credentials and adds a deny to the role, with your credentials. The deny covers that session's credentials issued before a cutoff (`aws:TokenIssueTime`, scoped by `aws:userid`), names only that session, and is removed once they have expired.
+
+- **The cutoff is STS's clock, not the host's,** which can drift (WSL after a sleep): a removed grant cuts off at the new credentials' issue time, a full revocation at the later of the host's time and just past the latest credentials' issue time.
+- **Read back.** `CactusRevokedSessions` is written whole, so two writers can undo each other. The write is read back and made again until the entry stays; if it never does, the revocation is reported as failed.
 
 ### Without the cactus role
 

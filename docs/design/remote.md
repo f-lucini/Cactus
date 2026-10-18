@@ -12,7 +12,7 @@ The computer decides before the instance exists. It loads the config, expands th
 
 ### The agent's permissions
 
-Nobody is there to answer a prompt, and a CLI run without a terminal refuses what it would have asked. So each CLI gets a mode that never prompts, in its own terms: Claude Code's permission mode, Kiro's trusted tools, Cursor's `--force`. Codex never asks in a container it is told is its sandbox. `edits` allows file edits and `cactus-perm`; `all` allows every tool.
+Nobody is there to answer a prompt, and a CLI run without a terminal refuses what it would have asked. So each CLI gets a mode that never prompts, in its own terms: Claude Code's permission mode, Kiro's trusted tools, Cursor's `--force`. Codex never asks in a container it is told is its sandbox, so `edits` cannot hold it and is refused for Codex. `edits` allows file edits and `cactus-perm`; `all` allows every tool.
 
 `ask` puts the user back where the prompt was, on the mobile device:
 
@@ -20,6 +20,8 @@ Nobody is there to answer a prompt, and a CLI run without a terminal refuses wha
 2. For a call that would need a prompt, the host answers *hold*, and the hook waits up to 15 minutes while the host asks in the chat.
 3. An *allow* comes back printed as Claude Code's own `permissionDecision`, which skips its prompt (its deny rules still apply). A refusal comes back with its reason, which the agent reads.
 4. The hook refuses by itself before its own timeout, since a hook that times out lets the call through.
+
+File edits need no answer, except outside the folder, into the agents' and editors' settings (`.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`), or where the input does not tell: those settings' hooks and MCP servers run at a later turn, outside any tool call.
 
 *Always* allows the tool, every call of it, for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
 
@@ -29,7 +31,7 @@ The instances run in the account of `remote.profile`, best a sandbox of the user
 
 **Private by default.** Behind a NAT gateway nothing on the internet can reach the instance, whatever its security group allows. A public subnet (`remote.public_subnet`) gives it a public IPv4 address, never IPv6, and keeps the internet out twice. The security group is checked at every start to let in SSH from the endpoint's group and nothing else. A firewall rule set at every boot drops SSH from anywhere but the endpoint's subnet, since the endpoint connects from its own private address. So a security group someone opens later still does not expose sshd.
 
-**At the first start** cactus makes and keeps the instances' security group (out on 443 and 80; in, SSH from the endpoint's group only) and the VPC's EC2 Instance Connect Endpoint (one per VPC, free). A VPC's own endpoint is used as it is. When none of its groups lets SSH out to the instances (to their group, or a range holding their subnet), that rule is added to its first group, recorded in the session's state, and removed with the instance unless another session still needs it.
+**At the first start** cactus makes and keeps the instances' security group (out on 443 and 80; in, SSH from the endpoint's group only) and the VPC's EC2 Instance Connect Endpoint (one per VPC, free). A VPC's own endpoint is used as it is. When none of its groups lets SSH out to the instances (to their group, or a range holding their subnet), that rule is added to its first group and recorded in the session's state. A later session that finds it holds it too; it goes with the last instance that needs it, or with a start that fails.
 
 ### Set up
 
@@ -44,9 +46,10 @@ Instances from the image still run their own user data (cloud-init goes off at t
 
 ### Clean up, stopping, spot
 
-- **Clean up** finds what carries the `cactus:remote` tag. It keeps an instance with work not back, and the endpoint and groups of its VPC. The next session remakes what was removed: the endpoint in minutes, a key at once. It schedules a key's deletion at the minimum, seven days, and deletes its alias at once, so the next session makes a new key rather than adopt one in deletion. Nothing is removed until the user has seen the list and its costs.
-- **Stopping:** a session that ends by itself commits its work and stops the instance, leaving only the disk to pay. Stopped from the computer, the instance keeps running while the computer fetches the work through it, then the computer stops it. The fetch's own one-hour limit covers a computer that went away.
-- **Spot:** a persistent request that stops the instance when interrupted, so its disk and work stay. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
+- **Clean up** finds what carries the `cactus:remote` tag, in the current profile's account and region only. It forgets a rule or key only once removed, and terminates no instance whose spot request it could not cancel. It keeps an instance with work not back, and the endpoint and groups of its VPC. The next session remakes what was removed: the endpoint in minutes, a key at once. It schedules a key's deletion at the minimum, seven days, and deletes its alias at once, so the next session makes a new key rather than adopt one in deletion. Nothing is removed until the user has seen the list and its costs.
+- **Stopping:** a session that ends by itself commits its work and stops the instance, leaving only the disk to pay. Stopped from the computer, the instance keeps running while the computer fetches the work through it, then the computer stops it. The fetch's own one-hour limit covers a computer that went away; it is set only once the fetch goes ahead, so a session left running keeps its own limits.
+- **Spot:** a persistent request that stops the instance when interrupted, so its disk and work stay. Only EC2 restarts it, when capacity returns; *Bring back* refuses until then. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
+- **Failed starts:** the time limit comes first in the user data; an instance that fails before anything was sent is terminated at once. A start killed on the computer is told by its lock: the next start, Clean up or the Web UI's remote list marks it failed and frees its bot, endpoint rule, NAT gateway and key.
 - **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule, so the containers never reach the instance's role.
 
 ## The credentials
@@ -55,9 +58,9 @@ Instances from the image still run their own user data (cloud-init goes off at t
 
 **Renewed from the mobile device:** the session gets an Identity Center token of its own ([Signing in on the mobile device](#signing-in-on-the-mobile-device)). `credential_process` then gives that token's role credentials, and the computer's until there is one.
 
-**The instances' role:** the cactus role of each account trusts it in statements of its own. They allow AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity in a statement apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the role's ceiling. Only this way gives the instance a role.
+**The instances' role:** the cactus role of each account trusts it in statements of its own. They allow AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity in a statement apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the role's ceiling. Only this way gives the instance a role. Bedrock's `agent_profile` is the exception: it still goes as the user's temporary credentials and ends with them, and the plan says so.
 
-- **The source identity is stated, not proven:** anything on the instance's host could state another, so the role must be cactus's alone. The report marks such a source identity as stated until the instances' account's CloudTrail shows the same user launched the instance (RunInstances, read with `remote.profile`). A different launcher is a conflict.
+- **The source identity is stated, not proven:** anything on the instance's host could state another, so the role must be cactus's alone. The report marks such a source identity as stated until the instances' account's CloudTrail shows the same user launched the instance (RunInstances, read with `remote.profile`). A different launcher is a conflict. It fails closed: an instance id in any caller ARN, principal id or the host's recorded callers makes the name a claim, even in a cross-account AssumeRole with no caller ARN.
 - **Deploying the trust:** in the same plan, the instances' role first (IAM refuses a trust in a role that does not exist); or later, updating only that parameter of the stacks and StackSets found, each confirmed. A StackSet's stack in a member account is never updated, since the StackSet would undo it.
 - **The role's name** is the user's (`PROFILE=ROLE`), since the trusts name it. The instances' role keeps the list of cactus role names it may assume, so separate setups add to it.
 
@@ -98,7 +101,7 @@ They can snapshot the live volume, through EC2's grant, but not read the snapsho
 - **User data someone else changes:** whoever may stop the instance may change its user data, which cloud-init runs as root at boot. So the first boot disables cloud-init for later boots. Before every restart the computer checks the user data's SHA-256 against the launch's, and after it checks again that no other way in appeared.
 - **The key's alias** is made from the user's name, which anyone in the account could make first, on their own key with a grant no later policy removes. So the computer remembers the keys it made and refuses an alias whose key it did not make.
 - **Left to the account, on purpose:** stopping, terminating and deleting the key. A user who is cut off must not leave costs running, and none of these reads anything: stopping clears the memory, and the disk is unreadable without the key.
-- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, or schedule the key's deletion. Its session policy denies every EC2 and KMS action on what carries the `cactus:remote` tag, and changes to that tag.
+- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, schedule the key's deletion, change the companion's page, or pass the instances' role to an instance of its own. Its session policy denies EC2, KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, S3 and CloudFormation on the companion's bucket and stack, and `iam:PassRole` on the instances' role. Local sessions get them too, in every account this computer's records show running instances or hosting the companion. Left over: CloudFront's response-headers policy and origin access control cannot be tagged.
 
 ## What the instance holds
 
@@ -112,9 +115,9 @@ They can snapshot the live volume, through EC2's grant, but not read the snapsho
 
 What comes back is hostile input. The records are unpacked into a new directory and only then put in place, so a link left in an old session's directory is never written through. A session id the computer already has is refused, sizes are capped, and text shown on the terminal loses its control characters.
 
-The folder moves by git, through a shadow repository outside it, so any folder works and a repository is never touched. On the instance, git's data stays beside the folder (`repo.git`, not mounted in the container): the agent gets files with no `.git` it could rewrite, committed from outside at the end, and is told its changes come back as files. The result comes back as a commit on top of the snapshot. Git runs with no system, global or folder configuration, and no hooks.
+The folder moves by git, through a shadow repository outside it, so any folder works and a repository is never touched. On the instance, git's data stays beside the folder (`repo.git`, not mounted in the container): the agent gets files with no `.git` it could rewrite, committed from outside at the end, and is told its changes come back as files. The result comes back as a commit on top of the snapshot. Applying it is a conflict, and goes to a new folder, when it would put a directory where the folder has a file never sent or a link. Git runs with no system, global or folder configuration, and no hooks.
 
-To carry a local session on, the computer stops it and sends its newest transcript. The containers open the folder at the same path on both machines, so the transcript has the same place in the agent's home and the first remote turn resumes it.
+To carry a local session on, the computer runs the plan's checks, asks, and only then stops it and sends its newest transcript. Only the workspace's latest session can be carried on. The containers open the folder at the same path on both machines, so the transcript has the same place in the agent's home and the first remote turn resumes it.
 
 ## The mobile channel
 
@@ -136,7 +139,8 @@ A session bot's token gives access to that session's chat while it runs. It give
 - **Who is read:** only the paired account, in its private chat.
 - **Approvals by risk:** a low-risk request by a button whose random nonce names the request as shown. A high-risk one only with an authenticator code, whose seed is made on the computer and never sent through the channel, and only until five wrong codes, or whoever holds the chat could try codes until one matches.
 - **One code, one request:** the code is sent in reply to the request's message, or with its short name (`r1`, never reused), so it cannot approve a request that arrived meanwhile. The authenticator is on as soon as it is set up. Taking access away works from the channel alone.
-- **Short messages:** each names its subject in its first line (`r1`, `t2`, the folder's name). The full request is still shown, one statement per line, since an approval applies to what was shown. Times are the computer's time zone, which the Bot API does not tell about the phone.
+- **Codes leave the chat:** one seed serves every remote session, so a code is single-use only within its own; every message carrying one is deleted. A missing or reused code does not count as wrong.
+- **Short messages:** each names its subject in its first line (`r1`, `t2`, the folder's name). What an answer applies to comes first (profile, statements or hosts, warnings, findings), one statement per line; the agent's reason and calls follow, cut to 300 characters each. An approval applies to what was shown, so what still does not fit can only be denied from the phone. Times are the computer's time zone, which the Bot API does not tell about the phone.
 - **The agent's words:** control characters removed, every dotted name and IP defanged (any top-level domain, short links included), slashes made inert so nothing reads as a command, credentials masked. The agent is told its replies go there.
 - **Commands** live in `/help` and the buttons.
 - **No redirects:** requests to Telegram never follow one, since they carry the token.
@@ -172,7 +176,12 @@ Only the cactus bot's buttons open the companion: its menu button in the paired 
 
 Telegram opens a Mini App only from an HTTPS address, so the page must be served, and whoever can change it reads the pairing at the next opening. The page is one file, its script inline and allowed by its hash in the content security policy. The policy also allows Telegram's own script, from `https://telegram.org` (its Mini App script). It lives in the `remote.profile` account (`templates/cactus-companion.yaml`, `deploy.py`): a private S3 bucket with Block Public Access and every version kept, readable only by CloudFront through an Origin Access Control. CloudFront serves it over HTTPS with security headers that let only Telegram frame it.
 
-Before any button that opens the companion, the computer fetches the page and compares it with the installed release's (SHA-256), and sends nothing if they differ. What remains is a change between that check and the opening, by a principal allowed to change the bucket or distribution: the account-only-yours rule keeps them out. Restricting who can load the page would protect nothing: it holds no secret.
+Cactus records the SHA-256 and the bucket's version of the page it sends. Before any button that opens the companion, the computer fetches the page (no redirect) and compares:
+
+- **An older release's page it sent** is replaced silently: an update of cactus.
+- **Anything else** (other content, a newer bucket version, an address other than the paired one or outside `cloudfront.net`) opens no button: it may have read the pairing, so the user pairs again with a new key. The bucket refuses access points, so the sessions' deny on its ARN holds.
+
+What remains is a change between the check and the opening (the menu button set at pairing, a *Sign in* tapped later), by a principal allowed to change the bucket or distribution: the agent's sessions there are denied it, and the account-only-yours rule keeps the rest out. Restricting who can load the page would protect nothing: it holds no secret.
 
 Hosts weighed:
 
