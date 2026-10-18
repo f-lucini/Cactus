@@ -58,6 +58,10 @@ Role chaining caps credentials at one hour, so the host renews them every 45 min
 
 STS credentials cannot be cancelled: a copy already issued stays valid until it expires, up to an hour. Removing a grant or revoking a session therefore does two things: the next credentials leave it out, and Cactus adds a deny to the role, with your credentials, for that session's credentials issued before now (`aws:TokenIssueTime`, scoped to the session by `aws:userid`). The deny names only that session and is removed once its credentials have expired.
 
+### Without the cactus role
+
+With `/n`, Cactus makes the AssumeRole a `role_arn` profile would make (from its `source_profile`, or from `@SOURCE`, the profile's account then naming the role's ARN) and adds the session policy. Its own IAM calls on that role, revoking and the checks before the start, run on the host as the same role assumed without the session policy; the container never sees those credentials. Revocation writes the same `CactusRevokedSessions` inline policy as on a cactus role. Nothing caps the session but that role's policy, which is why a deployed role stays the recommendation.
+
 ## The journal
 
 The container can write the agent's transcript, so the host keeps its own copy, never mounted.
