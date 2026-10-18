@@ -2232,6 +2232,50 @@ class TestRemovingPermissions:
         finally:
             session.stop()
 
+    def sts_clock(self, monkeypatch, issued: datetime, responses: int) -> None:
+        """STS issuing every key at `issued` (by its own clock, whatever the host's says)."""
+        from datetime import timedelta
+
+        sts, stubber = stubbed_sts(assume_role_responses=0)
+        for i in range(responses):
+            response = assume_role_response(f"ASIAEXAMPLE{i:06d}")
+            response["Credentials"]["Expiration"] = issued + timedelta(seconds=3600)
+            stubber.add_response("assume_role", response)
+        use_sts(monkeypatch, sts)
+
+    def test_the_cutoff_of_a_removal_is_the_new_credentials_issue_time_by_sts(self, monkeypatch, quiet_host,
+                                                                                layout, workspace):
+        """The host's clock may be off (WSL2 after a sleep): ahead, it would deny the new credentials too."""
+        issued = datetime(2020, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
+        self.sts_clock(monkeypatch, issued, responses=3)
+        iam = FakeIam()
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert session.remove_grants(["100"]) == []
+            [deny] = json.loads(iam.document)["Statement"]
+            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2020-01-01T12:00:00Z"
+        finally:
+            session.stop()
+
+    def test_a_full_revocation_reaches_past_the_latest_credentials(self, monkeypatch, quiet_host, layout, workspace):
+        """A host clock behind STS's must not leave the newest credentials valid."""
+        issued = datetime(2099, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
+        self.sts_clock(monkeypatch, issued, responses=1)
+        iam = FakeIam()
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            session.revoke_credentials()
+            [deny] = json.loads(iam.document)["Statement"]
+            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2099-01-01T12:00:01Z"
+        finally:
+            session.stop()
+
     def test_revoke_credentials_keeps_the_container(self, monkeypatch, quiet_host, layout, workspace):
         session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
         tokens = layout.git_dir(session.session_id) / "credentials"

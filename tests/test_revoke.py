@@ -21,6 +21,12 @@ def test_the_cutoff_has_no_fraction_of_a_second():
     assert cutoff_now(NOW.replace(microsecond=999_999)) == NOW
 
 
+def test_the_issue_time_is_sts_own_to_the_second():
+    from cactus.revoke import issued_at
+    assert issued_at(NOW.replace(microsecond=400_000) + timedelta(hours=1), 3600) == NOW
+    assert issued_at(datetime(2026, 9, 23, 13, 0, 0), 3600) == NOW  # no time zone: UTC, as STS says
+
+
 def test_expired_entries_are_dropped_and_this_session_replaced():
     old = revoke_statement("claude-old", NOW - timedelta(hours=2))
     recent = revoke_statement("claude-other", NOW - timedelta(minutes=10))

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -127,7 +127,7 @@ from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch
-from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, prune_expired, revoke_older_credentials
+from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, issued_at, prune_expired, revoke_older_credentials
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -2143,7 +2143,6 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
-        cutoff = cutoff_now()
         previous = state.policy
         failed: Optional[Exception] = None
         # The policy changes under the lock, rollback included: a renewal in
@@ -2175,7 +2174,8 @@ class Session:
                 if warning:
                     removal_notes.append(warning)
             self.grants = [g for g in self.grants if g not in removed]
-            warning = self._revoke_older_credentials(state, cutoff)
+            # Everything issued before the credentials just written, by STS's clock (revoke.issued_at).
+            warning = self._revoke_older_credentials(state, self._issued_at(state))
             if warning:
                 removal_notes.append(warning)
             for note in removal_notes:
@@ -2387,7 +2387,6 @@ class Session:
             state = next(s for s in self._states if s.name == profile)
             mine = [g for g in chosen if g.profile == profile]
             removed = [st for g in mine for st in g.statements]
-            cutoff = cutoff_now()
             previous = state.policy
             failed: Optional[Exception] = None
             with self._lock:  # as in _handle_request: no renewal between the change and its rollback
@@ -2411,7 +2410,7 @@ class Session:
                     warnings.append(warning)
             self.grants = [g for g in self.grants if g not in mine]
             self.metadata.session_policies[profile] = state.policy.to_dict()
-            warning = self._revoke_older_credentials(state, cutoff)
+            warning = self._revoke_older_credentials(state, self._issued_at(state))
             if warning:
                 warnings.append(warning)
             revoked = "" if warning else " and the previous credentials revoked"
@@ -2443,7 +2442,11 @@ class Session:
         # Under the lock: a renewal in progress finishes first, and every key it
         # issued is older than the cutoff, so it is revoked below with the rest.
         with self._lock:
-            cutoff = cutoff_now()
+            # Past the latest credentials by STS's clock as well as by the host's, whichever is later: a
+            # host clock that is behind must not leave the newest ones valid (revoke.issued_at).
+            now = cutoff_now()
+            cutoffs = {s.name: max([now] + ([self._issued_at(s) + timedelta(seconds=1)] if s.credentials else []))
+                       for s in self._states}
             self.credentials_revoked = True
             for state in self._states:
                 try:
@@ -2452,7 +2455,7 @@ class Session:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
         if self._rotator and not self._agent_profile:  # the agent's Bedrock access keeps renewing
             self._rotator.stop()
-        warnings = [w for w in (self._revoke_older_credentials(s, cutoff) for s in self._states) if w]
+        warnings = [w for w in (self._revoke_older_credentials(s, cutoffs[s.name]) for s in self._states) if w]
         if remove_git_tokens(self.layout.git_dir(self.session_id)):
             warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
                             "have been copied (the container could read them)")
@@ -2466,6 +2469,11 @@ class Session:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
                               extra={"revocation_failed": [w for w in warnings]})
         return warnings
+
+    @staticmethod
+    def _issued_at(state: ProfileState) -> datetime:
+        """When STS issued the profile's current credentials, by its own clock."""
+        return issued_at(state.credentials.expiration, state.params.duration_seconds)
 
     def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
         """Deny this session's credentials issued before `cutoff`; a warning when that fails."""

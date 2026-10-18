@@ -59,6 +59,23 @@ def cutoff_now(now: Optional[datetime] = None) -> datetime:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
 
 
+def issued_at(expiration: datetime, duration_seconds: int) -> datetime:
+    """
+    When STS issued credentials, by STS's own clock, truncated to the second
+    (see cutoff_now): their Expiration less the DurationSeconds asked for.
+
+    The cutoffs come from here rather than from the host's clock, which may be
+    off by minutes (WSL2 after a sleep): ahead, a cutoff would deny the
+    replacement credentials; behind, it would leave the old ones valid while
+    the user is told they are revoked. This assumes Expiration = issue time +
+    DurationSeconds, which holds because STS refuses a duration the role does
+    not allow rather than shortening it.
+    """
+    if expiration.tzinfo is None:
+        expiration = expiration.replace(tzinfo=timezone.utc)
+    return (expiration - timedelta(seconds=duration_seconds)).astimezone(timezone.utc).replace(microsecond=0)
+
+
 def revoke_statement(session_name: str, cutoff: datetime) -> dict[str, Any]:
     return {
         "Sid": statement_id(session_name),
