@@ -198,7 +198,7 @@ class TestAlwaysAndRestart:
     def test_restart_brings_back_the_saved_grant_only(self, session):
         before = session.session_id
         answer = session.restart()
-        assert answer["restarted_from"] == before and answer["reconstructed"] is False
+        assert answer["restarted_from"] == before and "reconstructed" not in answer
         assert session.session_id != before
         detail = session.detail()
         assert detail["start_options"]["escalation_guard"] == "low"
