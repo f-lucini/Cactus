@@ -364,10 +364,14 @@ class Tokens:
         return data if isinstance(data, dict) else None
 
     def save(self, cache: dict[str, str]) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write(self.path, json.dumps(cache) + "\n", 0o600)
-        for old in self.dir.glob("role-*.json"):  # credentials of the token before
-            old.unlink(missing_ok=True)
+        # Under the lock a refresh holds, so one in flight cannot write the token before over this one.
+        handle = self._locked()
+        try:
+            atomic_write(self.path, json.dumps(cache) + "\n", 0o600)
+            for old in self.dir.glob("role-*.json"):  # credentials of the token before
+                old.unlink(missing_ok=True)
+        finally:
+            handle.close()
 
     def _locked(self) -> Any:
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -409,7 +413,13 @@ class Tokens:
             handle.close()
 
     def role_credentials(self, account: str, role: str, now: Optional[datetime] = None) -> dict[str, Any]:
-        """A role's credentials, as credential_process prints them."""
+        """
+        A role's credentials, as credential_process prints them. Kept for
+        reuse only while the token they came from is still the one saved: a
+        logout or a new sign-in meanwhile (under the lock) is not undone.
+        The lock is taken only after access_token, which holds it itself
+        (flock does not nest).
+        """
         now = now or datetime.now(timezone.utc)
         name = hashlib.sha256(f"{account}/{role}".encode()).hexdigest()[:16]
         cached = self.dir / f"role-{name}.json"
@@ -430,7 +440,12 @@ class Tokens:
         data = {"Version": 1, "AccessKeyId": issued["accessKeyId"], "SecretAccessKey": issued["secretAccessKey"],
                 "SessionToken": issued["sessionToken"],
                 "Expiration": _iso(datetime.fromtimestamp(issued["expiration"] / 1000, timezone.utc))}
-        atomic_write(cached, json.dumps(data) + "\n", 0o600)
+        handle = self._locked()
+        try:
+            if (self.read() or {}).get("accessToken") == token:
+                atomic_write(cached, json.dumps(data) + "\n", 0o600)
+        finally:
+            handle.close()
         return data
 
     def renewable(self, now: Optional[datetime] = None) -> bool:
@@ -442,18 +457,26 @@ class Tokens:
         return True
 
     def logout(self) -> bool:
-        """The token invalidated (it and its refresh token stop working), then forgotten. True if it was."""
-        cache = self.read()
-        done = False
-        if cache:
-            try:
-                self._client("sso", cache["region"]).logout(accessToken=cache["accessToken"])
-                done = True
-            except Exception as e:  # already ended, the network: it is forgotten either way
-                print(f"companion: logout: {type(e).__name__}", file=sys.stderr)
-        for path in [self.path, *self.dir.glob("role-*.json")]:
-            path.unlink(missing_ok=True)
-        return done
+        """
+        The token invalidated (it and its refresh token stop working), then
+        forgotten. True if it was. Under the lock, so a refresh in flight
+        cannot write the token back once it is gone.
+        """
+        handle = self._locked()
+        try:
+            cache = self.read()
+            done = False
+            if cache:
+                try:
+                    self._client("sso", cache["region"]).logout(accessToken=cache["accessToken"])
+                    done = True
+                except Exception as e:  # already ended, the network: it is forgotten either way
+                    print(f"companion: logout: {type(e).__name__}", file=sys.stderr)
+            for path in [self.path, *self.dir.glob("role-*.json")]:
+                path.unlink(missing_ok=True)
+            return done
+        finally:
+            handle.close()
 
 
 def caller_arn(credentials: dict[str, Any], region: str) -> str:

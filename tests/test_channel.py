@@ -114,6 +114,12 @@ class TestUntrusted:
         assert "is[.]gd" in text and "10[.]0[.]0[.]1" in text and "main[.]py" in text
         assert "/approve" not in text and "/y" not in text and "\u2215approve" in text
 
+    def test_any_scripts_domain_and_a_command_after_a_bracket_or_quote(self):
+        text = untrusted('see evil.\u0440\u0444 (/revoke) "/stop" [/approve r1] but src/app stays')
+        assert "evil[.]\u0440\u0444" in text
+        assert "/revoke" not in text and "/stop" not in text and "/approve" not in text
+        assert "src/app" in text
+
     def test_control_and_direction_characters_removed(self):
         assert untrusted("a\u202eb\x1bc\u200bd") == "│ abcd"
 
@@ -123,6 +129,11 @@ class TestUntrusted:
 
     def test_message_fits_one_telegram_message(self):
         assert len(message("a" * 3000, "b" * 3000)) <= MAX_MESSAGE_CHARS
+
+    def test_message_length_is_telegrams_utf16_count(self):
+        text = message("\U0001f600" * 3000)  # each one two UTF-16 units
+        assert len(text.encode("utf-16-le")) // 2 <= MAX_MESSAGE_CHARS and text.endswith("[... cut]")
+        assert message("\U0001f600" * 10) == "\U0001f600" * 10
 
 
 class TestTelegram:
@@ -293,7 +304,26 @@ class TestForwarder:
         sent = [params["text"] for method, params in fake.calls if method == "sendMessage"]
         assert len(sent) == 2
         assert "proj" in sent[0] and "evil[.]com" in sent[0] and "deleted a bucket" in sent[0]
-        assert "req-3" in sent[1] and "on your computer" in sent[1]
+        assert "A permission request is waiting" in sent[1] and "on your computer" in sent[1]
+
+    def test_many_request_files_make_one_message_a_pass(self, tmp_path):
+        requests = tmp_path / "requests"
+        requests.mkdir()
+        fake = FakeTelegram()
+        forwarder = NotificationForwarder(TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING),
+                                          tmp_path / "notifications.jsonl", "s1", requests, "/w/proj")
+        for number in range(60):
+            (requests / f"req-{number}.json").write_text("{}")
+        (requests / "req-x.json").write_text("{}")  # not a request's name
+        forwarder.run_once()
+        forwarder.run_once()
+        (requests / "req-0.json").unlink()
+        (requests / "req-100.json").write_text("{}")
+        forwarder.run_once()
+        sent = [params["text"] for method, params in fake.calls if method == "sendMessage"]
+        assert len(sent) == 2 and "60 permission requests are waiting" in sent[0]
+        assert "A permission request is waiting" in sent[1]
+        assert len(forwarder._requests) == 60  # what is listed now, not every name ever seen
 
 
 def test_telegram_voice_messages():

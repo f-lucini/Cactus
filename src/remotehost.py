@@ -38,6 +38,7 @@ instance, as a systemd unit, from start to shutdown:
 import hashlib
 import json
 import os
+import posixpath
 import queue
 import re
 import shutil
@@ -85,11 +86,20 @@ PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
 ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 
-# remote.agent_permissions: ask. The tools never asked about: they read, edit files (what `edits` lets
-# through anyway), plan or follow a subagent, whose own calls come through here too.
+# remote.agent_permissions: ask. The tools not asked about: they read, edit the folder's files (what `edits`
+# lets through anyway; EDIT_TOOLS below for the files that are asked about), plan or follow a subagent, whose
+# own calls come through here too.
 SAFE_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit",
               "TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "BashOutput", "KillShell",
               "apply_patch", "update_plan", "view_image"}
+# The tools among them that write files, and where their input names the file (apply_patch: its patch's
+# file lines). Such a call is asked about after all when it writes outside the folder (the agent's home among
+# it, where Codex reads a config that can run commands) or the agent's settings in the folder: both can run
+# commands later, outside any tool call, so nobody would be asked about them.
+EDIT_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+              "apply_patch": ""}
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.MULTILINE)
+SETTINGS_NAMES = {".codex", ".claude", ".git", ".mcp.json", ".vscode", ".devcontainer"}
 # The shell tools, whose command is what the user is shown. "Always" allows the tool (every command) for the
 # rest of the session: asking about each exact command again was more than anyone answers on a phone.
 SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
@@ -100,6 +110,9 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                                               "device"}})
 ASK_SHOWN_CHARS = 1500
 ASK_ID = re.compile(r"^t(\d{1,6})$")
+# A request's reason and its expected calls, each, as the phone shows them: after what an answer applies to,
+# so the agent's own words cannot push that out of the message.
+SUMMARY_TEXT_CHARS = 300
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
@@ -164,7 +177,9 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
     - Claude Code: file edits without asking (`edits`, plus cactus-perm), or
       every tool (`all`).
     - Codex: full access in the container, as in a local session (its
-      requirements, agents.py); it never asks.
+      requirements, agents.py); it never asks, so `edits` is refused for
+      it before the start (remote.py): `ask` holds its calls through the
+      hooks, `all` does not.
     - Kiro's CLI: read and write tools trusted (`edits`), or every tool;
       resumes the last conversation of the folder.
     - Cursor's CLI: proposes changes (`edits`), or applies them and runs
@@ -282,6 +297,7 @@ class ToolAsk:
     always: str  # what "always" allows: the tool
     since: float = 0.0
     message_id: Optional[str] = None
+    whole: bool = True  # shown in full: otherwise it can only be denied from the mobile device
 
 
 def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
@@ -300,20 +316,69 @@ def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
     return raw, tool
 
 
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
+
+
+def edit_targets(event: dict[str, Any]) -> Optional[list[str]]:
+    """The files a file-writing tool call writes, as its input names them; None when that cannot be told."""
+    if event.get("tool_input_clipped"):
+        return None
+    tool = str(event.get("tool_name", ""))
+    try:
+        data = json.loads(str(event.get("tool_input", "")))
+    except (ValueError, RecursionError):
+        return None
+    if EDIT_TOOLS.get(tool):
+        path = data.get(EDIT_TOOLS[tool]) if isinstance(data, dict) else None
+        return [path] if isinstance(path, str) and path else None
+    found = [match.group(1) for text in _strings(data) for match in PATCH_FILE.finditer(text)]
+    return found or None
+
+
+def writes_beyond(path: str, folder: str) -> bool:
+    """Whether a file a tool writes is outside `folder` (the container's) or among the agent's settings in it."""
+    if path.startswith("~") or "\0" in path:
+        return True
+    full = posixpath.normpath(posixpath.join(folder, path))
+    if not full.startswith(folder.rstrip("/") + "/"):
+        return True
+    return any(part in SETTINGS_NAMES for part in full[len(folder.rstrip("/")) + 1:].split("/"))
+
+
 def tool_label(tool: str) -> str:
     """A tool's name on a button: the container chose it, so letters, digits and _.:- only."""
     return re.sub(r"[^\w.:-]", "", tool)[:30] or "this tool"
 
 
-def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str], removing: list[str]) -> str:
-    """
-    A permission request as a phone shows it: the whole request (what an
-    answer applies to), one statement per line, without the terminal's
-    frame. All of it is the agent's text, shown as such by the caller.
-    """
-    lines = [f"Profile {request.profile} (account {account})", f"Why: {request.reason}"]
+def _short(text: str) -> str:
+    return text if len(text) <= SUMMARY_TEXT_CHARS else text[:SUMMARY_TEXT_CHARS].rstrip() + " [... cut]"
+
+
+def _explained(request: Any) -> str:
+    """The agent's reason and expected calls, each cut to SUMMARY_TEXT_CHARS."""
+    lines = [f"Why: {_short(request.reason)}"]
     if request.expected_calls:
-        lines.append("Calls: " + "; ".join(request.expected_calls))
+        lines.append("Calls: " + _short("; ".join(request.expected_calls)))
+    return "\n".join(lines)
+
+
+def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str],
+                  removing: list[str]) -> tuple[str, str]:
+    """
+    A permission request as a phone shows it, without the terminal's frame,
+    in two parts: what an answer applies to (the profile, one statement per
+    line, what it gives back) with the warnings and the checks' findings,
+    which must be shown whole for it to be approved there; then the
+    agent's reason and calls, cut. All of it is the agent's text, shown as
+    such by the caller.
+    """
+    lines = [f"Profile {request.profile} (account {account})"]
+
     def listed(statement: dict[str, Any], key: str) -> str:
         value = statement.get(key, statement.get("Not" + key, ""))
         return ", ".join(value) if isinstance(value, list) else str(value)
@@ -324,15 +389,18 @@ def phone_summary(request: Any, account: str, warnings: list[str], analyzer: lis
             line += " if " + json.dumps(statement["Condition"], separators=(",", ":"))
         lines.append(line)
     lines += [f"Gives back: {r}" for r in removing] + [f"! {w}" for w in warnings] + [f"* {a}" for a in analyzer]
-    return "\n".join(lines)
+    return "\n".join(lines), _explained(request)
 
 
-def phone_network_summary(request: Any, warnings: list[str]) -> str:
-    """A network request as a phone shows it: why, and the hosts (HTTPS)."""
-    lines = [f"Why: {request.reason}", "Hosts (HTTPS): " + ", ".join(request.hosts)]
-    if request.expected_calls:
-        lines.append("Calls: " + "; ".join(request.expected_calls))
-    return "\n".join(lines + [f"! {w}" for w in warnings])
+def phone_network_summary(request: Any, warnings: list[str]) -> tuple[str, str]:
+    """A network request as a phone shows it: the hosts (HTTPS) and the warnings, then why, as phone_summary."""
+    lines = ["Hosts (HTTPS): " + ", ".join(request.hosts)] + [f"! {w}" for w in warnings]
+    return "\n".join(lines), _explained(request)
+
+
+def first_warning(warnings: list[str], notes: list[str]) -> str:
+    """The warning a request's header shows: the checks' own before the notes on how it was written."""
+    return next((w for w in warnings if w not in notes), warnings[0] if warnings else "")
 
 
 @dataclass
@@ -342,12 +410,27 @@ class Pending:
     incoming: Any
     kind: str  # "aws" or "network"
     tier: str  # "low" or "high"
-    summary: str
+    summary: str  # what an answer applies to: approved only when the chat shows all of it
     checks: Any = None
     message_id: Optional[str] = None
     reason: str = ""
     digest: str = ""
     alias: str = ""  # r<n>: what the chat calls it
+    explained: str = ""  # the agent's reason and calls, cut
+    whole: bool = True  # the summary shown in full: otherwise it can only be denied here
+
+
+def _attempt(action: Callable[[], Any]) -> Any:
+    """
+    One step of a session's end, whose failure is printed and stops none
+    of the steps after it (the secrets wiped, the state, the shutdown).
+    None when it failed.
+    """
+    try:
+        return action()
+    except Exception:
+        traceback.print_exc()
+        return None
 
 
 def _eof(_prompt: str) -> str:
@@ -465,6 +548,11 @@ class RemoteHost:
         return self.config.channel.totp_on(self.store.totp_seed() is not None)
 
     @property
+    def container_folder(self) -> str:
+        """The folder as the container sees it: where the agent works."""
+        return f"/workspaces/{self.workspace.name}"
+
+    @property
     def channel_user(self) -> Optional[str]:
         return self.messenger.pairing.user if self.messenger else None
 
@@ -578,13 +666,24 @@ class RemoteHost:
             self.thread_id = handoff["thread_id"]
 
     def remove_logins(self) -> None:
+        """
+        The agents' logins out of their homes, which the container writes:
+        whatever it left at those paths (a directory, a link) goes too, a
+        link never followed, and one that cannot be removed is said, not fatal.
+        """
         from .devcontainer import workspace_hash
 
         ws_hash = workspace_hash(str(self.workspace))
         for agent in self.config.agent_records:
             for path in (self.layout.agent_auth(agent) / agent.login_file,
                          self.layout.agent_data_dir(ws_hash, agent) / agent.login_file):
-                path.unlink(missing_ok=True)
+                try:
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path)  # links inside are removed, not followed
+                    else:
+                        path.unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"logins: {path.name}: {e}", flush=True)
 
     def reply_context(self) -> list[str]:
         """
@@ -746,6 +845,8 @@ class RemoteHost:
         elif answer.lower().lstrip("/") in ("deny", "no", "n"):
             self.answer(request_id, approve=False, code=None)
         else:
+            if answer.isdigit():
+                self.forget_code(event.message_id)  # a code mistyped is still most of one
             self.send(f"{self.sent[request_id].alias}: reply with a code from your authenticator app to approve it, "
                       f"or deny it.")
         return True
@@ -822,31 +923,52 @@ class RemoteHost:
         """
         tool = str(event.get("tool_name", ""))
         shown, always = tool_detail(event)
-        if tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
+        if tool in EDIT_TOOLS:
+            targets = edit_targets(event)
+            if targets is not None and not any(writes_beyond(t, self.container_folder) for t in targets):
+                return None
+            shown = (f"Writes {', '.join(targets)}" if targets else "Writes files cactus cannot tell") + \
+                f" (outside the folder, or the agent's settings):\n{shown}"
+        elif tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
             return None
         if always in self.always:
             return ("allow", self.allow_text())
         if self.messenger is None:
             return ("deny", "nobody can be asked about this call (the session has no channel), so it was not run.")
-        self.events.put(("ask", (record_id, tool, shown, always)))
+        # The journal clips a long call's input: what the user would see is then not the whole call.
+        self.events.put(("ask", (record_id, tool, shown, always, bool(event.get("tool_input_clipped")))))
         return ("hold", "")
 
-    def on_ask(self, payload: tuple[str, str, str, str]) -> None:
-        record_id, tool, shown, always = payload
+    def on_ask(self, payload: tuple[str, str, str, str, bool]) -> None:
+        record_id, tool, shown, always, clipped = payload
         self._ask_count += 1
         ask = ToolAsk(self._ask_count, record_id, tool, shown, always, since=time.monotonic())
         self.asks[ask.number] = ask
         label = f"t{ask.number}"
-        buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
-                   (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))),
-                   ("Deny", self.buttons.issue("tool-deny", str(ask.number)))]
+        title, shown_text = f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS)
         commands = "" if self.buttons_shown else \
             f"/allow {label}, /always {label} (every {tool_label(tool)} call), /deny {label}. "
-        ask.message_id = self.send(message(
-            f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS),
-            f"{commands}No answer in {ASK_SECONDS // 60} min: denied."), buttons)
+        text = message(title, shown_text, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.")
+        # Allowed only as shown: a call cut here (or clipped by the journal) can only be denied.
+        ask.whole = not clipped and untrusted(shown, sys.maxsize) in text
+        deny = ("Deny", self.buttons.issue("tool-deny", str(ask.number)))
+        if ask.whole:
+            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
+                       (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))), deny]
+        else:
+            buttons = [deny]
+            text = message(title, shown_text,
+                           "Too long to show here in full, so it cannot be allowed from the mobile device: "
+                           + ("deny it" if self.buttons_shown else f"/deny {label}")
+                           + f", or leave it: no answer in {ASK_SECONDS // 60} min, denied.")
+        ask.message_id = self.send(text, buttons)
 
     def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
+        waiting = self.asks.get(number)
+        if waiting is not None and verdict != "deny" and not waiting.whole:
+            self.send(f"t{number} is too long to show here in full: it cannot be allowed from the mobile device, "
+                      f"only denied.")
+            return
         ask = self.asks.pop(number, None)
         if ask is None or self.session is None or getattr(self.session, "journal", None) is None:
             self.send(f"No tool call t{number} is waiting.")
@@ -1047,7 +1169,7 @@ class RemoteHost:
         if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
             # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
             text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
-        workdir = f"/workspaces/{self.workspace.name}"
+        workdir = self.container_folder
         command = agent_command(self.agent, self.container or "", workdir, self.thread_id, self.permissions,
                                 self.config.models.get(self.agent), text)
         timeout = (self.ends_by - _now()).total_seconds()
@@ -1160,9 +1282,9 @@ class RemoteHost:
             if kind == TYPE_NETWORK:
                 request = session.prepare_network_request(incoming)
                 warnings = check_network_request(request)
-                return Pending(incoming, "network", "high" if warnings else "low",
-                               phone_network_summary(request, warnings),
-                               reason=warnings[0] if warnings else "", digest=digest)
+                summary, explained = phone_network_summary(request, warnings)
+                return Pending(incoming, "network", "high" if warnings else "low", summary,
+                               reason=first_warning(warnings, request.notes), digest=digest, explained=explained)
             request, state, removed, _candidate = session.prepare_request(incoming)
         except (RequestError, PolicyError):
             session._handle_request(incoming, _eof)  # returned to the agent as it cannot be applied
@@ -1172,15 +1294,15 @@ class RemoteHost:
         # Low risk needs the checks to have run and found nothing: with them off, nothing vouches for it.
         risky = warnings or not session.checks_enabled or not checks.clean or checks.errors
         if warnings:
-            reason = warnings[0]
+            reason = first_warning(warnings, request.notes)
         elif not session.checks_enabled:
             reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
         else:
             reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
-        summary = phone_summary(request, state.account_id, warnings, checks.describe(),
-                                [describe_grant(g) for g in removed])
+        summary, explained = phone_summary(request, state.account_id, warnings, checks.describe(),
+                                           [describe_grant(g) for g in removed])
         return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
-                       digest=digest)
+                       digest=digest, explained=explained)
 
     def show(self, pending: Pending) -> None:
         request_id = pending.incoming.id
@@ -1203,20 +1325,49 @@ class RemoteHost:
             buttons = [("Deny", deny)]
         if pending.tier == "high" and not self.buttons_shown:
             head += f"\n/deny {pending.alias}"
-        pending.message_id = self.send(message(head, "Asked by the agent:\n" + untrusted(pending.summary)), buttons)
+        body = "Asked by the agent:\n" + untrusted("\n".join(p for p in (pending.summary, pending.explained) if p))
+        text = message(head, body)
+        # Approved only as shown: when the message cannot carry every statement (or host) and warning, the
+        # agent may have made it so, and it can only be denied here.
+        pending.whole = untrusted(pending.summary, sys.maxsize) in text
+        if not pending.whole:
+            self.buttons.revoke(request_id)
+            deny = self.buttons.issue("deny", request_id)
+            buttons = [("Deny", deny)]
+            head = (f"{pending.alias} · {what}: too long to show here in full, so it cannot be approved from the "
+                    f"mobile device. Deny it (the agent can ask for less), or leave it waiting."
+                    + ("" if self.buttons_shown else f"\n/deny {pending.alias}"))
+            text = message(head, body)
+        pending.message_id = self.send(text, buttons)
 
-    def check_code(self, code: Optional[str], message_id: Optional[str]) -> bool:
-        seed = self.store.totp_seed()
+    def forget_code(self, message_id: Optional[str]) -> None:
+        """
+        A message that carries a code, deleted whatever becomes of it (a
+        request unknown, low risk or not approvable here): the authenticator's
+        seed is the same for every remote session, each of which remembers
+        only the codes it took itself.
+        """
         messenger = self.messenger
-        if message_id and messenger and code:
-            self._quietly(lambda: messenger.delete(message_id))  # the code does not stay in the chat
-        if not seed or not code:
-            return False
-        step = totp.verify(seed, code, self.store.totp_last_step())
-        if step is None:
-            return False
-        self.store.save_totp_step(step)
-        return True
+        if message_id and messenger:
+            self._quietly(lambda: messenger.delete(message_id))
+
+    def check_code(self, code: str) -> str:
+        """
+        "ok" (taken: not again in this session), "used" (right, but its time
+        step was taken already: not a wrong code, the next one will do), or
+        "wrong".
+        """
+        seed = self.store.totp_seed()
+        if not seed:
+            return "wrong"
+        last = self.store.totp_last_step()
+        step = totp.verify(seed, code, last)
+        if step is not None:
+            self.store.save_totp_step(step)
+            return "ok"
+        if last is not None and (earlier := totp.verify(seed, code)) is not None and earlier <= last:
+            return "used"
+        return "wrong"
 
     def request_of(self, name: str) -> Optional[str]:
         """The waiting request a name means: its alias (r1), or its own id (with or without req-)."""
@@ -1227,12 +1378,18 @@ class RemoteHost:
         return found.group(1) if found and found.group(1) in self.sent else None
 
     def answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
+        if code:
+            self.forget_code(message_id)  # the code does not stay in the chat, whatever the answer
         request_id = self.request_of(name)
         if request_id is None:
             self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
             return
         pending = self.sent[request_id]
         used_code = False
+        if approve and not pending.whole:
+            self.send(f"{pending.alias} is too long to show here in full: it cannot be approved from the mobile "
+                      f"device, only denied.")
+            return
         if approve and pending.tier == "high":
             if not self.totp_on:
                 self.send(f"{pending.alias} is high risk: it cannot be approved from the mobile device.")
@@ -1241,11 +1398,21 @@ class RemoteHost:
                 self.send(f"{pending.alias} is high risk, and this session takes no more codes after "
                           f"{MAX_CODE_FAILURES} wrong ones: /deny it, or answer it at your computer.")
                 return
-            if not self.check_code(code, message_id):
+            if not code or not CODE.match(code):
+                # Not a try at a code: a slip, not counted against the session.
+                self.send(f"{pending.alias} is high risk: approve it with a code from your authenticator app, "
+                          f"in reply to its message (or /approve {pending.alias} <code>).")
+                return
+            verdict = self.check_code(code)
+            if verdict == "used":
+                self.send("That code was already used: nothing was approved. Wait for the next one in your "
+                          "authenticator app (a new one every 30 seconds).")
+                return
+            if verdict != "ok":
                 self.code_failures += 1
                 self.log_decision(action="wrong-code", request=request_id, channel_user=self.channel_user)
                 left = MAX_CODE_FAILURES - self.code_failures
-                self.send("That code is wrong, expired or already used: nothing was approved."
+                self.send("That code is wrong or expired: nothing was approved."
                           + (f" {left} more wrong codes and this session takes none." if left else
                              " This session takes no more codes: if you did not type them, someone else holds "
                              "this chat; /revoke takes the session's AWS access away."))
@@ -1338,9 +1505,14 @@ class RemoteHost:
         return result.commit, result.secrets + result.too_large
 
     def wipe_secrets(self) -> None:
-        self.remove_logins()
+        """
+        Each step on its own, so none stops the others: the mobile sign-in
+        logged out first (it reaches the user's accounts), the logins, then
+        the memory-only directory.
+        """
         if self.tokens is not None:
-            self.tokens.logout()  # the mobile sign-in ends with the session
+            _attempt(self.tokens.logout)  # the mobile sign-in ends with the session
+        _attempt(self.remove_logins)
         shutil.rmtree(self.secrets, ignore_errors=True)
 
     def finish(self, reason: str, shutdown: bool = True) -> None:
@@ -1355,15 +1527,16 @@ class RemoteHost:
                 self.session.stop()
         except Exception:
             traceback.print_exc()
-        result, left_out = self.commit_result()
+        # Whatever fails on the way, the secrets go, the state says "ended" and the instance stops.
+        result, left_out = _attempt(self.commit_result) or (None, [])
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
-        self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
-                  + ("Its work is on its way to your computer." if not shutdown else
-                     "Its work waits on the instance, stopped: Bring back from your computer."))
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
+                                   + ("Its work is on its way to your computer." if not shutdown else
+                                      "Its work waits on the instance, stopped: Bring back from your computer.")))
         self.wipe_secrets()
-        self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
-                         last_reply=self.last_reply[:4000])
+        _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
+                                          last_reply=self.last_reply[:4000]))
         if shutdown:
             self.shutdown()
 
@@ -1376,11 +1549,11 @@ class RemoteHost:
         except Exception:
             traceback.print_exc()
         # Whatever the agent did before the failure is kept, to be brought back.
-        result, left_out = self.commit_result() if self.workspace.is_dir() else (None, [])
-        self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance stops; what was done "
-                  f"comes back with Bring back.")  # before "failed", as in finish
+        result, left_out = (_attempt(self.commit_result) if self.workspace.is_dir() else None) or (None, [])
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance "
+                                   f"stops; what was done comes back with Bring back."))  # before "failed", as in finish
         self.wipe_secrets()
-        self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50])
+        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
         self.shutdown()
 
     def shutdown(self) -> None:
@@ -1407,7 +1580,7 @@ def finalize(bundle: Path) -> int:
         previous = json.loads((host.root / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    result, left_out = host.commit_result() if host.workspace.is_dir() else (None, [])
+    result, left_out = (_attempt(host.commit_result) if host.workspace.is_dir() else None) or (None, [])
     host.wipe_secrets()
     record = {"status": "ended", "time": _now().isoformat(timespec="seconds"),
               "reason": "the session's process stopped before its end (a reboot, an interruption, a crash)",

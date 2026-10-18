@@ -38,7 +38,9 @@ instance's memory-only file system for as long as it runs, and the
 authenticator's seed.
 """
 
+import itertools
 import json
+import os
 import re
 import secrets
 import threading
@@ -59,16 +61,18 @@ MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
 MAX_BUTTON_DATA_BYTES = 64
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
+MAX_REQUEST_ENTRIES = 1000  # a local session's request directory, looked at by the notifications
 
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 # What a messaging app turns into a link or a tappable command: a scheme, any
 # name with a dot before letters (every top-level domain, short-link services
 # included: file names become main[.]py, the price of never missing one), an
-# IP address, and a word that starts with a slash (Telegram's /commands).
+# IP address, and a slash that starts a word (Telegram's /commands, also after a bracket or a quote).
+# Letters are any script's: a top-level domain need not be ASCII.
 _SCHEME = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15})://")
-_DOMAIN_DOT = re.compile(r"(?i)([a-z0-9-])\.(?=[a-z])")
+_DOMAIN_DOT = re.compile(r"([\w-])\.(?=[^\W\d_])")
 _IP_DOT = re.compile(r"(\d)\.(?=\d)")
-_COMMAND = re.compile(r"(^|\s)/(?=[A-Za-z])")
+_COMMAND = re.compile(r"(?<![\w/])/(?=[A-Za-z])")
 _MENTION = re.compile(r"(?<![\w@])@(\w)")
 # What a credential looks like when an agent prints one: masked before it
 # leaves, whatever the agent was told (the managed instructions ask it not to).
@@ -146,7 +150,7 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
     cleaned = _SCHEME.sub(r"\1[:]//", cleaned)
     cleaned = _DOMAIN_DOT.sub(r"\1[.]", cleaned)
     cleaned = _IP_DOT.sub(r"\1[.]", cleaned)
-    cleaned = _COMMAND.sub("\\1\u2215", cleaned)  # a division slash: reads as one, is not a command
+    cleaned = _COMMAND.sub("\u2215", cleaned)  # a division slash: reads as one, is not a command
     cleaned = _MENTION.sub("@\u200c\\1", cleaned)  # a zero-width non-joiner: no mention, still readable
     if len(cleaned) > limit:
         cleaned = cleaned[:limit].rstrip() + "\n[... cut]"
@@ -155,10 +159,18 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
 
 
 def message(*parts: str) -> str:
-    """The host's own text, its parts one per paragraph, within one message."""
+    """
+    The host's own text, its parts one per paragraph, within one message.
+    Its length as Telegram counts it: in UTF-16 units, where an emoji or a
+    letter outside the basic plane takes two.
+    """
     text = "\n\n".join(p for p in parts if p)
+    encoded = text.encode("utf-16-le", errors="surrogatepass")
+    if len(encoded) // 2 <= MAX_MESSAGE_CHARS:
+        return text
     cut = "\n[... cut]"
-    return text if len(text) <= MAX_MESSAGE_CHARS else text[:MAX_MESSAGE_CHARS - len(cut)] + cut
+    kept = encoded[:(MAX_MESSAGE_CHARS - len(cut)) * 2].decode("utf-16-le", errors="ignore")  # no half a pair
+    return kept + cut
 
 
 # --- what comes back -------------------------------------------------------------
@@ -412,7 +424,7 @@ class NotificationForwarder:
         self._requests_dir, self._workspace = requests_dir, workspace
         self._interval = interval
         self._seen: set[str] = set(self._notification_ids())
-        self._requests: set[str] = set(self._request_names())
+        self._requests: set[str] = self._request_names()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.failures = 0
@@ -434,11 +446,22 @@ class NotificationForwarder:
     def _notification_ids(self) -> list[str]:
         return [str(r.get("id")) for r in self._records()]
 
-    def _request_names(self) -> list[str]:
+    def _request_names(self) -> set[str]:
+        """
+        The request files waiting now. The container writes that directory,
+        so the listing is bounded (MAX_REQUEST_ENTRIES looked at) and only
+        names a request has count.
+        """
+        from .permissions import REQUEST_NAME
+
         directory = self._requests_dir
         if directory is None or not directory.is_dir():
-            return []
-        return sorted(p.name for p in directory.iterdir() if re.match(r"^req-\d{1,20}\.json$", p.name))[:50]
+            return set()
+        try:
+            with os.scandir(directory) as entries:
+                return {e.name for e in itertools.islice(entries, MAX_REQUEST_ENTRIES) if REQUEST_NAME.match(e.name)}
+        except OSError:
+            return set()
 
     def pending(self) -> list[str]:
         """The texts not sent yet; marks them sent."""
@@ -451,12 +474,15 @@ class NotificationForwarder:
             texts.append(message(f"cactus · {Path(self._workspace).name} · {str(record.get('severity', 'info'))}",
                                  untrusted(str(record.get("title", "")), 300),
                                  untrusted("\n".join(reasons), 900) if reasons else ""))
-        for name in self._request_names():
-            if name not in self._requests:
-                self._requests.add(name)
-                texts.append(message(f"cactus · {Path(self._workspace).name}",
-                                     f"A permission request ({name[:-5]}) is waiting for your answer on your "
-                                     f"computer."))
+        # One line a pass, however many new names the container made: the phone is not the container's to
+        # flood. Those seen are the ones listed now, so the set stays as small as the listing.
+        names = self._request_names()
+        new = len(names - self._requests)
+        self._requests = names
+        if new:
+            texts.append(message(f"cactus · {Path(self._workspace).name}",
+                                 "A permission request is waiting for your answer on your computer." if new == 1 else
+                                 f"{new} permission requests are waiting for your answer on your computer."))
         return texts
 
     def run_once(self) -> None:

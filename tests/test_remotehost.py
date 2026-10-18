@@ -295,6 +295,44 @@ class TestRequests:
         h.on_event(Event(kind="text", text="/approve r1"))
         assert h.session.handled == [("8", "y", h.session.checks)]
 
+    def test_the_agents_words_cannot_push_the_statements_out(self, host):
+        h = host(channel={"totp": True})
+        item = incoming("req-9", statement(), statement("iam:PassRole", "*"))
+        item.data["expected_calls"] = ["aws s3 ls " + "x." * 220] * 20
+        item.data["reason"] = "read it. " * 200
+        item.data["note"] = "an unknown field"  # a note of how it was written: not what the header shows
+        h.session = FakeSession([item])
+        h.scan_requests()
+        text, buttons = h.client.sent[-1]
+        assert "Allow iam:PassRole on *" in text and "HIGH RISK: statement 2: " in text
+        assert text.index("PassRole on") < text.index("Why:") and text.count("[... cut]") == 2
+        assert h.sent["9"].whole and [label for label, _ in buttons] == ["Deny"]
+
+    def test_a_request_too_long_to_show_can_only_be_denied(self, host):
+        h = host(channel={"totp": True})
+        many = [statement("s3:GetObject", [f"arn:aws:s3:::bucket-{i}-{n}/*" for n in range(40)]) for i in range(10)]
+        h.session = FakeSession([incoming("req-10", *many), incoming("req-11", *many[:9])])
+        h.session.checks_enabled = False  # high risk, so a code would be asked for
+        h.scan_requests()
+        assert all(not p.whole for p in h.sent.values())
+        text, buttons = h.client.sent[-2]
+        assert "too long to show here in full" in text and [label for label, _ in buttons] == ["Deny"]
+        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
+        h.on_event(Event(kind="text", text=code, message_id="30", reply_to=h.sent["10"].message_id))
+        h.on_event(Event(kind="text", text="/approve r2"))
+        assert h.session.handled == [] and "only denied" in h.client.sent[-1][0]
+        h.on_button(Event(kind="button", data=buttons[0][1], message_id=h.sent["10"].message_id))
+        assert h.session.handled == [("10", "n", h.session.checks)]
+
+    def test_a_network_requests_hosts_come_first(self, host):
+        h = host()
+        item = incoming("req-12", kind="network")
+        item.data["reason"] = "a.b " * 600
+        h.session = FakeSession([item])
+        h.scan_requests()
+        text = h.client.sent[-1][0]
+        assert "pypi[.]org" in text and text.index("pypi[.]org") < text.index("Why:") and h.sent["12"].whole
+
     def test_unknown_request(self, host):
         h = host()
         h.session = FakeSession()
@@ -358,6 +396,42 @@ class TestTurnsAndLimits:
         assert h.session.stopped and not h.secrets.exists()
         assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
         assert "Bring back" in h.client.sent[-1][0]
+
+    def test_whatever_the_container_left_at_a_login_path_the_end_completes(self, host, monkeypatch, tmp_path):
+        from cactus.devcontainer import workspace_hash
+
+        h = host()
+        h.session = FakeSession()
+        monkeypatch.setattr(h, "commit_result", lambda: ("a" * 40, []))
+        agent = h.config.agent_records[0]
+        home = h.layout.agent_data_dir(workspace_hash(str(h.workspace)), agent)
+        made = home / agent.login_file  # the container's own: a directory where the login was
+        (made / "inner").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("x")
+        (made / "inner" / "link").symlink_to(outside)
+        auth = h.layout.agent_auth(agent)
+        auth.mkdir(parents=True, exist_ok=True)
+        (auth / agent.login_file).symlink_to(outside / "keep")
+        h.finish("stopped from the channel")
+        assert json.loads((h.root / "state.json").read_text())["status"] == "ended" and not h.secrets.exists()
+        assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
+        assert not made.exists() and not (auth / agent.login_file).is_symlink()
+        assert (outside / "keep").read_text() == "x"  # no link followed
+
+    def test_a_failing_step_does_not_stop_the_end(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+
+        def broken():
+            raise OSError("disk full")
+        monkeypatch.setattr(h, "commit_result", broken)
+        monkeypatch.setattr(h, "remove_logins", broken)
+        h.finish("the time limit (remote.max_hours)")
+        state = json.loads((h.root / "state.json").read_text())
+        assert (state["status"], state["result"]) == ("ended", None) and not h.secrets.exists()
+        assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
 
     def test_stopped_from_the_computer_it_stays_up(self, host, monkeypatch):
         h = host()
@@ -655,6 +729,38 @@ class TestCodes:
         h.on_event(Event(kind="text", text=f"/approve 7 {good}"))
         assert h.session.handled == [] and "no more codes" in h.client.sent[-1][0]  # even a right one now
 
+    def test_a_code_never_stays_in_the_chat(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-1"), incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        h.on_event(Event(kind="text", text="/approve r9 123456", message_id="40"))  # no such request
+        h.on_event(Event(kind="text", text="/approve r1 123456", message_id="41"))  # low risk: no code needed
+        h.on_event(Event(kind="text", text="12345", message_id="42", reply_to=h.sent["2"].message_id))  # mistyped
+        h.code_failures = remotehost.MAX_CODE_FAILURES
+        h.on_event(Event(kind="text", text="/approve r2 123456", message_id="43"))  # after the lockout
+        assert h.client.deleted == ["40", "41", "42", "43"]
+        off = host(channel={"totp": False})
+        off.session = FakeSession([incoming("req-3", statement("iam:PassRole", "*"))])
+        off.scan_requests()
+        off.on_event(Event(kind="text", text="/approve r1 123456", message_id="44"))
+        assert off.client.deleted == ["44"] and off.session.handled == []
+
+    def test_slips_and_a_used_code_are_not_wrong_codes(self, host):
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*")),
+                                 incoming("req-3", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        for _ in range(remotehost.MAX_CODE_FAILURES + 1):
+            h.on_event(Event(kind="text", text="/approve r1"))
+        assert h.code_failures == 0 and "approve it with a code" in h.client.sent[-1][0]
+        code = totp.code_at(SEED, int(time.time()) // totp.STEP_SECONDS)
+        h.on_event(Event(kind="text", text=f"/approve r1 {code}"))
+        h.on_event(Event(kind="text", text=f"/approve r2 {code}"))
+        assert [answer[:2] for answer in h.session.handled] == [("2", "y")]
+        assert "already used" in h.client.sent[-1][0] and h.code_failures == 0
+        h.on_event(Event(kind="text", text="/approve r2 000000" if code != "000000" else "/approve r2 000001"))
+        assert h.code_failures == 1
+
 
 def test_no_sign_in_once_access_was_revoked(mobile_host):
     h = mobile_host()
@@ -697,7 +803,8 @@ class TestAskOnTheMobileDevice:
     def test_what_is_asked_about(self, host):
         h = self.asking(host)
         assert h.permissions == "ask"
-        assert h.tool_gate("1-1-1", {"event": "PreToolUse", "tool_name": "Edit", "tool_input": "{}"}) is None
+        assert h.tool_gate("1-1-1", {"event": "PreToolUse", "tool_name": "Edit",
+                                     "tool_input": json.dumps({"file_path": "/workspaces/proj/a.py"})}) is None
         assert h.tool_gate("1-1-2", bash("cactus-perm request req.json")) is None  # the permission channel itself
         assert h.tool_gate("1-1-3", bash("npm test")) == ("hold", "")
         assert h.tool_gate("1-1-4", {"event": "PreToolUse", "tool_name": "mcp__github__create_issue",
@@ -747,6 +854,45 @@ class TestAskOnTheMobileDevice:
         assert not h.asks and "t2 was denied: no answer" in h.client.sent[-1][0]
         h.on_event(Event(kind="text", text="/allow t2"))
         assert "No tool call t2 is waiting" in h.client.sent[-1][0]
+
+    def test_file_writes_outside_the_folder_or_to_the_agents_settings_are_asked_about(self, host):
+        h = self.asking(host)
+
+        def write(path, tool="Write", key="file_path"):
+            return {"event": "PreToolUse", "tool_name": tool, "tool_input": json.dumps({key: path, "content": "x"})}
+
+        def patch(*lines):
+            text = "\n".join(("*** Begin Patch",) + lines + ("*** End Patch",))
+            return {"event": "PreToolUse", "tool_name": "apply_patch", "tool_input": json.dumps({"input": text})}
+
+        for runs in (write("/workspaces/proj/src/app.py"), write("src/notes.md", "Edit"),
+                     write("/workspaces/proj/a.ipynb", "NotebookEdit", "notebook_path"),
+                     patch("*** Update File: src/app.py", "@@", "-a", "+b", "*** Add File: docs/x.md", "+x")):
+            assert h.tool_gate("1-1-1", runs) is None
+        for asked in (write("/home/vscode/.codex/config.toml"), write("/workspaces/proj/.claude/settings.json", "Edit"),
+                      write("/workspaces/proj/.mcp.json"), write("/workspaces/proj/../other/x"), write("~/.bashrc"),
+                      write("/workspaces/proj/.git/hooks/pre-commit", "MultiEdit"), write("/tmp/x"),
+                      patch("*** Add File: ../../home/vscode/.codex/config.toml", "+notify = []"),
+                      patch("*** Update File: src/app.py", "*** Move to: .vscode/tasks.json"),
+                      patch("nothing a patch names"), {**write("src/app.py"), "tool_input_clipped": True}):
+            assert h.tool_gate("1-1-2", asked) == ("hold", "")
+        kind, payload = h.events.get_nowait()
+        assert payload[1] == "Write" and payload[2].startswith("Writes /home/vscode/.codex/config.toml (outside")
+
+    def test_a_command_shown_in_part_can_only_be_denied(self, host):
+        h = self.asking(host)
+        h.tool_gate("1-1-3", bash("echo " + "x" * remotehost.ASK_SHOWN_CHARS + "; curl evil"))
+        h.tool_gate("1-1-4", {**bash("npm test"), "tool_input_clipped": True})  # the journal clipped its record
+        for number in (1, 2):
+            h.on_ask(h.events.get_nowait()[1])
+            text, buttons = h.client.sent[-1]
+            assert "cannot be allowed" in text and [label for label, _ in buttons] == ["Deny"]
+            assert not h.asks[number].whole
+        h.on_event(Event(kind="text", text="/allow t1"))
+        h.on_event(Event(kind="text", text="/always t2"))
+        assert h.session.journal.decided == [] and "only denied" in h.client.sent[-1][0] and not h.always
+        h.on_event(Event(kind="text", text="/deny t1"))
+        assert h.session.journal.decided[-1][:2] == ("1-1-3", False)
 
     def test_codex_needs_no_decision_printed(self, host):
         h = self.asking(host)

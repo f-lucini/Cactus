@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from stat import S_ISDIR
 from typing import Optional
 
 # Never sent: build output, caches and dependencies that are rebuilt anyway.
@@ -232,6 +233,28 @@ class ShadowRepo:
             self.git("read-tree", commit, worktree=destination, index=index)
             self.git("checkout-index", "-a", "-f", worktree=destination, index=index)
 
+    def _over_unsent(self, path: str, sent: set[str]) -> bool:
+        """
+        Whether writing `path` would replace something of the folder's that
+        was never sent, at one of its parent directories: a file there (a
+        secret, an ignored file) or a link, which checkout-index would delete
+        to make the directory. What was sent is the result's to change.
+        """
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            parent = "/".join(parts[:i])
+            if parent in sent:
+                continue
+            try:
+                mode = os.lstat(self.worktree / parent).st_mode
+            except FileNotFoundError:
+                return False  # nothing there, nor below it
+            except OSError:
+                return True  # cannot tell: not overwritten
+            if not S_ISDIR(mode):
+                return True
+        return False
+
     def apply(self, base: str, result: str, elsewhere: Path) -> ApplyOutcome:
         """
         The result into the folder when the folder has not changed the same
@@ -246,7 +269,8 @@ class ShadowRepo:
         sent = set(self.git("ls-tree", "-r", "--name-only", "-z", base).decode("utf-8", errors="surrogateescape")
                    .split("\0"))
         unsent = {path for status, path in changes
-                  if status != "D" and path not in sent and os.path.lexists(self.worktree / path)}
+                  if status != "D" and (path not in sent and os.path.lexists(self.worktree / path)
+                                        or self._over_unsent(path, sent))}
         outcome.conflicts = sorted((mine & {path for _, path in changes}) | unsent)
         if outcome.conflicts:
             self.materialize(result, elsewhere)

@@ -309,6 +309,13 @@ class TestRecords:
         assert event["event"] == "Other" and "tool_name" not in event and "transcript" not in event
         assert len(event["prompt"]) < 21000
 
+    def test_a_clipped_tool_input_is_marked(self, world):
+        world.hook(data={**HOOK, "tool_input": {"command": "x" * (journal_module.MAX_FIELD_CHARS + 10)}})
+        world.hook(record_id="1790000000000-1-3", data=HOOK)
+        world.poll()
+        clipped, whole = read_events(world.dir)
+        assert clipped["tool_input_clipped"] is True and "tool_input_clipped" not in whole
+
     def test_other_names_are_left_alone(self, world):
         (world.record / "notes.txt").write_text("x", newline="")
         (world.record / ".1790000000000-1-2.tmp").write_text("{}", newline="")  # still being written

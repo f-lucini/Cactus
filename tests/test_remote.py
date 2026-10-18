@@ -958,6 +958,21 @@ def test_the_agent_asks_on_the_mobile_device_when_there_is_one():
     assert agent_permissions_of(chosen) == "edits"
 
 
+def test_codex_has_no_edits_mode():
+    """Codex headless runs every command without asking: edits would be all under another name."""
+    from cactus.remote import agent_permissions_of
+
+    for remote in ({"profile": "sandbox", "agent_permissions": "edits"}, {"profile": "sandbox"}):
+        with pytest.raises(RemoteError, match="edits cannot hold Codex"):
+            agent_permissions_of(Config._from_dict({"agent": "codex", "remote": remote}))
+    for chosen in ("ask", "all"):
+        assert agent_permissions_of(Config._from_dict({"agent": "codex", "channel": {"type": "telegram"},
+                                                       "remote": {"profile": "sandbox",
+                                                                  "agent_permissions": chosen}})) == chosen
+    assert agent_permissions_of(Config._from_dict({"agent": "codex", "channel": {"type": "telegram"},
+                                                   "remote": {"profile": "sandbox"}})) == "ask"
+
+
 class FakePaginator:
     def __init__(self, pages):
         self.pages = pages

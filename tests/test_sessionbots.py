@@ -53,7 +53,7 @@ class FakeTelegram:
         if (bot, method) in self.fail:
             return Response({"ok": False, "description": self.fail[(bot, method)]})
         if method == "getMe":
-            return Response({"ok": True, "result": {"id": {"cactus": 1, "other": 2}.get(bot, 3), "username": f"{bot}_bot",
+            return Response({"ok": True, "result": {"id": {"cactus": 123456789, "other": 987654321}.get(bot, 3), "username": f"{bot}_bot",
                                                     "can_manage_bots": self.management}})
         if method == "getUpdates":
             batch, self.updates[bot] = self.updates.get(bot, []), []
@@ -247,3 +247,18 @@ def test_another_cactus_bot_retires_the_old_ones_first(store, tmp_path, monkeypa
     channel_telegram.begin(store, new_token, opener=telegram)
     assert store.secret(PROVIDER) == new_token and sessionbots.bots(store) == []
     assert telegram.of("b50001", "setMyName")[-1] == {"name": sessionbots.RETIRED_NAME}
+
+
+def test_a_new_token_of_the_same_cactus_bot_keeps_its_session_bots(store, monkeypatch):
+    """The old token, replaced in @BotFather, no longer works: the bot is the same by its token's id."""
+    from cactus import channel_telegram, remote
+
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    new_token = "123456789:" + "R" * 35
+    del telegram.tokens[CACTUS_TOKEN]  # revoked
+    telegram.tokens[new_token] = "cactus"
+    monkeypatch.setattr(remote, "open_ids", lambda layout: {"r1"})
+    channel_telegram.begin(store, new_token, opener=telegram)
+    assert store.secret(PROVIDER) == new_token
+    assert [b.username for b in sessionbots.bots(store)] == ["acme_cactus_s1_bot"]

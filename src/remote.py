@@ -1343,16 +1343,23 @@ def agent_permissions_of(config: Config) -> str:
     """
     `remote.agent_permissions`, or its default: `ask` with a channel, which
     has someone to ask, `edits` without. `ask` needs the agent's hooks, which
-    the editors' own CLIs do not run headless, and a channel.
+    the editors' own CLIs do not run headless, and a channel. Codex has no
+    `edits`: run headless, it either asks nobody and runs everything, or
+    has its calls asked about by cactus (`ask`), so it is refused rather
+    than run as `all` under another name.
     """
     chosen = config.remote.agent_permissions
-    native = remote_agent(config) in NATIVE_CLIS
+    agent = remote_agent(config)
+    native = agent in NATIVE_CLIS
     if chosen == "ask" and (native or not config.channel.enabled):
         raise RemoteError("remote.agent_permissions: ask asks on your mobile device: it needs the channel "
                           "(channel.type), and Claude Code or Codex as the agent")
-    if chosen:
-        return chosen
-    return "ask" if config.channel.enabled and not native else "edits"
+    permissions = chosen or ("ask" if config.channel.enabled and not native else "edits")
+    if permissions == "edits" and agent == "codex":
+        raise RemoteError("remote.agent_permissions: edits cannot hold Codex to file edits in a remote session: "
+                          "choose ask (each other tool call asked on your mobile device, with the channel set up) "
+                          "or all (every tool call runs without asking)")
+    return permissions
 
 
 def mobile_signin_on(config: Config, layout: Layout) -> bool:
