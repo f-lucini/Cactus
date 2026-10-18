@@ -896,7 +896,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           <Field label="remote.max_hours" hint="The instance stops after this, whatever happens.">
             {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}
           </Field>
-          <Field label="remote.agent_permissions" hint="Nobody is at a terminal to answer the agent's prompts: file edits run without asking; with Ask, every other tool call is asked on your mobile device (Telegram), else it is refused; Every tool runs everything. Default: Ask with Telegram set up, unless Cursor's or Kiro's own CLI runs (no agent), which cannot ask.">
+          <Field label="remote.agent_permissions" hint="Nobody is at a terminal to answer the agent's prompts: file edits run without asking; with Ask, every other tool call is asked on your mobile device (Telegram), else it is refused; Every tool runs everything. Codex cannot be held to file edits: choose Ask or Every tool for it. With Ask, writes outside the folder or to the agent's settings are asked too, and a call too long to show in full can only be denied. Default: Ask with Telegram set up, unless Cursor's or Kiro's own CLI runs (no agent), which cannot ask.">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['remote', 'agent_permissions']) ?? '')}
                 onChange={(v) => set(['remote', 'agent_permissions'], v || undefined)}
