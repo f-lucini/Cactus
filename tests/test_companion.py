@@ -211,6 +211,41 @@ class TestTokens:
         assert tokens.read() is None and not list(Path(tmp_path).glob("role-*.json"))
         assert not tokens.logout()  # nothing left
 
+    def test_logout_and_save_wait_for_a_refresh_in_flight(self, tmp_path):
+        import threading
+
+        tokens = Tokens(tmp_path, client=FakeIdentityCenter())
+        tokens.save(cache())
+        held = tokens._locked()  # what a refresh in another process holds while it calls Identity Center
+        try:
+            calls = [threading.Thread(target=tokens.logout), threading.Thread(target=tokens.save, args=(cache(),))]
+            for call in calls:
+                call.start()
+                call.join(timeout=0.3)
+                assert call.is_alive()  # waits for the lock
+            assert tokens.read()["accessToken"] == "access-1"
+        finally:
+            held.close()
+        for call in calls:
+            call.join(timeout=5)
+            assert not call.is_alive()
+
+    def test_role_credentials_issued_during_a_logout_are_not_kept(self, tmp_path):
+        idc = FakeIdentityCenter()
+        tokens = Tokens(tmp_path, client=idc)
+        tokens.save(cache())
+        issue = idc.__call__
+
+        def logged_out_meanwhile(service, region):
+            client = issue(service, region)
+            if service == "sso":
+                get = client.get_role_credentials
+                client.get_role_credentials = lambda **kw: (Tokens(tmp_path, client=idc).logout(), get(**kw))[1]
+            return client
+        tokens._client = logged_out_meanwhile
+        assert tokens.role_credentials("111122223333", "Developers", NOW)["AccessKeyId"] == "ASIA"
+        assert tokens.read() is None and not list(Path(tmp_path).glob("role-*.json"))
+
 
 def test_the_companion_page_and_this_module_agree():
     """The constants companion.js shares with companion.py, so a change on one side is seen."""
