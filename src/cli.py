@@ -656,7 +656,7 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
             print("Nothing done.")
             return 1
     try:
-        page_url = companion_page(layout, config, make=True)
+        page_url = companion_page(layout, config, make=True, restore=new_key)
         api, chat = cactus_bot(store)
         open_from_chat(api, chat.chat, page_url)
     except (SetupError, CompanionError, ChannelError) as e:

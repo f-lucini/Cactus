@@ -43,6 +43,7 @@ profile and region) and carries the `cactus:remote` tag, which Clean up
 the costs, then confirms.
 """
 
+import hashlib
 import json
 import re
 import secrets
@@ -458,10 +459,16 @@ class Choice:
 
 PAGE_FILE = "companion-page.json"  # in ~/.cactus/channel: where the companion's page is hosted
 PAGE_READY_SECONDS = 180  # a new CloudFront address can take a moment to answer
+PAGE_URL = re.compile(r"^https://[a-z0-9.-]+\.cloudfront\.net/$")
+PAGE_FIELDS = ("url", "account", "region", "sha256", "version")
 
 
 def hosted_page(layout: Layout) -> Optional[dict[str, str]]:
-    """Where the companion's page is hosted ({url, account, region}), as Set up or the pairing left it; else None."""
+    """
+    Where the companion's page is hosted ({url, account, region}) and what
+    cactus last sent there (its SHA-256 and the bucket's version of it), as
+    Set up or the pairing left it; else None.
+    """
     path = layout.channel / PAGE_FILE
     if not path.is_file() or path.is_symlink():
         return None
@@ -469,35 +476,71 @@ def hosted_page(layout: Layout) -> Optional[dict[str, str]]:
         data = json.loads(path.read_text(encoding="utf-8")[:4096])
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not re.match(r"^https://[a-z0-9.-]+\.cloudfront\.net/$", str(data.get("url", ""))):
+    if not isinstance(data, dict) or not PAGE_URL.match(str(data.get("url", ""))):
         return None
-    return {k: str(data.get(k, "")) for k in ("url", "account", "region")}
+    return {k: str(data.get(k) or "") for k in PAGE_FIELDS}
 
 
 def forget_page(layout: Layout) -> None:
     (layout.channel / PAGE_FILE).unlink(missing_ok=True)
 
 
+def _served_digest(url: str) -> str:
+    """The SHA-256 of the page served at `url` now (no redirect followed)."""
+    import urllib.error
+    import urllib.request
+
+    from .channel import no_redirect_opener
+    from .companion import MAX_PAGE_BYTES
+
+    request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
+    try:
+        with no_redirect_opener(request, 20) as response:
+            return hashlib.sha256(response.read(MAX_PAGE_BYTES + 1)).hexdigest()
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise SetupError(f"the companion's page could not be read at {url} ({type(e).__name__})") from None
+
+
+def _changed_outside(url: str, recorded: dict[str, str]) -> SetupError:
+    if not recorded.get("sha256"):
+        return SetupError(f"cactus does not know which page it sent to {url} (the pairing was made by an older "
+                          f"cactus): pair the companion again with a new key (Settings › Mobile, New key; or cactus "
+                          f"channel companion --new-key), which sends this release's page and records it")
+    return SetupError(f"the companion's page at {url} was changed outside cactus: no button opens it. Whoever changed "
+                      f"it may have read the companion's pairing on your mobile device: pair it again with a new key "
+                      f"(Settings › Mobile, New key; or cactus channel companion --new-key), which sends this "
+                      f"release's page again")
+
+
 def companion_page(layout: Layout, config: Config, say: Say = print, make: bool = False, session: Any = None,
-                   sleep: Callable[[float], None] = time.sleep) -> str:
+                   sleep: Callable[[float], None] = time.sleep, restore: bool = False) -> str:
     """
     The address of the companion's page, hosted in the account of
     `remote.profile` (deploy.py): its hosting made when there is none and
     `make` is on (Set up, the pairing), and this release's page sent again
-    when the one served differs (after an update of cactus). Checked before
-    it is returned: the buttons that open it are sent only then.
+    when the one served is the one cactus sent before (an older release).
+    Checked before it is returned: the buttons that open it are sent only
+    then.
+
+    The page holds the pairing on the mobile device, so a page cactus did
+    not send (other content, a version of the bucket's own since, another
+    address than the one recorded) opens no button: the companion must be
+    paired again with a new key, which is `restore` (it sends this release's
+    page whatever is there, and records it).
     """
     from . import remote as rm
-    from .companion import CompanionError, PageMismatch, check_page
+    from .companion import CompanionError, PageMismatch, check_page, page
     from .deploy import SetupError as DeployError
-    from .deploy import companion_url, deploy_companion, send_companion_page
+    from .deploy import companion_page_version, companion_url, deploy_companion, send_companion_page
 
     if not config.remote.profile:
         raise SetupError("set remote.profile first: the companion's page is hosted in that account (Settings › "
                          "Remote)")
     session = session or rm.aws_session(config.remote.profile, config.remote.region)
+    recorded = hosted_page(layout)
     try:
         url = companion_url(session)
+        sent = False
         if url is None:
             if not make:
                 raise SetupError("the companion's page is not hosted yet: Set up (Settings › Remote, with Sign in "
@@ -505,9 +548,18 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
                                  "companion), hosts it")
             say("  Hosting the companion's page in your AWS account (a private S3 bucket and CloudFront; the first "
                 "time, some minutes)...")
-            url = deploy_companion(session, sleep)
+            url, sent = deploy_companion(session, sleep), True
+        if not PAGE_URL.match(url):
+            raise SetupError(f"the companion's stack gives an address that is not CloudFront's ({url[:200]!r}): "
+                             f"Clean up (Settings › Remote) removes it, then Set up hosts it again")
+        if not restore and recorded is not None and recorded["url"] != url:
+            raise SetupError(f"the companion's page is now at {url}, not at {recorded['url']}, where it was "
+                             f"paired: pair the companion again with a new key (Settings › Mobile, New key; or cactus "
+                             f"channel companion --new-key)")
+        if not (make or restore) and recorded is None:
+            raise SetupError("the companion is not paired on this computer: Settings › Mobile, or cactus channel "
+                             "companion")
         deadline = time.monotonic() + PAGE_READY_SECONDS
-        sent = False
         while True:
             try:
                 check_page(url)
@@ -515,6 +567,11 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
             except PageMismatch as e:
                 if sent:
                     raise SetupError(str(e)) from None
+                if recorded is not None and _served_digest(url) != recorded["sha256"]:
+                    if not restore:
+                        raise _changed_outside(url, recorded) from None
+                    say("  The companion's page had been changed outside cactus: this release's is sent again, "
+                        "and the companion paired with a new key.")
                 say("  Sending this release's companion page...")
                 send_companion_page(session)
                 sent = True
@@ -522,12 +579,17 @@ def companion_page(layout: Layout, config: Config, say: Say = print, make: bool 
                 if time.monotonic() > deadline:
                     raise SetupError(str(e)) from None
                 sleep(10)  # a new distribution's address, not answering yet
+        version = companion_page_version(session)
+        if not sent and not restore and recorded is not None and version != recorded["version"]:
+            # The same page as sent, but written again since: what was served in between is unknown.
+            raise _changed_outside(url, recorded)
     except DeployError as e:
         raise SetupError(str(e)) from e
     identity = session.client("sts").get_caller_identity()
     layout.channel.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write(layout.channel / PAGE_FILE, json.dumps({"url": url, "account": identity["Account"],
-                                                         "region": session.region_name}) + "\n", 0o600)
+    atomic_write(layout.channel / PAGE_FILE, json.dumps({
+        "url": url, "account": identity["Account"], "region": session.region_name,
+        "sha256": hashlib.sha256(page()).hexdigest(), "version": version}) + "\n", 0o600)
     return url
 
 

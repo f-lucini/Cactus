@@ -98,13 +98,13 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: opened.append((chat, url)))
     from cactus import remotesetup
 
-    def not_hosted(layout, config, say=print, make=False, session=None):
+    def not_hosted(layout, config, say=print, make=False, session=None, restore=False):
         raise remotesetup.SetupError("the companion's page is not hosted yet: Set up")
     monkeypatch.setattr(remotesetup, "companion_page", not_hosted)
     refused = client.post("/api/channel/companion", json={})
     assert refused.status_code == 409 and "Set up" in refused.json()["detail"]  # Set up hosts it, not this call
     page = "https://d111111abcdef8.cloudfront.net/"
-    monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None: page)
+    monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None, restore=False: page)
     first = client.post("/api/channel/companion", json={}).json()
     assert opened == [("42", page)]  # the cactus chat's button opens it
     assert first["created"] and first["portals"] == [start] and first["bot"] == "cactus_bot"

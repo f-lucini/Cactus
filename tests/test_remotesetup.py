@@ -297,7 +297,7 @@ class TestCompanionPage:
 
     URL = "https://d111111abcdef8.cloudfront.net/"
 
-    def setup(self, tmp_path, monkeypatch, hosted, served):
+    def setup(self, tmp_path, monkeypatch, hosted, served, digest="", version="v1"):
         from types import SimpleNamespace
 
         from cactus import companion, deploy
@@ -305,11 +305,15 @@ class TestCompanionPage:
         layout = Layout(base=tmp_path / ".cactus")
         config = Config._from_dict({"remote": {"profile": "sandbox", "mobile_signin": True}})
         done = []
-        state = {"hosted": hosted, "served": list(served)}
-        monkeypatch.setattr(deploy, "companion_url", lambda session: self.URL if state["hosted"] else None)
+        state = {"hosted": hosted, "served": list(served), "version": version}
+        monkeypatch.setattr(deploy, "companion_url", lambda session: (state.get("url") or self.URL)
+                            if state["hosted"] else None)
         monkeypatch.setattr(deploy, "deploy_companion", lambda session, sleep=None: done.append("made") or (
-            state.update(hosted=True) or self.URL))
-        monkeypatch.setattr(deploy, "send_companion_page", lambda session: done.append("sent"))
+            state.update(hosted=True, version="v-made") or self.URL))
+        monkeypatch.setattr(deploy, "send_companion_page", lambda session: done.append("sent") or state.update(
+            version="v-sent"))
+        monkeypatch.setattr(deploy, "companion_page_version", lambda session: state["version"])
+        monkeypatch.setattr(remotesetup, "_served_digest", lambda url: digest)
 
         def check(url):
             outcome = state["served"].pop(0) if state["served"] else "ok"
@@ -320,9 +324,20 @@ class TestCompanionPage:
         monkeypatch.setattr(companion, "check_page", check)
         session = SimpleNamespace(region_name="eu-west-1", client=lambda name: SimpleNamespace(
             get_caller_identity=lambda: {"Account": "123456789012"}))
+        self.state = state
         return layout, config, session, done
 
+    def record(self, layout, sha256="old-digest", version="v1", url=None):
+        layout.channel.mkdir(parents=True, exist_ok=True)
+        (layout.channel / remotesetup.PAGE_FILE).write_text(json.dumps({
+            "url": url or self.URL, "account": "123456789012", "region": "eu-west-1", "sha256": sha256,
+            "version": version}))
+
     def test_made_when_asked_and_its_address_kept(self, tmp_path, monkeypatch):
+        import hashlib
+
+        from cactus.companion import page
+
         layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=False, served=["down", "ok"])
         with pytest.raises(remotesetup.SetupError, match="Set up"):
             remotesetup.companion_page(layout, config, session=session)  # never made unasked
@@ -330,16 +345,62 @@ class TestCompanionPage:
         url = remotesetup.companion_page(layout, config, say=lambda _: None, make=True, session=session,
                                          sleep=lambda _: None)
         assert url == self.URL and done == ["made"]  # a new address that did not answer at once is waited for
-        assert remotesetup.hosted_page(layout) == {"url": self.URL, "account": "123456789012", "region": "eu-west-1"}
+        assert remotesetup.hosted_page(layout) == {"url": self.URL, "account": "123456789012", "region": "eu-west-1",
+                                                   "sha256": hashlib.sha256(page()).hexdigest(), "version": "v-made"}
         assert oct((layout.channel / remotesetup.PAGE_FILE).stat().st_mode & 0o777) == "0o600"
+        assert remotesetup.companion_page(layout, config, say=lambda _: None, session=session) == self.URL
 
     def test_an_older_page_is_sent_again_once(self, tmp_path, monkeypatch):
-        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"])
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"],
+                                                   digest="old-digest")
+        self.record(layout)  # what cactus sent before: an older release's page
         assert remotesetup.companion_page(layout, config, say=lambda _: None, session=session) == self.URL
-        assert done == ["sent"]
-        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "old"])
+        assert done == ["sent"] and remotesetup.hosted_page(layout)["version"] == "v-sent"
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "old"],
+                                                   digest="old-digest")
+        self.record(layout)
         with pytest.raises(remotesetup.SetupError, match="not this release's"):  # changed again at once: refused
             remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+
+    def test_a_page_cactus_did_not_send_opens_nothing_until_a_new_key(self, tmp_path, monkeypatch):
+        """COMP-2: the page holds the pairing: one changed outside cactus is not quietly put back."""
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"],
+                                                   digest="someone-elses")
+        self.record(layout)
+        with pytest.raises(remotesetup.SetupError, match="changed outside cactus.*new key"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+        self.state["served"] = ["old"]
+        with pytest.raises(remotesetup.SetupError, match="changed outside cactus"):  # nor by Set up
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session, make=True)
+        assert done == []
+        said = []
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"],
+                                                   digest="someone-elses")
+        assert remotesetup.companion_page(layout, config, say=said.append, session=session, restore=True) == self.URL
+        assert done == ["sent"] and any("changed outside cactus" in line for line in said)
+
+    def test_the_same_page_written_again_since_is_refused(self, tmp_path, monkeypatch):
+        """COMP-2: another version in the bucket: what was served in between is unknown."""
+        from cactus.companion import page
+
+        import hashlib
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["ok"], version="v2")
+        self.record(layout, sha256=hashlib.sha256(page()).hexdigest(), version="v1")
+        with pytest.raises(remotesetup.SetupError, match="changed outside cactus"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+        self.record(layout, sha256="", version="")  # recorded by an older cactus: said so
+        with pytest.raises(remotesetup.SetupError, match="older cactus"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+
+    def test_another_address_than_the_paired_one_is_refused(self, tmp_path, monkeypatch):
+        """COMP-1: the stack's address must be the one recorded, and CloudFront's."""
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["ok"])
+        self.record(layout, url="https://d222222abcdef8.cloudfront.net/")
+        with pytest.raises(remotesetup.SetupError, match="not at https://d222222abcdef8"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+        self.state["url"] = "https://evil.example/"
+        with pytest.raises(remotesetup.SetupError, match="not CloudFront's"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session, restore=True)
 
     def test_only_a_cloudfront_address_is_read_back(self, tmp_path):
         layout = Layout(base=tmp_path / ".cactus")
