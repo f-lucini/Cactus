@@ -127,7 +127,15 @@ from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch
-from .revoke import REVOKE_POLICY_NAME, RevokeError, cutoff_now, issued_at, prune_expired, revoke_older_credentials
+from .revoke import (
+    REVOKE_POLICY_NAME,
+    RevokeError,
+    cutoff_now,
+    issued_at,
+    prune_expired,
+    revoke_older_credentials,
+    role_lock,
+)
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     PACKED_SIZE_WARN_PERCENT,
@@ -2507,8 +2515,9 @@ class Session:
         """Deny this session's credentials issued before `cutoff`; a warning when that fails."""
         role_name = state.params.role_arn.rsplit("/", 1)[-1]
         try:
-            revoke_older_credentials(self._iam_client(state), role_name, state.params.session_name, cutoff)
-        except (RevokeError, ClientError, BotoCoreError) as e:
+            with role_lock(self.layout.base, state.params.role_arn):
+                revoke_older_credentials(self._iam_client(state), role_name, state.params.session_name, cutoff)
+        except (RevokeError, ClientError, BotoCoreError, OSError) as e:
             return (f"[{state.name}] the credentials issued before {cutoff.isoformat()} could not be revoked in AWS "
                     f"and stay valid until they expire (at most one hour): {e}")
         return None
@@ -2524,7 +2533,8 @@ class Session:
         """
         role_name = state.params.role_arn.rsplit("/", 1)[-1]
         try:
-            outcome = prune_expired(self._iam_client(state), role_name)
+            with role_lock(self.layout.base, state.params.role_arn):
+                outcome = prune_expired(self._iam_client(state), role_name)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
                 print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")

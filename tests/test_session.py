@@ -2320,6 +2320,25 @@ class TestRemovingPermissions:
         finally:
             session.stop()
 
+    def test_the_role_policy_is_written_under_this_computers_lock(self, monkeypatch, quiet_host, layout, workspace):
+        """Two sessions here must not write CactusRevokedSessions from each other's stale read."""
+        import fcntl
+
+        class LockCheckingIam(FakeIam):
+            def put_role_policy(self, **kwargs):
+                [lock] = (layout.base / "locks").glob("revoke-*.lock")
+                with open(lock, "a") as other:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                super().put_role_policy(**kwargs)
+
+        session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1, iam=LockCheckingIam())
+        try:
+            assert all("could not be revoked" not in w for w in session.revoke_credentials())
+            assert iam.calls == [("CactusAgentRole", "CactusRevokedSessions")]
+        finally:
+            session.stop()
+
     def test_revoke_credentials_keeps_the_container(self, monkeypatch, quiet_host, layout, workspace):
         session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
         tokens = layout.git_dir(session.session_id) / "credentials"
