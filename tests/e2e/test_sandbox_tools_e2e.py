@@ -49,5 +49,5 @@ def test_the_sandbox_cli_offers_the_model_no_tool(tmp_path, docker_env):
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
         proc.wait(timeout=60)
     assert init is not None, "the CLI printed no init line"
-    # StructuredOutput is how --json-schema hands the answer back: it records the JSON, nothing more.
-    assert init["tools"] == ["StructuredOutput"] and init["mcp_servers"] == [], init
+    # The answer's schema is in the system prompt (no --json-schema, whose StructuredOutput tool came with it).
+    assert init["tools"] == [] and init["mcp_servers"] == [], init

@@ -123,7 +123,7 @@ def test_claude_code_is_recorded_before_it_runs(docker_env, tmp_path_factory):
 
         stop(state)
         meta = load_metadata(state["session_dir"])
-        assert meta.agent == "claude-code" and meta.journal["tamper"] >= 1 and meta.journal["records"] >= 2
+        assert meta.agents[:1] == ["claude-code"] and meta.journal["tamper"] >= 1 and meta.journal["records"] >= 2
 
 
 def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factory):
@@ -160,7 +160,7 @@ def test_codex_runs_in_the_container_and_is_recorded(docker_env, tmp_path_factor
 
         stop(state)
         meta = load_metadata(state["session_dir"])
-        assert meta.agent == "codex" and meta.journal["tamper"] >= 1
+        assert meta.agents[:1] == ["codex"] and meta.journal["tamper"] >= 1
 
 
 def test_claude_code_and_codex_side_by_side(docker_env, tmp_path_factory):
