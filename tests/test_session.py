@@ -60,7 +60,7 @@ from cactus.session import (
 from .conftest import assume_role_response, stubbed_sts
 
 RO = DEFAULT_SESSION_POLICY_ARN
-ROLE_SELF_DENIES = {"sts:AssumeRole", "sts:AssumeRoot", *ROLE_PROTECTION_CHECKED}
+ROLE_SELF_DENIES = {"sts:AssumeRole", *ROLE_PROTECTION_CHECKED}
 
 
 def use_sts(monkeypatch, sts, region="us-east-1"):
@@ -376,8 +376,8 @@ class TestLifecycle:
         # The role template: it denies AssumeRole and changes to itself; nothing to add.
         (ROLE_SELF_DENIES, [], False, []),
         (ROLE_SELF_DENIES, ["iam:PassRole"], False, []),
-        # An older role template: no AssumeRoot, no deny on new versions of its policies.
-        (ROLE_SELF_DENIES - {"sts:AssumeRoot"}, [], False, ["CactusDenyAssumeRole"]),
+        # An older role template: no deny on new versions of its policies.
+        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, [], False, ["CactusDenyAssumeRole"]),
         (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, ["iam:PassRole"], False,
          ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
         # A role that denies AssumeRole but can be changed: the session keeps its own deny.
@@ -543,7 +543,7 @@ class TestLifecycle:
             assert "mgmt-sso" in asked  # the AssumeRole is made from the source profile
             inline = json.loads(state.params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
-            assert inline[0]["Action"] == ["sts:AssumeRole*", "sts:AssumeRoot"] and inline[0]["Effect"] == "Deny"
+            assert inline[0]["Action"] == ["sts:AssumeRole*"] and inline[0]["Effect"] == "Deny"
             assert load_metadata(session.session_dir).roles == {"mgmt-admin": role_arn}
             assert "no cactus role" in capsys.readouterr().out
             assert state.host_role is None  # the profile's own credentials are that role

@@ -1375,7 +1375,7 @@ class Session:
             role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
             if role_kept:
                 self._role_kept.add(state.name)
-            if denied is not None and {"sts:AssumeRole", "sts:AssumeRoot"} <= denied and role_kept \
+            if denied is not None and "sts:AssumeRole" in denied and role_kept \
                     and not self.config.uses_profile_role(state.name):
                 deny = [d for d in deny if d.get("Sid") != ASSUME_ROLE_DENY_SID]
             if state.name in broad and not role_kept and guard_level(deny) != "medium" and guard_level(deny) != "high":

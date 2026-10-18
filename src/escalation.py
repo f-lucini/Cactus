@@ -20,7 +20,7 @@ Where they live:
 A deny beats an allow, so nothing here can be granted back during the session.
 The levels are graded by whether an action is *ever* legitimately needed:
 
-- **off**: only `sts:AssumeRole*` (and `sts:AssumeRoot`) - the session cannot leave its policy behind.
+- **off**: only `sts:AssumeRole*` - the session cannot leave its policy behind.
 - **low**: identities or credentials that outlive the session (IAM users,
   access keys, login profiles, service credentials, uploaded keys, new or
   rewired SAML/OIDC providers), plus stopping or deleting a trail.
@@ -68,10 +68,11 @@ def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
 
 # Always present, at every level and even when the guard is off: the agent must
 # not leave its session policy behind by assuming another role (the wildcard
-# covers AssumeRole, AssumeRoleWithSAML/WebIdentity) or a member account's root
-# (AssumeRoot, from an organization's management or delegated account: no
-# "AssumeRole" in its name).
-ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*", "sts:AssumeRoot"]
+# covers AssumeRole, AssumeRoleWithSAML/WebIdentity). It does not match
+# sts:AssumeRoot, a member account's root: only the role template denies that
+# (it needs a principal of an organization's management or delegated account
+# with centralized root access, too rare for the inline policy's budget).
+ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*"]
 ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
 ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
 

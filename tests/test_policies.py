@@ -264,9 +264,9 @@ class TestInline:
         document, warnings = compose_inline(None)
         parsed = json.loads(document)
         assert parsed["Statement"] == [ASSUME_ROLE_DENY]
-        # One wildcard covers AssumeRole and AssumeRoleWithSAML/WebIdentity, not AssumeRoot;
-        # GetFederationToken cannot be called with role credentials, so it is not listed.
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*", "sts:AssumeRoot"]
+        # One wildcard covers AssumeRole and AssumeRoleWithSAML/WebIdentity, not AssumeRoot (the role
+        # template denies it); GetFederationToken cannot be called with role credentials, so it is not listed.
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
         assert warnings == []
 
     def test_compose_appends_the_deny_to_custom_statements(self):
@@ -442,7 +442,7 @@ class TestRoleSelfDenies:
         assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy", "iam:CreatePolicyVersion"}
         first, versions, probe = seen["calls"]
         assert first["PolicySourceArn"] == role and first["ResourceArns"] == [role]
-        assert first["ActionNames"] == ["sts:AssumeRole", "sts:AssumeRoot", *ROLE_CHANGE_CHECKED]
+        assert first["ActionNames"] == ["sts:AssumeRole", *ROLE_CHANGE_CHECKED]
         # A new version of the role's deny policy would rewrite its denies.
         assert versions["ActionNames"] == ROLE_POLICY_CHANGE_CHECKED
         assert versions["ResourceArns"] == ["arn:aws:iam::123456789012:policy/CactusAgentRole-DenyPrivilegeEscalation"]

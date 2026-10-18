@@ -274,8 +274,8 @@ Resources:
           - Sid: DenyAssumeRole
             Effect: Deny
             Action:
-              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity
-              - sts:AssumeRoot           # a member account's root, from a management or delegated account
+              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity (not AssumeRoot)
+              - sts:AssumeRoot           # a member account's root (management or delegated account); here only
               - sts:GetFederationToken
             Resource: '*'
           - Sid: DenyChangingThisRole

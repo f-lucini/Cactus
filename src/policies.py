@@ -443,7 +443,7 @@ PROBE_ACCOUNT = "999999999999"
 
 def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
     """
-    Which of sts:AssumeRole, sts:AssumeRoot and the changes to the role itself
+    Which of sts:AssumeRole and the changes to the role itself
     (escalation.ROLE_PROTECTION_CHECKED: on the role, and new versions of its
     deny policy) the role's own policies deny, as IAM's policy simulator
     evaluates them: an explicit deny, so no session policy can grant them
@@ -453,8 +453,7 @@ def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
         ClientError / BotoCoreError: an IAM call failed.
     """
     results = iam_client.simulate_principal_policy(
-        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", "sts:AssumeRoot", *ROLE_CHANGE_CHECKED],
-        ResourceArns=[role_arn],
+        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_CHANGE_CHECKED], ResourceArns=[role_arn],
     )["EvaluationResults"]
     results += iam_client.simulate_principal_policy(
         PolicySourceArn=role_arn, ActionNames=list(ROLE_POLICY_CHANGE_CHECKED),
