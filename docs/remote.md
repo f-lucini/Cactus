@@ -104,7 +104,7 @@ A running local session can move with *Continue on a remote instance…* in its 
 
 **\*Always\* allows the tool, not the call:** one *Always* on a shell command allows every shell command for the rest of the session.
 
-**`ask` still asks before an edit** outside the folder, to `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode` or `.devcontainer` (what they set could run commands later, outside any tool call), or whose target cannot be told.
+**`ask` still asks before an edit** outside the folder, to `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode` or `.devcontainer` (what they set could run commands later, outside any tool call), through a symbolic link in the folder, with `..` in its path, or whose target cannot be told. Such an edit gets *Allow* or *Deny*, never *Always*.
 
 Reading files and `cactus-perm` are never asked. `ask` needs Claude Code or Codex. The container, session policy, egress allowlist and `allowed_tools` stay the limits.
 
@@ -128,7 +128,7 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 - **With `auto_minutes: 0`** (the default) the checks are off, so every AWS request is high risk.
 - **Without an authenticator**, a high-risk request cannot be approved from your phone: deny it there, or answer it back at your computer.
 - **Five wrong codes** and the session takes no more. A missing code, or one already used in its 30 seconds, does not count: wait for the next one.
-- **Too long to show in full,** a request or tool call can only be denied from the phone: answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
+- **Too long to show in full,** or with a part masked as a credential, a request or tool call can only be denied from the phone: answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
 
 ## When it ends, and bringing the work back
 
@@ -167,7 +167,7 @@ On a terminal, `cactus stop <id>` does it all, asking first (`--discard` drops t
 | Start it again, maybe with other user data | Only you, and EC2's Spot service after an interruption |
 | Stop or terminate it, delete its key | Whoever the account allows, so someone can end the costs if you are cut off. Neither reads anything |
 
-- **A session profile in the instances' account,** in a local session too, is denied EC2, KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, the companion's bucket and stack, and passing the instances' role: the agent cannot touch its host, key or companion.
+- **A session profile in the instances' account,** in a local session too, is denied EC2, EC2 Instance Connect, KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, the companion's bucket and stack, and passing the instances' role: the agent cannot touch its host, key or companion.
 - **A shared account:** an administrator can add a service control policy that denies EC2 Instance Connect on `cactus:remote` to everyone but you. Leave stop and terminate allowed, so others can still end the costs.
 
 ### The disk key
