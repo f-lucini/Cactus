@@ -100,6 +100,9 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                                               "device"}})
 ASK_SHOWN_CHARS = 1500
 ASK_ID = re.compile(r"^t(\d{1,6})$")
+# A request's reason and its expected calls, each, as the phone shows them: after what an answer applies to,
+# so the agent's own words cannot push that out of the message.
+SUMMARY_TEXT_CHARS = 300
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
@@ -284,6 +287,7 @@ class ToolAsk:
     always: str  # what "always" allows: the tool
     since: float = 0.0
     message_id: Optional[str] = None
+    whole: bool = True  # shown in full: otherwise it can only be denied from the mobile device
 
 
 def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
@@ -307,15 +311,30 @@ def tool_label(tool: str) -> str:
     return re.sub(r"[^\w.:-]", "", tool)[:30] or "this tool"
 
 
-def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str], removing: list[str]) -> str:
-    """
-    A permission request as a phone shows it: the whole request (what an
-    answer applies to), one statement per line, without the terminal's
-    frame. All of it is the agent's text, shown as such by the caller.
-    """
-    lines = [f"Profile {request.profile} (account {account})", f"Why: {request.reason}"]
+def _short(text: str) -> str:
+    return text if len(text) <= SUMMARY_TEXT_CHARS else text[:SUMMARY_TEXT_CHARS].rstrip() + " [... cut]"
+
+
+def _explained(request: Any) -> str:
+    """The agent's reason and expected calls, each cut to SUMMARY_TEXT_CHARS."""
+    lines = [f"Why: {_short(request.reason)}"]
     if request.expected_calls:
-        lines.append("Calls: " + "; ".join(request.expected_calls))
+        lines.append("Calls: " + _short("; ".join(request.expected_calls)))
+    return "\n".join(lines)
+
+
+def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str],
+                  removing: list[str]) -> tuple[str, str]:
+    """
+    A permission request as a phone shows it, without the terminal's frame,
+    in two parts: what an answer applies to (the profile, one statement per
+    line, what it gives back) with the warnings and the checks' findings,
+    which must be shown whole for it to be approved there; then the
+    agent's reason and calls, cut. All of it is the agent's text, shown as
+    such by the caller.
+    """
+    lines = [f"Profile {request.profile} (account {account})"]
+
     def listed(statement: dict[str, Any], key: str) -> str:
         value = statement.get(key, statement.get("Not" + key, ""))
         return ", ".join(value) if isinstance(value, list) else str(value)
@@ -326,15 +345,18 @@ def phone_summary(request: Any, account: str, warnings: list[str], analyzer: lis
             line += " if " + json.dumps(statement["Condition"], separators=(",", ":"))
         lines.append(line)
     lines += [f"Gives back: {r}" for r in removing] + [f"! {w}" for w in warnings] + [f"* {a}" for a in analyzer]
-    return "\n".join(lines)
+    return "\n".join(lines), _explained(request)
 
 
-def phone_network_summary(request: Any, warnings: list[str]) -> str:
-    """A network request as a phone shows it: why, and the hosts (HTTPS)."""
-    lines = [f"Why: {request.reason}", "Hosts (HTTPS): " + ", ".join(request.hosts)]
-    if request.expected_calls:
-        lines.append("Calls: " + "; ".join(request.expected_calls))
-    return "\n".join(lines + [f"! {w}" for w in warnings])
+def phone_network_summary(request: Any, warnings: list[str]) -> tuple[str, str]:
+    """A network request as a phone shows it: the hosts (HTTPS) and the warnings, then why, as phone_summary."""
+    lines = ["Hosts (HTTPS): " + ", ".join(request.hosts)] + [f"! {w}" for w in warnings]
+    return "\n".join(lines), _explained(request)
+
+
+def first_warning(warnings: list[str], notes: list[str]) -> str:
+    """The warning a request's header shows: the checks' own before the notes on how it was written."""
+    return next((w for w in warnings if w not in notes), warnings[0] if warnings else "")
 
 
 @dataclass
@@ -344,12 +366,14 @@ class Pending:
     incoming: Any
     kind: str  # "aws" or "network"
     tier: str  # "low" or "high"
-    summary: str
+    summary: str  # what an answer applies to: approved only when the chat shows all of it
     checks: Any = None
     message_id: Optional[str] = None
     reason: str = ""
     digest: str = ""
     alias: str = ""  # r<n>: what the chat calls it
+    explained: str = ""  # the agent's reason and calls, cut
+    whole: bool = True  # the summary shown in full: otherwise it can only be denied here
 
 
 def _attempt(action: Callable[[], Any]) -> Any:
@@ -854,25 +878,40 @@ class RemoteHost:
             return ("allow", self.allow_text())
         if self.messenger is None:
             return ("deny", "nobody can be asked about this call (the session has no channel), so it was not run.")
-        self.events.put(("ask", (record_id, tool, shown, always)))
+        # The journal clips a long call's input: what the user would see is then not the whole call.
+        self.events.put(("ask", (record_id, tool, shown, always, bool(event.get("tool_input_clipped")))))
         return ("hold", "")
 
-    def on_ask(self, payload: tuple[str, str, str, str]) -> None:
-        record_id, tool, shown, always = payload
+    def on_ask(self, payload: tuple[str, str, str, str, bool]) -> None:
+        record_id, tool, shown, always, clipped = payload
         self._ask_count += 1
         ask = ToolAsk(self._ask_count, record_id, tool, shown, always, since=time.monotonic())
         self.asks[ask.number] = ask
         label = f"t{ask.number}"
-        buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
-                   (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))),
-                   ("Deny", self.buttons.issue("tool-deny", str(ask.number)))]
+        title, shown_text = f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS)
         commands = "" if self.buttons_shown else \
             f"/allow {label}, /always {label} (every {tool_label(tool)} call), /deny {label}. "
-        ask.message_id = self.send(message(
-            f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS),
-            f"{commands}No answer in {ASK_SECONDS // 60} min: denied."), buttons)
+        text = message(title, shown_text, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.")
+        # Allowed only as shown: a call cut here (or clipped by the journal) can only be denied.
+        ask.whole = not clipped and untrusted(shown, sys.maxsize) in text
+        deny = ("Deny", self.buttons.issue("tool-deny", str(ask.number)))
+        if ask.whole:
+            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
+                       (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))), deny]
+        else:
+            buttons = [deny]
+            text = message(title, shown_text,
+                           "Too long to show here in full, so it cannot be allowed from the mobile device: "
+                           + ("deny it" if self.buttons_shown else f"/deny {label}")
+                           + f", or leave it: no answer in {ASK_SECONDS // 60} min, denied.")
+        ask.message_id = self.send(text, buttons)
 
     def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
+        waiting = self.asks.get(number)
+        if waiting is not None and verdict != "deny" and not waiting.whole:
+            self.send(f"t{number} is too long to show here in full: it cannot be allowed from the mobile device, "
+                      f"only denied.")
+            return
         ask = self.asks.pop(number, None)
         if ask is None or self.session is None or getattr(self.session, "journal", None) is None:
             self.send(f"No tool call t{number} is waiting.")
@@ -1186,9 +1225,9 @@ class RemoteHost:
             if kind == TYPE_NETWORK:
                 request = session.prepare_network_request(incoming)
                 warnings = check_network_request(request)
-                return Pending(incoming, "network", "high" if warnings else "low",
-                               phone_network_summary(request, warnings),
-                               reason=warnings[0] if warnings else "", digest=digest)
+                summary, explained = phone_network_summary(request, warnings)
+                return Pending(incoming, "network", "high" if warnings else "low", summary,
+                               reason=first_warning(warnings, request.notes), digest=digest, explained=explained)
             request, state, removed, _candidate = session.prepare_request(incoming)
         except (RequestError, PolicyError):
             session._handle_request(incoming, _eof)  # returned to the agent as it cannot be applied
@@ -1198,15 +1237,15 @@ class RemoteHost:
         # Low risk needs the checks to have run and found nothing: with them off, nothing vouches for it.
         risky = warnings or not session.checks_enabled or not checks.clean or checks.errors
         if warnings:
-            reason = warnings[0]
+            reason = first_warning(warnings, request.notes)
         elif not session.checks_enabled:
             reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
         else:
             reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
-        summary = phone_summary(request, state.account_id, warnings, checks.describe(),
-                                [describe_grant(g) for g in removed])
+        summary, explained = phone_summary(request, state.account_id, warnings, checks.describe(),
+                                           [describe_grant(g) for g in removed])
         return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
-                       digest=digest)
+                       digest=digest, explained=explained)
 
     def show(self, pending: Pending) -> None:
         request_id = pending.incoming.id
@@ -1229,7 +1268,20 @@ class RemoteHost:
             buttons = [("Deny", deny)]
         if pending.tier == "high" and not self.buttons_shown:
             head += f"\n/deny {pending.alias}"
-        pending.message_id = self.send(message(head, "Asked by the agent:\n" + untrusted(pending.summary)), buttons)
+        body = "Asked by the agent:\n" + untrusted("\n".join(p for p in (pending.summary, pending.explained) if p))
+        text = message(head, body)
+        # Approved only as shown: when the message cannot carry every statement (or host) and warning, the
+        # agent may have made it so, and it can only be denied here.
+        pending.whole = untrusted(pending.summary, sys.maxsize) in text
+        if not pending.whole:
+            self.buttons.revoke(request_id)
+            deny = self.buttons.issue("deny", request_id)
+            buttons = [("Deny", deny)]
+            head = (f"{pending.alias} · {what}: too long to show here in full, so it cannot be approved from the "
+                    f"mobile device. Deny it (the agent can ask for less), or leave it waiting."
+                    + ("" if self.buttons_shown else f"\n/deny {pending.alias}"))
+            text = message(head, body)
+        pending.message_id = self.send(text, buttons)
 
     def check_code(self, code: Optional[str], message_id: Optional[str]) -> bool:
         seed = self.store.totp_seed()
@@ -1259,6 +1311,10 @@ class RemoteHost:
             return
         pending = self.sent[request_id]
         used_code = False
+        if approve and not pending.whole:
+            self.send(f"{pending.alias} is too long to show here in full: it cannot be approved from the mobile "
+                      f"device, only denied.")
+            return
         if approve and pending.tier == "high":
             if not self.totp_on:
                 self.send(f"{pending.alias} is high risk: it cannot be approved from the mobile device.")

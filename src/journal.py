@@ -418,6 +418,8 @@ class Journal:
             except (TypeError, ValueError):
                 text = str(data["tool_input"])
             event["tool_input"] = _clip(text, MAX_FIELD_CHARS)
+            if len(text) > MAX_FIELD_CHARS:
+                event["tool_input_clipped"] = True  # what a gate shows is then not the whole call
         transcript = data.get("transcript_path")
         for agent in self.agents:
             if isinstance(transcript, str) and transcript.startswith(agent.home + "/"):
