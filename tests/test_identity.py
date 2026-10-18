@@ -166,6 +166,24 @@ class TestResolveIdentity:
         assert identity.user == "jane.doe" and identity.origin == "stated_by_instance"
         assert not identity.trusted and "proves nothing" in identity.describe()
 
+    def test_an_instance_caller_without_an_arn_is_still_only_a_claim(self):
+        """
+        A cross-account AssumeRole is recorded in the role's account with no caller ARN (only the principal id),
+        and a lookup can find nothing at all: an instance named anywhere still makes the source identity a claim.
+        """
+        from cactus.identity import stating_instance
+
+        records = [AssumeRoleRecord(None, "AROA2:i-0123456789abcdef0", "jane.doe", "session-abc123", "ASIA1")]
+        identity = resolve_identity([event("jane.doe")], records)
+        assert identity.origin == "stated_by_instance" and not identity.trusted
+        assert identity.caller_principal_id == "AROA2:i-0123456789abcdef0"
+        assert stating_instance(identity) == "i-0123456789abcdef0"
+
+        instance = "arn:aws:sts::123456789012:assumed-role/CactusRemoteHost/i-0123456789abcdef0"
+        recorded = resolve_identity([event("jane.doe")], [], host_caller_arns={"default": instance})
+        assert recorded.origin == "stated_by_instance" and not recorded.trusted
+        assert stating_instance(recorded) == "i-0123456789abcdef0"
+
     def test_who_launched_the_instance_settles_it(self):
         from cactus.identity import confirm_launcher, read_run_instances, stating_instance
 

@@ -82,6 +82,9 @@ class SessionIdentity:
     # `AROA...:user@example.com` - the SSO user is the part after the colon.
     caller_principal_id: Optional[str] = None
     origin: str = ORIGIN_UNKNOWN
+    # The EC2 instance whose role stated the source identity (remote sessions, the role way), when
+    # origin is ORIGIN_STATED_BY_INSTANCE.
+    instance_id: Optional[str] = None
     # Disagreements worth showing the reader: two different callers for one
     # session, or CloudTrail contradicting the host's record.
     conflicts: list[str] = field(default_factory=list)
@@ -294,6 +297,11 @@ def resolve_identity(
              if r.caller_arn == identity.caller_arn and r.caller_principal_id), None)
         if identity.origin == ORIGIN_UNKNOWN:
             identity.origin = ORIGIN_ASSUME_ROLE_EVENT
+    else:
+        # A cross-account AssumeRole is recorded in the role's account with no caller ARN (userIdentity type
+        # AWSAccount: only principalId and accountId), so the principal id is all there is to say who called.
+        identity.caller_principal_id = next(
+            iter(sorted(r.caller_principal_id for r in assume_role_records if r.caller_principal_id)), None)
 
     recorded_callers = {v for v in (host_caller_arns or {}).values() if v}
     if identity.caller_arn and recorded_callers and identity.caller_arn not in recorded_callers:
@@ -306,11 +314,14 @@ def resolve_identity(
             f"CloudTrail stamped the source identity {identity.source_identity}, but the session record "
             f"names {', '.join(sorted(recorded_source))}")
 
-    if identity.origin == ORIGIN_SOURCE_IDENTITY and identity.caller_arn and \
-            INSTANCE_SESSION.match(identity.caller_arn.rsplit("/", 1)[-1]):
-        # The caller is an EC2 instance's role (its session is the instance's id): no person signed in to
+    instances = _instance_callers(assume_role_records, recorded_callers)
+    if identity.origin == ORIGIN_SOURCE_IDENTITY and instances:
+        # A caller is an EC2 instance's role (its session is the instance's id): no person signed in to
         # state that source identity, the instance did, so it is a claim (remote sessions, the role way).
+        # Any sign of an instance is enough (fail closed): the caller ARN is missing from a cross-account
+        # AssumeRole, or when the lookup found nothing, and the source identity must not then pass as proven.
         identity.origin = ORIGIN_STATED_BY_INSTANCE
+        identity.instance_id = instances[0]
     if identity.origin == ORIGIN_UNKNOWN and (recorded_source or recorded_callers):
         # Nothing in CloudTrail - most likely it has not caught up yet. Fall
         # back to the host's record, and say so.
@@ -320,15 +331,26 @@ def resolve_identity(
     return identity
 
 
+def _instance_callers(records: list[AssumeRoleRecord], recorded_callers: set[str]) -> list[str]:
+    """
+    The EC2 instance ids among the session's callers: the session name at the end of a caller ARN (CloudTrail's
+    or the host's record) or after the colon of a principal id (`AROA...:i-0123...`).
+    """
+    names = {r.caller_arn.rsplit("/", 1)[-1] for r in records if r.caller_arn}
+    names |= {r.caller_principal_id.split(":", 1)[1] for r in records
+              if r.caller_principal_id and ":" in r.caller_principal_id}
+    names |= {arn.rsplit("/", 1)[-1] for arn in recorded_callers}
+    return sorted(n for n in names if INSTANCE_SESSION.match(n))
+
+
 # --- remote sessions, the role way: who launched the instance -----------------------
 
 
 def stating_instance(identity: SessionIdentity) -> Optional[str]:
     """The EC2 instance whose role stated the source identity (remote sessions, the role way), or None."""
-    if identity.origin != ORIGIN_STATED_BY_INSTANCE or not identity.caller_arn:
+    if identity.origin != ORIGIN_STATED_BY_INSTANCE:
         return None
-    name = identity.caller_arn.rsplit("/", 1)[-1]
-    return name if INSTANCE_SESSION.match(name) else None
+    return identity.instance_id
 
 
 def read_run_instances(detail: dict[str, Any], instance_id: str) -> Optional[tuple[str, Optional[str]]]:
