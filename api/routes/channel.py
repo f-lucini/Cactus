@@ -193,7 +193,7 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     import botocore.session
 
     from cactus.companion import CompanionError, Pairing, open_from_chat, portals
-    from cactus.remotesetup import SetupError, companion_page
+    from cactus.remotesetup import SetupError, prepare_page, record_page
     from cactus.sessionbots import cactus_bot
 
     service = _service(None)
@@ -203,17 +203,7 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if pairing is None or not pairing.bot:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="pair Telegram first")
-    try:
-        # Hosted by Set up; sent again if it is an older release's, or whatever it is with a new key.
-        page_url = companion_page(Layout(), Config.load(), restore=request.new_key)
-        api, chat = cactus_bot(_store())
-        open_from_chat(api, chat.chat, page_url)
-    except SetupError as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
-    except (CompanionError, ChannelError, ValueError) as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    except Exception as e:  # botocore's errors: the remote account could not be reached
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"AWS: {e}") from e
+    # What can fail first: nothing is sent or recorded for a pairing that cannot be shown.
     found = portals(botocore.session.get_session().full_config)
     if not found:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -221,7 +211,21 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
     if not shutil.which("qrencode"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="install qrencode: the pairing is a QR code for this screen only")
+    layout = Layout()
+    try:
+        api, chat = cactus_bot(_store())
+        # Hosted by Set up; sent again if it is an older release's, or whatever it is with a new key.
+        page_url, record = prepare_page(layout, Config.load(), restore=request.new_key, pairing=True)
+        open_from_chat(api, chat.chat, page_url)
+    except SetupError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    except (CompanionError, ChannelError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except Exception as e:  # botocore's errors: the remote account could not be reached
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"AWS: {e}") from e
     companion, created = Pairing.ensure(_store().dir, found, request.new_key)
+    # Only now: a page sent again with the old key still there would otherwise pass the next check.
+    record_page(layout, record)
     svg = _qr_svg(companion.text())
     if svg is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="qrencode failed")

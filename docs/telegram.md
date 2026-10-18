@@ -72,6 +72,8 @@ In your `remote.profile` account, stack **`cactus-companion`**: a private S3 buc
 
 - **Checked:** before every button that opens it, your computer checks the page is the one it sent. After an update of cactus, the next session start sends the new one.
 - **Changed outside cactus,** it opens no button: pair again with a new key (*Settings › Mobile › New key*, `cactus channel companion --new-key`), since the change may have read your pairing.
+- **Sent again from another computer** sharing `remote.profile` (its update or new key): no button either, since this computer cannot tell what was served in between. Pair again with a new key here.
+- **A new key** records the page only once the key is made: if the pairing fails half-way, the next check asks for a new key again.
 - **Between the check and the opening** (the *Companion* menu button, a *Sign in* tapped later), only someone allowed to change its bucket or distribution could change it; the agent's sessions cannot.
 - **Cost:** CloudFront's free tier, and cents a month for the bucket. The first deployment takes a few minutes.
 - **Removed** by *Clean up* (`cactus setup remote --cleanup`), once no open session may ask for a sign-in.
@@ -103,7 +105,7 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 | *was not started* | Open the session bot, tap *Start*, start the session again. |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion. |
 | *is not this release's companion* | *Set up* again. |
-| *was changed outside cactus*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Settings › Mobile › New key* (`cactus channel companion --new-key`). |
+| *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Settings › Mobile › New key* (`cactus channel companion --new-key`). |
 | *an address that is not CloudFront's* | *Clean up*, then *Set up*. |
 | *This request did not come from the computer this companion is paired with* | Pair again; unexpected, ignore it. |
 | *pair it again* when a session starts | A portal was added to your AWS config: pair again. |

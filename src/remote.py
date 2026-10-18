@@ -1115,29 +1115,33 @@ def instance_deny_statements(role: Optional[str] = None) -> list[dict[str, Any]]
     lets it in (no Systems Manager agent, SSH with the computer's key only,
     the disk on the user's key), but its session could otherwise stop or
     terminate an instance, open its security group, delete the endpoint the
-    computer comes back through, schedule the deletion of the user's disk
+    computer comes back through, push an SSH key to an instance (EC2 Instance
+    Connect, its serial console too), schedule the deletion of the user's disk
     key, or change the companion's page (the CloudFront distribution, its
     bucket, its stack), which the user's mobile device trusts with the
-    pairing. So every EC2, KMS and CloudFront action on whatever carries the
-    `cactus:remote` tag is denied, the tag itself cannot be added or
-    removed, the companion's bucket and stack are out of reach (the bucket's
-    name is CloudFormation's: the stack's name, then the resource's), and the
+    pairing. So every EC2, EC2 Instance Connect, KMS and CloudFront action on
+    whatever carries the `cactus:remote` tag is denied, the tags of cactus
+    (cactus:remote*) cannot be added or removed, the companion's bucket and
+    stack are out of reach (the bucket's name is CloudFormation's: the stack's
+    name, then the resource's; `*` takes in its objects too), and the
     instances' role (`role`, the role way's) cannot be passed to an instance
     of the agent's own, whose role would then reach every cactus role that
-    trusts it. Compact: the inline session policy holds 2048 characters.
+    trusts it. Compact: the inline session policy holds 2048 characters, the
+    guard's denies take most of it, so the actions and the resources of the
+    last statement are one list each (an action never matches another
+    service's resource).
     """
     from .deploy import COMPANION_STACK
 
     return [
-        {"Sid": "CactusRemoteHost", "Effect": "Deny", "Action": ["ec2:*", "kms:*", "cloudfront:*"], "Resource": "*",
+        {"Sid": "CactusRemoteHost", "Effect": "Deny",
+         "Action": ["ec2:*", "ec2-instance-connect:*", "kms:*", "cloudfront:*"], "Resource": "*",
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
-         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [REMOTE_TAG, SG_TAG, ENDPOINT_SG_TAG]}}},
-        {"Sid": "CactusCompanion", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*"],
-         "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:s3:::{COMPANION_STACK}-*/*",
-                      f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*"]},
-        {"Sid": "CactusRemoteRole", "Effect": "Deny", "Action": "iam:PassRole",
-         "Resource": instance_role_resource(role)},
+         "Condition": {"ForAnyValue:StringLike": {"aws:TagKeys": f"{REMOTE_TAG}*"}}},
+        {"Sid": "CactusRemote", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*", "iam:PassRole"],
+         "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*",
+                      instance_role_resource(role)]},
     ]
 
 

@@ -98,13 +98,18 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     monkeypatch.setattr(companion, "open_from_chat", lambda api, chat, url: opened.append((chat, url)))
     from cactus import remotesetup
 
-    def not_hosted(layout, config, say=print, make=False, session=None, restore=False):
+    def not_hosted(layout, config, say=print, make=False, session=None, restore=False, pairing=False):
         raise remotesetup.SetupError("the companion's page is not hosted yet: Set up")
-    monkeypatch.setattr(remotesetup, "companion_page", not_hosted)
+    monkeypatch.setattr(remotesetup, "prepare_page", not_hosted)
     refused = client.post("/api/channel/companion", json={})
     assert refused.status_code == 409 and "Set up" in refused.json()["detail"]  # Set up hosts it, not this call
-    page = "https://d111111abcdef8.cloudfront.net/"
-    monkeypatch.setattr(remotesetup, "companion_page", lambda layout, config, say=print, make=False, session=None, restore=False: page)
+    page, asked, recorded = "https://d111111abcdef8.cloudfront.net/", [], []
+
+    def prepared(layout, config, say=print, make=False, session=None, restore=False, pairing=False):
+        asked.append((make, restore, pairing))
+        return page, {"url": page, "restore": restore}
+    monkeypatch.setattr(remotesetup, "prepare_page", prepared)
+    monkeypatch.setattr(remotesetup, "record_page", lambda layout, record: recorded.append(record))
     first = client.post("/api/channel/companion", json={}).json()
     assert opened == [("42", page)]  # the cactus chat's button opens it
     assert first["created"] and first["portals"] == [start] and first["bot"] == "cactus_bot"
@@ -113,6 +118,35 @@ def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     assert not again["created"] and again["fingerprint"] == first["fingerprint"]
     renewed = client.post("/api/channel/companion", json={"new_key": True}).json()
     assert renewed["created"] and renewed["fingerprint"] != first["fingerprint"]
+    # R6: never made here (Set up does), and a computer with no record of the page can pair: this is the screen.
+    assert asked[0] == (False, False, True) and recorded[-1] == {"url": page, "restore": True}
+
+
+def test_a_new_key_that_fails_records_no_page(client, store, fake_service, monkeypatch, layout):
+    """S4: the page is recorded only once the new key is there, so a failure in between leaves the old one untrusted."""
+    import botocore.session
+
+    from cactus import companion, remotesetup, sessionbots
+
+    store.save_pairing(routes._service(None), Pairing(chat="42", user="42", username="jane", bot="cactus_bot"))
+    monkeypatch.setattr(botocore.session, "get_session", lambda: type("S", (), {"full_config": {"profiles": {"dev": {
+        "sso_start_url": "https://d-1234567890.awsapps.com/start", "sso_region": "eu-west-1",
+        "sso_account_id": "111122223333", "sso_role_name": "Dev"}}}})())
+    monkeypatch.setattr(routes, "_qr_svg", lambda text: "<svg/>")
+    monkeypatch.setattr(sessionbots, "cactus_bot", lambda store: ("api", Pairing(chat="42", user="42")))
+    prepared, recorded = [], []
+    monkeypatch.setattr(remotesetup, "prepare_page", lambda *a, **k: prepared.append(k) or ("https://d1.cloudfront.net/", {}))
+    monkeypatch.setattr(remotesetup, "record_page", lambda layout, record: recorded.append(record))
+    monkeypatch.setattr(routes.shutil, "which", lambda name: None)
+    assert client.post("/api/channel/companion", json={"new_key": True}).status_code == 400
+    assert prepared == []  # checked before anything is sent
+
+    def fails(api, chat, url):
+        raise ChannelError("the cactus bot is down")
+    monkeypatch.setattr(routes.shutil, "which", lambda name: "/usr/bin/qrencode")
+    monkeypatch.setattr(companion, "open_from_chat", fails)
+    assert client.post("/api/channel/companion", json={"new_key": True}).status_code == 400
+    assert len(prepared) == 1 and recorded == []
     status = client.get("/api/config").json()["channel"]
     assert status["companion_paired"] is True
 

@@ -43,6 +43,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import urllib.error
@@ -63,7 +64,8 @@ MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
 MAX_REQUEST_ENTRIES = 1000  # a local session's request directory, looked at by the notifications
 
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+# (U+0085 among them, and the line and paragraph separators: a line break to some apps, without the │ mark.)
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 # What a messaging app turns into a link or a tappable command: a scheme, any
 # name with a dot before letters (every top-level domain, short-link services
 # included: file names become main[.]py, the price of never missing one), an
@@ -156,6 +158,17 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
         cleaned = cleaned[:limit].rstrip() + "\n[... cut]"
     lines = cleaned.strip("\n").split("\n") if cleaned.strip() else ["(empty)"]
     return "\n".join(f"│ {line}" for line in lines)
+
+
+def shown_whole(text: str, sent: str) -> bool:
+    """
+    Whether the message `sent` shows the container's `text` in full, as
+    untrusted() makes it: nothing cut, and nothing masked, since what a mask
+    hides is the container's choice (a private key's BEGIN line with no END
+    masks all that follows it).
+    """
+    cleaned = _CONTROL.sub("", text or "")
+    return mask_secrets(cleaned) == cleaned and untrusted(text, sys.maxsize) in sent
 
 
 def message(*parts: str) -> str:

@@ -23,6 +23,11 @@ Nobody is there to answer a prompt, and a CLI run without a terminal refuses wha
 
 File edits need no answer, except outside the folder, into the agents' and editors' settings (`.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`), or where the input does not tell: those settings' hooks and MCP servers run at a later turn, outside any tool call.
 
+- **Read as the agent reads them:** a patch's file lines trimmed, as Codex does; a line that looks like one and is not means the target cannot be told.
+- **Links:** the instance checks each part of the path in the folder: a symbolic link (one the repository holds, or a command made) or a `..` is asked about. Left over: a link made between the check and the write, by a process an earlier allowed command left running.
+- **Long files:** the journal clips a long input, but keeps the file names uncut, so a long file in the folder is not asked about for its length. A clipped edit that is asked about can only be denied from the phone.
+- **No *Always*** for these: one *Always Write*, for a file in `/tmp`, would let the next write change the settings unasked.
+
 *Always* allows the tool, every call of it, for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
 
 ## The account, the network, the instance
@@ -101,7 +106,7 @@ They can snapshot the live volume, through EC2's grant, but not read the snapsho
 - **User data someone else changes:** whoever may stop the instance may change its user data, which cloud-init runs as root at boot. So the first boot disables cloud-init for later boots. Before every restart the computer checks the user data's SHA-256 against the launch's, and after it checks again that no other way in appeared.
 - **The key's alias** is made from the user's name, which anyone in the account could make first, on their own key with a grant no later policy removes. So the computer remembers the keys it made and refuses an alias whose key it did not make.
 - **Left to the account, on purpose:** stopping, terminating and deleting the key. A user who is cut off must not leave costs running, and none of these reads anything: stopping clears the memory, and the disk is unreadable without the key.
-- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, schedule the key's deletion, change the companion's page, or pass the instances' role to an instance of its own. Its session policy denies EC2, KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, S3 and CloudFormation on the companion's bucket and stack, and `iam:PassRole` on the instances' role. Local sessions get them too, in every account this computer's records show running instances or hosting the companion. Left over: CloudFront's response-headers policy and origin access control cannot be tagged.
+- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, schedule the key's deletion, change the companion's page, or pass the instances' role to an instance of its own. Its session policy denies EC2, EC2 Instance Connect (keys pushed to an instance or its serial console), KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, S3 and CloudFormation on the companion's bucket and stack, and `iam:PassRole` on the instances' role. Local sessions get them too, in every account this computer's records show running instances or hosting the companion. The statements are merged to leave room in the 2048-character inline policy. Left over: CloudFront's response-headers policy and origin access control cannot be tagged; and an instance profile known only by its ARN is taken to hold a role of the same name, so a role named otherwise is not covered by the `iam:PassRole` deny.
 
 ## What the instance holds
 
@@ -140,8 +145,8 @@ A session bot's token gives access to that session's chat while it runs. It give
 - **Approvals by risk:** a low-risk request by a button whose random nonce names the request as shown. A high-risk one only with an authenticator code, whose seed is made on the computer and never sent through the channel, and only until five wrong codes, or whoever holds the chat could try codes until one matches.
 - **One code, one request:** the code is sent in reply to the request's message, or with its short name (`r1`, never reused), so it cannot approve a request that arrived meanwhile. The authenticator is on as soon as it is set up. Taking access away works from the channel alone.
 - **Codes leave the chat:** one seed serves every remote session, so a code is single-use only within its own; every message carrying one is deleted. A missing or reused code does not count as wrong.
-- **Short messages:** each names its subject in its first line (`r1`, `t2`, the folder's name). What an answer applies to comes first (profile, statements or hosts, warnings, findings), one statement per line; the agent's reason and calls follow, cut to 300 characters each. An approval applies to what was shown, so what still does not fit can only be denied from the phone. Times are the computer's time zone, which the Bot API does not tell about the phone.
-- **The agent's words:** control characters removed, every dotted name and IP defanged (any top-level domain, short links included), slashes made inert so nothing reads as a command, credentials masked. The agent is told its replies go there.
+- **Short messages:** each names its subject in its first line (`r1`, `t2`, the folder's name). What an answer applies to comes first (profile, statements or hosts, warnings, findings), one statement per line; the agent's reason and calls follow, cut to 300 characters each. An approval applies to what was shown, so what still does not fit, or what a credential mask hides (a key's BEGIN line masks all that follows, which the agent can place), can only be denied from the phone. `NotAction` and `NotResource` are shown as such (*NOT actions*). Times are the computer's time zone, which the Bot API does not tell about the phone.
+- **The agent's words:** control characters (line and paragraph separators too) removed, every dotted name and IP defanged (any top-level domain, short links included), slashes made inert so nothing reads as a command, credentials masked. The agent is told its replies go there.
 - **Commands** live in `/help` and the buttons.
 - **No redirects:** requests to Telegram never follow one, since they carry the token.
 - **Sign-in links:** a sign-in address or AWS sign-in link sent to the chat is deleted at once, with a warning.
@@ -180,8 +185,16 @@ Cactus records the SHA-256 and the bucket's version of the page it sends. Before
 
 - **An older release's page it sent** is replaced silently: an update of cactus.
 - **Anything else** (other content, a newer bucket version, an address other than the paired one or outside `cloudfront.net`) opens no button: it may have read the pairing, so the user pairs again with a new key. The bucket refuses access points, so the sessions' deny on its ARN holds.
+- **This release's page in a newer version** (another computer sharing the profile, after its update or new key) is said so plainly, but still needs a new key: what was served in between is unknown.
+- **A new key** records the page only after the key is made, so a pairing that fails half-way leaves the next check failing, not the old key trusted.
 
-What remains is a change between the check and the opening (the menu button set at pairing, a *Sign in* tapped later), by a principal allowed to change the bucket or distribution: the agent's sessions there are denied it, and the account-only-yours rule keeps the rest out. Restricting who can load the page would protect nothing: it holds no secret.
+What remains:
+
+- **The version check can be reset:** a principal allowed `s3:DeleteObjectVersion` on the bucket can delete newer versions, so the recorded one is current again.
+- **The check is the computer's view at one moment,** not what the phone is served.
+- **A change between the check and the opening** (the menu button set at pairing, a *Sign in* tapped later), by a principal allowed to change the bucket or distribution: the agent's sessions there are denied it, and the account-only-yours rule keeps the rest out.
+
+Restricting who can load the page would protect nothing: it holds no secret.
 
 Hosts weighed:
 

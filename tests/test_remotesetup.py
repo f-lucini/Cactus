@@ -385,8 +385,12 @@ class TestCompanionPage:
         said = []
         layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"],
                                                    digest="someone-elses")
-        assert remotesetup.companion_page(layout, config, say=said.append, session=session, restore=True) == self.URL
-        assert done == ["sent"] and any("changed outside cactus" in line for line in said)
+        url, record = remotesetup.prepare_page(layout, config, say=said.append, session=session, restore=True)
+        assert url == self.URL and done == ["sent"] and any("changed outside cactus" in line for line in said)
+        # S4: nothing recorded until the new key is there (the caller records it then)
+        assert remotesetup.hosted_page(layout)["sha256"] == "old-digest"
+        remotesetup.record_page(layout, record)
+        assert remotesetup.hosted_page(layout)["version"] == "v-sent"
 
     def test_the_same_page_written_again_since_is_refused(self, tmp_path, monkeypatch):
         """COMP-2: another version in the bucket: what was served in between is unknown."""
@@ -395,11 +399,29 @@ class TestCompanionPage:
         import hashlib
         layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["ok"], version="v2")
         self.record(layout, sha256=hashlib.sha256(page()).hexdigest(), version="v1")
-        with pytest.raises(remotesetup.SetupError, match="changed outside cactus"):
+        with pytest.raises(remotesetup.SetupError, match="sent again since this computer last did.*another "
+                                                         "computer.*new key"):  # R6: said plainly
             remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
         self.record(layout, sha256="", version="")  # recorded by an older cactus: said so
         with pytest.raises(remotesetup.SetupError, match="older cactus"):
             remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+
+    def test_the_recorded_page_written_again_is_not_quietly_replaced(self, tmp_path, monkeypatch):
+        """The older page this computer sent, but another version of it since: not updated over it."""
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["old", "ok"],
+                                                   digest="old-digest", version="v2")
+        self.record(layout, version="v1")
+        with pytest.raises(remotesetup.SetupError, match="sent again since"):
+            remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
+        assert done == []
+
+    def test_the_pairing_takes_a_computer_with_no_record(self, tmp_path, monkeypatch):
+        """R6: the Web UI's pairing, without a new key, on a computer that never recorded the page."""
+        layout, config, session, done = self.setup(tmp_path, monkeypatch, hosted=True, served=["ok"])
+        with pytest.raises(remotesetup.SetupError, match="not paired on this computer"):
+            remotesetup.prepare_page(layout, config, say=lambda _: None, session=session)
+        url, record = remotesetup.prepare_page(layout, config, say=lambda _: None, session=session, pairing=True)
+        assert url == self.URL and remotesetup.hosted_page(layout) is None and record["version"] == "v1"
 
     def test_another_address_than_the_paired_one_is_refused(self, tmp_path, monkeypatch):
         """COMP-1: the stack's address must be the one recorded, and CloudFront's."""
@@ -409,7 +431,7 @@ class TestCompanionPage:
             remotesetup.companion_page(layout, config, say=lambda _: None, session=session)
         self.state["url"] = "https://evil.example/"
         with pytest.raises(remotesetup.SetupError, match="not CloudFront's"):
-            remotesetup.companion_page(layout, config, say=lambda _: None, session=session, restore=True)
+            remotesetup.prepare_page(layout, config, say=lambda _: None, session=session, restore=True)
 
     def test_only_a_cloudfront_address_is_read_back(self, tmp_path):
         layout = Layout(base=tmp_path / ".cactus")

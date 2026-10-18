@@ -43,6 +43,7 @@ import queue
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -55,9 +56,9 @@ from typing import Any, Callable, Optional
 
 from . import totp
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
-                      looks_like_signin_secret, message, untrusted)
+                      looks_like_signin_secret, message, shown_whole, untrusted)
 from .companion import REPLY_PREFIX
-from .journal import ASK_SECONDS
+from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
@@ -92,13 +93,10 @@ ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 SAFE_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit",
               "TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "BashOutput", "KillShell",
               "apply_patch", "update_plan", "view_image"}
-# The tools among them that write files, and where their input names the file (apply_patch: its patch's
-# file lines). Such a call is asked about after all when it writes outside the folder (the agent's home among
-# it, where Codex reads a config that can run commands) or the agent's settings in the folder: both can run
-# commands later, outside any tool call, so nobody would be asked about them.
-EDIT_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
-              "apply_patch": ""}
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.MULTILINE)
+# The tools among them that write files (journal.EDIT_TOOLS) are asked about after all when they write
+# outside the folder (the agent's home among it, where Codex reads a config that can run commands) or the
+# agent's settings in it, or through a symbolic link in it: all can run commands later, outside any tool
+# call, so nobody would be asked about them. "Always" is never offered for those.
 SETTINGS_NAMES = {".codex", ".claude", ".git", ".mcp.json", ".vscode", ".devcontainer"}
 # The shell tools, whose command is what the user is shown. "Always" allows the tool (every command) for the
 # rest of the session: asking about each exact command again was more than anyone answers on a phone.
@@ -316,38 +314,52 @@ def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
     return raw, tool
 
 
-def _strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        value = list(value.values())
-    return [text for item in value for text in _strings(item)] if isinstance(value, list) else []
-
-
 def edit_targets(event: dict[str, Any]) -> Optional[list[str]]:
     """The files a file-writing tool call writes, as its input names them; None when that cannot be told."""
-    if event.get("tool_input_clipped"):
-        return None
     tool = str(event.get("tool_name", ""))
+    if event.get("tool_input_clipped"):
+        # The journal kept them uncut when it clipped the input (a long file's content).
+        kept = event.get("tool_input_targets")
+        return list(kept) if isinstance(kept, list) and kept and all(isinstance(t, str) for t in kept) else None
     try:
         data = json.loads(str(event.get("tool_input", "")))
     except (ValueError, RecursionError):
         return None
-    if EDIT_TOOLS.get(tool):
-        path = data.get(EDIT_TOOLS[tool]) if isinstance(data, dict) else None
-        return [path] if isinstance(path, str) and path else None
-    found = [match.group(1) for text in _strings(data) for match in PATCH_FILE.finditer(text)]
-    return found or None
+    return written_files(tool, data)
 
 
 def writes_beyond(path: str, folder: str) -> bool:
-    """Whether a file a tool writes is outside `folder` (the container's) or among the agent's settings in it."""
-    if path.startswith("~") or "\0" in path:
+    """
+    Whether a file a tool writes is outside `folder` (the container's) or
+    among the agent's settings in it, as its path reads. A `..` in it is
+    asked about too: through a link on the way it can lead anywhere.
+    """
+    if path.startswith("~") or "\0" in path or ".." in path.split("/"):
         return True
     full = posixpath.normpath(posixpath.join(folder, path))
     if not full.startswith(folder.rstrip("/") + "/"):
         return True
     return any(part in SETTINGS_NAMES for part in full[len(folder.rstrip("/")) + 1:].split("/"))
+
+
+def through_link(path: str, folder: str, host_folder: Path) -> bool:
+    """
+    Whether a file a tool writes in `folder` (the container's, which is
+    `host_folder` here) is reached through a symbolic link: the repository
+    can hold one, or an earlier command made it, and it can point anywhere,
+    the agent's settings or home included. What does not exist yet is no link.
+    """
+    current = host_folder
+    for part in posixpath.normpath(posixpath.join(folder, path))[len(folder.rstrip("/")) + 1:].split("/"):
+        current = current / part
+        try:
+            if stat.S_ISLNK(os.lstat(current).st_mode):
+                return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True  # cannot tell
+    return False
 
 
 def tool_label(tool: str) -> str:
@@ -380,8 +392,13 @@ def phone_summary(request: Any, account: str, warnings: list[str], analyzer: lis
     lines = [f"Profile {request.profile} (account {account})"]
 
     def listed(statement: dict[str, Any], key: str) -> str:
-        value = statement.get(key, statement.get("Not" + key, ""))
-        return ", ".join(value) if isinstance(value, list) else str(value)
+        # NotAction and NotResource say the opposite: every one but those.
+        parts = []
+        for name, label in ((key, ""), ("Not" + key, f"NOT {key.lower()}s: ")):
+            if name in statement:
+                value = statement[name]
+                parts.append(label + (", ".join(map(str, value)) if isinstance(value, list) else str(value)))
+        return " and ".join(parts)
 
     for statement in request.statements:
         line = f"{statement.get('Effect', 'Allow')} {listed(statement, 'Action')} on {listed(statement, 'Resource')}"
@@ -926,13 +943,17 @@ class RemoteHost:
         shown, always = tool_detail(event)
         if tool in EDIT_TOOLS:
             targets = edit_targets(event)
-            if targets is not None and not any(writes_beyond(t, self.container_folder) for t in targets):
+            if targets is not None and not any(writes_beyond(t, self.container_folder) or
+                                               through_link(t, self.container_folder, self.workspace)
+                                               for t in targets):
                 return None
             shown = (f"Writes {', '.join(targets)}" if targets else "Writes files cactus cannot tell") + \
-                f" (outside the folder, or the agent's settings):\n{shown}"
+                f" (outside the folder, the agent's settings, or through a link):\n{shown}"
         elif tool in SAFE_TOOLS or (tool == "Bash" and shown.lstrip().startswith("cactus-perm ")):
             return None
-        if always in self.always:
+        # Never for such a write: one "Always Write" (for a file in /tmp, say) would let the next one change
+        # the agent's settings unasked.
+        if tool not in EDIT_TOOLS and always in self.always:
             return ("allow", self.allow_text())
         if self.messenger is None:
             return ("deny", "nobody can be asked about this call (the session has no channel), so it was not run.")
@@ -947,15 +968,20 @@ class RemoteHost:
         self.asks[ask.number] = ask
         label = f"t{ask.number}"
         title, shown_text = f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS)
+        always_too = tool not in EDIT_TOOLS
         commands = "" if self.buttons_shown else \
-            f"/allow {label}, /always {label} (every {tool_label(tool)} call), /deny {label}. "
+            (f"/allow {label}, " + (f"/always {label} (every {tool_label(tool)} call), " if always_too else "")
+             + f"/deny {label}. ")
         text = message(title, shown_text, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.")
-        # Allowed only as shown: a call cut here (or clipped by the journal) can only be denied.
-        ask.whole = not clipped and untrusted(shown, sys.maxsize) in text
+        # Allowed only as shown: a call cut here (or clipped by the journal), or with a part masked (which the
+        # container chose: a key's BEGIN line masks all that follows), can only be denied.
+        ask.whole = not clipped and shown_whole(shown, text)
         deny = ("Deny", self.buttons.issue("tool-deny", str(ask.number)))
         if ask.whole:
-            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number))),
-                       (f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))), deny]
+            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number)))]
+            if always_too:
+                buttons.append((f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))))
+            buttons.append(deny)
         else:
             buttons = [deny]
             text = message(title, shown_text,
@@ -969,6 +995,10 @@ class RemoteHost:
         if waiting is not None and verdict != "deny" and not waiting.whole:
             self.send(f"t{number} is too long to show here in full: it cannot be allowed from the mobile device, "
                       f"only denied.")
+            return
+        if waiting is not None and verdict == "always" and waiting.tool in EDIT_TOOLS:
+            self.send(f"t{number} writes outside the folder, the agent's settings, or through a link: allow it "
+                      f"this once, or deny it.")
             return
         ask = self.asks.pop(number, None)
         if ask is None or self.session is None or getattr(self.session, "journal", None) is None:
@@ -1328,9 +1358,9 @@ class RemoteHost:
             head += f"\n/deny {pending.alias}"
         body = "Asked by the agent:\n" + untrusted("\n".join(p for p in (pending.summary, pending.explained) if p))
         text = message(head, body)
-        # Approved only as shown: when the message cannot carry every statement (or host) and warning, the
-        # agent may have made it so, and it can only be denied here.
-        pending.whole = untrusted(pending.summary, sys.maxsize) in text
+        # Approved only as shown: when the message cannot carry every statement (or host) and warning, or masks
+        # part of them, the agent may have made it so, and it can only be denied here.
+        pending.whole = shown_whole(pending.summary, text)
         if not pending.whole:
             self.buttons.revoke(request_id)
             deny = self.buttons.issue("deny", request_id)
