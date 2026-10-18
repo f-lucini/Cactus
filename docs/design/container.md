@@ -23,7 +23,7 @@ The Dev Containers extension would copy your `~/.gitconfig`, forward your git cr
 
 **Clone mode** removes that exposure: the container gets a copy of the repository, never the workspace. The copy is made without hardlinks, which would share object files the container could rewrite in place. Your machine never runs git inside the copy, whose config, hooks and attributes the container controls. Your repository fetches from it over git's ordinary transport, designed for untrusted repositories, into a ref of its own, and the diff is computed there before any branch of yours moves.
 
-**What the editor forwards, a known limit.** VS Code's and Cursor's Dev Containers forward the SSH agent of the editor's process and answer git and Docker credential requests from inside the container with the host's helpers; no setting turns that off. Git in the container never asks them, but another program can. Cactus starts these editors without `SSH_AUTH_SOCK`; that does not reach an editor already running, nor the Windows editor on WSL. Kiro is attached over SSH with every forwarding refused.
+**What the editor forwards, a known limit.** VS Code's and Cursor's Dev Containers forward the SSH agent of the editor's process and answer git and Docker credential requests from inside the container with the host's helpers; no setting turns that off. Git in the container never asks them, but another program can. Kiro is attached over SSH with every forwarding refused.
 
 ### Sessions side by side
 

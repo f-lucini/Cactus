@@ -236,12 +236,6 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: 
     uri = devcontainer_uri(workspace_path, editor, ws_hash, context)
 
     env = editor_cli_env()
-    if editor.attach != ATTACH_SSH:
-        # Dev Containers forwards the SSH agent of the editor's own process into every container, and no
-        # setting turns that off: an editor started from here gets none to forward. Only a partial
-        # mitigation: an editor that is already running keeps the agent it started with (the command then
-        # only hands it the URI), and on WSL the Windows editor never sees this environment.
-        env.pop("SSH_AUTH_SOCK", None)
     command = editor_command(editor, env)
     if command is None:
         return False, _manual_instructions(uri, editor, reason=f"'{editor.command}' command not found")
