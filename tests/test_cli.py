@@ -629,6 +629,54 @@ class TestCommands:
         assert main(["stop", str(tmp_path)]) == 0
         assert seen == [str(tmp_path.resolve())]
 
+    def test_stop_stops_a_local_session_before_a_remote_one(self, monkeypatch, tmp_path, capsys):
+        """CORE-4: a live local session on the workspace is the one stopped; the remote one by its id."""
+        import json
+        import os
+
+        from cactus import remote
+        from cactus.config import Layout
+        from cactus.devcontainer import workspace_hash
+
+        layout = Layout()
+        workspace = str(tmp_path.resolve())
+        remote.RemoteState(id="r20300101-000000-abcdef", workspace=workspace, ws_hash="h", profile="sandbox",
+                           region="eu-west-1", status="launched", instance_id="i-0123456789abcdef0").save(layout)
+        monkeypatch.setattr(remote, "fetch", lambda *a, **kw: pytest.fail("the remote session must not be fetched"))
+        seen = []
+        monkeypatch.setattr(cli, "stop_workspace", lambda ws: seen.append(ws) or True)
+        active = layout.active_file(workspace_hash(workspace))
+        active.parent.mkdir(parents=True, exist_ok=True)
+        active.write_text(json.dumps({"session_id": "cactus-abc", "pid": os.getpid()}))
+        assert main(["stop", workspace]) == 0
+        assert seen == [workspace] and "cactus stop r20300101-000000-abcdef" in capsys.readouterr().out
+        active.unlink()
+        fetched = []
+        monkeypatch.setattr(remote, "fetch", lambda layout, remote_id, assume_yes: fetched.append(remote_id))
+        assert main(["stop", workspace]) == 0 and fetched == ["r20300101-000000-abcdef"]
+
+    def test_continue_stops_the_local_session_only_after_the_yes(self, monkeypatch, tmp_path):
+        """CORE-3: launch runs the plan's checks and asks first; the stop is its carry_on."""
+        from cactus import remote
+
+        stopped = []
+        monkeypatch.setattr(cli, "stop_workspace", lambda ws, layout=None: stopped.append(ws) or True)
+        monkeypatch.setattr(remote, "find_handoff", lambda *a: remote.Handoff("claude-code", "0" * 36, []))
+        calls = []
+
+        def fake_launch(config, layout, workspace, task, options, confirm_send, carry_on=None, **kw):
+            calls.append((stopped[:], carry_on is not None))
+            raise remote.RemoteError("aborted by the user")
+        monkeypatch.setattr(remote, "launch", fake_launch)
+        from cactus.config import Layout
+        from cactus.devcontainer import workspace_hash
+
+        layout_active = Layout().active_file(workspace_hash(str(tmp_path.resolve())))
+        layout_active.parent.mkdir(parents=True, exist_ok=True)
+        layout_active.write_text("{}")
+        assert main(["start", str(tmp_path), "--remote", "--task", "go on", "--continue", "--agent", "claude-code"]) == 1
+        assert calls == [([], True)] and stopped == []
+
     def test_stop_without_session_fails(self, monkeypatch, tmp_path):
         monkeypatch.setattr(cli, "stop_workspace", lambda ws: False)
         assert main(["stop", str(tmp_path)]) == 1

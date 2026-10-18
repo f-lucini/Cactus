@@ -175,3 +175,29 @@ def test_set_up_runs_as_a_job_and_is_not_a_session(client, monkeypatch):
         time.sleep(0.02)
     assert chosen[0].network == "public" and chosen[0].image and job["error"] is None
     assert all(row["id"] != "setup" for row in client.get("/api/remote").json())
+
+
+def test_continuing_remotely_checks_before_it_stops_anything(client, monkeypatch, layout, tmp_path):
+    """CORE-3: the start's checks, and the latest session only, before the local session is stopped."""
+    from cactus.config import Config
+    from cactus.remote import RemoteError
+    from cactus.session import SessionMetadata, save_metadata
+
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    stopped = []
+    monkeypatch.setattr("cactus.session.stop_workspace", lambda *a, **kw: stopped.append(a) or True)
+    monkeypatch.setattr(routes, "find_handoff", lambda *a: None)
+
+    def refused(config, layout, workspace):
+        raise RemoteError("remote sessions need remote.profile")
+    monkeypatch.setattr(routes, "plan", refused)
+    with pytest.raises(ValueError, match="remote.profile"):
+        routes.launch_job(Config(), workspace, {}, "go on", continue_session="cactus-old")
+    assert stopped == []
+    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace: None)
+    for name, start in (("cactus-old", "2030-01-01T10:00:00+00:00"), ("cactus-new", "2030-01-02T10:00:00+00:00")):
+        save_metadata(SessionMetadata(name, start, workspace_path=str(workspace)), layout.sessions / name)
+    with pytest.raises(ValueError, match="not the latest session on this workspace"):
+        routes.launch_job(Config(), workspace, {}, "go on", continue_session="cactus-old")
+    assert stopped == []
