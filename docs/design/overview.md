@@ -63,7 +63,7 @@ STS credentials cannot be cancelled: a copy already issued stays valid until it 
 The container can write the agent's transcript, so the host keeps its own copy, never mounted.
 
 - **A hook before every call.** Agents write a tool call to the transcript before its hook runs, and hook every prompt. The managed hook, `cactus-record`, waits until the host has copied that far, so every command is on your machine before it runs. A timed-out hook or a full journal refuses the call.
-- **Checked as it grows.** The host copies new lines about once a second and records a file that shrank or changed, with what it lost (`journal/hidden/`); `events.jsonl` holds the hooks' records and the changes.
+- **Checked as it grows.** The host copies new lines of Claude Code's sessions and subagents, Codex's rollouts and both agents' prompt history about once a second and records a file that shrank or changed, with what it lost (`journal/hidden/`); `events.jsonl` holds the hooks' records and the changes.
 - **Why not a read-only file.** Tools run as the agent's user and can write what it can. Append-only files need a capability and a file system not every platform has.
 
 Limits: the hook runs as the agent's user, so a record forged in its directory looks real (the agent can add to the record, not remove from it); a process that kills `cactus-record` while it waits lets the call through, and it reaches the journal with the transcript a second later, marked as unrecorded by the hook; Codex's hosted tools (web search) run at OpenAI and appear only in the transcript.
@@ -76,6 +76,8 @@ The report, the review of a request and live monitoring run only when you turn t
 - **Amazon Nova on Bedrock**: one call without tools from the host, with a profile no container sees.
 
 Session data is wrapped in markers made of a random value (a copy planted in the data is removed, and raises an alert), instructions in it are reported and never followed, and the answer must match a fixed schema. Cactus, not the model, finds high-impact actions, denied access and identity conflicts. Monitoring skips quiet windows, and the final report reuses earlier verdicts.
+
+The sandbox images are `cactus-analyzer` (Claude Code) and `cactus-analyzer-codex`. A report there takes about half a minute with Claude, a minute or more for a busy session, almost all of it the model writing: the container starts in a second or two. On Nova it takes a few seconds.
 
 The report is one Markdown file, `report.md`: the record, readable anywhere. The Web UI reads that same file back into a page to scan (verdict, counts, what to review, sections, filterable tables) instead of keeping a second, structured copy that could disagree with it; a report it cannot fully read is still shown, section by section. The text the container wrote stays escaped and is only ever rendered as text.
 
@@ -90,7 +92,7 @@ Counted on the host, like everything that decides something. Tokens come from th
 | RDS, DocumentDB, Neptune, ElastiCache, Redshift, OpenSearch, EKS control planes | `CreateDBInstance`, `CreateCacheCluster`, `CreateCluster`, `CreateDomain`… | The matching stop, pause or delete |
 | KMS keys, Secrets Manager secrets, Route 53 hosted zones (monthly fee, per hour) | `CreateKey`, `CreateSecret`, `CreateHostedZone` | `ScheduleKeyDeletion`, `DeleteSecret`, `DeleteHostedZone` |
 
-The on-demand price comes from the AWS Price List on a host profile that may call it (the agent's credentials are never used for it), or for EC2 from the public data AWS's pricing pages load. A resource the session did not create, and every other call, is estimated by live monitoring's model in the review it already makes, with no tool and no web access. Costly commitments are flagged deterministically, whatever the budget. Cactus acts on its own only with `budget.enforce`, and then only as you could: stopping the session or revoking its AWS credentials.
+The on-demand price comes from the AWS Price List on a host profile that may call it (the agent's credentials are never used for it), or for EC2 from the public data AWS's pricing pages load; otherwise the model estimates it, and it checks the host's figures too. Prices are cached for a week in `~/.cactus/pricing-cache.json`. A resource the session did not create, and every other call, is estimated by live monitoring's model in the review it already makes, with no tool and no web access. Costly commitments are flagged deterministically, whatever the budget. Cactus acts on its own only with `budget.enforce`, and then only as you could: stopping the session or revoking its AWS credentials.
 
 ## The Web UI and its tokens
 
