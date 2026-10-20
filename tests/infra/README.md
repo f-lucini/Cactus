@@ -6,7 +6,7 @@ Throwaway machines that run every Cactus test on every platform: native Ubuntu, 
 - the end-to-end scenarios, real Docker included (the AWS scenarios too, with `--aws`: [below](#the-aws-scenarios));
 - the Web UI in a real browser (Playwright);
 - the VS Code extension in a real extension host: VS Code, then Cursor and Kiro (`ext-editors`);
-- the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches, and closes at stop; also no agent in Cursor and Kiro (the session's hooks for their own AI are in the container), and both agents together in VS Code.
+- the desktop checks: every agent in every editor (VS Code, Cursor, Kiro) attaches over SSH, and closes at stop, with the machine's SSH agent holding a key that must not reach the container; VS Code and Cursor once more with their Dev Containers, where whether it does is reported; also no agent in Cursor and Kiro (the session's hooks for their own AI are in the container), and both agents together in VS Code.
 
 **Not needed for a contribution.** A change needs its tests on your own platform ([Tests for a change](../../docs/contributing.md#tests-for-a-change)) and the checks GitHub's Linux runner makes on every pull request ([GitHub's runner](#githubs-runner)). These machines are worth their cost only for a change to what differs from one platform or device to another: the container engine, how an editor attaches and closes, the host's paths, processes and desktop. The traps found so far, and why things are as they are: [tests/README.md](../README.md).
 

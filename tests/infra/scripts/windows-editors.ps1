@@ -24,11 +24,14 @@ foreach ($bin in $bins) {
 }
 [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
 $env:Path += ';' + ($bins -join ';')
+# The remote platform as the docs say to set it, so Remote - SSH asks nothing: Cursor takes no
+# wildcard, so the desktop checks' one workspace (~/ws/demo of tester, wsl-agents.ps1) by its host.
 foreach ($app in 'Cursor', 'Kiro') {
   New-Item -ItemType Directory -Force "$env:APPDATA\$app\User" | Out-Null
-  '{ "security.workspace.trust.enabled": false, "workbench.startupEditor": "none", "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none" }' | Set-Content "$env:APPDATA\$app\User\settings.json"
+  '{ "security.workspace.trust.enabled": false, "workbench.startupEditor": "none", "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none", "remote.SSH.remotePlatform": { "cactus-*": "linux", "cactus-24ccd3057f97": "linux" } }' | Set-Content "$env:APPDATA\$app\User\settings.json"
 }
-cursor --install-extension anysphere.remote-containers 2>&1 | Select-Object -Last 1
+cursor --install-extension anysphere.remote-ssh 2>&1 | Select-Object -Last 1   # attach: ssh, the default
+cursor --install-extension anysphere.remote-containers 2>&1 | Select-Object -Last 1   # attach: dev-container
 cursor --install-extension anysphere.remote-wsl 2>&1 | Select-Object -Last 1   # the sessions in WSL
 "cursor $(cursor --version | Select-Object -First 1); kiro $(kiro --version | Select-Object -First 1)"
 $global:LASTEXITCODE = [int](-not ((Get-Command cursor -ErrorAction SilentlyContinue) -and (Get-Command kiro -ErrorAction SilentlyContinue)))

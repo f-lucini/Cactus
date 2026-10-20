@@ -39,14 +39,17 @@ sudo -u ubuntu -H env CODE_URL="$CODE_URL" bash -l <<'INSTALL'
 set -e
 rm -rf ~/cactus-install && mkdir -p ~/cactus-install && cd ~/cactus-install && curl -fsSL "$CODE_URL" | tar -xz
 for ide in vscode cursor kiro; do ./install.sh --yes --ide "$ide" > ~/install-$ide.log 2>&1 || true; done
+# The desktop checks attach VS Code and Cursor with their Dev Containers too (--attach dev-container).
+for ide in vscode cursor; do ./install.sh --yes --ide "$ide" --attach dev-container > ~/install-$ide-dc.log 2>&1 || true; done
 INSTALL
 # A new session, as a new terminal: the docker group and ~/.local/bin, which the install added, apply.
-for ide in vscode cursor kiro; do
-  sudo -u ubuntu -H bash -lc "cd ~/cactus-install && ./install.sh --check --ide $ide > ~/check-$ide.log 2>&1" || {
-    echo "install.sh --check --ide $ide:"; cat ~ubuntu/check-$ide.log
-    echo "install.sh --yes --ide $ide:"; grep -v -e '^Reading database' -e '^ *$' ~ubuntu/install-$ide.log | tail -60; exit 1; }
+for check in "vscode ssh" "cursor ssh" "kiro ssh" "vscode dev-container" "cursor dev-container"; do
+  set -- $check
+  sudo -u ubuntu -H bash -lc "cd ~/cactus-install && ./install.sh --check --ide $1 --attach $2 > ~/check-$1-$2.log 2>&1" || {
+    echo "install.sh --check --ide $1 --attach $2:"; cat ~ubuntu/check-$1-$2.log
+    echo "install.sh --yes --ide $1:"; grep -v -e '^Reading database' -e '^ *$' ~ubuntu/install-$1.log | tail -60; exit 1; }
 done
-echo "install.sh: nothing missing for vscode, cursor, kiro"
+echo "install.sh: nothing missing for vscode, cursor, kiro, over SSH and with Dev Containers"
 # Chromium's libraries for the Web UI tests (the browser itself is installed per user by test-suite.sh).
 npx -y playwright install-deps chromium >/dev/null 2>&1
 lsb_release -ds; docker --version; node --version; devcontainer --version; sudo -u ubuntu -H bash -lc 'aws --version' 

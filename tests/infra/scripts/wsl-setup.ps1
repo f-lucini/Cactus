@@ -62,7 +62,7 @@ $expires = if ($c.Expiration -is [datetime]) { $c.Expiration.ToUniversalTime().T
 
 code --install-extension ms-vscode-remote.remote-wsl 2>&1 | Select-Object -Last 1
 New-Item -ItemType Directory -Force "$env:APPDATA\Code\User" | Out-Null
-'{ "workbench.startupEditor": "none", "security.workspace.trust.enabled": false, "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none" }' |
+'{ "workbench.startupEditor": "none", "security.workspace.trust.enabled": false, "telemetry.telemetryLevel": "off", "update.mode": "none", "extensions.autoUpdate": false, "window.restoreWindows": "none", "remote.SSH.remotePlatform": { "cactus-*": "linux" } }' |
   Set-Content "$env:APPDATA\Code\User\settings.json"
 
 # What a user installs, with install.sh as tester (passwordless sudo), from the working tree; then
@@ -71,11 +71,12 @@ New-Item -ItemType Directory -Force "$env:APPDATA\Code\User" | Out-Null
 set -e
 rm -rf ~/cactus-install && mkdir -p ~/cactus-install && cd ~/cactus-install && curl -fsSL "$CODE_URL" | tar -xz
 ./install.sh --yes --ide vscode > ~/install-vscode.log 2>&1 || true
+./install.sh --yes --ide vscode --attach dev-container > ~/install-vscode-dc.log 2>&1 || true
 '@) -replace "`r", '' | Set-Content -Encoding ascii -NoNewline C:\tests\wsl-install.sh
 wsl.exe -d $distro -- bash -l /mnt/c/tests/wsl-install.sh
 Remove-Item C:\tests\wsl-install.sh
 wsl.exe --terminate $distro
-wsl.exe -d $distro -- bash -lc 'cd ~/cactus-install && ./install.sh --check --ide vscode || { tail -40 ~/install-vscode.log; exit 1; }'
+wsl.exe -d $distro -- bash -lc 'cd ~/cactus-install && ./install.sh --check --ide vscode && ./install.sh --check --ide vscode --attach dev-container || { tail -40 ~/install-vscode.log; exit 1; }'
 $installed = $LASTEXITCODE
 wsl.exe -d $distro -- bash -lc 'systemctl is-active docker; docker version --format "docker {{.Server.Version}}"; id -nG; lsb_release -ds; node --version; devcontainer --version; aws --version'
 $global:LASTEXITCODE = [int]($LASTEXITCODE -ne 0 -or $installed -ne 0)

@@ -13,16 +13,25 @@ cursor --version | head -1; kiro --version | head -1
 . ~/venv/bin/activate
 # Kiro attaches with Open Remote - SSH from Open VSX (0.4.0 or later: --force updates an earlier one).
 kiro --install-extension jeanp413.open-remote-ssh --force 2>&1 | tail -1
-# check <agent> <ide> <cli> <window marker> <server dir> <expected...>: each expected item is a
+# An SSH agent with a throwaway key, as a user's: over SSH it must not reach the container; with Dev
+# Containers, whether it does is reported.
+eval "$(ssh-agent -s)" >/dev/null
+rm -f ~/.ssh/desktop-check ~/.ssh/desktop-check.pub; mkdir -p ~/.ssh
+ssh-keygen -q -t ed25519 -N "" -C desktop-check -f ~/.ssh/desktop-check && ssh-add -q ~/.ssh/desktop-check
+agent_in() {
+  docker exec -u vscode "$1" sh -c 'n=$(ls /tmp 2>/dev/null | grep -c ssh-auth); for e in /proc/[0-9]*/environ; do tr "\0" "\n" < "$e" 2>/dev/null; done | grep -q "^SSH_AUTH_SOCK=." && n=$((n + 1)); echo $n' 2>/dev/null || echo 0
+}
+# check <agent> <ide>[/<attach>] <cli> <window marker> <server dir> <expected...>: each expected item is a
 # file in the container (an absolute path) or the prefix of an extension that must be there. With
 # no agent, neither agent's extension may be.
 check() {
-  agent=$1 ide=$2 cli=$3 marker=$4 server=$5; shift 5
-  echo "== $agent in $ide"
+  attach=ssh; case $2 in */*) attach=${2#*/} ;; esac
+  agent=$1 ide=${2%/*} cli=$3 marker=$4 server=$5; shift 5
+  echo "== $agent in $ide ($attach)"
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs docker rm -f >/dev/null 2>&1
-  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
+  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" --attach "$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   for i in $(seq 1 120); do "$cli" --status 2>/dev/null | grep -q "$marker" && break; sleep 5; done
   attached=$("$cli" --status 2>/dev/null | grep -o "\[${marker}[^]]*\]" | head -1)
   echo "attached: $attached"
@@ -43,6 +52,10 @@ check() {
     docker exec -u vscode "$C" sh -c "ls ~/$server/extensions" 2>/dev/null | grep -qiE '^(anthropic\.claude-code|openai\.chatgpt)' \
       && missing="$missing (an agent's extension is there)"
   fi
+  sleep 5
+  forwarded=$(agent_in "$C")
+  echo "host SSH agent in the container: $forwarded"
+  [ "$attach" = ssh ] && [ "$forwarded" != 0 ] && missing="$missing (the host's SSH agent reached the container)"
   extensions=$(docker exec -u vscode "$C" sh -c "ls ~/$server/extensions" 2>/dev/null | grep -v json | tr '\n' ' ')
   echo "extensions in the container: $extensions"
   for i in $(seq 1 60); do docker exec -u vscode "$C" sh -c "grep -rqs session-window ~/$server/data/logs/" 2>/dev/null && break; sleep 5; done
@@ -54,21 +67,24 @@ check() {
   echo "window gone after ${i}s: $left left; containers left: $containers; missing:${missing:- nothing}"
   tail -5 ~/start-$agent-$ide.log
   if [ -n "$attached" ] && [ -z "$missing" ] && [ "$left" -eq 0 ] && [ "$containers" -eq 0 ]; then
-    echo "PASS $agent in $ide"
+    echo "PASS $agent in $ide ($attach)"
   else
-    echo "FAIL $agent in $ide"; failed=$((failed + 1))
+    echo "FAIL $agent in $ide ($attach)"; failed=$((failed + 1))
   fi
 }
 failed=0
-check claude-code vscode code "Dev Container" .vscode-server anthropic.claude-code
-check codex vscode code "Dev Container" .vscode-server openai.chatgpt
-check claude-code cursor cursor "Container" .cursor-server anthropic.claude-code
-check codex cursor cursor "Container" .cursor-server openai.chatgpt
+check claude-code vscode code "SSH:" .vscode-server anthropic.claude-code
+check codex vscode code "SSH:" .vscode-server openai.chatgpt
+check claude-code cursor cursor "SSH:" .cursor-server anthropic.claude-code
+check codex cursor cursor "SSH:" .cursor-server openai.chatgpt
 check claude-code kiro kiro "SSH:" .kiro-server anthropic.claude-code
 check codex kiro kiro "SSH:" .kiro-server openai.chatgpt
-check none cursor cursor "Container" .cursor-server /etc/cursor/hooks.json
+check none cursor cursor "SSH:" .cursor-server /etc/cursor/hooks.json
 check none kiro kiro "SSH:" .kiro-server /home/vscode/.kiro/hooks/cactus.json
-check claude-code,codex vscode code "Dev Container" .vscode-server anthropic.claude-code openai.chatgpt
+check claude-code,codex vscode code "SSH:" .vscode-server anthropic.claude-code openai.chatgpt
+check claude-code vscode/dev-container code "Dev Container" .vscode-server anthropic.claude-code
+check claude-code cursor/dev-container cursor "Container" .cursor-server anthropic.claude-code
 pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"
+ssh-agent -k >/dev/null
 echo "desktop checks failed: $failed"
 [ "$failed" -eq 0 ]

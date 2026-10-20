@@ -1,6 +1,9 @@
 # A win-job.sh job on the WSL machine, after wsl-cactus.ps1: every agent in every editor, with
 # cactus, docker and the workspace inside the WSL Ubuntu and the editors on Windows, as tester in
-# their desktop session, with Cursor and Kiro as windows-editors.ps1 installed them (not signed in). Also
+# their desktop session, with Cursor and Kiro as windows-editors.ps1 installed them (not signed in). Every
+# editor attaches over SSH (the default); VS Code and Cursor once more with their Dev Containers. Windows'
+# OpenSSH agent holds a throwaway key: over SSH it must not reach the container; with Dev Containers,
+# whether it does is reported. Also
 # no agent in Cursor and Kiro (their own AI: the session's hooks for it are in the container, no
 # agent's extension), and both agents together in VS Code. For each one: the editor attaches, what
 # it needs is in the container, at stop the window closes and the container is gone. One PASS or
@@ -24,26 +27,39 @@ if ($TEST_LOGINS) {
   $promptB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\tests\infra\scripts\agents-prompt.sh"))
   Remove-Item -Recurse -Force "$HOME\code.tgz", "$HOME\tests"
 }
+# Windows' own agent, as a user's (the service is off by default on Windows Server).
+Set-Service ssh-agent -StartupType Manual -ErrorAction SilentlyContinue; Start-Service ssh-agent -ErrorAction SilentlyContinue
+Remove-Item -Force "$HOME\.ssh\desktop-check*" -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null
+ssh-keygen.exe -q -t ed25519 -N '""' -C desktop-check -f "$HOME\.ssh\desktop-check" | Out-Null
+ssh-add.exe "$HOME\.ssh\desktop-check" 2>&1 | Out-Null
+"Windows SSH agent: $((ssh-add.exe -l 2>&1) -join ' ')"
+# Whether the host's SSH agent reached the container: a forwarded socket, or SSH_AUTH_SOCK in a process there.
+# As base64 on the command line, like the prompt script: no quoting to survive wsl.exe.
+$agentProbe = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+  'n=$(ls /tmp 2>/dev/null | grep -c ssh-auth); for e in /proc/[0-9]*/environ; do tr "\0" "\n" < "$e" 2>/dev/null; done | grep -q "^SSH_AUTH_SOCK=." && n=$((n + 1)); echo $n'))
 function Titles($proc) { Get-Process $proc -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle }
 $global:failed = 0
-# Check <agent> <ide> <process> <window marker> <server dir> <expected...>: each expected item is a
+# Check <agent> <ide>[/<attach>] <process> <window marker> <server dir> <expected...>: each expected item is a
 # file in the container (an absolute path) or the prefix of an extension that must be there. With
 # no agent, neither agent's extension may be. Each command reaches the container without a shell
 # pipe: through wsl.exe, a pipe would run on the WSL side of docker exec, not in the container.
 function Extensions($c, $server) { (Host-Run docker exec -u vscode $c sh -c "ls ~/$server/extensions" 2>$null) -join ' ' }
 function Check($agent, $ide, $proc, $marker, $server) {
   $expected = @($args)
+  $attach = 'ssh'
+  if ($ide -like '*/*') { $ide, $attach = $ide -split '/', 2 }
   if ($TEST_LOGINS) {
     if (",$agent," -like '*,claude-code,*') { $expected += '/home/vscode/.claude/.credentials.json' }
     if (",$agent," -like '*,codex,*') { $expected += '/home/vscode/.codex/auth.json' }
     if ($ide -eq 'kiro') { $expected += '/home/vscode/.aws/sso/cache/kiro-auth-token.json' }
   }
-  "== $agent in $ide"
+  "== $agent in $ide ($attach)"
   Get-Process Code, Cursor, Kiro -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
   # What the last check left (already counted there) must not be taken for this one's.
   foreach ($old in @(Host-Run docker ps -aq --filter label=cactus.workspace)) { Host-Run docker rm -f $old | Out-Null }
   $log = "$HOME\start-$agent-$ide.log"
-  $startArgs = '-d', 'Ubuntu-24.04', '--', $cactus, 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', $ide, $ws
+  $startArgs = '-d', 'Ubuntu-24.04', '--', $cactus, 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', $ide, '--attach', $attach, $ws
   Start-Process wsl.exe -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $startArgs | Out-Null
   $window = $null
   for ($i = 0; $i -lt 120 -and -not $window; $i++) { $window = Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1; if (-not $window) { Start-Sleep 5 } }
@@ -77,6 +93,10 @@ function Check($agent, $ide, $proc, $marker, $server) {
     $answers
     foreach ($a in 'claude', 'codex') { if (-not ($answers | Select-String -Pattern "^$a answered")) { $missing += "($a did not answer)" } }
   }
+  Start-Sleep 5
+  $forwarded = ((Host-Run docker exec -u vscode $c sh -c "echo $agentProbe | base64 -d | sh" 2>$null) -join '').Trim()
+  "host SSH agent in the container: $forwarded"
+  if ($attach -eq 'ssh' -and $forwarded -ne '0') { $missing += "(the host's SSH agent reached the container)" }
   "extensions in the container: $(Extensions $c $server)"
   $ran = @(Host-Run docker exec -u vscode $c sh -c "grep -rls session-window ~/$server/data/logs/" 2>$null).Count
   "session window extension ran: $ran"
@@ -87,18 +107,21 @@ function Check($agent, $ide, $proc, $marker, $server) {
   $containers = @(Host-Run docker ps -aq --filter label=cactus.workspace).Count
   "window gone after ${i}s: $left left; containers left: $containers; missing: $(if ($missing) { $missing -join ' ' } else { 'nothing' })"
   Get-Content $log, "$log.err" -ErrorAction SilentlyContinue | Select-String -Pattern 'error|warning' | Select-Object -First 3
-  if ($window -and -not $missing -and $left -eq 0 -and $containers -eq 0) { "PASS $agent in $ide" }
-  else { "FAIL $agent in $ide"; $global:failed++ }
+  if ($window -and -not $missing -and $left -eq 0 -and $containers -eq 0) { "PASS $agent in $ide ($attach)" }
+  else { "FAIL $agent in $ide ($attach)"; $global:failed++ }
 }
-Check claude-code vscode Code 'Dev Container' .vscode-server anthropic.claude-code
-Check codex vscode Code 'Dev Container' .vscode-server openai.chatgpt
-Check claude-code cursor Cursor 'Container' .cursor-server anthropic.claude-code
-Check codex cursor Cursor 'Container' .cursor-server openai.chatgpt
+Check claude-code vscode Code 'SSH:' .vscode-server anthropic.claude-code
+Check codex vscode Code 'SSH:' .vscode-server openai.chatgpt
+Check claude-code cursor Cursor 'SSH:' .cursor-server anthropic.claude-code
+Check codex cursor Cursor 'SSH:' .cursor-server openai.chatgpt
 Check claude-code kiro Kiro 'SSH:' .kiro-server anthropic.claude-code
 Check codex kiro Kiro 'SSH:' .kiro-server openai.chatgpt
-Check none cursor Cursor 'Container' .cursor-server /etc/cursor/hooks.json
+Check none cursor Cursor 'SSH:' .cursor-server /etc/cursor/hooks.json
 Check none kiro Kiro 'SSH:' .kiro-server /home/vscode/.kiro/hooks/cactus.json
-Check 'claude-code,codex' vscode Code 'Dev Container' .vscode-server anthropic.claude-code openai.chatgpt
+Check 'claude-code,codex' vscode Code 'SSH:' .vscode-server anthropic.claude-code openai.chatgpt
+Check claude-code vscode/dev-container Code 'Dev Container' .vscode-server anthropic.claude-code
+Check claude-code cursor/dev-container Cursor 'Container' .cursor-server anthropic.claude-code
 Get-Process Code, Cursor, Kiro -ErrorAction SilentlyContinue | Stop-Process -Force
+ssh-add.exe -D 2>&1 | Out-Null
 "desktop checks failed: $global:failed"
 $global:LASTEXITCODE = [int]($global:failed -gt 0)
