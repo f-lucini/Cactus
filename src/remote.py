@@ -2130,9 +2130,10 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         else:
             snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}",
                                        f"cactus: {remote_id}, the folder at the start")
-    finally:
+    except BaseException:
         if empty_dir:
             shutil.rmtree(empty_dir, ignore_errors=True)
+        raise
 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
                         region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
@@ -2268,6 +2269,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        if empty_dir:  # the new folder's stand-in: git ran in it until the snapshot was pushed
+            shutil.rmtree(empty_dir, ignore_errors=True)
         launcher.close()
 
 

@@ -4,6 +4,8 @@ import io
 import json
 import re
 import tarfile
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1568,3 +1570,31 @@ class TestTheStart:
             remote_module.launch(self.config(), layout, workspace, "task", {}, confirm_send=lambda plan: True,
                                  say=lambda _: None, carry_on=carry_on)
         assert events[1:4] == ["plan", "stopped", "snapshot"]
+
+    def test_a_new_folder_stand_in_lives_until_the_snapshot_is_pushed(self, monkeypatch, layout, tmp_path):
+        """git runs in an empty stand-in for a new folder: it must still exist when the snapshot goes to the instance."""
+        from cactus import shadow
+
+        workspace, events, the_plan = self.world(monkeypatch, layout, tmp_path)
+        seen = []
+
+        class Repo:
+            def __init__(self, git_dir, worktree):
+                self.git_dir, self.worktree = git_dir, worktree
+
+            def empty_snapshot(self, ref, message):
+                return SimpleNamespace(commit="e" * 40)
+
+            def git(self, *args, **kwargs):
+                seen.append((args[0], Path(self.worktree).is_dir()))
+                raise RuntimeError("stop here")
+
+        monkeypatch.setattr(shadow, "ShadowRepo", Repo)
+        monkeypatch.setattr(FakeConnection, "url", lambda self, path: f"ssh://x{path}", raising=False)
+        monkeypatch.setattr(FakeConnection, "git_env", lambda self: {}, raising=False)
+        with pytest.raises(RuntimeError, match="stop here"):
+            remote_module.launch(self.config(), layout, tmp_path / "new-one", "task", {}, confirm_send=lambda plan: True,
+                                 say=lambda _: None, new_folder=True)
+        assert seen == [("push", True)]
+        assert not any(p.name.startswith("cactus-new-folder-") for p in Path(tempfile.gettempdir()).iterdir()
+                       if p.stat().st_mtime > time.time() - 5)
