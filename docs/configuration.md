@@ -4,7 +4,7 @@ Every setting, with its default. All are optional; most people set only the firs
 
 ## Where settings come from
 
-Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. The Web UI's **Settings** page edits the same file, in the same sections as below and as the annotated [examples/cactus.yaml](../examples/cactus.yaml).
+Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. The Web UI edits the same file, on the page each area belongs to: its bar and its *Configure* tab ([Each page's settings](ui.md#each-pages-settings)); *Settings › Find a setting* finds any key. The sections below follow the annotated [examples/cactus.yaml](../examples/cactus.yaml).
 
 Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), for any key), the organization file, the main file, the defaults. An unknown top-level key in the file is ignored with a warning. An unknown key inside a section (`remote`, `git`, `egress`, …) or an invalid value stops the command before any AWS call.
 
@@ -159,7 +159,7 @@ models:
 
 | Key | Default | What it does |
 |---|---|---|
-| `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/`, not here (Settings, or `cactus channel setup`) |
+| `channel.type` | none | `telegram`. The bot token and the pairing are kept in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus channel setup`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answered on the computer); waiting requests in one message, with their number |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code. `false` does not relax that: high-risk requests then cannot be approved from the phone at all |

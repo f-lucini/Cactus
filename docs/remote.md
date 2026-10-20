@@ -6,9 +6,9 @@
 
 **In short:**
 
-1. Set `remote.profile` and a subnet in *Settings › Remote*, or [Set up](#set-up) a network.
+1. Set `remote.profile` and a subnet in *Remote › Configure*, or [Set up](#set-up) a network.
 2. Pair [Telegram](telegram.md).
-3. *Sessions › Remote session*, a *Task*, *Start*.
+3. *Remote › New remote session*, a *Task*, *Start*.
 4. Answer the agent in its chat. When its run ends, [continue it](#continuing-a-session-on-its-instance) or [bring back](#bringing-the-work-back) its work, then *Terminate*.
 5. When you are done, [Clean up](#what-stays-in-the-account).
 
@@ -22,9 +22,9 @@
 
 ## Setting it up
 
-![Settings › Remote: the account, the subnet, the mobile sign-in, and Set up / Clean up](images/settings-remote.png)
+![Remote › Configure: the account, the subnet, the mobile sign-in, and Set up / Clean up; the bar above holds each session's defaults](images/remote-configure.png)
 
-In *Settings › Remote*, or in the config:
+In *Remote › Configure*, or in the config:
 
 ```yaml
 remote:
@@ -38,7 +38,7 @@ remote:
 
 ### Set up
 
-*Settings › Remote › Set up…* (`cactus setup remote --prepare`) makes ahead of time, once you confirm its plan:
+*Remote › Configure › Set up…* (`cactus setup remote --prepare`) makes ahead of time, once you confirm its plan:
 
 | What | By default |
 |---|---|
@@ -53,7 +53,7 @@ The image holds the tools images of your agents and `tools` (editable), and noth
 
 ## The session's AWS credentials
 
-`remote.credentials` (*Settings › Remote*) picks where the instance's AWS access comes from:
+`remote.credentials` (*Remote › Configure*) picks where the instance's AWS access comes from:
 
 | | `user` (default): yours | `role`: the instances' role |
 |---|---|---|
@@ -121,7 +121,7 @@ A bare name goes under `remote.folders`. Without `--task`, the template's `task`
 
 ### Templates
 
-`remote.templates` names ways to start (*Settings › Remote › Templates*). `--template NAME`, the form's *Template*, or `remote.template` (the default) picks one:
+`remote.templates` names ways to start (*Remote › Templates*). `--template NAME`, the form's *Template*, or `remote.template` (the default) picks one:
 
 ```yaml
 remote:
@@ -195,7 +195,7 @@ A session ends `remote.idle_minutes` (15) after the agent's last turn with no re
 
 ### Continuing a session on its instance
 
-*Continue…* on its card in *Sessions › Remote*, now or at a time, with an instruction or none (*carry on where you left off*; after a usage limit, `resume.message`). Or:
+*Continue…* on its card in *Remote*, now or at a time, with an instruction or none (*carry on where you left off*; after a usage limit, `resume.message`). Or:
 
 ```bash
 cactus continue r20261019-213000-a1b2c3                 # by its id, or its workspace
@@ -286,7 +286,7 @@ Bot chats are not end-to-end encrypted, and Telegram keeps them: if the work mus
 
 ## What stays in the account
 
-**Clean up** (*Settings › Remote*, *Sessions › Remote*, or `cactus setup remote --cleanup`) lists what cactus keeps in the current profile's account and region, with its cost, and removes what no session needs; what it could not remove is kept for the next run. It never terminates an instance whose work is not back, that another computer started, or whose spot request it could not cancel, nor deletes a key a disk uses. A start killed on your computer (a closed Web UI, a crash) is marked failed by the next start, Clean up or *Sessions › Remote*, freeing what it held. After the last session, cactus says what remains.
+**Clean up** (*Remote › Configure*, or `cactus setup remote --cleanup`) lists what cactus keeps in the current profile's account and region, with its cost, and removes what no session needs; what it could not remove is kept for the next run. It never terminates an instance whose work is not back, that another computer started, or whose spot request it could not cancel, nor deletes a key a disk uses. A start killed on your computer (a closed Web UI, a crash) is marked failed by the next start, Clean up or *Sessions › Remote*, freeing what it held. After the last session, cactus says what remains.
 
 | What | Cost | Removed by |
 |---|---|---|
@@ -318,7 +318,7 @@ Prices: AWS pricing pages.
 | Bring back or Continue: *stopped by EC2 (a spot interruption)* | Only EC2 starts it again, when capacity returns: bring it back or continue it then, or *Terminate* and lose the work. |
 | Continue: *the session is still running on its instance* | Answer it in its chat, or *Stop and bring back*. |
 | Continue: *… was terminated: its work is gone* | Nothing to continue. |
-| *No cactus process runs the schedule now* (*Sessions › Remote*) | Start `cactus-ui` or `cactus schedule run`, or the scheduled continuation waits. |
+| *No cactus process runs the schedule now* (*Remote*), *No runner* (*Schedule*) | Start `cactus-ui` or `cactus schedule run`, or the scheduled continuation waits. |
 | A scheduled continuation *was missed* | Nothing ran it within 24 hours: continue it now, or schedule it again. |
 | *… is not an available image of this account's own* | A template's `base` must be an image the instances' account owns, of the instance type's architecture. |
 | *edits cannot hold Codex to file edits* | Set `remote.agent_permissions` to `ask` (with Telegram) or `all`. |

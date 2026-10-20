@@ -42,7 +42,7 @@ egress:
   packages: false                  # drops PyPI, npm, Yarn and the Terraform registry
 ```
 
-An entry is a host name, or `*.domain` for every name below it. **Deny wins over allow**, built-in hosts included. For one session, `--egress` adds to these lists ([syntax](cli.md#options)). In the Web UI (*Settings › Network and git*, or the start form), ✕ denies a built-in host or lifts a built-in deny (struck through); ↺ undoes it. During a session the agent can [ask for a host](permission-requests.md#requests-for-a-host).
+An entry is a host name, or `*.domain` for every name below it. **Deny wins over allow**, built-in hosts included. For one session, `--egress` adds to these lists ([syntax](cli.md#options)). In the Web UI (*Guardrails › Network*, or the start form), ✕ denies a built-in host or lifts a built-in deny (struck through); ↺ undoes it. During a session the agent can [ask for a host](permission-requests.md#requests-for-a-host).
 
 ### AWS names refused by default
 
@@ -64,7 +64,7 @@ cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj
 
 ## Behind a company proxy
 
-If your network reaches the internet only through its own proxy, name it with `egress.upstream: http://proxy.corp.example:8080` (or `--egress upstream=…`, or *Settings › Network and git* under the allowlist hosts). The session's proxy checks the allowlist, then connects through yours by host name. The analysis sandbox uses it too.
+If your network reaches the internet only through its own proxy, name it with `egress.upstream: http://proxy.corp.example:8080` (or `--egress upstream=…`, or *Guardrails › Network* under the allowlist hosts). The session's proxy checks the allowlist, then connects through yours by host name. The analysis sandbox uses it too.
 
 - **Only `http://HOST:PORT`**, without credentials: the setting is kept in the session's directory for its report.
 - **A proxy that asks you to sign in** (password, NTLM, Kerberos) needs a local helper such as [Px](https://github.com/genotrance/px) or [Cntlm](https://cntlm.sourceforge.net/). On your machine, use `http://host.docker.internal:PORT`, with the helper listening on Docker's bridge address, not only `127.0.0.1`.

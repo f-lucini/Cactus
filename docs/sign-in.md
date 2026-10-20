@@ -1,6 +1,6 @@
 # Agent sign-in
 
-The agent needs a model. Choose how it reaches one with `auth:` (*Settings › Agent, editor and the container*).
+The agent needs a model. Choose how it reaches one with `auth:` (*Local › Configure* in the Web UI).
 
 | Mode | You do | The container gets |
 |---|---|---|

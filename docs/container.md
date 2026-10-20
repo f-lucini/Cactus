@@ -26,7 +26,7 @@ extensions: [hashicorp.terraform, ms-python.python]
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-Extension ids are as `code --list-extensions` lists them; Cursor installs from its own marketplace, Kiro from Open VSX. Each package set gets its own image, built once (a few minutes). Web UI: *Settings › Agent, editor and the container*, or *Launch options › Container*. Per project: `--config ~/work/infra/cactus.yaml`.
+Extension ids are as `code --list-extensions` lists them; Cursor installs from its own marketplace, Kiro from Open VSX. Each package set gets its own image, built once (a few minutes). Web UI: *Local › Configure*, or *Launch options › Container*. Per project: `--config ~/work/infra/cactus.yaml`.
 
 ## Leaving out a built-in one
 

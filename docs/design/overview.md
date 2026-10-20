@@ -142,6 +142,10 @@ The Web UI and the VS Code extension are front ends to `cactus-ui`, which runs s
 
 Not covered: programs running as you can read the token, as they can your SSO cache. On a shared Linux machine, another user can glimpse the one-time code on a browser's command line. Mount `/proc` with `hidepid=2`, or do not run the Web UI there.
 
+### Where each setting is
+
+Each configuration key is set in one place: the page of its area (Remote's keys on Remote, the network's on Guardrails), not a page of every setting apart from what they act on. Settings keeps what belongs to no page (the files, AWS access). The few keys of a page changed most often sit in a bar above it and are saved at the click, with an undo, since each is one value the user sees; the rest wait for **Save**, which checks the whole file, as a long form needs. Either way the server checks the file before writing it, and nothing is written without the user's click. What is chosen per start (the AWS profiles, the workspace) stays in the start's form, never in a bar that would make it everyone's default.
+
 ## Updates
 
 - **The check**: one anonymous request a day to GitHub's API, from the Web UI's server or behind `cactus start`, with no version or identifier, and nothing waits for it. The untrusted answer is reduced to plain text, its links rebuilt from the repository and the tag, and cached in `~/.cactus` for the terminal and the page. `update_check: false` turns it off.

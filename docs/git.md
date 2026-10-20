@@ -36,7 +36,7 @@ git:
 
 1. **Create a token for the agent**, not your own. GitHub: a fine-grained token for only the repositories the task needs (*Contents: read and write*), with a short expiry. GitLab: a project or group access token.
 2. **Save it where only you can read it:** `mkdir -p ~/.cactus/git; (umask 077; printf '%s\n' '<token>' > ~/.cactus/git/github.token)`.
-3. **Add the entry** (or *Git* in *Settings › Network and git*) and start. The start line shows `Git: <identity>; HTTPS tokens for github.com (acme/*, acme-tools/cli)`.
+3. **Add the entry** (or *Guardrails › Git* in the Web UI) and start. The start line shows `Git: <identity>; HTTPS tokens for github.com (acme/*, acme-tools/cli)`.
 
 Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only, and the agent is told where it can push. It is read at start, and a missing file stops the start. It is delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 

@@ -117,7 +117,7 @@ The session's rules, including how to ask for more (`ask_access`), go in the ven
 
 ## Limiting the agent's tools
 
-Every tool, MCP ones included, is allowed by default. To allow only some (*Settings › Advanced › allowed_tools*):
+Every tool, MCP ones included, is allowed by default. To allow only some (*Guardrails › Agent's tools*):
 
 ```yaml
 allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"]
@@ -140,7 +140,7 @@ Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at the plan'
 | Any terminal | `cactus resume ~/proj` (when the limit resets), `--at 18:30`, `--at now`, `--cancel` ([Using the terminal](cli.md#resuming-after-a-usage-limit)) |
 | Your phone | A notification with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
 
-With `resume.local: true` (*Settings › Usage limits*) the resume is set for that time without asking; you can still move or cancel it in the same places.
+With `resume.local: true` (*Schedule*, in the bar or *Configure*) the resume is set for that time without asking; you can still move or cancel it in the same places.
 
 ```yaml
 resume:

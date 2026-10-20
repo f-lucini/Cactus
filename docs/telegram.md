@@ -13,7 +13,7 @@ You make **one bot**, once. Cactus makes the others.
 ## Setting up the bot
 
 1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and username, and copy the token.
-2. *Settings › Mobile*: paste the token, *Pair*, open the link on your device and tap *Start* (or `cactus channel setup`).
+2. *Mobile › Status*: paste the token, *Pair*, open the link on your device and tap *Start* (or `cactus channel setup`).
 3. Set `channel.type: telegram`. *Send a test message* (`cactus channel test`) checks it.
 
 The token and pairing stay in `~/.cactus/channel/` (0600), never in the config file.
@@ -27,7 +27,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.commands` | `false` | Your cactus chat takes [commands](#commands-in-your-cactus-chat) |
 
-![Settings › Mobile: pairing, the authenticator, the companion, and the channel options](images/settings-mobile.png)
+![Mobile › Status: pairing Telegram, the authenticator and the companion; the bar above holds what reaches the phone](images/mobile-status.png)
 
 **The authenticator** (recommended): *Set it up* (`cactus channel setup --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key.
 
@@ -35,7 +35,7 @@ The session chat's commands: [Following it on Telegram](remote.md#following-it-o
 
 ## Commands in your cactus chat
 
-With `channel.commands` (*Settings › Mobile*), your cactus chat (the bot you made) is a remote control for this computer:
+With `channel.commands` (*Mobile*, in the bar), your cactus chat (the bot you made) is a remote control for this computer:
 
 | Command | What it does |
 |---|---|
@@ -60,7 +60,7 @@ Each remote session has a bot of its own, made by your cactus bot, so sessions n
 
 Each bot gets a new token at its session's start, dead once the work is back, and answers only you.
 
-**Removing them:** *Settings › Mobile › Give them up* (`cactus channel bots --remove`) re-keys every unused session bot, takes cactus's name and menu off, and forgets it. The Bot API cannot delete bots: do it in @BotFather (`/deletebot`), or keep them, free. `cactus channel bots` lists them.
+**Removing them:** *Mobile › Status › Give them up* (`cactus channel bots --remove`) re-keys every unused session bot, takes cactus's name and menu off, and forgets it. The Bot API cannot delete bots: do it in @BotFather (`/deletebot`), or keep them, free. `cactus channel bots` lists them.
 
 ## The companion: signing in on your mobile device
 
@@ -68,8 +68,8 @@ With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentia
 
 **You need** session profiles that sign in with IAM Identity Center (`sso_start_url` or an `sso-session`), on one portal per session, and `qrencode`.
 
-1. **Host its page:** *Settings › Remote › Set up* with *Sign in on your mobile device* ticked. Pairing also does it.
-2. **Pair it:** *Settings › Mobile › Pair the companion* (`cactus channel companion`) shows a QR code, and puts *Pair* and a *Companion* menu button in your cactus chat. Tap *Pair*, scan, check the four groups match, and choose a phrase you will recognise.
+1. **Host its page:** *Remote › Configure › Set up…* with *Sign in on your mobile device* ticked. Pairing also does it.
+2. **Pair it:** *Mobile › Status › Pair the companion* (`cactus channel companion`) shows a QR code, and puts *Pair* and a *Companion* menu button in your cactus chat. Tap *Pair*, scan, check the four groups match, and choose a phrase you will recognise.
 3. **Sign in when asked:** tap *Sign in* under the session's message in your cactus chat. The companion opens with your phrase (no phrase: close it). Sign in to AWS and allow *cactus-companion*.
 4. **Send the reply:** the browser ends on a page that cannot load. Long-press the address bar and copy its address. Paste it into the companion and tap *Continue*, then *Copy*. Tap *Open the session's chat*, paste the reply (`cactus-signin:...`) and send it. The session answers *Signed in*.
 
@@ -91,7 +91,7 @@ With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentia
 In your `remote.profile` account, stack **`cactus-companion`**: a private S3 bucket (every version kept) that only CloudFront reads, at an address like `https://d111abcdef.cloudfront.net/`. It holds no secret.
 
 - **Checked:** before every button that opens it, your computer checks the page is the one it sent. After an update of cactus, the next session start sends the new one.
-- **Changed outside cactus,** it opens no button: pair again with a new key (*Settings › Mobile › New key*, `cactus channel companion --new-key`), since the change may have read your pairing.
+- **Changed outside cactus,** it opens no button: pair again with a new key (*Mobile › Status › New key*, `cactus channel companion --new-key`), since the change may have read your pairing.
 - **Sent again from another computer** sharing `remote.profile` (its update or new key): no button either, since this computer cannot tell what was served in between. Pair again with a new key here.
 - **A new key** records the page only once the key is made: if the pairing fails half-way, the next check asks for a new key again.
 - **Between the check and the opening** (the *Companion* menu button, a *Sign in* tapped later), only someone allowed to change its bucket or distribution could change it; the agent's sessions cannot.
@@ -126,7 +126,7 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 | *was not started* | Open the session bot, tap *Start*, start the session again. |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion. |
 | *is not this release's companion* | *Set up* again. |
-| *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Settings › Mobile › New key* (`cactus channel companion --new-key`). |
+| *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Mobile › Status › New key* (`cactus channel companion --new-key`). |
 | *an address that is not CloudFront's* | *Clean up*, then *Set up*. |
 | *This request did not come from the computer this companion is paired with* | Pair again; unexpected, ignore it. |
 | *pair it again* when a session starts | A portal was added to your AWS config: pair again. |
