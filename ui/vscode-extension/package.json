@@ -114,6 +114,12 @@
         "category": "Cactus"
       },
       {
+        "command": "cactus.openWebUIPage",
+        "title": "Open Web UI Page…",
+        "icon": "$(browser)",
+        "category": "Cactus"
+      },
+      {
         "command": "cactus.editConfigFile",
         "title": "Edit Config File (cactus.yaml)",
         "icon": "$(file-code)",
@@ -167,7 +173,7 @@
       "cactus": [
         {
           "id": "cactus.sessions",
-          "name": "Sessions"
+          "name": "Local Sessions"
         },
         {
           "id": "cactus.permissions",
@@ -231,6 +237,16 @@
           "command": "cactus.refresh",
           "when": "view == cactus.permissions || view == cactus.reports",
           "group": "navigation"
+        },
+        {
+          "command": "cactus.openWebUIPage",
+          "when": "view == cactus.sessions",
+          "group": "1_settings@0"
+        },
+        {
+          "command": "cactus.openWebUIPage",
+          "when": "view == cactus.permissions || view == cactus.reports",
+          "group": "1_settings@0"
         }
       ],
       "view/item/context": [

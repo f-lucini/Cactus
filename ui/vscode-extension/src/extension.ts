@@ -3,8 +3,9 @@
  *
  * Sessions (start with the CLI's options, stop, details), permission
  * requests (approve / always / edit / deny, with native notifications) and
- * reports (scan with a level, view) live in the sidebar; the settings
- * page is the Web UI's, one click away, and the config file opens in the editor.
+ * reports (scan with a level, view) live in the sidebar; every other page
+ * is the Web UI's, one click away (Open Web UI Page…, by the groups of its
+ * sidebar), and the config file opens in the editor.
  */
 
 import * as vscode from 'vscode';
@@ -52,6 +53,28 @@ async function warnOnRevision(revision: number, wslDistro: string | undefined): 
     }
   }
 }
+
+/** The Web UI's pages, by the groups of its sidebar: [label, hash, what it holds]. */
+const WEB_UI_PAGES: { group: string; pages: [string, string, string][] }[] = [
+  { group: 'Sessions', pages: [
+    ['Local', '#/sessions', 'Sessions on this computer'],
+    ['Remote', '#/remote', 'Sessions on an EC2 instance'],
+    ['Schedule', '#/schedule', 'Usage limits and runs set for later'],
+  ] },
+  { group: 'Governance', pages: [
+    ['Permissions', '#/permissions', 'Requests, grants, session policies'],
+    ['Guardrails', '#/guardrails', 'Network, git, the agent\'s tools'],
+  ] },
+  { group: 'Observability', pages: [
+    ['Monitoring', '#/monitoring', 'Alerts and budgets of running sessions'],
+    ['Reports', '#/reports', 'What each session did in AWS'],
+    ['Mobile', '#/mobile', 'Telegram, phone sign-in'],
+  ] },
+  { group: 'Other', pages: [
+    ['Settings', '#/settings', 'Configuration files, AWS access'],
+    ['Documentation', '#/docs', ''],
+  ] },
+];
 
 export async function activate(context: vscode.ExtensionContext) {
   outputChannel = vscode.window.createOutputChannel('Cactus');
@@ -455,6 +478,16 @@ export async function activate(context: vscode.ExtensionContext) {
 
   register('cactus.openWebUI', () => openWebUI());
   register('cactus.openSettings', () => openWebUI('#/settings'));
+  register('cactus.openWebUIPage', async () => {
+    // The Web UI's pages as its sidebar groups them.
+    const items: (vscode.QuickPickItem & { hash?: string })[] = [];
+    for (const group of WEB_UI_PAGES) {
+      items.push({ label: group.group, kind: vscode.QuickPickItemKind.Separator });
+      items.push(...group.pages.map(([label, hash, description]) => ({ label, description, hash })));
+    }
+    const pick = await vscode.window.showQuickPick(items, { title: 'Open a page of the Web UI' });
+    if (pick?.hash) await openWebUI(pick.hash);
+  });
   register('cactus.editConfigFile', async () => {
     try {
       const config = await api.getConfig();
