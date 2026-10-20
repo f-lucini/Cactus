@@ -408,6 +408,11 @@ function SessionDetailView({
             <span style={{ color: STATUS_COLORS[detail.status] }}>{detail.status}</span>
           </Row>
           {agentsAndEditor(detail.agents, detail.ide) && <Row label="Agent">{agentsAndEditor(detail.agents, detail.ide)}</Row>}
+          {detail.attach === 'dev-container' && (
+            <Row label="Attached with">
+              Dev Containers: its SSH agent and credential forwarding reach the container (<a href="#/docs/security#what-it-does-not-protect">why</a>)
+            </Row>
+          )}
           <Row label="Permissions"><PermissionChips permissions={detail.permissions} /></Row>
           {detail.granted_permissions.length > 0 && (
             <Row label="Granted">

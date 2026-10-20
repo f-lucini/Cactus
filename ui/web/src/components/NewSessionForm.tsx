@@ -2,7 +2,7 @@
  * Start a session with the options `cactus start` takes:
  *
  *   workspace, -p PROFILE[:ROLE][=POLICY][/n[@SOURCE]] (repeatable, -p none), -r ROLE, -n, -a, -g,
- *   -b tokens=,aws=,enforce=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide,
+ *   -b tokens=,aws=,enforce=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide, --attach,
  *   --egress MODE,allow=,deny=,undeny=,packages=,analysis=, --git token=,identity=,ssh_key=,host_config=,
  *   clone=,push_branches=, --scan after=,every=,level=,notify=, --policy-file [PROFILE=]PATH, --region, --no-ide.
  *
@@ -117,6 +117,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // own AI only; otherwise the ones ticked, the first being the primary one.
   const [agents, setAgents] = useState<string[]>(agentList(initialOptions?.agent));
   const [ide, setIde] = useState(initialOptions?.ide || '');
+  const [attach, setAttach] = useState<string>(initialOptions?.attach || '');
   const [extensions, setExtensions] = useState<string[]>(initialOptions?.extensions || []);
   const [tools, setTools] = useState<string[]>(initialOptions?.tools || []);
   const [reportAfter, setReportAfter] = useState(initialOptions?.report_after != null ? String(initialOptions.report_after) : '');
@@ -266,6 +267,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       egress: egress || null,
       agent: agents.length === 0 ? null : agents.length === 1 ? agents[0] : agents,
       ide: ide || null,
+      attach: (attach || null) as StartSessionOptions['attach'],
       extensions,
       tools,
       report_after: minutes(reportAfter),
@@ -295,7 +297,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
-  }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, extensions, tools, reportAfter, monitorEvery,
+  }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, attach, extensions, tools, reportAfter, monitorEvery,
       tokenBudget, awsBudget, launchIde, remote, task, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts]);
 
@@ -412,6 +414,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const ideLabel = (value?: string) => config?.defaults.ides?.find((i) => i.value === value)?.label || value || 'VS Code';
   const chosenIde = config?.defaults.ides?.find((i) => i.value === (ide || config?.ide));
   const chosenIdeKey = ide || config?.ide || 'vscode';
+  // The ways the chosen editor can attach (Kiro: SSH only), and the one this start takes.
+  const attachWays = chosenIde?.attaches || [];
+  const configAttach = config?.attach || 'ssh';
+  const chosenAttach = attachWays.find((w) => w.value === (attach || configAttach)) || attachWays[0];
   const configAgents = defaultAgents(config, chosenIdeKey);
   const noAgent = agents[0] === 'none';
   const chosenAgents = noAgent ? [] : agents.length ? agents : configAgents;
@@ -547,13 +553,26 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </Field>
         <Field
           label="Editor (--ide)"
-          hint={chosenIde?.attach === 'ssh'
-            ? `${chosenIde.label} attaches over SSH: it needs ${chosenIde.extension} and the ${chosenIde.command || chosenIde.value} command on this machine, and the Dev Containers CLI.`
-            : `${chosenIde?.label || 'The editor'} attaches with its Dev Containers extension; the ${chosenIde?.command || 'code'} command must be on this machine's PATH.`}
+          hint={`The ${chosenIde?.command || chosenIde?.value || 'code'} command must be on this machine's PATH.`}
         >
           {(id) => (
             <DefaultSelect id={id} value={ide} onChange={setIde} configValue={config?.ide || 'vscode'}
               options={(config?.defaults.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
+          )}
+        </Field>
+        <Field
+          label="Attach with (--attach)"
+          hint={chosenAttach?.value === 'dev-container'
+            ? `${chosenIde?.label || 'The editor'}'s Dev Containers extension (${chosenAttach.extension}) forwards this computer's ${forwardsText(chosenAttach.forwards)} into the container, and no setting turns that off: anything there can use them. The start lists what it finds.`
+            : `SSH through docker exec, no port opened, nothing of this computer's forwarded. Needs ${chosenAttach?.extension || chosenIde?.extension || 'the editor\'s SSH extension'} and the Dev Containers CLI (Node.js).`}
+        >
+          {(id) => attachWays.length > 1 ? (
+            <DefaultSelect id={id} value={attach} onChange={setAttach} configValue={configAttach}
+              options={attachWays.map((w) => ({ value: w.value, label: attachLabel(w.value) }))} />
+          ) : (
+            <select id={id} style={s.input} value="ssh" disabled title={`${chosenIde?.label || 'This editor'} attaches over SSH only`}>
+              <option value="ssh">{attachLabel('ssh')}</option>
+            </select>
           )}
         </Field>
 
@@ -1068,3 +1087,15 @@ const styles: Record<string, CSSProperties> = {
   },
   note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
 };
+
+/** A way to attach, as the form names it. */
+function attachLabel(way: string): string {
+  return way === 'dev-container' ? 'Dev Containers (forwards your SSH agent and credentials)' : 'SSH';
+}
+
+/** What a Dev Containers extension forwards, in words. */
+function forwardsText(forwards: string[]): string {
+  const words: Record<string, string> = { 'ssh-agent': 'SSH agent', git: 'git credentials', docker: 'Docker credentials' };
+  const named = forwards.map((f) => words[f] || f);
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0] || 'SSH agent';
+}

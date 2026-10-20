@@ -19,6 +19,8 @@ export interface SessionSummary {
   /** The coding agents it ran (the first is the primary one) and the editor; absent from older servers. */
   agents?: string[];
   ide?: string | null;
+  /** How the editor attached: ssh, or dev-container (its bridges to this computer). */
+  attach?: string | null;
   error?: string | null;
   /** profile -> IAM escalation actions: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -98,6 +100,7 @@ export interface StartSessionOptions {
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
+  attach?: string | null;   // --attach ssh|dev-container
   git_clone?: boolean | null; // --git clone=BOOL: work on a copy of the repository
   launch_ide?: boolean;
   create_workspace?: boolean;
@@ -135,10 +138,14 @@ export interface ConfigInfo {
   agent?: string;
   agents?: string[];
   ide?: string;
+  /** How the editor attaches unless the start says otherwise (ssh, dev-container). */
+  attach?: string;
   /** The records the server knows (label, whether experimental); absent from older servers. */
   defaults?: {
     agents?: { value: string; label: string; experimental?: boolean }[];
-    ides?: { value: string; label: string; attach?: string; extension?: string; experimental?: boolean }[];
+    /** attaches: the ways it can attach, with the extension each needs and what it forwards from this computer. */
+    ides?: { value: string; label: string; attach?: string; extension?: string; experimental?: boolean;
+      attaches?: { value: string; extension?: string; forwards?: string[] }[] }[];
   };
   /** git.clone: whether sessions work on a copy of the repository (absent from older servers). */
   git?: { clone?: boolean };

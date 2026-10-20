@@ -592,6 +592,12 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
                 options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
             )}
           </KeyField>
+          <KeyField label="attach" hint="ssh: through docker exec, nothing of this computer's forwarded. dev-container (VS Code, Cursor): their Dev Containers extension, which forwards your SSH agent (and, in VS Code, git and Docker credentials) into the container. Kiro attaches over SSH only.">
+            {(id) => (
+              <DefaultSelect id={id} value={String(data.attach ?? '')} onChange={(v) => set(['attach'], v || undefined)} configValue={d.attach || 'ssh'} defaultTag="default"
+                options={[{ value: 'ssh', label: 'ssh' }, { value: 'dev-container', label: 'dev-container (forwards your SSH agent and credentials)' }]} />
+            )}
+          </KeyField>
           <KeyField label="auth.mode" hint="login: the agent's own sign-in. bedrock: Amazon Bedrock through a profile you prepared.">
             {(id) => (
               <select id={id} style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
@@ -1022,7 +1028,7 @@ const KEY_TITLES: Record<string, string> = {
   ask_access: 'Permission requests', editor: 'Editor for requests',
   'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
-  agent: 'Coding agents', ide: 'Editor', 'auth.mode': "Agent's sign-in", 'auth.agent_profile': 'Bedrock profile',
+  agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': "Agent's sign-in", 'auth.agent_profile': 'Bedrock profile',
   'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
   agent_cli: 'Agent CLI in the terminal',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
@@ -1079,7 +1085,7 @@ const SECTION_KEYS: string[][] = [
   ['profiles', 'role_name', 'default_profile', 'region', 'roles', 'no_role'],
   ['policies', 'escalation_guard'],
   ['ask_access', 'editor', 'policy_validation'],
-  ['agent', 'ide', 'auth', 'extensions', 'tools', 'agent_cli', 'models'],
+  ['agent', 'ide', 'attach', 'auth', 'extensions', 'tools', 'agent_cli', 'models'],
   ['egress', 'git'],
   ['analysis', 'budget', 'logging_account'],
   ['remote'],

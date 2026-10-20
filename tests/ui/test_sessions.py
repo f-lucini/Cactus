@@ -199,6 +199,14 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(command).to_contain_text("--ide cursor")
     editor.select_option(label="VS Code (config default)")
     expect(command).not_to_contain_text("--ide")
+    # VS Code attaches over SSH unless Dev Containers is chosen, which says what it forwards.
+    attach = page.get_by_label("Attach with (--attach)", exact=True)
+    expect(attach.locator("option:checked")).to_have_text("SSH (config default)")
+    attach.select_option(label="Dev Containers (forwards your SSH agent and credentials)")
+    expect(command).to_contain_text("--attach dev-container")
+    expect(page.get_by_text(re.compile(r"forwards this computer's SSH agent, git credentials and Docker credentials"))).to_be_visible()
+    attach.select_option(label="SSH (config default)")
+    expect(command).not_to_contain_text("--attach")
     launch_tab(page, "Network")
     expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
 

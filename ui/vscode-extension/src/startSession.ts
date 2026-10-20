@@ -8,7 +8,7 @@
  *    selected profile or one by one.
  * Then "Start" (workspace: the open folder, everything else from the config)
  * or "Customize…" (workspace, --git clone=, -r, --region, -a, --agent (one or
- * both), --ide, --no-ide, --policy-file, -c).
+ * both), --ide, --attach, --no-ide, --policy-file, -c).
  */
 
 import * as vscode from 'vscode';
@@ -309,6 +309,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   }
   options.agent = choice.agent;
   options.ide = choice.ide;
+  options.attach = choice.attach;
 
   // IDE + files
   const idePick = await vscode.window.showQuickPick(
@@ -356,11 +357,15 @@ const AGENTS = [
   { value: 'claude-code', label: 'Claude Code', experimental: false },
   { value: 'codex', label: 'Codex', experimental: true },
 ];
-const EDITORS = [
-  { value: 'vscode', label: 'VS Code', attach: 'dev-container', experimental: false },
-  { value: 'cursor', label: 'Cursor', attach: 'dev-container', experimental: true },
-  { value: 'kiro', label: 'Kiro', attach: 'ssh', experimental: true },
+const EDITORS: { value: string; label: string; attach: string; experimental: boolean;
+  attaches: { value: string; forwards?: string[] }[] }[] = [
+  { value: 'vscode', label: 'VS Code', attach: 'ssh', experimental: false,
+    attaches: [{ value: 'ssh' }, { value: 'dev-container', forwards: ['ssh-agent', 'git', 'docker'] }] },
+  { value: 'cursor', label: 'Cursor', attach: 'ssh', experimental: true,
+    attaches: [{ value: 'ssh' }, { value: 'dev-container', forwards: ['ssh-agent'] }] },
+  { value: 'kiro', label: 'Kiro', attach: 'ssh', experimental: true, attaches: [{ value: 'ssh' }] },
 ];
+const FORWARDED: Record<string, string> = { 'ssh-agent': 'your SSH agent', git: 'git credentials', docker: 'Docker credentials' };
 
 /** The agents a start option names: one, a list, or none (the config's). */
 export function agentList(agent: string | string[] | null | undefined): string[] {
@@ -369,12 +374,12 @@ export function agentList(agent: string | string[] | null | undefined): string[]
 }
 
 /**
- * --agent (one or both, a multi-select) and --ide; null keeps the config's.
- * undefined when cancelled.
+ * --agent (one or both, a multi-select), --ide and, for an editor that can
+ * attach both ways, --attach; null keeps the config's. undefined when cancelled.
  */
 async function pickAgentAndEditor(
   config: ConfigInfo | undefined, agentStep: string, editorStep: string, current?: StartSessionOptions,
-): Promise<{ agent: string | string[] | null; ide: string | null } | undefined> {
+): Promise<{ agent: string | string[] | null; ide: string | null; attach: string | null } | undefined> {
   const agents = config?.defaults?.agents?.length ? config.defaults.agents : AGENTS;
   const editors = config?.defaults?.ides?.length ? config.defaults.ides : EDITORS;
   const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
@@ -402,8 +407,7 @@ async function pickAgentAndEditor(
   const ide = await vscode.window.showQuickPick(
     editors.map((e) => ({
       label: e.value === (config?.ide || 'vscode') ? `${e.label} (config default)` : e.label,
-      description: [e.attach === 'ssh' ? 'over SSH: needs Open Remote - SSH, and the Dev Containers CLI' : 'Dev Containers',
-                    e.experimental ? 'experimental' : ''].filter(Boolean).join(' · '),
+      description: e.experimental ? 'experimental' : '',
       // The config's editor keeps the config's (null), as the Web UI's form does.
       value: e.value === (config?.ide || 'vscode') ? null : e.value as string | null,
     })),
@@ -412,7 +416,25 @@ async function pickAgentAndEditor(
   if (!ide) {
     return undefined;
   }
-  return { agent, ide: ide.value };
+  const chosen = editors.find((e) => e.value === (ide.value || config?.ide || 'vscode'));
+  const ways = chosen?.attaches || [{ value: 'ssh' }];
+  if (ways.length < 2) {
+    return { agent, ide: ide.value, attach: null };  // Kiro: SSH only
+  }
+  const configAttach = config?.attach || 'ssh';
+  const attach = await vscode.window.showQuickPick(
+    ways.map((w) => ({
+      label: `${w.value === 'ssh' ? 'SSH' : 'Dev Containers'}${w.value === configAttach ? ' (config default)' : ''}`,
+      description: w.value === 'ssh' ? 'through docker exec: nothing of this computer\'s is forwarded'
+        : `forwards ${(w.forwards || ['ssh-agent']).map((f) => FORWARDED[f] || f).join(', ')} into the container; no setting turns it off`,
+      value: w.value === configAttach ? null : w.value as string | null,
+    })),
+    { title: `${editorStep}: attach with (--attach)`, placeHolder: current?.attach ? `Currently: ${current.attach}` : undefined }
+  );
+  if (!attach) {
+    return undefined;
+  }
+  return { agent, ide: ide.value, attach: attach.value };
 }
 
 /** The role step's prompt: a role for every profile, or -n for each profile's own (one profile's: PROFILE:ROLE or PROFILE/n with its profile). */
@@ -440,6 +462,7 @@ export function describeOptions(o: StartSessionOptions): string {
   if (o.create_workspace) parts.push('-y');
   if (agentList(o.agent).length) parts.push('--agent', agentList(o.agent).join(','));
   if (o.ide) parts.push('--ide', o.ide);
+  if (o.attach) parts.push('--attach', o.attach);
   if (o.git_clone != null) parts.push('--git', `clone=${o.git_clone}`);
   for (const f of o.policy_files || []) parts.push('--policy-file', f);
   if (o.region) parts.push('--region', o.region);
@@ -570,7 +593,7 @@ export async function editSessionOptions(
   // Edit the agents and the editor
   const agentsDesc = agentList(options.agent).join(', ') || `from config (${(config?.agents?.length ? config.agents : [config?.agent || 'claude-code']).join(', ')})`;
   const agentPick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${agentsDesc}, editor ${options.ide || `from config (${config?.ide || 'vscode'})`}`, value: 'keep' },
+    { label: `$(check) Keep current: ${agentsDesc}, editor ${options.ide || `from config (${config?.ide || 'vscode'})`}${options.attach ? ` (${options.attach})` : ''}`, value: 'keep' },
     { label: '$(edit) Change the agents or the editor…', value: 'edit' },
   ], { title: 'Edit session: Agents and editor' });
   if (!agentPick) {
@@ -583,6 +606,7 @@ export async function editSessionOptions(
     }
     options.agent = choice.agent;
     options.ide = choice.ide;
+    options.attach = choice.attach;
   }
 
   // Edit launch_ide

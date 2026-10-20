@@ -34,6 +34,7 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   const agents = agentList(options.agent);
   if (agents.length) parts.push('--agent', agents.join(','));
   if (options.ide) parts.push('--ide', options.ide);
+  if (options.attach) parts.push('--attach', options.attach);
   group('--egress', [options.egress || '', ...prefixed('allow', options.egress_allow), ...prefixed('deny', options.egress_deny),
                      ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages), ...inSection('--egress')]);
   group('--git', [...gitItems(options), ...inSection('--git')]);

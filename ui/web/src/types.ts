@@ -2,6 +2,9 @@
  * TypeScript types matching the API models (api/models.py).
  */
 
+/** How the editor attaches to the container (launcher.py). */
+export type AttachWay = 'ssh' | 'dev-container';
+
 export type SessionStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
 export type CredentialStatus = 'active' | 'expiring_soon' | 'expired' | 'error';
 
@@ -33,6 +36,8 @@ export interface SessionSummary {
   /** The coding agents it ran (the first is the primary one) and the editor; absent from older servers. */
   agents?: string[];
   ide?: string | null;
+  /** How the editor attached: ssh, or dev-container (its bridges to this computer). */
+  attach?: AttachWay | null;
   error?: string | null;
   /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -101,6 +106,7 @@ export interface SessionDetail {
   /** As in SessionSummary. */
   agents?: string[];
   ide?: string | null;
+  attach?: AttachWay | null;
   error?: string | null;
   /** As in SessionSummary: profiles whose escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
@@ -201,6 +207,7 @@ export interface StartSessionOptions {
   egress?: EgressMode | null; // --egress open|allowlist
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
+  attach?: AttachWay | null; // --attach ssh|dev-container
   extensions?: string[];    // -w ext=ID
   tools?: string[];         // -w tool=PACKAGE
   report_after?: number | null;  // --scan after=MINUTES (0: off)
@@ -476,6 +483,8 @@ export interface ConfigResponse {
   /** The agents the file names (Claude Code when none): a session with no agent analyses on their CLI. */
   config_agents?: string[];
   ide: string;
+  /** How the editor attaches (attach:); Kiro attaches over SSH whatever it says. */
+  attach?: AttachWay;
   /** The agent's CLI baked into the image. */
   agent_cli: boolean;
   editor: string | null;
@@ -541,6 +550,7 @@ export interface ConfigResponse {
     ask_access: boolean;
     agent: string;
     ide: string;
+    attach?: AttachWay;
     agent_cli: boolean;
     editor: string | null;
     extensions: string[];
@@ -551,7 +561,9 @@ export interface ConfigResponse {
     editor_extensions?: Record<string, string[]>;
     agents: { value: string; label: string; extension: string; experimental?: boolean }[];
     /** own_ai: the editor brings its own AI, so a session gets no agent unless one is chosen. */
-    ides: { value: string; label: string; attach: 'dev-container' | 'ssh'; extension: string; command?: string; experimental?: boolean; own_ai?: boolean }[];
+    /** attach: its default way; attaches: every way it can attach, with the extension it needs and what it forwards from this computer. */
+    ides: { value: string; label: string; attach: AttachWay; extension: string; command?: string; experimental?: boolean; own_ai?: boolean;
+      attaches?: { value: AttachWay; extension: string; forwards: string[] }[] }[];
     builtin_tools: string[];
     removable_extensions?: string[];
     removable_tools?: string[];
