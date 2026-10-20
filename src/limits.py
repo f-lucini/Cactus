@@ -793,13 +793,15 @@ class LimitWatch:
 
 
 # Where an agent's CLI is in a local session's container: on the PATH with agent_cli, else the one its editor
-# extension brings (VS Code's or Cursor's server, the newest version). A fixed script: nothing of the session's in it.
+# extension brings (VS Code's, Cursor's or Kiro's server, attached by Dev Containers or SSH; the newest version). A fixed script: nothing of the session's in it.
 _CLI_SEARCH = {
     "claude-code": ("command -v claude || ls -d $HOME/.vscode-server/extensions/anthropic.claude-code-*/resources/"
                     "native-binary/claude $HOME/.cursor-server/extensions/anthropic.claude-code-*/resources/"
+                    "native-binary/claude $HOME/.kiro-server/extensions/anthropic.claude-code-*/resources/"
                     "native-binary/claude 2>/dev/null | sort -V | tail -n 1"),
     "codex": ("command -v codex || ls -d $HOME/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "
-              "$HOME/.cursor-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1"),
+              "$HOME/.cursor-server/extensions/openai.chatgpt-*/bin/linux-*/codex "
+              "$HOME/.kiro-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1"),
     # The editors' own CLIs, where their install scripts put them, used in the container's terminal.
     "kiro": "command -v kiro-cli || ls -d $HOME/.local/bin/kiro-cli 2>/dev/null",
     "cursor": "command -v cursor-agent || command -v agent || ls -d $HOME/.local/bin/cursor-agent 2>/dev/null",
