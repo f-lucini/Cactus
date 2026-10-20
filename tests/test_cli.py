@@ -404,6 +404,10 @@ class TestCommands:
         assert agent_args(build_parser().parse_args(["start", "ws", "--agent", "codex, claude-code"]).agent) == \
             ["codex", "claude-code"]
         assert agent_args(build_parser().parse_args(["start", "ws"]).agent) is None
+        assert build_parser().parse_args(["start", "ws", "--attach", "dev-container"]).attach == "dev-container"
+        assert build_parser().parse_args(["start", "ws"]).attach is None
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["start", "ws", "--attach", "tunnel"])
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "ws", "-g", "extreme"])
         assert main(["start", str(tmp_path), "-w", "tool=Not a package"]) == 1

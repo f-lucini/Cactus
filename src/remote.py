@@ -100,6 +100,7 @@ from .config import (
 )
 from .companion import b64u
 from .credentials import atomic_write
+from .launcher import ATTACH_DEV_CONTAINER
 
 OS_USER = "admin"  # Debian's cloud images
 REMOTE_HOME = f"/home/{OS_USER}"
@@ -1253,6 +1254,9 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
     remote.profiles = list(profiles)
     remote.agent_cli = True  # the agent runs from its CLI
     remote.ide = "vscode"
+    # No editor on the instance: its host starts the container itself
+    # (remotehost.py) and needs no SSH entry nor an editor's server.
+    remote.attach = ATTACH_DEV_CONTAINER
     remote.extensions = []
     remote.channel.notify = False  # the instance talks to the channel itself
     remote.git.clone = False

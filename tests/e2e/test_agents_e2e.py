@@ -17,7 +17,9 @@ builds. What is checked is what a user relies on:
   its records reach the host under the editor's name;
 - Kiro's container is started by cactus and reached over SSH through
   `docker exec`, with nothing listening and no forwarding back to the host
-  (needs Kiro on this machine and the internet for its server).
+  (needs Kiro on this machine and the internet for its server); VS Code's
+  and Cursor's too, the default way, with their servers where their SSH
+  extensions look for them.
 
     CACTUS_E2E=1 pytest tests/e2e/test_agents_e2e.py -v -s
 """
@@ -27,6 +29,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,7 +37,7 @@ import pytest
 from cactus import sshremote
 from cactus.host import LINUX, WSL, detect_platform
 from cactus.journal import read_events
-from cactus.launcher import KIRO, editor_version
+from cactus.launcher import EDITORS, KIRO, editor_version
 from cactus.session import load_metadata
 
 from .conftest import new_workspace, run, running_session, stop, wait_for
@@ -289,3 +292,57 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
         assert remote.returncode != 0
         agent = run(["ssh", "-F", str(config), "-A", name, "echo sock=$SSH_AUTH_SOCK"], timeout=60).stdout
         assert "sock=\n" in agent or agent.strip() == "sock="
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("ide", ["vscode", "cursor"])
+def test_vs_code_and_cursor_attach_over_ssh_by_default(docker_env, tmp_path_factory, tmp_path, own_ssh_config,
+                                                       monkeypatch, ide):
+    """
+    The default: cactus starts the container, puts the editor's server where
+    its SSH extension looks for it, and the SSH entry refuses an agent even
+    when the client asks for one, with a real agent holding a key.
+    """
+    editor = EDITORS[ide]
+    version, commit = editor_version(editor)
+    if not commit:
+        pytest.skip(f"{editor.name} is not installed on this machine")
+    if shutil.which("ssh") is None or shutil.which("ssh-agent") is None:
+        pytest.skip("needs the OpenSSH client")
+    workspace = new_workspace(tmp_path_factory, f"editor-{ide}-ssh")
+    with running_session(docker_env, workspace, f"profiles: []\nide: {ide}\nagent: claude-code\nagent_cli: true\n",
+                         up=False) as state:
+        name = f"cactus-{state['ws_hash']}"
+        assert state["container"].inspect()["Name"] == f"/{name}"
+        server = editor.server_path.replace("${commit}", commit).replace("${os}", "linux")
+        wait_for(lambda: state["container"].sh(f"ls ~/{editor.server_dir}/extensions | grep -q anthropic.claude-code",
+                                               check=False).returncode == 0,
+                 timeout=900, what=f"{editor.name}'s server and the extensions in the container")
+        found = state["container"].sh(f"ls -d ~/{editor.server_dir}/{server.replace('${arch}', '*')}/bin/"
+                                      f"{editor.server_command}", check=False)
+        assert found.returncode == 0, found.stdout
+        if editor.cli_path:  # Remote - SSH's own CLI, which starts that server
+            assert state["container"].sh(f"test -x ~/{editor.server_dir}/{editor.cli_path.replace('${commit}', commit)}",
+                                         check=False).returncode == 0
+        settings = json.loads(state["container"].sh(f"cat ~/{editor.server_dir}/data/Machine/settings.json").stdout)
+        assert settings["git.terminalAuthentication"] is False and settings["remote.autoForwardPorts"] is False
+        key = state["layout"].base / "ssh" / "id_ed25519"
+        if detect_platform() == WSL:
+            monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
+        config = tmp_path / "ssh_config"
+        config.write_text(sshremote.host_entry(key) + "  LogLevel ERROR\n")
+        # A real agent with a key, asked for with -A: the entry and the session's sshd refuse it.
+        agent_dir = Path(tempfile.mkdtemp(prefix="ag", dir="/tmp"))
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(agent_dir / "k")])
+        agent = subprocess.Popen(["ssh-agent", "-D", "-a", str(agent_dir / "s")], stdout=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: (agent_dir / "s").exists(), timeout=10, what="the test's SSH agent")
+            env = {**os.environ, "SSH_AUTH_SOCK": str(agent_dir / "s")}
+            subprocess.run(["ssh-add", str(agent_dir / "k")], env=env, check=True, capture_output=True)
+            out = subprocess.run(["ssh", "-F", str(config), "-A", "-o", "ForwardAgent=yes", name,
+                                  "echo sock=$SSH_AUTH_SOCK; ssh-add -l 2>&1 || true"],
+                                 env=env, capture_output=True, text=True, timeout=60).stdout
+            assert "sock=\n" in out and "ED25519" not in out, out
+        finally:
+            agent.terminate()
+            shutil.rmtree(agent_dir, ignore_errors=True)

@@ -90,9 +90,10 @@ from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
-from .launcher import ATTACH_SSH, close_editor_window, install_extension_command, open_in_devcontainer
+from .launcher import (ATTACH_SSH, close_editor_window, editor_version, install_extension_command,
+                       open_in_devcontainer)
 from .login import EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
-from . import sshremote
+from . import bridges, sshremote
 from .permissions import (
     STATUS_APPROVED,
     STATUS_DENIED,
@@ -209,6 +210,8 @@ class SessionMetadata:
     # editor's own AI alone; and the editor (launcher.py) of the session.
     agents: list[str] = field(default_factory=list)
     ide: str = "vscode"
+    # How it attached (launcher.py): ssh, or dev-container with its bridges to the host.
+    attach: str = "ssh"
     # The chat as the host recorded it (journal.py): the transcripts copied,
     # the hooks' records and any change to a transcript after it was copied.
     journal: dict[str, Any] = field(default_factory=dict)
@@ -272,6 +275,7 @@ def start_options(
     monitor_every: Optional[int] = None,
     agent: Optional[Any] = None,
     ide: Optional[str] = None,
+    attach: Optional[str] = None,
     settings: Optional[list[str]] = None,
     git_credentials: Optional[list[str]] = None,
     token_budget: Optional[int] = None,
@@ -293,7 +297,7 @@ def start_options(
     for key, value in (
         ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
-        ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide),
+        ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
         ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
     ):
         if value is not None:
@@ -740,6 +744,7 @@ class Session:
             start_options=options,
             agents=[agent.name for agent in self.agents],
             ide=self.editor.key,
+            attach=self.editor.attach,
         )
 
     # --- lifecycle ---------------------------------------------------------
@@ -1063,15 +1068,19 @@ class Session:
 
     def _open_editor(self, banner: str) -> None:
         """
-        The editor on the container. One that attaches over SSH (Kiro) needs
-        the container started, its server installed and the SSH entry written
+        The editor on the container. One that attaches over SSH needs the
+        container started, its server installed and the SSH entry written
         first (sshremote.py); that is done even with --no-ide, so the editor
-        can be opened by hand.
+        can be opened by hand. With Dev Containers, the user is told first
+        what its bridges reach on this computer (bridges.py); a remote
+        session's instance, which opens no editor, has none.
         """
         print("\n" + "=" * 60 + f"\n{banner}\n" + "=" * 60)
         if self.editor.attach == ATTACH_SSH:
             self._start_ssh_container()
         if self.launch_ide:
+            if self.editor.attach != ATTACH_SSH:
+                self._warn_bridges()
             opened, message = open_in_devcontainer(self.folder, self.editor, self.ws_hash)
             print(message)
             if not opened:
@@ -1082,17 +1091,39 @@ class Session:
                                      reasons=lines[:6], workspace=self.workspace_path),
                         self.layout.notifications)
 
+    def _warn_bridges(self) -> None:
+        """
+        What the Dev Containers extension will forward from this computer: the
+        SSH agent's keys and the git and Docker credentials its helpers hold
+        for the hosts this session is likely to meet. Said in the terminal
+        (with the keys' comments) and as a notification (hosts only), never
+        refused: the user decides.
+        """
+        found = bridges.exposure(self.editor, Path(self.workspace_path), self.config.git.hosts)
+        print(bridges.warning(self.editor, found))
+        if found.any():
+            publish(Notification(session_id=self.session_id, severity="medium", kind="editor",
+                                 title=f"{self.editor.name}'s Dev Containers can hand the container your credentials",
+                                 reasons=found.summary(), workspace=self.workspace_path),
+                    self.layout.notifications)
+
     def _start_ssh_container(self) -> None:
         editor = self.editor
         if sshremote.editor_has_extension(editor) is False:
-            print(f"Warning: {editor.name} does not have {editor.remote_extension} {editor.remote_extension_min} "
-                  f"or later (Open Remote - SSH), which it needs to attach: "
+            minimum = f" {editor.remote_extension_min} or later" if editor.remote_extension_min else ""
+            print(f"Warning: {editor.name} does not have {editor.remote_extension}{minimum} "
+                  f"({editor.remote_extension_name}), which it needs to attach: "
                   f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.folder))
-            print(sshremote.prepare_editor_server(container, editor,
-                                                  session_extensions(self.agents, editor, self.config.extensions),
-                                                  self._ssh_editor_settings()))
+            if self.launch_ide or editor_version(editor)[1]:
+                print(sshremote.prepare_editor_server(container, editor,
+                                                      session_extensions(self.agents, editor, self.config.extensions),
+                                                      self._ssh_editor_settings()))
+            else:
+                # --no-ide on a machine without the editor (a terminal-only use): the container is all it needs.
+                print(f"{editor.name} is not on this machine: its server and the session's extensions were not "
+                      f"installed in the container.")
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
                 print(f"SSH: {change}")
         except (sshremote.SSHRemoteError, OSError) as e:

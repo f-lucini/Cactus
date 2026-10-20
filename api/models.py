@@ -102,6 +102,7 @@ class StartSessionRequest(BaseModel):
         None, description="--agent claude-code|codex: the coding agent in the container, or a list of them for "
                           "several in one session (default from config)")
     ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
+    attach: Optional[str] = Field(None, description="--attach ssh|dev-container: how the editor attaches (default from config)")
     escalation_guard: Optional[str] = Field(
         None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
     )
@@ -210,7 +211,7 @@ class StartSessionRequest(BaseModel):
             return None
         return names[0] if len(names) == 1 else names
 
-    @field_validator("region", "escalation_guard", "egress", "ide")
+    @field_validator("region", "escalation_guard", "egress", "ide", "attach")
     @classmethod
     def validate_optional_text(cls, v: Optional[str]) -> Optional[str]:
         v = (v or "").strip()
@@ -345,6 +346,7 @@ class SessionSummary(BaseModel):
     # The coding agents (the first is the primary one) and the editor it ran with.
     agents: list[str] = []
     ide: Optional[str] = None
+    attach: Optional[str] = None  # ssh or dev-container
     error: Optional[str] = None  # why the session failed to start or stop
     # profile -> IAM escalation actions its effective permissions allowed, for
     # the profiles whose escalation guard was raised to medium at start.
@@ -406,6 +408,7 @@ class SessionDetail(BaseModel):
     git_findings: list[str] = []
     agents: list[str] = []  # as in SessionSummary
     ide: Optional[str] = None
+    attach: Optional[str] = None
     error: Optional[str] = None
     guard_raised: dict[str, list[str]] = {}  # as in SessionSummary
     # The `cactus start` options recorded at start (None for sessions older
@@ -510,6 +513,7 @@ class ConfigResponse(BaseModel):
     # The agents the file names (Claude Code when none): a session with no agent analyses on their CLI.
     config_agents: list[str] = ["claude-code"]
     ide: str = "vscode"
+    attach: str = "ssh"
     agent_cli: bool
     editor: Optional[str]
     extensions: list[str]

@@ -131,7 +131,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
             "escalation_guard": request.escalation_guard, "egress": request.egress,
             "extensions": request.extensions or None, "tools": request.tools or None,
             "analysis": analysis_overrides(request.report_after, request.monitor_every), "agent": request.agent, "ide": request.ide,
-            "budget": budget_overrides(request.token_budget, request.aws_budget),
+            "attach": request.attach, "budget": budget_overrides(request.token_budget, request.aws_budget),
         },
     )
     if permissions or request.policy_files:
@@ -145,7 +145,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         ask_access=request.ask_access,
         escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
         egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
-        agent=request.agent, ide=request.ide, settings=request.settings,
+        agent=request.agent, ide=request.ide, attach=request.attach, settings=request.settings,
         token_budget=request.token_budget, aws_budget=request.aws_budget,
         launch_ide=request.launch_ide, config_path=request.config_path,
         # "" is recorded as such, so Start again keeps "no organization".

@@ -3,6 +3,9 @@
 #
 #   ./install.sh                 # VS Code, asking before each install
 #   ./install.sh --ide kiro      # Cursor or Kiro instead (cursor, kiro)
+#   ./install.sh --attach dev-container   # VS Code's or Cursor's Dev Containers
+#                                # extension instead of SSH (it forwards your SSH
+#                                # agent and credentials into the container)
 #   ./install.sh --check         # only say what is missing
 #   ./install.sh --yes           # install without asking
 #
@@ -17,6 +20,7 @@
 set -u
 
 IDE=vscode
+ATTACH=ssh
 ASSUME_YES=0
 CHECK_ONLY=0
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,13 +29,15 @@ MANUAL=()   # commands the user has to run
 MISSING=()  # what --check found missing
 
 usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --ide) IDE="${2:-}"; shift 2 ;;
     --ide=*) IDE="${1#--ide=}"; shift ;;
+    --attach) ATTACH="${2:-}"; shift 2 ;;
+    --attach=*) ATTACH="${1#--attach=}"; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -40,16 +46,29 @@ while [ $# -gt 0 ]; do
 done
 
 EDITOR_EXT_MIN=""
+case "$ATTACH" in
+  ssh|dev-container) ;;
+  *) echo "--attach must be ssh or dev-container" >&2; exit 2 ;;
+esac
 case "$IDE" in
-  vscode) EDITOR_CMD=code;   EDITOR_NAME="VS Code"; EDITOR_EXT=ms-vscode-remote.remote-containers
+  vscode) EDITOR_CMD=code;   EDITOR_NAME="VS Code"; EDITOR_EXT=ms-vscode-remote.remote-ssh
+          DEV_CONTAINERS_EXT=ms-vscode-remote.remote-containers
           WINGET_ID=Microsoft.VisualStudioCode; BREW_CASK=visual-studio-code ;;
-  cursor) EDITOR_CMD=cursor; EDITOR_NAME=Cursor;    EDITOR_EXT=anysphere.remote-containers
+  cursor) EDITOR_CMD=cursor; EDITOR_NAME=Cursor;    EDITOR_EXT=anysphere.remote-ssh
+          DEV_CONTAINERS_EXT=anysphere.remote-containers
           WINGET_ID=Anysphere.Cursor;            BREW_CASK=cursor ;;
   # Open Remote - SSH 0.4.0 or later: earlier releases lack a security fix.
   kiro)   EDITOR_CMD=kiro;   EDITOR_NAME=Kiro;      EDITOR_EXT=jeanp413.open-remote-ssh; EDITOR_EXT_MIN=0.4.0
+          DEV_CONTAINERS_EXT=""
           WINGET_ID=Amazon.Kiro;                 BREW_CASK=kiro ;;
   *) echo "--ide must be vscode, cursor or kiro" >&2; exit 2 ;;
 esac
+if [ "$ATTACH" = dev-container ]; then
+  if [ -z "$DEV_CONTAINERS_EXT" ]; then
+    echo "Kiro attaches over SSH only: leave out --attach" >&2; exit 2
+  fi
+  EDITOR_EXT=$DEV_CONTAINERS_EXT
+fi
 
 say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
 ok()   { printf '    ok: %s\n' "$*"; }
@@ -82,7 +101,7 @@ case "$(uname -s)" in
     echo "(wsl --install from an elevated PowerShell, then restart) and run this script there." >&2
     exit 1 ;;
 esac
-say "Platform: $PLATFORM, editor: $EDITOR_NAME"
+say "Platform: $PLATFORM, editor: $EDITOR_NAME, attached with: $ATTACH"
 
 if [ "$PLATFORM" != macos ] && ! have apt-get; then
   echo "This script installs packages with apt (Debian, Ubuntu). On another distribution, install the" >&2
@@ -217,11 +236,16 @@ elif need "a container engine (macOS: colima and the Docker CLI; Linux and WSL: 
   fi
 fi
 
-if [ "$IDE" = kiro ]; then
-  say "Node.js (the Dev Containers CLI, for Kiro)"
+if [ "$ATTACH" = ssh ]; then
+  say "Node.js (the Dev Containers CLI, which starts the container for an editor attached over SSH)"
   if have npx; then ok "node $(node --version 2>/dev/null)"
   elif need "Node.js"; then
     if [ "$PLATFORM" = macos ]; then brew_install node; else apt_install nodejs npm; fi
+  fi
+  say "OpenSSH client (ssh-keygen: Cactus's own key for the session's SSH host)"
+  if have ssh-keygen; then ok "ssh-keygen"
+  elif need "the OpenSSH client"; then
+    if [ "$PLATFORM" = macos ]; then brew_install openssh; else apt_install openssh-client; fi
   fi
 fi
 
@@ -339,5 +363,9 @@ if [ ${#MANUAL[@]} -gt 0 ]; then
   printf '    %s\n' "${MANUAL[@]}"
 fi
 say "Then set \"window.restoreWindows\": \"none\" in $EDITOR_NAME's user settings (docs/platforms.md)"
+if [ "$PLATFORM" = wsl ] && [ "$ATTACH" = ssh ] && [ "$IDE" = vscode ]; then
+  # Remote - SSH on Windows asks each new host's platform; one wildcard entry answers for every session.
+  say "and \"remote.SSH.remotePlatform\": {\"cactus-*\": \"linux\"}, or VS Code asks once per workspace"
+fi
 say "and follow docs/getting-started.md from step 2: aws sso login, cactus setup, cactus start"
 [ ${#MISSING[@]} -eq 0 ] || [ "$CHECK_ONLY" = 0 ]

@@ -2736,6 +2736,82 @@ class TestAgentEditorAndJournal:
         session.stop()
 
 
+    def test_vs_code_attaches_over_ssh_by_default_and_hears_nothing_of_bridges(self, monkeypatch, quiet_host,
+                                                                                layout, workspace, capsys):
+        from cactus import bridges, sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        prepared, looked = [], []
+        monkeypatch.setattr(sshremote, "prepare_editor_server",
+                            lambda c, editor, extensions, settings: prepared.append(editor.key) or "ready")
+        monkeypatch.setattr(bridges, "exposure", lambda *a: looked.append(a) or bridges.Exposure())
+        session = make_session(Config(), workspace, layout, launch_ide=True)
+        session.start()
+        try:
+            assert prepared == ["vscode"] and looked == []
+            assert load_metadata(session.session_dir).attach == "ssh"
+            assert "Dev Containers" not in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_dev_containers_says_what_its_bridges_reach_before_the_editor_opens(self, monkeypatch, quiet_host,
+                                                                                layout, workspace, capsys):
+        from cactus import bridges, sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        order = []
+        monkeypatch.setattr(sshremote, "start_container", lambda ws: order.append("ssh") or "c1")
+        found = bridges.Exposure(agent_keys=[("this computer", "ED25519 jane@laptop")],
+                                 git=[("github.com", "jane", "")])
+        monkeypatch.setattr(bridges, "exposure", lambda editor, ws, hosts: order.append(("look", editor.attach)) or found)
+        monkeypatch.setattr(session_module, "open_in_devcontainer",
+                            lambda ws, editor, ws_hash: order.append(("open", editor.attach)) or (True, "opened"))
+        session = make_session(Config(attach="dev-container"), workspace, layout, launch_ide=True)
+        session.start()
+        try:
+            assert order == [("look", "dev-container"), ("open", "dev-container")]  # no SSH container either
+            out = capsys.readouterr().out
+            assert "ED25519 jane@laptop" in out and "git credential for github.com (jane)" in out
+            notes = [json.loads(line) for line in layout.notifications.read_text().splitlines()]
+            note = [n for n in notes if n["kind"] == "editor"][0]
+            assert note["severity"] == "medium" and "Dev Containers" in note["title"]
+            assert note["reasons"] == ["SSH agent (this computer): 1 key", "Git credentials: github.com"]
+            assert "jane" not in json.dumps(note)  # a notification may leave the computer
+            assert load_metadata(session.session_dir).attach == "dev-container"
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert not any(a.startswith("--name=") for a in devcontainer["runArgs"])
+        finally:
+            session.stop()
+
+    def test_no_ide_without_the_editor_still_starts_the_container(self, monkeypatch, quiet_host, layout, workspace,
+                                                                  capsys):
+        """A terminal-only start (--no-ide) on a machine without the editor: no server to install, the container all the same."""
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        started = []
+        monkeypatch.setattr(sshremote, "start_container", lambda ws: started.append(ws) or "c1")
+        monkeypatch.setattr(session_module, "editor_version", lambda editor: (None, None))
+        monkeypatch.setattr(sshremote, "prepare_editor_server", lambda *a: pytest.fail("no editor to match"))
+        session = make_session(Config(), workspace, layout, launch_ide=False)
+        session.start()
+        try:
+            assert started == [workspace]
+            assert "VS Code is not on this machine" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_with_no_editor_to_open_nothing_is_looked_at(self, monkeypatch, quiet_host, layout, workspace):
+        """--no-ide, and a remote session's instance: no editor opens, so no bridge is there to warn about."""
+        from cactus import bridges
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(bridges, "exposure", lambda *a: pytest.fail("looked at the host's credentials"))
+        session = make_session(Config(attach="dev-container"), workspace, layout, launch_ide=False)
+        session.start()
+        session.stop()
+
+
 def test_extra_context_reaches_the_agent(tmp_path, layout):
     """A remote session tells the agent where its replies go (remotehost.py), even with nothing else to say."""
     workspace = tmp_path / "ws"

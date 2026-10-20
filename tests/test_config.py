@@ -458,6 +458,20 @@ class TestClaudePermAndCli:
         assert Config.load(config_path=f, cli_overrides={"ask_access": True}).ask_access is True
         assert Config.load(config_path=f, cli_overrides={"ask_access": None}).ask_access is False
 
+    def test_the_editor_attaches_over_ssh_unless_told(self, tmp_path):
+        """`attach:` and --attach: ssh by default, dev-container for VS Code and Cursor; Kiro has SSH only."""
+        assert Config._from_dict({}).editor_record.attach == "ssh"
+        f = tmp_path / "c.yaml"
+        f.write_text("attach: dev-container\n")
+        config = Config.load(config_path=f)
+        assert config.attach == "dev-container" and config.editor_record.remote_extension == \
+            "ms-vscode-remote.remote-containers"
+        assert Config.load(config_path=f, cli_overrides={"attach": "ssh"}).editor_record.attach == "ssh"
+        assert Config.load(config_path=f, cli_overrides={"ide": "kiro"}).editor_record.attach == "ssh"
+        f.write_text("attach: tunnel\n")
+        with pytest.raises(ValueError, match="attach must be one of ssh, dev-container"):
+            Config.load(config_path=f)
+
     def test_old_keys_are_unknown_keys(self, tmp_path, capsys):
         """`sandbox_context`, `permission_requests` and `claude_cli`, the earlier names, are ignored as unknown."""
         f = tmp_path / "c.yaml"

@@ -11,7 +11,7 @@ import yaml
 
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, NO_AGENT, Agent,
                      agent_named, as_agents, parse_agent_names)
-from .launcher import DEFAULT_EDITOR, EDITORS, Editor, editor_named
+from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
 BASE_DIR_NAME = ".cactus"
@@ -310,7 +310,7 @@ KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
     "analysis",
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
-    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "budget",
+    "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models",
 }
 
@@ -806,6 +806,11 @@ class Config:
     # agent of its own (the editor's AI) runs its analyses on.
     config_agents: list[str] = field(default_factory=lambda: [DEFAULT_AGENT])
     ide: str = DEFAULT_EDITOR
+    # How the editor attaches (launcher.py): `ssh`, or `dev-container` for VS
+    # Code's and Cursor's Dev Containers extensions, which forward the host's
+    # SSH agent and credential helpers into the container (bridges.py). Kiro
+    # attaches over SSH whatever this says.
+    attach: str = DEFAULT_ATTACH
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
     agent_cli: bool = False
@@ -841,7 +846,9 @@ class Config:
 
     @property
     def editor_record(self) -> Editor:
-        return editor_named(self.ide)
+        """The editor, attached as `attach` says when it can be (Kiro attaches over SSH only)."""
+        editor = editor_named(self.ide)
+        return editor_named(self.ide, self.attach if self.attach in editor.attaches else None)
 
     @property
     def source_profile(self) -> Optional[str]:
@@ -1045,6 +1052,12 @@ class Config:
                 raise ValueError(f"ide must be one of {', '.join(EDITORS)} (`editor` is the text editor for "
                                  f"permission requests)")
             config.ide = value or DEFAULT_EDITOR
+
+        if "attach" in data:
+            value = data["attach"]
+            if value is not None and value not in ATTACH_MODES:
+                raise ValueError(f"attach must be one of {', '.join(ATTACH_MODES)}")
+            config.attach = value or DEFAULT_ATTACH
 
         config.agents_set = "agent" in data
         if not config.agents_set and config.editor_record.own_ai:

@@ -6,8 +6,9 @@ The server is started as `cactus-ui` starts it (the launcher, in the
 background, on a port of its own, no browser, no desktop shortcut), signed in
 with the token it writes to ~/.cactus/api-token, and driven with the HTTP and
 WebSocket calls the Web UI and the VS Code extension make. Sessions start
-without an editor (`launch_ide: false`); their container comes up with the
-Dev Containers CLI, exactly as in `running_session` (conftest.py). The agent's
+without an editor (`launch_ide: false`), the Dev Containers way (`attach:
+dev-container`); their container comes up with the Dev Containers CLI,
+exactly as in `running_session` (conftest.py). The agent's
 side is played with `cactus-perm` in the container, the user's side with the
 API, and the effect is checked with the AWS CLI in the container.
 
@@ -232,7 +233,7 @@ class ApiSession:
 
     def start(self, **fields: Any) -> dict:
         """POST /sessions as the Web UI's Start form does, without an editor and without the selected organization."""
-        body = {"workspace": str(self.workspace), "launch_ide": False, "org": "", **fields}
+        body = {"workspace": str(self.workspace), "launch_ide": False, "attach": "dev-container", "org": "", **fields}
         return self._came_up(self.server.call("POST", "/sessions", body, expect=(202,)))
 
     def restart(self) -> dict:

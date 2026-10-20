@@ -789,11 +789,24 @@ class TestOriginAndHost:
         r = client.post("/api/sessions", json={**base, "agent": "gemini"})
         assert r.status_code == 400 and "agent must be one of" in r.json()["detail"]
 
+        # How the editor attaches: SSH unless asked, and kept for Start again.
+        r = client.post("/api/sessions", json={**base, "attach": "dev-container"})
+        assert r.status_code == 202 and seen["config"].editor_record.attach == "dev-container"
+        assert seen["options"]["attach"] == "dev-container"
+        r = client.post("/api/sessions", json={**base})
+        assert r.status_code == 202 and seen["config"].editor_record.attach == "ssh" and "attach" not in seen["options"]
+        r = client.post("/api/sessions", json={**base, "attach": "tunnel"})
+        assert r.status_code == 400 and "attach must be one of" in r.json()["detail"]
+
     def test_the_config_route_lists_agents_and_editors(self, client):
         defaults = client.get("/api/config").json()["defaults"]
         assert [a["value"] for a in defaults["agents"]] == ["claude-code", "codex"]
-        assert {i["value"]: i["attach"] for i in defaults["ides"]} == {"vscode": "dev-container", "cursor": "dev-container",
-                                                                      "kiro": "ssh"}
+        assert {i["value"]: i["attach"] for i in defaults["ides"]} == {"vscode": "ssh", "cursor": "ssh", "kiro": "ssh"}
+        # The other way, with what it forwards: VS Code's and Cursor's Dev Containers; Kiro has none.
+        ways = {i["value"]: {w["value"]: w["forwards"] for w in i["attaches"]} for i in defaults["ides"]}
+        assert ways == {"vscode": {"ssh": [], "dev-container": ["ssh-agent", "git", "docker"]},
+                        "cursor": {"ssh": [], "dev-container": ["ssh-agent"]}, "kiro": {"ssh": []}}
+        assert defaults["attach"] == "ssh"
         assert defaults["builtin_extensions_by_agent"]["codex"][0] == "openai.chatgpt"
 
     def test_start_session_takes_the_egress_settings(self, client, monkeypatch, tmp_path):

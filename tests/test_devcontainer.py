@@ -451,7 +451,7 @@ class TestAgentsAndEditors:
         assert not any(devcontainer.RECORD_MOUNT in m for m in generate_devcontainer_json(tmp_path, record=False)["mounts"])
 
     def test_kiro_gets_a_named_container_and_the_ssh_key(self, tmp_path):
-        from cactus.launcher import KIRO
+        from cactus.launcher import KIRO, VSCODE, attached
         config = generate_devcontainer_json(tmp_path, editor=KIRO)
         assert "--name=cactus-hash123" in config["runArgs"]
         assert mount_for(config, devcontainer.SSH_MOUNT).endswith("/ssh,target=/run/cactus/ssh,type=bind,readonly")
@@ -459,7 +459,9 @@ class TestAgentsAndEditors:
         login = mount_for(config, "/home/vscode/.aws/sso/cache")
         assert login.endswith("/workspaces/hash123/kiro-data,target=/home/vscode/.aws/sso/cache,type=bind")
         assert config["mounts"].index(mount_for(config, "/home/vscode/.aws")) < config["mounts"].index(login)
-        plain = generate_devcontainer_json(tmp_path)
+        # VS Code attaches over SSH too by default; with its Dev Containers it needs neither.
+        assert "--name=cactus-hash123" in generate_devcontainer_json(tmp_path, editor=VSCODE)["runArgs"]
+        plain = generate_devcontainer_json(tmp_path, editor=attached(VSCODE, "dev-container"))
         assert not any(a.startswith("--name=") for a in plain["runArgs"])
         assert not any(devcontainer.SSH_MOUNT in m or "kiro-data" in m for m in plain["mounts"])
 

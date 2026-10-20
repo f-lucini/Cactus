@@ -20,6 +20,11 @@ from cactus.launcher import (
 )
 
 
+# The editors as their Dev Containers extensions attach them (attach: dev-container).
+VSCODE_DC = launcher.attached(launcher.VSCODE, "dev-container")
+CURSOR_DC = launcher.attached(launcher.CURSOR, "dev-container")
+
+
 def decode_uri(uri: str) -> tuple[dict, str]:
     assert uri.startswith("vscode-remote://dev-container+")
     hex_part, _, path = uri.removeprefix("vscode-remote://dev-container+").partition("/")
@@ -55,18 +60,18 @@ class TestUri:
     def test_wsl_uses_unc_host_path(self, monkeypatch):
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
         monkeypatch.setattr(launcher, "detect_platform", lambda: "wsl")
-        config, path = decode_uri(devcontainer_uri("/home/user/project"))
+        config, path = decode_uri(devcontainer_uri("/home/user/project", VSCODE_DC))
         assert config == {"hostPath": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project"}
         assert path == "/workspaces/project"
 
     def test_linux_uses_native_path(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        config, _ = decode_uri(devcontainer_uri("/home/user/project"))
+        config, _ = decode_uri(devcontainer_uri("/home/user/project", VSCODE_DC))
         assert config == {"hostPath": "/home/user/project"}
 
     def test_the_folder_name_is_percent_encoded(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
-        uri = devcontainer_uri("/home/user/R&D #1^x?")
+        uri = devcontainer_uri("/home/user/R&D #1^x?", VSCODE_DC)
         config, path = decode_uri(uri)
         assert config == {"hostPath": "/home/user/R&D #1^x?"}
         assert path == "/workspaces/R%26D%20%231%5Ex%3F"
@@ -74,7 +79,7 @@ class TestUri:
 
     def test_a_docker_context_goes_into_the_uri(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "macos")
-        config, path = decode_uri(devcontainer_uri("/Users/me/project", context="colima"))
+        config, path = decode_uri(devcontainer_uri("/Users/me/project", VSCODE_DC, context="colima"))
         assert config == {"hostPath": "/Users/me/project", "settings": {"context": "colima"}}
         assert path == "/workspaces/project"
 
@@ -84,7 +89,7 @@ class TestUri:
         monkeypatch.setattr(launcher, "docker_context", lambda: "colima")
         calls = []
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))
-        assert open_in_devcontainer("/Users/me/project")[0]
+        assert open_in_devcontainer("/Users/me/project", VSCODE_DC)[0]
         assert decode_uri(calls[0][2])[0]["settings"] == {"context": "colima"}
 
     def test_unc_conversion(self, monkeypatch):
@@ -98,7 +103,7 @@ class TestOpen:
     def test_no_code_command_gives_manual_instructions(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: None)
-        ok, message = open_in_devcontainer("/home/u/p")
+        ok, message = open_in_devcontainer("/home/u/p", VSCODE_DC)
         assert not ok
         assert "code --folder-uri" in message
         assert "Reopen in Container" in message
@@ -114,7 +119,7 @@ class TestOpen:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        ok, _ = open_in_devcontainer("/home/u/p")
+        ok, _ = open_in_devcontainer("/home/u/p", VSCODE_DC)
         assert ok
         assert calls[0][:2] == ["/usr/bin/code", "--folder-uri"]  # the resolved path
         assert decode_uri(calls[0][2])[0] == {"hostPath": "/home/u/p"}
@@ -123,7 +128,7 @@ class TestOpen:
         monkeypatch.setattr(launcher, "detect_platform", lambda: "linux")
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "no display"))
-        ok, message = open_in_devcontainer("/home/u/p")
+        ok, message = open_in_devcontainer("/home/u/p", VSCODE_DC)
         assert not ok
         assert "no display" in message
 
@@ -143,7 +148,7 @@ class TestClose:
             return subprocess.CompletedProcess(cmd, 0, "closed\n", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        assert close_editor_window("/home/u/it's mine", "abc123def456") is True
+        assert close_editor_window("/home/u/it's mine", "abc123def456", VSCODE_DC) is True
         script = scripts[0]
         assert "$name = 'it''s mine'" in script
         assert "$hash = 'abc123def456'" in script
@@ -185,7 +190,7 @@ class TestEditors:
     def test_cursor_on_wsl_resolves_the_container_inside_wsl(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
-        uri = launcher.devcontainer_uri("/home/me/proj", launcher.CURSOR)
+        uri = launcher.devcontainer_uri("/home/me/proj", CURSOR_DC)
         authority = uri.split("://", 1)[1].split("/", 1)[0]
         encoded, suffix = authority.removeprefix("dev-container+").split("@", 1)
         assert suffix == "wsl+Ubuntu-24.04" and uri.endswith("/workspaces/proj")
@@ -195,7 +200,7 @@ class TestEditors:
 
     def test_cursor_elsewhere_takes_the_host_paths(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
-        uri = launcher.devcontainer_uri("/home/me/proj", launcher.CURSOR)
+        uri = launcher.devcontainer_uri("/home/me/proj", CURSOR_DC)
         assert "@wsl" not in uri
         encoded = uri.split("dev-container+", 1)[1].split("/", 1)[0]
         assert json.loads(bytes.fromhex(encoded))["workspacePath"] == str(Path("/home/me/proj"))
@@ -210,8 +215,10 @@ class TestEditors:
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: None)
         ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.KIRO, "abc123")
         assert not ok and "kiro --folder-uri" in message and "jeanp413.open-remote-ssh" in message
-        ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.CURSOR)
+        ok, message = launcher.open_in_devcontainer("/home/me/proj", CURSOR_DC)
         assert "cursor --folder-uri" in message and "anysphere.remote-containers" in message
+        ok, message = launcher.open_in_devcontainer("/home/me/proj", launcher.CURSOR, "abc123")
+        assert "cursor --folder-uri" in message and "anysphere.remote-ssh" in message
 
     def test_editor_version_reads_the_commit(self, monkeypatch):
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/kiro")
@@ -223,6 +230,34 @@ class TestEditors:
         assert launcher.editor_named(None) is launcher.VSCODE and launcher.editor_named("kiro") is launcher.KIRO
         with pytest.raises(ValueError, match="ide must be one of"):
             launcher.editor_named("emacs")
+
+    def test_every_editor_attaches_over_ssh_by_default(self):
+        for editor in launcher.EDITORS.values():
+            assert editor.attach == launcher.ATTACH_SSH and editor.window_marker == "SSH:" and not editor.forwards
+            assert editor.server_download and editor.server_path and editor.server_command
+        assert launcher.VSCODE.remote_extension == "ms-vscode-remote.remote-ssh"
+        assert launcher.CURSOR.remote_extension == "anysphere.remote-ssh"
+        assert launcher.KIRO.remote_extension == "jeanp413.open-remote-ssh"
+
+    def test_dev_containers_is_the_other_way_for_vs_code_and_cursor(self):
+        assert VSCODE_DC.attach == "dev-container" and VSCODE_DC.window_marker == "Dev Container"
+        assert VSCODE_DC.remote_extension == "ms-vscode-remote.remote-containers"
+        assert VSCODE_DC.forwards == ("ssh-agent", "git", "docker") and not VSCODE_DC.agent_setting
+        # Cursor's forwards the agent only, with a setting of its own, and brings a removed container back.
+        assert CURSOR_DC.forwards == ("ssh-agent",) and CURSOR_DC.agent_setting
+        assert CURSOR_DC.recreates_container and not launcher.CURSOR.recreates_container
+        assert launcher.editor_named("cursor", "dev-container") == CURSOR_DC
+        assert launcher.attached(CURSOR_DC, "ssh") is launcher.CURSOR
+        assert launcher.attached(launcher.VSCODE, None) is launcher.VSCODE
+        with pytest.raises(ValueError, match="SSH only"):
+            launcher.attached(launcher.KIRO, "dev-container")
+        with pytest.raises(ValueError, match="attach must be one of"):
+            launcher.attached(launcher.VSCODE, "tunnel")
+
+    def test_vs_code_and_cursor_attach_over_ssh_to_the_named_container(self):
+        for editor in (launcher.VSCODE, launcher.CURSOR):
+            assert launcher.devcontainer_uri("/home/me/proj", editor, "abc123") == \
+                "vscode-remote://ssh-remote+cactus-abc123/workspaces/proj"
 
     def test_kiro_windows_are_found_by_their_ssh_title(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
@@ -248,11 +283,43 @@ class TestEditors:
 
     def test_cursor_gets_the_docker_context_in_its_own_form(self, monkeypatch):
         monkeypatch.setattr(launcher, "detect_platform", lambda: host.MACOS)
-        uri = launcher.devcontainer_uri("/Users/me/proj", launcher.CURSOR, context="colima")
+        uri = launcher.devcontainer_uri("/Users/me/proj", CURSOR_DC, context="colima")
         encoded = uri.split("dev-container+", 1)[1].split("/", 1)[0]
         assert json.loads(bytes.fromhex(encoded))["dockerContext"] == "colima"
         # Kiro needs none: cactus runs docker itself, with the CLI's own context.
         assert "colima" not in launcher.devcontainer_uri("/Users/me/proj", launcher.KIRO, "abc", context="colima")
+
+
+class TestHostEditorCli:
+    """On WSL the extensions that attach are the Windows editor's, not its WSL server's."""
+
+    def test_wsl_runs_the_windows_executables_cli(self, monkeypatch, tmp_path):
+        root = tmp_path / "Microsoft VS Code"
+        (root / "bin").mkdir(parents=True)
+        (root / "Code.exe").write_text("")
+        (root / "abc123" / "resources" / "app" / "out").mkdir(parents=True)
+        (root / "abc123" / "resources" / "app" / "out" / "cli.js").write_text("")
+        script = root / "bin" / "code"
+        script.write_text('#!/usr/bin/env sh\nNAME="Code"\nVERSIONFOLDER="abc123"\n')
+        script.chmod(0o755)
+        remote = tmp_path / "server" / "bin" / "remote-cli"
+        remote.mkdir(parents=True)
+        (remote / "code").write_text("#!/bin/sh\n")
+        (remote / "code").chmod(0o755)
+        monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
+        monkeypatch.setattr(launcher.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+            cmd, 0, stdout="C:/x/cli.js\n", stderr=""))
+        # A window's remote `code` first on the PATH, as in a VS Code terminal: the Windows one is used.
+        command, env = launcher.host_editor_cli(launcher.VSCODE, {"PATH": f"{remote}:{root / 'bin'}", "WSLENV": "A/u"})
+        assert command == [str(root / "Code.exe"), "C:/x/cli.js"]
+        assert env["ELECTRON_RUN_AS_NODE"] == "1" and env["WSLENV"] == "ELECTRON_RUN_AS_NODE/w:A/u"
+
+    def test_elsewhere_the_command_itself(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
+        assert launcher.host_editor_cli(launcher.VSCODE, {"PATH": "/usr/bin"}) == (["/usr/bin/code"], {"PATH": "/usr/bin"})
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: None)
+        assert launcher.host_editor_cli(launcher.VSCODE, {"PATH": "/usr/bin"}) is None
 
 
 class TestEditorEnvironment:

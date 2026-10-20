@@ -173,9 +173,13 @@ def running_session(env: dict, workspace: Path, config_text: str, *start_args: s
     config file, then `devcontainer up` exactly as VS Code would; yields the
     session's state (the container among it) and tears everything down.
 
-    `up=False` for an editor that attaches over SSH (Kiro): cactus starts the
-    container itself, and a second `devcontainer up` would race it.
+    `up=True` is the Dev Containers way (`--attach dev-container`), the
+    container started as VS Code's extension would. `up=False` for the
+    default, an editor that attaches over SSH: cactus starts the container
+    itself, and a second `devcontainer up` would race it.
     """
+    if up and "--attach" not in start_args:
+        start_args = (*start_args, "--attach", "dev-container")
     config_file = workspace.parent / f"{workspace.name}.yaml"
     config_file.write_text(config_text)
     layout, ws_hash = Layout(), workspace_hash(str(workspace))

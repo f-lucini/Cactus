@@ -107,12 +107,19 @@ policy_validation:
 agent: claude-code
 
 # The editor that opens on the container: vscode, cursor, or kiro (both
-# experimental; Kiro attaches over SSH: Open Remote - SSH, and the Dev
-# Containers CLI on this machine). `editor` (section 3) is the text editor
-# for permission requests. Set the editor's own "window.restoreWindows":
-# "none", or it reopens sessions that have ended (docs/platforms.md).
+# experimental). `editor` (section 3) is the text editor for permission
+# requests. Set the editor's own "window.restoreWindows": "none", or it
+# reopens sessions that have ended (docs/platforms.md).
 # CLI: --ide
 ide: vscode
+
+# How it attaches: ssh (its SSH extension, through docker exec, nothing of
+# this machine's forwarded; needs the Dev Containers CLI, Node.js) or
+# dev-container (VS Code and Cursor: their Dev Containers extension, which
+# forwards your SSH agent and, with VS Code, your git and Docker credentials
+# into the container; the start lists what they reach). Kiro: ssh only.
+# CLI: --attach
+attach: ssh
 
 # How the agent reaches the model (the analyses on the agent sign in the same way):
 #   login    the agent's own sign-in, made once in a container: claude.ai

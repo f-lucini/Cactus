@@ -2,8 +2,17 @@
 Opening and closing the editor on the session's devcontainer.
 
 The editor is an `Editor` record (`ide:` in the config, `--ide`): VS Code (the
-default), Cursor or Kiro. They attach in one of two ways:
+default), Cursor or Kiro. They attach in one of two ways (`attach:`,
+`--attach`):
 
+- `ssh` (the default, and Kiro's only way): cactus starts the container
+  itself with the Dev Containers CLI, the same reference implementation the
+  extensions use, installs the editor's server and the session's extensions
+  in it, and the editor attaches with its SSH extension (Microsoft's
+  Remote - SSH, Cursor's own, Open Remote - SSH for Kiro) through a
+  ProxyCommand that runs sshd on the container's stdin and stdout
+  (`docker exec -i ... sshd -i`): no port is opened anywhere, and every
+  forwarding is refused on both sides (sshremote.py).
 - `dev-container`: the editor's own Dev Containers extension builds and
   starts the container from the generated devcontainer.json and attaches to
   it, opened straight from the command line with
@@ -11,14 +20,10 @@ default), Cursor or Kiro. They attach in one of two ways:
   and Cursor, each with its own spelling of the authority: VS Code takes the
   host path (the Windows UNC form on WSL, because the editor runs on
   Windows), Cursor its own JSON and, on WSL, `@wsl+<distro>` so the
-  container is resolved where Docker runs.
-- `ssh`: for an editor without Dev Containers support (Kiro: Microsoft's
-  extension is licensed to VS Code only, and Kiro has no equivalent).
-  cactus starts the container itself with the Dev Containers CLI, the same
-  reference implementation the extensions use, and the editor attaches with
-  Open Remote - SSH (jeanp413.open-remote-ssh, MIT, on Open VSX) through a
-  ProxyCommand that runs sshd on the container's stdin and stdout
-  (`docker exec -i ... sshd -i`): no port is opened anywhere (sshremote.py).
+  container is resolved where Docker runs. Those extensions also forward the
+  host's SSH agent and answer git and Docker credential requests from the
+  container, with no setting that turns it off: the start says what that
+  reaches on this computer (bridges.py). SSH was made the default for that.
 """
 
 import base64
@@ -29,7 +34,7 @@ import subprocess
 import time
 import urllib.parse
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from .host import WSL, detect_platform, ensure_wsl_interop, unix_socket_answers, wsl_distro, wsl_path_to_unc
@@ -37,13 +42,37 @@ from .host import WSL, detect_platform, ensure_wsl_interop, unix_socket_answers,
 # How an editor reaches the container.
 ATTACH_DEV_CONTAINER = "dev-container"
 ATTACH_SSH = "ssh"
+ATTACH_MODES = (ATTACH_SSH, ATTACH_DEV_CONTAINER)
+DEFAULT_ATTACH = ATTACH_SSH
 # What WSL prints when a Windows program it starts does not connect back in time.
 WSL_INTEROP_TIMEOUT = "UtilAcceptVsock"
 
 
 @dataclass(frozen=True)
+class DevContainerWay:
+    """How an editor attaches with its Dev Containers extension, for `attach: dev-container`."""
+
+    remote_extension: str
+    remote_extension_name: str
+    # What its title shows for a session window ("[Dev Container: ...]").
+    window_marker: str
+    # It brings the container up again from devcontainer.json when it is removed
+    # under a window still closing: the stop then removes that one too.
+    recreates_container: bool = False
+    # What it forwards from the host into the container (bridges.py): the SSH
+    # agent, git's credential helpers, Docker's.
+    forwards: tuple[str, ...] = ()
+    # The user setting that turns the agent's forwarding off, when it has one.
+    agent_setting: str = ""
+
+
+@dataclass(frozen=True)
 class Editor:
-    """An editor that attaches to the devcontainer from the host."""
+    """
+    An editor that attaches to the devcontainer from the host. The record
+    describes one way of attaching (`attach`); `attached()` gives the
+    record for the other one.
+    """
 
     key: str
     name: str
@@ -60,13 +89,19 @@ class Editor:
     window_marker: str
     # The extension on the host that attaches it, for the instructions.
     remote_extension: str
+    remote_extension_name: str
     # What its server downloads inside the container (egress: allowlist):
     # the server itself and the extensions of devcontainer.json.
     hosts: tuple[str, ...]
     # ssh: where its remote server is published, by commit (${commit}, ${os},
-    # ${arch}), and the server's command inside the downloaded tree.
+    # ${arch}), where its SSH extension looks for it under server_dir, and
+    # the server's command inside it. VS Code's Remote - SSH also starts a
+    # CLI of its own first (cli_download, saved as cli_path).
     server_download: str = ""
+    server_path: str = ""
     server_command: str = ""
+    cli_download: str = ""
+    cli_path: str = ""
     # Not every feature and platform is checked with it (docs/agents-and-editors.md).
     experimental: bool = False
     # It brings an AI of its own: a session then needs no agent of cactus's,
@@ -77,33 +112,67 @@ class Editor:
     recreates_container: bool = False
     # The lowest version of remote_extension it may attach with ("": any).
     remote_extension_min: str = ""
+    # What the way it attaches forwards from the host (DevContainerWay); none over SSH.
+    forwards: tuple[str, ...] = ()
+    agent_setting: str = ""
+    # The way with its Dev Containers extension; None: SSH only (Kiro).
+    dev_container: Optional[DevContainerWay] = None
+
+    @property
+    def attaches(self) -> tuple[str, ...]:
+        """The ways it can attach."""
+        return ATTACH_MODES if self.dev_container else (ATTACH_SSH,)
 
 
 VSCODE = Editor(
-    key="vscode", name="VS Code", command="code", remote_scheme="vscode-remote", attach=ATTACH_DEV_CONTAINER,
-    server_dir=".vscode-server", windows_processes=("Code", "Code - Insiders"), window_marker="Dev Container",
-    remote_extension="ms-vscode-remote.remote-containers",
+    key="vscode", name="VS Code", command="code", remote_scheme="vscode-remote", attach=ATTACH_SSH,
+    server_dir=".vscode-server", windows_processes=("Code", "Code - Insiders"), window_marker="SSH:",
+    remote_extension="ms-vscode-remote.remote-ssh", remote_extension_name="Remote - SSH",
     hosts=("update.code.visualstudio.com", "vscode.download.prss.microsoft.com", "*.vscode-cdn.net",
            "marketplace.visualstudio.com", "*.gallery.vsassets.io", "*.gallerycdn.vsassets.io",
            "*.vscode-unpkg.net", "vscode.blob.core.windows.net", "az764295.vo.msecnd.net"),
+    # Remote - SSH's own layout: its CLI (code-<commit>) starts the server it
+    # finds under cli/servers, and downloads either only when missing.
+    server_download="https://update.code.visualstudio.com/commit:${commit}/server-${os}-${arch}/stable",
+    server_path="cli/servers/Stable-${commit}/server",
+    server_command="code-server",
+    cli_download="https://update.code.visualstudio.com/commit:${commit}/cli-alpine-${arch}/stable",
+    cli_path="code-${commit}",
+    # No setting turns any of the three off: dev.containers.gitCredentialHelperConfigLocation
+    # and dockerCredentialHelper only leave the helper out of the container's
+    # config, and the socket still answers.
+    dev_container=DevContainerWay(remote_extension="ms-vscode-remote.remote-containers",
+                                  remote_extension_name="Dev Containers", window_marker="Dev Container",
+                                  forwards=("ssh-agent", "git", "docker")),
 )
 CURSOR = Editor(
-    key="cursor", name="Cursor", command="cursor", remote_scheme="vscode-remote", attach=ATTACH_DEV_CONTAINER,
-    # "[Dev Container]" while it connects, "[Container <name> (<id>)]" once attached.
-    server_dir=".cursor-server", windows_processes=("Cursor",), window_marker="Container",
-    remote_extension="anysphere.remote-containers",
+    key="cursor", name="Cursor", command="cursor", remote_scheme="vscode-remote", attach=ATTACH_SSH,
+    server_dir=".cursor-server", windows_processes=("Cursor",), window_marker="SSH:",
+    remote_extension="anysphere.remote-ssh", remote_extension_name="Remote - SSH",
     hosts=("downloads.cursor.com", "cursor.blob.core.windows.net", "marketplace.cursorapi.com",
            "*.cursorapi.com", "open-vsx.org", "openvsxorg.blob.core.windows.net"),
+    # Where Cursor's product.json publishes its server, and where its SSH
+    # extension looks for it.
+    server_download="https://cursor.blob.core.windows.net/remote-releases/${commit}/vscode-reh-${os}-${arch}.tar.gz",
+    server_path="bin/${os}-${arch}/${commit}",
+    server_command="cursor-server",
     experimental=True,
     own_ai=True,
-    recreates_container=True,
+    # "[Dev Container]" while it connects, "[Container <name> (<id>)]" once attached.
+    # Its Dev Containers forwards the SSH agent (and gpg-agent, which the
+    # session blocks), with a setting of its own; it has no git or Docker
+    # credential bridge.
+    dev_container=DevContainerWay(remote_extension="anysphere.remote-containers",
+                                  remote_extension_name="Dev Containers", window_marker="Container",
+                                  recreates_container=True, forwards=("ssh-agent",),
+                                  agent_setting="dev.containers.enableSSHAgentForwarding"),
 )
 KIRO = Editor(
     key="kiro", name="Kiro", command="kiro", remote_scheme="vscode-remote", attach=ATTACH_SSH,
     server_dir=".kiro-server", windows_processes=("Kiro",), window_marker="SSH:",
     # Open Remote - SSH from Open VSX, the id Kiro lets use the remote
     # resolver API; 0.4.0 or later: earlier releases lack a security fix.
-    remote_extension="jeanp413.open-remote-ssh",
+    remote_extension="jeanp413.open-remote-ssh", remote_extension_name="Open Remote - SSH",
     remote_extension_min="0.4.0",
     # Its server and extensions; and Kiro's own AI, which runs in the container:
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
@@ -111,6 +180,7 @@ KIRO = Editor(
     hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net",
            "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev"),
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
+    server_path="bin/${commit}",
     server_command="kiro-server",
     experimental=True,
     own_ai=True,
@@ -120,12 +190,31 @@ EDITORS = {editor.key: editor for editor in (VSCODE, CURSOR, KIRO)}
 DEFAULT_EDITOR = VSCODE.key
 
 
-def editor_named(key: Optional[str]) -> Editor:
-    """The record for a configured `ide` (None: the default)."""
+def editor_named(key: Optional[str], attach: Optional[str] = None) -> Editor:
+    """The record for a configured `ide` (None: the default), attached the configured way (None: the default)."""
     try:
-        return EDITORS[key or DEFAULT_EDITOR]
+        editor = EDITORS[key or DEFAULT_EDITOR]
     except KeyError:
         raise ValueError(f"ide must be one of {', '.join(EDITORS)}") from None
+    return attached(editor, attach)
+
+
+def attached(editor: Editor, attach: Optional[str]) -> Editor:
+    """`editor` as it attaches with `attach` (None: the default, SSH)."""
+    attach = attach or DEFAULT_ATTACH
+    if attach not in ATTACH_MODES:
+        raise ValueError(f"attach must be one of {', '.join(ATTACH_MODES)}")
+    if attach == editor.attach:
+        return editor
+    way = editor.dev_container
+    if attach == ATTACH_DEV_CONTAINER and way:
+        return replace(editor, attach=ATTACH_DEV_CONTAINER, remote_extension=way.remote_extension,
+                       remote_extension_name=way.remote_extension_name, remote_extension_min="",
+                       window_marker=way.window_marker, recreates_container=way.recreates_container,
+                       forwards=way.forwards, agent_setting=way.agent_setting)
+    if attach == ATTACH_SSH:
+        return EDITORS[editor.key]
+    raise ValueError(f"{editor.name} attaches over SSH only (attach: ssh)")
 
 
 def ssh_host(ws_hash: str) -> str:
@@ -164,7 +253,7 @@ def devcontainer_uri(workspace_path: str, editor: Editor = VSCODE, ws_hash: Opti
             raise ValueError(f"{editor.name} attaches over SSH: the workspace hash names the host")
         return f"{editor.remote_scheme}://ssh-remote+{ssh_host(ws_hash)}{folder}"
     wsl = detect_platform() == WSL
-    if editor is CURSOR:
+    if editor.key == CURSOR.key:
         # Cursor's own form. On WSL the paths are the Linux ones and the
         # container is resolved inside WSL, where the docker CLI is.
         setting: dict = {"settingType": "config", "workspacePath": str(workspace),
@@ -228,6 +317,38 @@ def _remote_cli_works(path_entry: str) -> bool:
 def editor_command(editor: Editor, env: dict[str, str]) -> Optional[str]:
     """The editor's command on the PATH of `env`, in full."""
     return shutil.which(editor.command, path=env.get("PATH"))
+
+
+def host_editor_cli(editor: Editor, env: dict[str, str]) -> Optional[tuple[list[str], dict[str, str]]]:
+    """
+    The editor's CLI on the host's own extensions, and its environment. On WSL
+    the editor's `code` script hands its arguments to the editor's WSL server
+    when one is installed, whose extensions are not the ones that attach: the
+    Windows executable's CLI is run instead, as that script does without one
+    (and as install.sh does). Elsewhere, the command itself.
+    """
+    command = editor_command(editor, env)
+    if command is None:
+        return None
+    if detect_platform() == WSL:
+        # Not a window's remote `code` either (it talks to that window's server): the Windows one.
+        host_path = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not _is_remote_cli(p))
+        command = shutil.which(editor.command, path=host_path) or command
+        try:
+            script = Path(command).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            script = ""
+        fields = dict(line.split("=", 1) for line in script.splitlines() if line.startswith(("NAME=", "VERSIONFOLDER=")))
+        name, folder = fields.get("NAME", "").strip('"'), fields.get("VERSIONFOLDER", "").strip('"')
+        root = Path(command).resolve().parent
+        while root != root.parent and not (root / f"{name}.exe").is_file():
+            root = root.parent
+        cli = root / folder / "resources" / "app" / "out" / "cli.js" if folder else root / "resources" / "app" / "out" / "cli.js"
+        if name and (root / f"{name}.exe").is_file() and cli.is_file():
+            windows_cli = subprocess.run(["wslpath", "-m", str(cli)], capture_output=True, text=True).stdout.strip()
+            wslenv = ":".join(["ELECTRON_RUN_AS_NODE/w", *(p for p in env.get("WSLENV", "").split(":") if p)])
+            return [str(root / f"{name}.exe"), windows_cli], {**env, "ELECTRON_RUN_AS_NODE": "1", "WSLENV": wslenv}
+    return [command], env
 
 
 def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: Optional[str] = None) -> tuple[bool, str]:
@@ -296,7 +417,7 @@ def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:
     ]
     if editor.attach == ATTACH_SSH:
         lines += [
-            f"{editor.name} attaches over SSH: it needs the {editor.remote_extension} extension",
+            f"{editor.name} attaches over SSH: it needs the {editor.remote_extension} extension ({editor.remote_extension_name})",
             f"({install_extension_command(editor)}), and the host",
             f"{uri.split('+', 1)[1].split('/', 1)[0]} is in ~/.ssh/cactus.conf, included from ~/.ssh/config.",
         ]
@@ -306,7 +427,7 @@ def _manual_instructions(uri: str, editor: Editor, reason: str) -> str:
             "  'Dev Containers: Reopen in Container' from the command palette",
             f"({editor.remote_extension}).",
         ]
-    if editor is VSCODE:
+    if editor.key == VSCODE.key:
         lines += ["", "If 'code' is missing, run 'Shell Command: Install code command in PATH'",
                   "from the VS Code command palette and open a new terminal."]
     return "\n".join(lines)
@@ -358,7 +479,7 @@ def close_editor_window(workspace_path: str, ws_hash: Optional[str] = None, edit
     teardown_container). This one, through PowerShell on the Windows side, is
     for WSL only, where a window that outlived its container is still found. A window
     qualifies when it belongs to the editor and its title carries the editor's
-    marker ("Dev Container"; "Container" for Cursor; "SSH:" for Kiro) plus the workspace name; when
+    marker ("SSH:"; with Dev Containers "Dev Container", "Container" for Cursor) plus the workspace name; when
     `ws_hash` (in the devcontainer name, or in the SSH host) shows up in a
     title, that is preferred, so two workspaces with the same directory name
     are told apart. Elsewhere the editor just shows a "disconnected" dialog if

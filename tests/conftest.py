@@ -234,8 +234,26 @@ def no_review_sandbox(monkeypatch):
 
 
 @pytest.fixture
-def quiet_host(monkeypatch, fake_docker):
-    """No VS Code, fake Docker, no host ~/.aws lookup."""
+def quiet_host(monkeypatch, fake_docker, tmp_path):
+    """
+    No VS Code, fake Docker, no host ~/.aws lookup. The editor attaches over
+    SSH by default: no key made, no container started by the Dev Containers
+    CLI, no server installed, no SSH config written; with Dev Containers, no
+    look at the host's SSH agent and credential helpers.
+    """
+    from cactus import bridges, sshremote
+
+    key = tmp_path / "quiet-host-ssh" / "id_ed25519"
+    key.parent.mkdir()
+    key.write_text("private")
+    key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus")
+    monkeypatch.setattr(sshremote, "client_key", lambda base: key)
+    monkeypatch.setattr(sshremote, "editor_has_extension", lambda editor: True)
+    monkeypatch.setattr(sshremote, "start_container", lambda workspace: "container-id")
+    monkeypatch.setattr(sshremote, "prepare_editor_server", lambda *_args, **_kwargs: "server ready")
+    monkeypatch.setattr(sshremote, "ensure_ssh_config", lambda key: [])
+    monkeypatch.setattr(session_module, "editor_version", lambda editor: ("1.0", "c" * 40))
+    monkeypatch.setattr(bridges, "exposure", lambda *_args: bridges.Exposure())
     monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))
     monkeypatch.setattr(session_module, "close_editor_window", lambda *_: False)
     monkeypatch.setattr(session_module.Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))

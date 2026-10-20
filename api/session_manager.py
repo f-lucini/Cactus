@@ -581,7 +581,7 @@ class SessionManager:
         """The agents and the editor a session ran with, from its record ({} before it has one)."""
         if meta is None:
             return {}
-        return {"agents": [agent.name for agent in session_agents(meta)], "ide": meta.ide}
+        return {"agents": [agent.name for agent in session_agents(meta)], "ide": meta.ide, "attach": meta.attach}
 
     def _get_profiles(self, managed: ManagedSession) -> list[str]:
         if managed.session:

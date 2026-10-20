@@ -31,7 +31,26 @@ class TestEntry:
         entry = sshremote.host_entry(Path("/home/me/.cactus/ssh/id_ed25519"))
         assert "  ProxyCommand C:/Windows/System32/wsl.exe -d Ubuntu-24.04 -u me -e docker exec -i -u vscode %n " in entry
         assert "  IdentityFile //wsl.localhost/Ubuntu-24.04/home/me/.cactus/ssh/id_ed25519" in entry
+        # The copy Windows' OpenSSH accepts (editor_key), in its Windows form.
+        assert "  IdentityFile C:/Users/me/.ssh/cactus_ed25519\n" in sshremote.host_entry(Path("/mnt/c/Users/me/.ssh/cactus_ed25519"))
         assert "  UserKnownHostsFile NUL" in entry and "\\" not in entry
+
+    def test_on_wsl_the_key_is_copied_beside_the_windows_ssh_config(self, monkeypatch, tmp_path):
+        """Windows' OpenSSH refuses a key under \\\\wsl.localhost (its permissions look open): a copy in ~/.ssh."""
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: WSL)
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+        key = tmp_path / "id_ed25519"
+        key.write_text("PRIVATE\n")
+        ssh = tmp_path / "winhome" / ".ssh"
+        ssh.mkdir(parents=True)
+        sshremote.ensure_ssh_config(key, ssh)
+        assert (ssh / "cactus_ed25519").read_text() == "PRIVATE\n"
+        assert f"IdentityFile //wsl.localhost/Ubuntu-24.04{(ssh / 'cactus_ed25519').as_posix()}" in (ssh / "cactus.conf").read_text()
+        key.write_text("NEW\n")  # a new key replaces the copy
+        sshremote.ensure_ssh_config(key, ssh)
+        assert (ssh / "cactus_ed25519").read_text() == "NEW\n"
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
+        assert sshremote.editor_key(key, ssh) == key  # elsewhere, the key itself
 
     def test_a_path_with_a_space_is_quoted(self, monkeypatch):
         from pathlib import Path
@@ -114,10 +133,62 @@ class TestContainer:
                                                {"git.terminalAuthentication": False})
         command = calls[0]
         assert command[:5] == ["docker", "exec", "-u", "vscode", "abc123"]
-        assert command[-6:] == ["f" * 40, KIRO.server_download, ".kiro-server", "kiro-server",
-                                '{"git.terminalAuthentication": false}', "anthropic.claude-code"]
+        assert command[8:] == ["cactus-prepare", "f" * 40, ".kiro-server", "kiro-server", '{"git.terminalAuthentication": false}',
+                               KIRO.server_download, "bin/${commit}", "", "", "anthropic.claude-code"]
         assert "bad id; rm -rf /" not in command  # not an extension id: dropped
         assert "1 extension(s) installed" in line
+
+    @pytest.mark.parametrize("editor_key", ["vscode", "cursor", "kiro"])
+    def test_the_server_lands_where_the_editors_ssh_extension_looks(self, monkeypatch, tmp_path, editor_key):
+        """
+        The script itself, run here with bash instead of in a container: the
+        server unpacked under its extension's path, VS Code's CLI beside it,
+        the machine settings written, the extensions installed with the
+        server's own command, and nothing downloaded twice.
+        """
+        from dataclasses import replace
+
+        from cactus import launcher
+        if shutil.which("bash") is None or shutil.which("curl") is None:
+            pytest.skip("needs bash and curl")
+        editor = launcher.EDITORS[editor_key]
+        commit = "c" * 40
+        archives = tmp_path / "archives"
+        server = archives / "top" / "bin"
+        server.mkdir(parents=True)
+        (server / editor.server_command).write_text('#!/bin/sh\necho "$@" >> "$HOME/installed"\n')
+        (server / editor.server_command).chmod(0o755)
+        subprocess.run(["tar", "-czf", str(archives / "server.tgz"), "-C", str(archives), "top"], check=True)
+        (archives / "code").write_text("cli")
+        (archives / "code").chmod(0o755)
+        subprocess.run(["tar", "-czf", str(archives / "cli.tgz"), "-C", str(archives), "code"], check=True)
+        editor = replace(editor, server_download=f"file://{archives}/server.tgz",
+                         cli_download=f"file://{archives}/cli.tgz" if editor.cli_download else "")
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(sshremote, "editor_version", lambda e: ("1.0", commit))
+        real_run = subprocess.run
+        runs = []
+
+        def in_bash(command, **kwargs):  # the docker exec, run here instead
+            runs.append(command)
+            return real_run(command[5:], env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, **kwargs)
+
+        monkeypatch.setattr(sshremote.subprocess, "run", in_bash)
+        sshremote.prepare_editor_server("c1", editor, ["acme.tool"], {"remote.autoForwardPorts": False})
+        data = home / editor.server_dir
+        import platform
+        arch = "arm64" if platform.machine() in ("aarch64", "arm64") else "x64"
+        path = editor.server_path.replace("${commit}", commit).replace("${os}", "linux").replace("${arch}", arch)
+        assert (data / path / "bin" / editor.server_command).is_file()
+        assert json.loads((data / "data" / "Machine" / "settings.json").read_text()) == {"remote.autoForwardPorts": False}
+        assert (home / "installed").read_text() == "--install-extension acme.tool\n"
+        if editor_key == "vscode":
+            assert (data / f"code-{commit}").read_text() == "cli"
+            assert path == f"cli/servers/Stable-{commit}/server"
+        (archives / "server.tgz").unlink()  # a second start finds the server: nothing to download
+        sshremote.prepare_editor_server("c1", editor, [], {})
+        assert len(runs) == 2
 
     def test_no_version_no_server(self, monkeypatch):
         monkeypatch.setattr(sshremote, "editor_version", lambda editor: (None, None))
@@ -143,4 +214,6 @@ class TestContainer:
         # --force: an earlier release already installed is updated, not kept.
         assert launcher.install_extension_command(KIRO) == "kiro --install-extension jeanp413.open-remote-ssh --force"
         assert launcher.install_extension_command(launcher.VSCODE) == \
+            "code --install-extension ms-vscode-remote.remote-ssh"
+        assert launcher.install_extension_command(launcher.attached(launcher.VSCODE, "dev-container")) == \
             "code --install-extension ms-vscode-remote.remote-containers"

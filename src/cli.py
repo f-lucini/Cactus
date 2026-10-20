@@ -34,7 +34,7 @@ from .config import (
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
 from .host import unsupported_platform
-from .launcher import EDITORS
+from .launcher import ATTACH_MODES, EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
 # In the order of the help: the everyday command first, the one-off setup last.
@@ -42,7 +42,7 @@ COMMANDS = ("start", "stop", "scan", "channel", "setup", "update")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
-    "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
+    "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--attach", "--egress", "--git", "--scan",
     "--policy-file", "--region", "--org", "--task", "--task-file",
 )
 HELP_OPTIONS = ("--help", "-h")
@@ -280,6 +280,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"{', '.join(sorted(AGENTS))}, or {NO_AGENT}: the editor's own AI")
     start.add_argument("--ide", choices=sorted(EDITORS), metavar="NAME", default=None,
                        help=f"the editor: {', '.join(EDITORS)}")
+    start.add_argument("--attach", choices=ATTACH_MODES, metavar="WAY", default=None,
+                       help="how the editor attaches: ssh (default), or dev-container (VS Code, Cursor: it forwards "
+                            "your SSH agent and credentials into the container)")
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
                        help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
@@ -461,7 +464,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "extensions": grouped.get("extensions"), "tools": grouped.get("tools"), "egress": grouped.get("egress"),
             "analysis": analysis_overrides(grouped.get("report_after"), grouped.get("monitor_every")),
             "budget": budget_overrides(grouped.get("token_budget"), grouped.get("aws_budget")),
-            "agent": agents, "ide": args.ide,
+            "agent": agents, "ide": args.ide, "attach": args.attach,
         },
     )
     if permissions or args.policy_file:
@@ -483,7 +486,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         org=org if org or args.org is None else "",  # "" recorded, so Start again keeps "no organization"
         report_after=grouped.get("report_after"), monitor_every=grouped.get("monitor_every"),
         token_budget=grouped.get("token_budget"), aws_budget=grouped.get("aws_budget"),
-        agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide,
+        agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide, attach=args.attach,
         settings=settings, git_credentials=grouped.get("git_credentials"),
     )
     options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields

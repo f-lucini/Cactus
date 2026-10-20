@@ -64,7 +64,7 @@ from cactus.config import (
     write_active_org,
 )
 from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
-from cactus.launcher import DEFAULT_EDITOR, EDITORS
+from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
@@ -120,6 +120,7 @@ DEFAULTS: dict[str, Any] = {
     "ask_access": True,
     "agent": DEFAULT_AGENT,
     "ide": DEFAULT_EDITOR,
+    "attach": DEFAULT_ATTACH,
     "agent_cli": False,
     "editor": None,
     "extensions": [],
@@ -131,7 +132,10 @@ DEFAULTS: dict[str, Any] = {
     "editor_extensions": {key: list(builtin_extensions(editor=e)) for key, e in EDITORS.items()},
     "agents": [{"value": a.name, "label": a.title, "extension": a.vscode_extension, "experimental": a.experimental}
                for a in AGENTS.values()],
+    # Each editor's ways to attach, the default (SSH) first, with the extension each one needs.
     "ides": [{"value": e.key, "label": e.name, "attach": e.attach, "extension": e.remote_extension,
+              "attaches": [{"value": way, "extension": attached(e, way).remote_extension,
+                            "forwards": list(attached(e, way).forwards)} for way in e.attaches],
               "command": e.command, "experimental": e.experimental, "own_ai": e.own_ai} for e in EDITORS.values()],
     "builtin_tools": list(BUILTIN_TOOLS),
     # The built-in ones `-<id>` in `extensions` or `tools` leaves out.
@@ -304,6 +308,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         agents_set=config.agents_set,
         config_agents=list(config.config_agents),
         ide=config.ide,
+        attach=config.attach,
         agent_cli=config.agent_cli,
         editor=config.editor,
         extensions=config.extensions,

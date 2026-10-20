@@ -122,7 +122,8 @@ class TestServer:
         server["session"].update(workspace=workspace, ws_hash=ws_hash)
 
         status, body = ui.api("POST", "/sessions", {"workspace": str(workspace), "no_aws": True,
-                                                     "launch_ide": False, "config_path": str(config)})
+                                                     "launch_ide": False, "attach": "dev-container",
+                                                     "config_path": str(config)})
         assert status == 202, body
         session_id = body["session_id"]
         server["session"]["session_id"] = session_id
