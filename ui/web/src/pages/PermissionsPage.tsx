@@ -111,7 +111,7 @@ export function PermissionsPage() {
         <Button onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</Button>
       </PageHeader>
 
-      {store.config && <ContextBar label="Permission settings" items={permissionsBar(store.config)} />}
+      {store.config && <ContextBar page="permissions" label="Permission settings" items={permissionsBar(store.config)} />}
       <PageTabs page="permissions" label="Permissions views" current={tab}
         tabs={[{ id: 'requests', label: 'Requests', count: pending.length }, { id: 'configure', label: 'Configure' }]} />
 

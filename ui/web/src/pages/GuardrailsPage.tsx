@@ -17,7 +17,7 @@ export function GuardrailsPage() {
   return (
     <div>
       <PageHeader title="Guardrails" subtitle="The container's network, git, and the agent's tools." />
-      {store.config && <ContextBar label="Guardrails" items={guardrailsBar(store.config)} />}
+      {store.config && <ContextBar page="guardrails" label="Guardrails" items={guardrailsBar(store.config)} />}
       <PageTabs page="guardrails" label="Guardrails views" current={tab}
         tabs={[{ id: 'network', label: 'Network' }, { id: 'git', label: 'Git' }, { id: 'tools', label: "Agent's tools" }]} />
       <ConfigureTab sections={[tab]} />

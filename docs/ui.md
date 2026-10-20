@@ -50,7 +50,7 @@ A count on a page's link says something waits there: requests to answer, alerts,
 
 ### Each page's settings
 
-- **The bar** under the title holds the settings of that page you change most (Local: agents and editor; Remote: template, instance, idle stop; Monitoring: live checks and budgets...). A choice is saved at once; **Undo** takes it back.
+- **The bar** under the title holds the settings of that page you change most (Local: agents and editor; Remote: template, instance, idle stop; Monitoring: live checks and budgets...). A choice there is not saved: the next sessions started from this window get it (the start panel shows it in its fields and its command), and its button is marked. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
 - **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md), each with a plain-words label; an empty field shows the value that applies. Changes wait for **Save**, which checks the file first, and stay while you visit other pages.
 - **Configuration**, at the top of the sidebar, is the file every page edits: yours or an [organization's](cli.md#settings-per-organization), laid over it. It starts as the one new sessions use.
 

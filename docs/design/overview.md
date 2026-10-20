@@ -144,7 +144,7 @@ Not covered: programs running as you can read the token, as they can your SSO ca
 
 ### Where each setting is
 
-Each configuration key is set in one place: the page of its area (Remote's keys on Remote, the network's on Guardrails), not a page of every setting apart from what they act on. Settings keeps what belongs to no page (the files, AWS access). The few keys of a page changed most often sit in a bar above it and are saved at the click, with an undo, since each is one value the user sees; the rest wait for **Save**, which checks the whole file, as a long form needs. Either way the server checks the file before writing it, and nothing is written without the user's click. What is chosen per start (the AWS profiles, the workspace) stays in the start's form, never in a bar that would make it everyone's default.
+Each configuration key is set in one place: the page of its area (Remote's keys on Remote, the network's on Guardrails), not a page of every setting apart from what they act on. Settings keeps what belongs to no page (the files, AWS access). The few keys of a page changed most often sit in a bar above it. A choice there changes the next sessions started from the page, not the file: a default is a decision of its own, made in *Configure* or with **Save as default**, so trying a value for one session never changes every later one. The bar's choices reach a start as the form's fields or as the `-s` items they stand for, shown in its command. Either way the server checks the file before writing it, and nothing is written without the user's click. What is chosen per start (the AWS profiles, the workspace) stays in the start's form, never in a bar that would make it everyone's default.
 
 ## Updates
 

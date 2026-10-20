@@ -1,27 +1,33 @@
 /**
  * The bar under a page's title: the few settings of that page changed most
- * often, each a button showing its value. A choice is saved at once to the
- * file being edited (configStore's quickSet), and the note that says so
- * offers to undo it. Everything else is in the page's Configure tab.
+ * often, each a button showing its value. A choice is not saved: it is what
+ * the next sessions started from this window get (bars.ts, startOptions), and
+ * its button is marked as changed. "Save as default" writes the page's
+ * choices to the file being edited (configStore's quickSet), with an undo;
+ * Reset goes back to the file's values. Everything else is in the page's
+ * Configure tab.
  */
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useConfig } from '../configStore';
 import { setPath, type Data } from '../configData';
-import { colors, s } from '../ui';
+import type { StartSessionOptions } from '../types';
+import { Button, colors, s } from '../ui';
 
 export interface BarOption { value: string; label: string }
 
 export interface BarItem {
   key: string;
   label: string;
-  /** The value that applies: one option's, or several (multi). */
+  /** The value the file gives: one option's, or several (multi). */
   value: string | string[];
   options: BarOption[];
   /** Several options at once (the agents): each ticked or not. */
   multi?: boolean;
-  /** The file's mapping with the choice written in. */
+  /** The file's mapping with the choice written in (Save as default, and the `-s` items it stands for). */
   apply: (data: Data, value: string | string[]) => Data;
+  /** The start form's field the choice is, when it has one (else it reaches a session as `-s` items). */
+  start?: (value: string | string[]) => Partial<StartSessionOptions>;
 }
 
 /** An item that writes its value at `path`, turned into the key's own type by `parse`. */
@@ -37,7 +43,15 @@ export const ON_OFF: BarOption[] = [{ value: 'true', label: 'On' }, { value: 'fa
 export const toBool = (v: string) => v === 'true';
 export const toNumber = (v: string) => (v === '' ? undefined : Number(v));
 
-export function ContextBar({ items, label }: { items: BarItem[]; label: string }) {
+const same = (a: string | string[], b: string | string[]) => JSON.stringify(a) === JSON.stringify(b);
+
+export function ContextBar({ page, items, label, forSessions = true }: {
+  page: string;
+  items: BarItem[];
+  label: string;
+  /** The choices reach the next sessions (false: they wait for Save as default). */
+  forSessions?: boolean;
+}) {
   const store = useConfig();
   const [open, setOpen] = useState<string | null>(null);
   const [note, setNote] = useState<{ text: string; before: Data | null; error?: boolean } | null>(null);
@@ -46,6 +60,7 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
   const file = store.target ? `${store.target}.yaml` : 'cactus.yaml';
   const baseId = useId();
   const chipId = (key: string) => `${baseId}-${key}`;
+  const chosen = store.choices[page] ?? {};
 
   // A click elsewhere or Escape closes the open list.
   useEffect(() => {
@@ -69,12 +84,22 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
     return () => window.clearTimeout(timer);
   }, [note]);
 
-  const choose = async (item: BarItem, value: string | string[]) => {
+  if (!store.config || items.length === 0) return null;
+
+  const changed = items.filter((item) => item.key in chosen);
+
+  const choose = (item: BarItem, value: string | string[]) => {
     if (!item.multi) setOpen(null);
+    setNote(null);
+    store.choose(page, item.key, same(value, item.value) ? undefined : value);
+  };
+
+  const saveAsDefault = async () => {
     setBusy(true);
     try {
-      const before = await store.quickSet((d) => item.apply(d, value));
-      setNote({ text: `${item.label} saved to ${file}`, before });
+      const before = await store.quickSet((d) => changed.reduce((acc, item) => item.apply(acc, chosen[item.key]), d));
+      store.clearChoices(page);
+      setNote({ text: `Saved to ${file}`, before });
     } catch (e) {
       setNote({ text: e instanceof Error ? e.message : String(e), before: null, error: true });
     } finally {
@@ -95,8 +120,6 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
     }
   };
 
-  if (!store.config || items.length === 0) return null;
-
   // Arrow keys move between a list's options, Home and End to its ends.
   const moveFocus = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role=option]'));
@@ -110,15 +133,22 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
   return (
     <div ref={bar} role="group" aria-label={label} style={styles.bar}>
       {items.map((item) => {
-        const values = Array.isArray(item.value) ? item.value : [item.value];
+        const current = chosen[item.key] ?? item.value;
+        const values = Array.isArray(current) ? current : [current];
         const shown = values.length === 0 ? 'None'
           : values.map((v) => item.options.find((o) => o.value === v)?.label ?? v).join(', ');
         const isOpen = open === item.key;
+        const isChanged = item.key in chosen;
         return (
           <div key={item.key} style={{ position: 'relative' }}>
             <button id={chipId(item.key)} type="button" aria-haspopup="listbox" aria-expanded={isOpen} disabled={busy}
-              onClick={() => setOpen(isOpen ? null : item.key)} style={{ ...styles.chip, ...(isOpen ? styles.chipOpen : {}) }}>
-              <span style={styles.chipLabel}>{item.label}</span>
+              title={isChanged ? 'Changed here, not saved' : undefined}
+              onClick={() => setOpen(isOpen ? null : item.key)}
+              style={{ ...styles.chip, ...(isChanged ? styles.chipChanged : {}), ...(isOpen ? styles.chipOpen : {}) }}>
+              <span style={styles.chipLabel}>
+                {item.label}
+                {isChanged && <span style={styles.dot}><span className="sr-only">(changed)</span></span>}
+              </span>
               <span style={styles.chipValue}>{shown}<span aria-hidden style={styles.caret}>▾</span></span>
             </button>
             {isOpen && (
@@ -132,10 +162,11 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
                     <button key={o.value} type="button" role="option" aria-selected={on} autoFocus={first}
                       style={{ ...styles.option, ...(on ? styles.optionOn : {}) }}
                       onClick={() => {
-                        if (!item.multi) { if (!on) void choose(item, o.value); else setOpen(null); return; }
-                        void choose(item, on ? values.filter((v) => v !== o.value) : [...values, o.value]);
+                        if (!item.multi) { if (!on) choose(item, o.value); else setOpen(null); return; }
+                        choose(item, on ? values.filter((v) => v !== o.value) : [...values, o.value]);
                       }}>
                       <span aria-hidden style={{ width: 14, display: 'inline-block' }}>{on ? '✓' : ''}</span>{o.label}
+                      {!item.multi && o.value === item.value && <span style={styles.fileTag}>default</span>}
                     </button>
                   );
                 })}
@@ -150,6 +181,13 @@ export function ContextBar({ items, label }: { items: BarItem[]; label: string }
             <span>{note.error ? note.text : `✓ ${note.text}`}</span>
             {note.before && <button type="button" onClick={() => void undo()} disabled={busy} style={styles.undo}>Undo</button>}
           </div>
+        )}
+        {!note && changed.length > 0 && (
+          <>
+            <span style={{ fontSize: 12.5, color: colors.muted }}>{forSessions ? 'For new sessions from here' : 'Not saved'}</span>
+            <Button small onClick={() => store.clearChoices(page)} disabled={busy}>Reset</Button>
+            <Button small kind="outline" onClick={() => void saveAsDefault()} disabled={busy}>Save as default</Button>
+          </>
         )}
       </div>
     </div>
@@ -166,9 +204,11 @@ const styles: Record<string, CSSProperties> = {
     borderRadius: 8, border: '1px solid transparent', backgroundColor: colors.bg, color: colors.text, cursor: 'pointer',
     fontFamily: 'inherit', textAlign: 'left',
   },
+  chipChanged: { border: `1px dashed ${colors.warning}` },
   chipOpen: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg },
-  chipLabel: { fontSize: 11, fontWeight: 600, color: colors.muted, whiteSpace: 'nowrap' },
+  chipLabel: { display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: colors.muted, whiteSpace: 'nowrap' },
   chipValue: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, whiteSpace: 'nowrap' },
+  dot: { width: 6, height: 6, borderRadius: 999, backgroundColor: colors.warning },
   caret: { fontSize: 10, color: colors.faint },
   list: {
     position: 'absolute', top: 'calc(100% + 6px)', left: 0, zIndex: 20, minWidth: 200, display: 'flex', flexDirection: 'column',
@@ -181,7 +221,8 @@ const styles: Record<string, CSSProperties> = {
     whiteSpace: 'nowrap',
   },
   optionOn: { color: colors.primary, fontWeight: 600, backgroundColor: colors.primaryBg },
-  end: { flex: '1 1 160px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 0 },
+  fileTag: { marginLeft: 'auto', paddingLeft: 12, fontSize: 11, fontWeight: 600, color: colors.faint },
+  end: { flex: '1 1 160px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 },
   note: {
     display: 'flex', alignItems: 'center', gap: 8, padding: '4px 4px 4px 10px', borderRadius: 8, fontSize: 12.5,
     fontWeight: 600, color: colors.success, backgroundColor: colors.primaryBg,

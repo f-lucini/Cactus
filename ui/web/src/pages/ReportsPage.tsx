@@ -113,7 +113,7 @@ export function ReportsPage() {
         </select>
       </PageHeader>
 
-      {store.config && <ContextBar label="Report settings" items={reportsBar(store.config, store.original)} />}
+      {store.config && <ContextBar page="reports" label="Report settings" items={reportsBar(store.config, store.original)} />}
       <PageTabs page="reports" label="Reports views" current={tab}
         tabs={[{ id: 'reports', label: 'Reports' }, { id: 'configure', label: 'Configure' }]} />
 

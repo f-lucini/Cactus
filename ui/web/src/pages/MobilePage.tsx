@@ -18,7 +18,7 @@ export function MobilePage() {
   return (
     <div>
       <PageHeader title="Mobile" subtitle="Notifications, answers and AWS sign-in on your phone. Experimental." />
-      {store.config && <ContextBar label="What reaches the phone" items={mobileBar(store.config)} />}
+      {store.config && <ContextBar page="mobile" forSessions={false} label="What reaches the phone" items={mobileBar(store.config)} />}
       <PageTabs page="mobile" label="Mobile views" current={tab}
         tabs={[{ id: 'status', label: 'Status' }, { id: 'configure', label: 'Configure' }]} />
       {tab === 'configure' ? <ConfigureTab sections={['channel']} /> : !c ? <ConfigLoading /> : (

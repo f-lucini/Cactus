@@ -8,12 +8,19 @@
  * changes not saved yet survive moving between pages. The context bar at the
  * top of a page saves one key at once instead (`quickSet`), from the file as
  * saved, and the draft follows.
+ *
+ * The bars' choices are not written anywhere: they are what the next sessions
+ * started from this window get (bars.ts turns them into start options), until
+ * "Save as default" writes them to the file (quickSet) or Reset drops them.
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { getPath, setPath, type Data } from './configData';
 import type { ConfigResponse, OrgList } from './types';
+
+/** A bar's choices, by page, then by item: what differs from the file for the next sessions. */
+export type Choices = Record<string, Record<string, string | string[]>>;
 
 export interface ConfigStore {
   orgs: OrgList | null;
@@ -39,6 +46,10 @@ export interface ConfigStore {
   restore: (data: Data) => Promise<void>;
   reload: () => Promise<void>;
   reloadOrgs: () => Promise<void>;
+  choices: Choices;
+  /** A bar's choice (undefined: back to the file's value). */
+  choose: (page: string, key: string, value: string | string[] | undefined) => void;
+  clearChoices: (page: string) => void;
   /** Mark the organization new sessions use (null: the main config alone). */
   chooseInUse: (org: string | null) => Promise<void>;
 }
@@ -67,6 +78,17 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Choices>({});
+
+  const choose = useCallback((page: string, key: string, value: string | string[] | undefined) => {
+    setChoices((c) => {
+      const mine = { ...(c[page] ?? {}) };
+      if (value === undefined) delete mine[key];
+      else mine[key] = value;
+      return { ...c, [page]: mine };
+    });
+  }, []);
+  const clearChoices = useCallback((page: string) => setChoices((c) => ({ ...c, [page]: {} })), []);
 
   const reloadOrgs = useCallback(async () => {
     try {
@@ -111,6 +133,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     if (dirty && !window.confirm('Discard the unsaved changes?')) return;
     setSaved(null);
     setError(null);
+    setChoices({});  // they were made against the other file
     setTargetState(org);
   }, [dirty]);
 
@@ -167,10 +190,10 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<ConfigStore>(() => ({
-    orgs, target: target ?? null, config, data, original, dirty, saving, error, saved,
-    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse,
-  }), [orgs, target, config, data, original, dirty, saving, error, saved,
-    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse]);
+    orgs, target: target ?? null, config, data, original, dirty, saving, error, saved, choices,
+    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices,
+  }), [orgs, target, config, data, original, dirty, saving, error, saved, choices,
+    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

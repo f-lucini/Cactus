@@ -66,7 +66,7 @@ export function SchedulePage() {
           : <Pill tone="warning" title="cactus-ui, or cactus schedule run, runs the schedule">No runner</Pill>)}
       </PageHeader>
 
-      {store.config && <ContextBar label="What happens at a usage limit" items={scheduleBar(store.config)} />}
+      {store.config && <ContextBar page="schedule" forSessions={false} label="What happens at a usage limit" items={scheduleBar(store.config)} />}
       <PageTabs page="schedule" label="Schedule views" current={tab}
         tabs={[{ id: 'upcoming', label: 'Upcoming', count: upcoming.length }, { id: 'configure', label: 'Configure' }]} />
 

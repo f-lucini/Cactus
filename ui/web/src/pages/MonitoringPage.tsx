@@ -45,7 +45,7 @@ export function MonitoringPage({ refreshKey = 0 }: { refreshKey?: number }) {
     <div>
       <PageHeader title="Monitoring" subtitle="What the running sessions do in AWS, and what they spend." />
 
-      {store.config && <ContextBar label="Monitoring settings" items={monitoringBar(store.config)} />}
+      {store.config && <ContextBar page="monitoring" label="Monitoring settings" items={monitoringBar(store.config)} />}
       <PageTabs page="monitoring" label="Monitoring views" current={tab}
         tabs={[{ id: 'overview', label: 'Overview' }, { id: 'configure', label: 'Configure' }]} />
 

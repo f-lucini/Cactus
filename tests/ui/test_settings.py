@@ -77,36 +77,52 @@ def test_unsaved_changes_follow_the_user_across_pages(settings, server, expect):
     assert not server.config_file.exists()
 
 
-def test_context_bar_saves_at_once_and_undoes(settings, server, expect):
+def test_context_bar_choices_reach_new_sessions_and_save_on_request(settings, server, expect):
     """
-    The bar above a page saves the choice to the file at once and says so;
-    Undo writes back what was there. The agents are several at once.
+    A choice in the bar above a page is not written: it is what the next
+    sessions started from this window get, in the start form's fields or as
+    -s items. Save as default writes it to the file (Undo puts it back);
+    Reset drops it.
     """
     page = settings
     go(page, "guardrails")
     bar = page.get_by_role("group", name="Guardrails", exact=True)
-    bar.get_by_role("button", name=re.compile(r"^Network")).click()
-    bar.get_by_role("option", name=re.compile(r"Allowlist$")).click()
-    expect(bar.get_by_role("status")).to_contain_text("Network saved to cactus.yaml")
-    assert saved_config(server) == {"egress": {"mode": "allowlist"}}
-    expect(bar.get_by_role("button", name=re.compile(r"^Network"))).to_contain_text("Allowlist")
-    # The tab below shows the same value.
-    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("allowlist")
+    network = bar.get_by_role("button", name=re.compile(r"^Network"))
+    network.click()
+    bar.get_by_role("option", name=re.compile(r"^Allowlist")).click()
+    expect(network).to_contain_text("Allowlist")
+    expect(bar.get_by_text("For new sessions from here")).to_be_visible()
+    assert not server.config_file.exists()  # nothing written
+    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("open")  # the file's value
 
+    bar.get_by_role("button", name="Reset", exact=True).click()
+    expect(network).to_contain_text("Open")
+    network.click()
+    bar.get_by_role("option", name=re.compile(r"^Allowlist")).click()
+    bar.get_by_role("button", name="Save as default", exact=True).click()
+    expect(bar.get_by_role("status")).to_contain_text("Saved to cactus.yaml")
+    assert saved_config(server) == {"egress": {"mode": "allowlist"}}
+    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("allowlist")
     bar.get_by_role("button", name="Undo", exact=True).click()
     expect(bar.get_by_role("status")).to_have_count(0)
     assert saved_config(server) == {}
-    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("open")
 
+    # Choices of several pages, in a new session's form: a field it has, or -s.
+    go(page, "permissions")
+    checks = page.get_by_role("group", name="Permission settings")
+    checks.get_by_role("button", name=re.compile(r"^Access Analyzer")).click()
+    checks.get_by_role("option", name=re.compile(r"^Off")).click()
     go(page, "sessions")
     agents = page.get_by_role("group", name="Defaults of new local sessions")
     agents.get_by_role("button", name=re.compile(r"^Agents")).click()
     agents.get_by_role("option", name=re.compile(r"Codex$")).click()
-    expect(agents.get_by_role("status")).to_contain_text("Agents saved")
-    assert saved_config(server) == {"agent": ["claude-code", "codex"]}
-    agents.get_by_role("option", name=re.compile(r"Claude Code$")).click()
-    expect(agents.get_by_role("button", name=re.compile(r"^Agents"))).to_contain_text("Codex")
-    assert saved_config(server) == {"agent": "codex"}
+    page.keyboard.press("Escape")
+    expect(agents.get_by_role("button", name=re.compile(r"^Agents"))).to_contain_text("Claude Code, Codex")
+    open_session_form(page, expect)
+    command = open_advanced(page)
+    expect(command).to_contain_text("codex")
+    expect(command).to_contain_text("policy_validation.validate=false")
+    assert saved_config(server) == {}
 
 
 def test_an_invalid_file_says_why_and_is_fixed_as_text(page, server, sign_in, keep_files, expect, watch):

@@ -14,7 +14,7 @@ import { NewSessionForm } from '../components/NewSessionForm';
 import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
 import { useConfig } from '../configStore';
-import { localBar } from '../bars';
+import { localBar, startOptions } from '../bars';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { SessionTimeline } from '../components/SessionTimeline';
 import { agentsAndEditor, cliCommand } from '../cli';
@@ -33,9 +33,13 @@ export function SessionsPage() {
   const [selectedDetail, setSelectedDetail] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const tab = useHashTab(['sessions', 'configure'] as const);
   const store = useConfig();
+  // The start panel, opened with what the bars chose (bars.ts), computed once as it opens.
+  const [formOptions, setFormOptions] = useState<Partial<StartSessionOptions> | null>(null);
+  const showForm = formOptions !== null;
+  const setShowForm = (open: boolean) => setFormOptions(open && store.config
+    ? startOptions(store.config, store.original, store.choices, 'local') : open ? {} : null);
+  const tab = useHashTab(['sessions', 'configure'] as const);
   const [restarting, setRestarting] = useState<string | null>(null);
   // A finished session whose workspace is gone: asked before it is recreated
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
@@ -155,7 +159,7 @@ export function SessionsPage() {
         <Button kind="primary" onClick={() => setShowForm(true)}><IconPlus />New session</Button>
       </PageHeader>
 
-      {store.config && <ContextBar label="Defaults of new local sessions" items={localBar(store.config, store.original)} />}
+      {store.config && <ContextBar page="sessions" label="Defaults of new local sessions" items={localBar(store.config, store.original)} />}
       <PageTabs page="sessions" label="Local sessions views" current={tab}
         tabs={[{ id: 'sessions', label: 'Sessions', count: active.length }, { id: 'configure', label: 'Configure' }]} />
 
@@ -163,6 +167,7 @@ export function SessionsPage() {
         <Modal title="New local session" side width={880} onClose={() => setShowForm(false)}>
           <NewSessionForm
             where="local"
+            initialOptions={formOptions ?? undefined}
             onStarted={(id) => {
               loadSessions();
               setSelectedId(id);

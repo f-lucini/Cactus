@@ -58,3 +58,24 @@ export function agentValue(next: string[], defaults: string[]): unknown {
 export function egressWith(data: Data, key: string, value: unknown): Record<string, unknown> {
   return { ...(typeof data.egress === 'string' ? { mode: data.egress } : asRecord(data.egress)), [key]: value };
 }
+
+function isMapping(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The `KEY=VALUE` items (`cactus start -s`) that turn `before` into `after`:
+ * one per value that differs, in YAML (JSON is YAML); a key gone is `KEY=`,
+ * its default. The server checks each as the same value in the file.
+ */
+export function settingsBetween(before: unknown, after: unknown, prefix = ''): string[] {
+  // A section on one side only is compared with an empty one: a whole section set at once would
+  // replace the file's (its lists of hosts with it).
+  if ((isMapping(before) || before === undefined) && (isMapping(after) || after === undefined) && (before || after)) {
+    const b = before ?? {}, a = after ?? {};
+    return [...new Set([...Object.keys(b), ...Object.keys(a)])]
+      .flatMap((k) => settingsBetween(b[k], a[k], prefix ? `${prefix}.${k}` : k));
+  }
+  if (JSON.stringify(before) === JSON.stringify(after)) return [];
+  return [`${prefix}=${after === undefined || after === null ? '' : JSON.stringify(after)}`];
+}
