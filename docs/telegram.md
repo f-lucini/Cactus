@@ -40,6 +40,7 @@ With `channel.commands` (*Settings › Mobile*), your cactus chat (the bot you m
 | Command | What it does |
 |---|---|
 | `/sessions` | Local sessions waiting at their agent's [usage limit](agents-and-editors.md#when-the-agent-reaches-its-usage-limit) (`L1`…), with *resume then*, *resume now* or *cancel resume*; remote sessions with work on their instance (`R1`…), with *continue* |
+| `/resume L1 [HH:MM \| +2h \| now]` | Resume local session `L1`'s agent then, or the editor's CLI in its container; no code needed |
 | `/continue R1 [HH:MM \| +2h] [task]` | [Continue](remote.md#continuing-a-session-on-its-instance) a remote session on its instance, now or at that time |
 | `/new [template] task` | A remote session on a [new folder](remote.md#on-a-new-folder), from a template (default `remote.template`); its work comes to `remote.folders` when you bring it back |
 | `/schedule`, `/cancel <job>` | What is scheduled, and cancel it |

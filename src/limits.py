@@ -732,36 +732,47 @@ class LimitWatch:
             hit = self.hit
             self.state.status, self.state.detail = "resuming", ""
         self._write()
-        agent = hit.agent if hit else (self.session.agents[0].name if self.session.agents else "")
+        agent = hit.agent if hit else (self.session.agents[0].name if self.session.agents else
+                                       own_cli(self.session))
         container = find_container_by_workspace(self.session.folder)
-        if not container or agent not in ("claude-code", "codex"):
+        if not container or agent not in _CLI_SEARCH:
             self._ended(False, "the session's container is not running" if not container else
                         f"{agent or 'this AI'} cannot be resumed by cactus")
             return
         binary = agent_binary(container, agent, self.run)
         if binary is None:
-            self._ended(False, f"{_title(agent)}'s CLI is not in the container: set agent_cli: true, or open the "
-                               f"session's editor once (its extension brings one)")
+            self._ended(False, f"{_title(agent)} is not in the container: install it there and sign in, then set "
+                               f"the resume again" if agent in ("kiro", "cursor") else
+                        f"{_title(agent)}'s CLI is not in the container: set agent_cli: true, or open the "
+                        f"session's editor once (its extension brings one)")
             return
         message = self.config.message or DEFAULT_MESSAGE
         permissions = "all" if self.config.permissions == "all" else "edits"
-        command = agent_command(agent, container, f"/workspaces/{Path(self.session.folder).name}",
-                                hit.thread_id if hit else None, permissions, self.session.config.models.get(agent))
+        # Kiro's CLI resumes the folder's latest conversation by itself; Cursor's, with --continue below.
+        thread = (hit.thread_id if hit else None) or ("last" if agent == "kiro" else None)
+        command = agent_command(agent, container, f"/workspaces/{Path(self.session.folder).name}", thread,
+                                permissions, self.session.config.models.get(agent))
         command[command.index(container) + 1] = binary
-        if not hit or not hit.thread_id:
+        if agent == "cursor" and not thread:
+            command = command[:-1] + ["--continue", command[-1]]
+        elif agent in ("claude-code", "codex") and not thread:
             # No conversation to name: the folder's latest one.
             command = command + ["--continue"] if agent == "claude-code" else command[:-1] + ["resume", "--last", "-"]
         print(f"\nResume: {_title(agent)} resumes now, in its container.")
         turn = run_turn(agent, command, message, 6 * 3600, **({"run": self.run} if self.run else {}))
-        again = text_hit(agent, turn.reply or turn.detail, hit.thread_id if hit else None) if not turn.ok else None
+        # Kiro's CLI can end a turn its limit stopped as a success, in its own words.
+        again = text_hit(agent, "\n".join(p for p in (turn.reply, turn.detail) if p), thread) \
+            if not turn.ok or agent == "kiro" else None
         if again:
             self._ended(False, "the limit has not reset yet")
             self.on_hit(again)
             return
         self._ended(turn.ok, "" if turn.ok else (turn.detail or "the turn ended with a problem")[:300])
         self._tell(Notification(session_id=self.session.session_id, severity="info", kind="resume",
-                                title=f"{_title(agent)} resumed after its usage limit",
+                                title=f"{_title(agent)} resumed" + (" after its usage limit" if hit else ""),
                                 reasons=["It finished the turn: open its conversation in the editor to see it."
+                                         if agent not in ("kiro", "cursor") else
+                                         "It finished the turn: its CLI's conversation goes on with it (--resume)."
                                          if turn.ok else f"The resumed turn ended with a problem: "
                                                          f"{_clean(turn.detail)}"],
                                 workspace=self.session.workspace_path))
@@ -789,8 +800,19 @@ _CLI_SEARCH = {
                     "native-binary/claude 2>/dev/null | sort -V | tail -n 1"),
     "codex": ("command -v codex || ls -d $HOME/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "
               "$HOME/.cursor-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1"),
+    # The editors' own CLIs, where their install scripts put them, used in the container's terminal.
+    "kiro": "command -v kiro-cli || ls -d $HOME/.local/bin/kiro-cli 2>/dev/null",
+    "cursor": "command -v cursor-agent || command -v agent || ls -d $HOME/.local/bin/cursor-agent 2>/dev/null",
 }
 _CLI_PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,400}$")
+
+
+def own_cli(session: Any) -> str:
+    """With no agent of cactus's, the editor's own AI as its CLI (Kiro's, Cursor's), when the session has one."""
+    if session.agents:
+        return ""
+    editor = getattr(getattr(session, "editor", None), "key", "")
+    return editor if editor in ("kiro", "cursor") else ""
 
 
 def agent_binary(container: str, agent: str, run: Optional[Callable[..., Any]] = None) -> Optional[str]:

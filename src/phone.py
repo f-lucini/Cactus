@@ -49,6 +49,7 @@ REF = re.compile(r"^([LRlr])(\d{1,3})$")
 
 HELP = ("cactus on this computer:\n"
         "/sessions: what runs, and what waits for its agent's usage limit\n"
+        "/resume L1 [HH:MM | +2h | now]: resume a local session's agent, or the editor's CLI in its container\n"
         "/continue R1 [HH:MM | +2h] [task]: carry a remote session on, on its instance (now, or at that time)\n"
         "/new [template] task: a remote session on a new folder, which comes to this computer when you bring it "
         "back\n"
@@ -175,6 +176,8 @@ class PhoneCommands:
             self.ask_continue(args)
         elif command == "new":
             self.ask_new(args)
+        elif command == "resume" and args:
+            self.resume_local(args)
         elif command == "schedule":
             self.list_jobs()
         elif command == "cancel" and args:
@@ -226,6 +229,22 @@ class PhoneCommands:
         self.send(message("Sessions:", "\n".join(lines),
                           "/continue R1 18:30 carries one on at a time; /new [template] task starts one on a new "
                           "folder."), buttons[:12])
+
+    def resume_local(self, args: list[str]) -> None:
+        """/resume L1 [HH:MM | +2h | now]: a local session's agent (or the editor's CLI in its container) resumed then."""
+        from .limits import hhmm, parse_when, write_request
+
+        session_id = self.local_refs.get(args[0].upper())
+        if session_id is None or not self.layout.session_dir(session_id).is_dir():
+            self.send("/resume L1 [HH:MM | +2h | now]: /sessions lists them.")
+            return
+        try:
+            at = parse_when(" ".join(args[1:]) or "now")
+        except ValueError as e:
+            self.send(f"/resume: {e}.")
+            return
+        write_request(self.layout.session_dir(session_id), "schedule", at, by="phone")
+        self.send(f"{args[0].upper()} resumes at {hhmm(at)}.")
 
     def list_jobs(self) -> None:
         from .limits import hhmm

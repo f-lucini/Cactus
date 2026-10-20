@@ -438,8 +438,11 @@ function SessionDetailView({
             <Row label="AWS"><span style={{ color: colors.danger }}>credentials revoked (container still running)</span></Row>
           )}
           {detail.budget && <BudgetRows budget={detail.budget} />}
-          {detail.resume && detail.resume.status !== 'idle' && (
+          {detail.resume && detail.resume.status !== 'idle' ? (
             <Row label="Usage limit"><ResumeRow sessionId={detail.session_id} resume={detail.resume} running={!finished} /></Row>
+          ) : !finished && (detail.agents?.length ?? 0) === 0 && (detail.ide === 'cursor' || detail.ide === 'kiro') && (
+            // Nothing tells cactus the editor's own AI reached its limit; its CLI, used in the container, can be resumed.
+            <Row label="Its CLI"><ResumeRow sessionId={detail.session_id} resume={{ status: 'idle' }} running /></Row>
           )}
           {detail.error && <Row label="Error"><span style={{ color: colors.danger }}>{detail.error}</span></Row>}
           {detail.start_time && <Row label="Started">{formatDate(detail.start_time)}</Row>}
@@ -545,8 +548,11 @@ function ResumeRow({ sessionId, resume, running }: { sessionId: string; resume: 
   };
   return (
     <div>
+      {resume.status === 'idle' && (
+        <div style={s.muted}>Using its CLI in the container's terminal at its usage limit? Resume its latest conversation at a time.</div>
+      )}
       <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
-        <Pill tone={tone}>{label}</Pill>
+        {label && <Pill tone={tone}>{label}</Pill>}
         {resume.limit && <span>{resume.limit.kind} limit{resets ? `, resets ${shortTime(resets)}` : ''}</span>}
         {resume.status === 'scheduled' && resume.at && <span>· resumes at <b>{shortTime(resume.at)}</b> ({resume.by})</span>}
       </div>

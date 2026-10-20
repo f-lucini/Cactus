@@ -109,6 +109,8 @@ cactus resume ~/proj --cancel
 
 The session's own process applies it within seconds, in whichever terminal or server runs it.
 
+With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation in the container, if you use the CLI there: cactus cannot tell their limit, so the time is yours ([What is supported](agents-and-editors.md#what-is-supported)).
+
 ## Continuing a remote session
 
 `cactus continue <remote id | workspace>` starts a remote session's stopped instance again and carries the agent's conversation on ([Remote sessions](remote.md#continuing-a-session-on-its-instance)). It shows the plan and asks first.

@@ -363,7 +363,7 @@ def test_a_cli_path_the_container_names_is_checked():
     assert agent_binary("c", "claude-code", answer("/usr/bin/claude\n")) == "/usr/bin/claude"
     for bad in ("claude", "/usr/bin/../../etc/x", "/bin/sh; rm -rf /", "-rf", ""):
         assert agent_binary("c", "claude-code", answer(bad)) is None
-    assert agent_binary("c", "kiro", answer("/x")) is None
+    assert agent_binary("c", "aider", answer("/x")) is None
 
 
 def test_a_retry_that_meets_the_limit_again_keeps_the_resume(watch):
@@ -422,3 +422,70 @@ def test_the_editors_throttling_is_not_a_limit():
                         ("kiro", "Request quota exceeded. Please wait a moment and try again."),
                         ("cursor", "We're experiencing high demand, try again"), ("kiro", "the rate limit of my API")):
         assert text_hit(agent, text, now=NOW) is None, text
+
+
+# --- the editors' own CLIs, used in a local session's container -------------------------------
+
+
+class EditorSession(FakeSession):
+    def __init__(self, tmp_path, editor):
+        super().__init__(tmp_path)
+        self.agents = ()
+        self.editor = type("E", (), {"key": editor, "name": editor.title()})()
+
+    def chat_sources(self):
+        return []
+
+
+@pytest.mark.parametrize("editor, cli, expect", [
+    ("kiro", "/home/vscode/.local/bin/kiro-cli", ["--resume"]),
+    ("cursor", "/home/vscode/.local/bin/cursor-agent", ["--continue"]),
+])
+def test_the_editors_cli_is_resumed_at_the_time_set(tmp_path, monkeypatch, editor, cli, expect):
+    session = EditorSession(tmp_path, editor)
+    calls, alerts = [], []
+
+    def run(command, **kwargs):
+        if command[-3:-1] == ["sh", "-c"]:
+            return subprocess.CompletedProcess(command, 0, cli.encode() + b"\n", b"")
+        calls.append((command, kwargs.get("input")))
+        out = "Done." if editor == "kiro" else json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                                            "result": "Done.", "session_id": "c-1"})
+        return subprocess.CompletedProcess(command, 0, out.encode(), b"")
+
+    monkeypatch.setattr("cactus.devcontainer.find_container_by_workspace", lambda folder: "c0ffee")
+    w = LimitWatch(session, alerts.append, run=run)
+    write_request(session.session_dir, "schedule", NOW + timedelta(minutes=30), by="cli")
+    w.tick(NOW, scan=False)
+    w.tick(NOW + timedelta(minutes=31), scan=False)
+    (command, stdin), = calls
+    assert command[command.index("c0ffee") + 1] == cli and all(flag in command for flag in expect)
+    assert "--force" not in command and "--trust-all-tools" not in command  # resume.permissions: edits
+    assert load_state(session.session_dir)["status"] == "resumed" and alerts[-1].title.endswith("resumed")
+
+
+def test_the_editors_cli_still_at_its_limit_says_so(tmp_path, monkeypatch):
+    session = EditorSession(tmp_path, "kiro")
+    alerts = []
+
+    def run(command, **kwargs):
+        if command[-3:-1] == ["sh", "-c"]:
+            return subprocess.CompletedProcess(command, 0, b"/home/vscode/.local/bin/kiro-cli\n", b"")
+        return subprocess.CompletedProcess(command, 0, b"The monthly usage limit has been reached. The limits reset on "
+                                                       b"Oct 23, 2026", b"")
+
+    monkeypatch.setattr("cactus.devcontainer.find_container_by_workspace", lambda folder: "c0ffee")
+    w = LimitWatch(session, alerts.append, run=run)
+    w.schedule(NOW, "user")
+    w.tick(NOW, scan=False)
+    assert alerts and alerts[-1].kind == "limit" and "Kiro's CLI reached its usage limit" == alerts[-1].title
+
+
+def test_no_cli_in_the_container_for_the_editors_ai(tmp_path, monkeypatch):
+    session = EditorSession(tmp_path, "cursor")
+    monkeypatch.setattr("cactus.devcontainer.find_container_by_workspace", lambda folder: "c0ffee")
+    w = LimitWatch(session, lambda a: None,
+                   run=lambda command, **kw: subprocess.CompletedProcess(command, 1, b"", b""))
+    w.schedule(NOW, "user")
+    w.tick(NOW, scan=False)
+    assert "install it there and sign in" in load_state(session.session_dir)["detail"]

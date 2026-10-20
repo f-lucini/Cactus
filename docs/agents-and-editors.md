@@ -159,11 +159,14 @@ The editor does not matter for an agent of cactus's: Claude Code and Codex are c
 | Claude Code, signed in to a plan (claude.ai) | Yes | Yes, at the reset or a time you choose | Yes, in the chat | Yes: waits on the instance, within `remote.max_hours` | Yes |
 | Codex, signed in to a plan (ChatGPT) | Yes | Yes | Yes | Yes | Yes |
 | Claude Code or Codex on Bedrock or an API key | No plan limit to reach | — | No plan limit | — | Yes |
-| Cursor's own AI (no agent) | No: nothing tells cactus | No | Yes: its CLI says it | Only with `/resume`, once you add credits; by itself when the reset falls within the session | Yes |
-| Kiro's own AI (no agent) | No: nothing tells cactus | No | Yes, with its reset day | As Cursor's | Yes |
+| Cursor's own AI (no agent), in the editor | No: nothing tells cactus | No | — | — | — |
+| Cursor's CLI (no agent), in the container's terminal | Only when a resume finds it still at its limit | Yes, at a time you set: its latest conversation (`--continue`) | Yes: its CLI says it | Only with `/resume`, once you add credits; by itself when the reset falls within the session | Yes |
+| Kiro's own AI (no agent), in the editor | No: nothing tells cactus | No | — | — | — |
+| Kiro's CLI (no agent), in the container's terminal | As Cursor's CLI, with its reset day | Yes, at a time you set (`--resume`) | Yes, with its reset day | As Cursor's | Yes |
 
 - **Two agents in one local session** (`agent: [claude-code, codex]`): each one's limit is told and resumed on its own. A remote session runs one agent.
 - **Cursor's and Kiro's own AI in the editor:** their hooks say a turn ended in an error, never why, and their chat is not in the container, so cactus cannot tell a limit from another error. Their plans count credits by the month: check them in the editor.
+- **Their CLIs in the container's terminal** (you installed `cursor-agent` or `kiro-cli` there and signed in): cactus cannot see the limit either, but you can tell it when to go on. `cactus resume ~/proj --at 18:30`, *Resume its CLI at…* in the session's details, or `/resume L1 18:30` in your [cactus chat](telegram.md#commands-in-your-cactus-chat): at that time the CLI carries its latest conversation on with `resume.message`, with `resume.permissions` (`edits`: read and write tools; `all`: every tool). Still at its limit then, you are told, in its words.
 - **Remote *Continue*** does not depend on the limit at all: any remote session whose run ended carries on its conversation on its instance ([Continuing a session on its instance](remote.md#continuing-a-session-on-its-instance)).
 
 ### When the resume runs

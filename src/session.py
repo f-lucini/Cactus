@@ -1820,11 +1820,17 @@ class Session:
 
     def _start_limits(self) -> None:
         """The agents' usage limits: told, and resumed when they reset, by the user's leave or resume.local."""
-        if not self.watch_limits or not any(a.name in ("claude-code", "codex") for a in self.agents) \
-                or self.config.auth.bedrock:
+        own = not self.agents and self.editor.key in ("kiro", "cursor")
+        if not self.watch_limits or self.config.auth.bedrock or \
+                not (own or any(a.name in ("claude-code", "codex") for a in self.agents)):
             return
         self.limits = LimitWatch(self, self._alerts.put)
         self.limits.start()
+        if own:
+            # Nothing tells cactus the editor's AI reached its limit; its CLI, used in the container, can be resumed.
+            print(f"Usage limits: {self.editor.name}'s own AI is not watched. If you use its CLI in the container, "
+                  f"cactus resume {self.workspace_path} --at TIME carries its latest conversation on then.")
+            return
         print("Usage limits: when the agent reaches its plan's limit you are told"
               + (", and it resumes by itself when the limit resets (resume.local)." if self.config.resume.local
                  else ", and asked whether to resume it when the limit resets."))

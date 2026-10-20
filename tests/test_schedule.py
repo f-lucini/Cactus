@@ -319,3 +319,17 @@ def test_the_job_runs_with_the_config_it_was_scheduled_with(layout, tmp_path):
                     continue_session=lambda config, *a, **k: seen.append(config.remote.profile))
     runner.run_once(NOW + timedelta(minutes=1))
     assert seen == ["elsewhere"]
+
+
+def test_resume_a_local_session_from_the_chat(phone, layout, monkeypatch):
+    commands, chat, started = phone()
+    session_id = "cactus-0123456789abcdef"
+    layout.session_dir(session_id).mkdir(parents=True)
+    monkeypatch.setattr("cactus.session.live_sessions", lambda layout_: [(
+        {"session_id": session_id, "workspace_path": "/home/u/demo"}, None)])
+    commands.on_event(text("/sessions"))
+    commands.on_event(text("/resume L1 +1h"))
+    request = json.loads((layout.session_dir(session_id) / "resume-request.json").read_text())
+    assert request["action"] == "schedule" and request["by"] == "phone" and "resumes at" in chat.sent[-1][0]
+    commands.on_event(text("/resume L9"))
+    assert "/sessions lists them" in chat.sent[-1][0]
