@@ -14,6 +14,7 @@ import type {
   DocPage,
   DocSummary,
   NotificationList,
+  ScheduleJob,
   OrgList,
   PathStat,
   PermissionAction,
@@ -350,7 +351,7 @@ export async function fetchRemote(remoteId: string, stopRunning = false): Promis
   return apiFetch(`/remote/${encodeURIComponent(remoteId)}/fetch`, { method: 'POST', body: JSON.stringify({ stop_running: stopRunning }) });
 }
 
-export async function applyRemote(remoteId: string): Promise<{ written: string[]; deleted: string[]; conflicts: string[]; elsewhere: string | null }> {
+export async function applyRemote(remoteId: string): Promise<{ written: string[]; deleted: string[]; conflicts: string[]; elsewhere: string | null; folder?: string | null; notes?: string[] }> {
   return apiFetch(`/remote/${encodeURIComponent(remoteId)}/apply`, { method: 'POST' });
 }
 
@@ -376,6 +377,10 @@ export interface RemoteSetupState {
   subnet: string | null;
   network: { kind: string; vpc: string; subnet: string; nat_kept?: boolean } | null;
   image: { id: string; built_at: string; sets: string[][]; tools: string[] } | null;
+  /** The images built for templates of remote.templates, by template. */
+  images?: Record<string, { id: string; built_at: string }>;
+  /** The templates of the settings, for an image of their own. */
+  templates?: string[];
   disk_key: string | null;
   defaults: { network: string; agents: string[]; tools: string[]; companion: boolean };
   /** The companion's page Set up hosted (its address), or null. */
@@ -393,6 +398,8 @@ export interface RemoteSetupChoice {
   companion: boolean;
   agents: string[];
   tools: string[];
+  /** The image for this template (its base and tools), kept apart from the general one. */
+  template?: string | null;
 }
 
 export async function getRemoteSetup(): Promise<RemoteSetupState> {
@@ -401,6 +408,24 @@ export async function getRemoteSetup(): Promise<RemoteSetupState> {
 
 export async function runRemoteSetup(choice: RemoteSetupChoice): Promise<{ status: string }> {
   return apiFetch('/remote/setup', { method: 'POST', body: JSON.stringify(choice) });
+}
+
+/** A local session's agent at its usage limit: resume it (when the limit resets, at `at`, or now), or cancel. */
+export async function resumeSession(sessionId: string, action: 'schedule' | 'now' | 'cancel', at?: string | null): Promise<{ status: string; local?: string }> {
+  return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/resume`, { method: 'POST', body: JSON.stringify({ action, at: at ?? null }) });
+}
+
+/** A remote session carried on, on its stopped instance: now, or scheduled at `at` (HH:MM, +2h, ISO). */
+export async function continueRemoteSession(remoteId: string, task: string, at?: string | null): Promise<{ status: string; local?: string; job?: ScheduleJob }> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/continue`, { method: 'POST', body: JSON.stringify({ task, at: at ?? null }) });
+}
+
+export async function getSchedule(): Promise<{ jobs: ScheduleJob[]; runner: { running: boolean; here: boolean } }> {
+  return apiFetch('/remote/schedule');
+}
+
+export async function cancelScheduled(jobId: string): Promise<ScheduleJob> {
+  return apiFetch(`/remote/schedule/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
 }
 
 export async function continueRemote(sessionId: string, task: string): Promise<SessionStarted> {

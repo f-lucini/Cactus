@@ -121,6 +121,15 @@ Counted on the host, like everything that decides something. Tokens come from th
 - **Costly commitments** are flagged deterministically, whatever the budget.
 - **Only with `budget.enforce`** does Cactus act on its own, and only as you could: stopping the session or revoking its AWS credentials.
 
+## Usage limits
+
+When Claude Code or Codex reaches its plan's usage limit, the host reads it as it counts the budget: from the journal's copies of the transcripts, with no model call. Claude Code writes the refusal as an error line with its reset time; Codex as an error event, after rate-limit windows that carry theirs.
+
+- **A forged limit gains nothing.** The transcript is the container's writing, so an agent could fake a limit. That only gets it the turn it would have had, later, with the user's instruction, inside the same session and its limits. A reset time long past, or further away than a weekly limit could be, is not believed.
+- **The resume runs the agent's CLI in the container,** on the same conversation, as a remote session does: an editor cannot be given a turn from outside, and nobody may be at it. So the CLI runs in a mode that never prompts, limited by `resume.permissions` to file edits and `cactus-perm` unless the user chose every tool.
+- **The user is told, and decides.** Resuming by itself is a setting the user turns on (`resume.local`), and stays movable and cancellable. A conversation that goes on in the editor first cancels it.
+- **An answer is a file, not a call:** the Web UI, `cactus resume` and the phone write it to the session's directory, where the session's own process reads it, whichever process runs the session.
+
 ## The Web UI and its tokens
 
 The Web UI and the VS Code extension are front ends to `cactus-ui`, which runs sessions with the same code as `cactus start`, listening on `127.0.0.1` only. A container can reach that address on some engines (Docker Desktop, colima), so every call needs a token.
@@ -147,9 +156,9 @@ The Web UI's assistant answers on the analyses' engine and cheapest model, with 
 
 Choices, not gaps: each would make Cactus bigger or take a decision away from you.
 
-- **Nothing runs in AWS for it**: no Lambda, no CloudWatch pipeline, no IAM Roles Anywhere. The optional Athena table only reads logs your organization already keeps. A remote session's instance is the session's host moved to an account you chose, started and terminated with the session. The mobile sign-in adds one static page there, in an S3 bucket behind CloudFront, which runs no logic.
+- **Nothing runs in AWS for it**: no Lambda, no CloudWatch pipeline, no scheduler, no IAM Roles Anywhere. The optional Athena table only reads logs your organization already keeps. A remote session's instance is the session's host moved to an account you chose, started and terminated with the session; a stopped one is continued from your computer's schedule ([Carrying a session on](remote.md#carrying-a-session-on)). The mobile sign-in adds one static page there, in an S3 bucket behind CloudFront, which runs no logic.
 - **No proxy that re-signs AWS requests**: the session policy, applied by STS, is the limit.
 - **No listener on the network**: the Web UI listens on `127.0.0.1` only. The one listener a container reaches is its session's egress proxy, on the session's internal network.
 - **No automatic update**: knowing of a release runs on its own, installing it (`cactus update`) never does.
-- **No decision on your behalf**, except the one you make beforehand, `budget.enforce`.
+- **No decision on your behalf**, except those you make beforehand: `budget.enforce`, and an agent resumed after its usage limit (`resume.local`, `resume.remote`) or a continuation you scheduled.
 - **No wall between sessions beyond their containers**: what one session pushes, writes to AWS or leaves in the agent's home can reach another. Cactus lists and flags it ([Sessions side by side](container.md#sessions-side-by-side)), and refuses only workspaces that nest.

@@ -163,9 +163,11 @@ export interface NotificationRecord {
   id: string;
   session_id: string;
   /** report: a finished analysis; monitor: an anomaly in a running session; budget: a running session over its budget. */
-  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session';
+  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote' | 'limit' | 'resume' | 'schedule';
   /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
-  actions?: ('stop' | 'revoke')[];
+  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel')[];
+  /** limit: when it would resume and when the limit resets (UTC ISO). */
+  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string };
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
   title: string;
   reasons: string[];

@@ -16,6 +16,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
 import { UpdatesPage } from './pages/UpdatesPage';
 import { NotificationBanner } from './components/NotificationBanner';
+import { LimitBanner } from './components/LimitBanner';
 import { UpdateBanner } from './components/UpdateBanner';
 import { AssistantButton } from './components/AssistantPanel';
 import { Logo } from './components/Logo';
@@ -31,7 +32,7 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs' | 'upda
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send. The same number is
 // in index.html, for the other way round: a server newer than this build.
-const REQUIRED_API_REVISION = 9;
+const REQUIRED_API_REVISION = 10;
 
 const NAV: { to: Page; label: string; icon: ReactNode }[] = [
   { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
@@ -223,6 +224,8 @@ export function App() {
         )}
         {/* Shows only when a finished analysis found something dangerous. */}
         <NotificationBanner refreshKey={alertsVersion} onOpenReports={() => { window.location.hash = '#/reports'; }} />
+        {/* Shows only when an agent stopped at its usage limit, or a resume or scheduled start said how it went. */}
+        <LimitBanner refreshKey={alertsVersion} />
         {/* Shows only when a newer release is known and not dismissed. */}
         {page !== 'updates' && <UpdateBanner />}
         <ErrorBoundary key={page}>

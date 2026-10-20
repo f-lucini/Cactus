@@ -134,6 +134,24 @@ models:
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits, except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
+| `remote.templates` | `{}` | Named ways to start: repositories, image, tools, setup ([below](#remote-templates)) |
+| `remote.template` | none | The template a start uses when it names none. CLI: `--template` |
+| `remote.folders` | `~/cactus-remote` | Where sessions on a [new folder](remote.md#on-a-new-folder) come back, each in a folder of its name. CLI: `--new-folder` |
+
+### Remote templates
+
+**`remote.templates.<name>`** (lowercase letters, digits and `-`; up to 20), each key optional ([Templates](remote.md#templates)):
+
+| Key | Default | What it does |
+|---|---|---|
+| `description` | none | Shown in the form and the plan |
+| `repos` | `[]` | Up to 10 repositories cloned on the instance into a new folder: an `https://` URL without credentials (a private one's token comes from `git.credentials`), or `{url, branch, path}`. `path`: a folder name, or `.` for a single repository in the folder itself |
+| `base` | `debian-13` | `debian-13`, `debian-12`, or the id of an image the instances' account owns (`ami-…`) |
+| `tools` | `[]` | Packages added to `tools` |
+| `instance_type`, `volume_gb`, `spot` | `remote.`'s | The instance |
+| `setup` | none | A command run in the container before the first turn |
+| `task` | none | The first instruction when none is given |
+| `instructions` | none | Added to the agent's instructions |
 
 ## 8. Mobile
 
@@ -146,6 +164,7 @@ models:
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests approved only with an authenticator code. `false` does not relax that: high-risk requests then cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume a local session at its usage limit, continue a remote one, start one on a new folder (an authenticator code to start an instance). Read while `cactus-ui` or `cactus schedule run` runs |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile` ([Telegram](telegram.md)).
 
@@ -159,6 +178,17 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`). Any other call is refused before it runs ([Agents and editors](agents-and-editors.md)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |
 
+## 10. Usage limits
+
+When Claude Code or Codex reaches its plan's usage limit, you are told and asked whether to resume it when the limit resets ([Agents and editors](agents-and-editors.md#when-the-agent-reaches-its-usage-limit)).
+
+| Key | Default | What it does |
+|---|---|---|
+| `resume.local` | `false` | Local sessions resume by themselves when the limit resets; you can still move or cancel it |
+| `resume.remote` | `true` | Remote sessions wait on their instance and resume, within `remote.max_hours` ([Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit)) |
+| `resume.message` | *Your usage limit has reset. Carry on with the task where you left off…* | The instruction the agent resumes with (up to 2,000 characters) |
+| `resume.permissions` | `edits` | What a local session's agent may do when it resumes with nobody at the editor: `edits` (file edits and `cactus-perm`) or `all` (every tool). Codex runs as it always does in the container |
+
 ## Files on your machine
 
 Everything lives under `~/.cactus/` (mode `0700`).
@@ -168,6 +198,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `cactus.yaml`, `orgs/` | Configuration | Never |
 | `sessions/<id>/meta.json` | The record: times, accounts, roles, policies, credentials issued, git review | Never |
 | `sessions/<id>/permission-requests.jsonl`, `journal/` (the [chat journal](reports.md)), `report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl`, `budget.json` | Requests and answers, the recorded chat, reports, monitoring, budget use | Never |
+| `sessions/<id>/resume.json`, `resume-request.json` | The agent's usage limit and its resume; an answer from the Web UI, `cactus resume` or the phone | Never |
 | `sessions/<id>/aws/` | Credentials, deleted at stop | Read-only, as `~/.aws` |
 | `sessions/<id>/git/` | Git configuration and tokens (deleted at stop) | Read-only |
 | `sessions/<id>/egress/` | The network allowlist and its log | Never (only the proxy) |
@@ -180,6 +211,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `ssh/` | Cactus's own SSH key, for Kiro sessions | The public half, read-only |
 | `remote/<id>/` | A [remote session](remote.md): its state and its SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | Shadow repositories: remote sessions' snapshots and results | Never |
+| `schedule.json`, `schedule.lock`, `schedule-logs/` | Remote sessions scheduled to continue, the lock of the process that runs them, each run's output | Never |
 | `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seed, the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the seed, in memory) |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
 | `locks/` | Locks that make this computer's sessions update a role's revocation policy one at a time | Never |

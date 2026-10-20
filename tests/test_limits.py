@@ -226,11 +226,13 @@ class FakeSession:
 
 @pytest.fixture
 def watch(tmp_path, monkeypatch):
-    def make(resume=None, turn_stdout=None):
+    def make(resume=None, turn_stdout=None, cli="/usr/local/bin/claude"):
         session = FakeSession(tmp_path, resume)
         alerts, calls = [], []
 
         def run(command, **kwargs):
+            if command[-3:-1] == ["sh", "-c"]:  # where the agent's CLI is in the container
+                return subprocess.CompletedProcess(command, 0 if cli else 1, (cli or "").encode() + b"\n", b"")
             calls.append((command, kwargs.get("input")))
             out = turn_stdout or json.dumps({"type": "result", "subtype": "success", "is_error": False,
                                              "result": "Done.", "session_id": THREAD})
@@ -274,7 +276,7 @@ def test_the_user_schedules_from_another_process(watch):
     w.tick(NOW + timedelta(minutes=91), scan=False)
     (command, stdin), = calls
     assert command[:7] == ["docker", "exec", "-i", "-u", "vscode", "-w", "/workspaces/demo"]
-    assert "c0ffee" in command and command[command.index("--resume") + 1] == THREAD
+    assert command[command.index("c0ffee") + 1] == "/usr/local/bin/claude" and command[command.index("--resume") + 1] == THREAD
     assert "acceptEdits" in command  # resume.permissions: edits
     assert b"usage limit has reset" in stdin
     assert load_state(session.session_dir)["status"] == "resumed"
@@ -331,3 +333,65 @@ def test_the_hit_key_dedups_the_turn_and_its_transcript():
     a = LimitHit("claude-code", NOW + timedelta(hours=1), "session", seen_at=NOW)
     b = LimitHit("claude-code", NOW + timedelta(hours=1, seconds=20), "session", seen_at=NOW + timedelta(seconds=5))
     assert a.key == b.key
+
+
+def test_the_cli_comes_from_the_extension_when_there_is_none_on_the_path(watch):
+    session, w, alerts, calls = watch(cli="/home/vscode/.vscode-server/extensions/anthropic.claude-code-2.1.0/resources/native-binary/claude")
+    hit_in(session)
+    w.tick(NOW, scan=True)
+    w.schedule(NOW, "user")
+    w.tick(NOW, scan=False)
+    (command, _stdin), = calls
+    assert command[command.index("c0ffee") + 1].endswith("/native-binary/claude")
+
+
+def test_no_cli_in_the_container_says_what_to_do(watch):
+    session, w, alerts, calls = watch(cli="")
+    hit_in(session)
+    w.tick(NOW, scan=True)
+    w.schedule(NOW, "user")
+    w.tick(NOW, scan=False)
+    state = load_state(session.session_dir)
+    assert calls == [] and state["status"] == "failed" and "agent_cli: true" in state["detail"]
+
+
+def test_a_cli_path_the_container_names_is_checked():
+    from cactus.limits import agent_binary
+
+    def answer(text):
+        return lambda command, **kw: subprocess.CompletedProcess(command, 0, text.encode(), b"")
+    assert agent_binary("c", "claude-code", answer("/usr/bin/claude\n")) == "/usr/bin/claude"
+    for bad in ("claude", "/usr/bin/../../etc/x", "/bin/sh; rm -rf /", "-rf", ""):
+        assert agent_binary("c", "claude-code", answer(bad)) is None
+    assert agent_binary("c", "kiro", answer("/x")) is None
+
+
+def test_a_retry_that_meets_the_limit_again_keeps_the_resume(watch):
+    """A prompt in the editor, refused by the same limit, is not the conversation going on."""
+    session, w, alerts, calls = watch(resume={"local": True})
+    hit_in(session)
+    w.tick(NOW, scan=True)
+    transcript = session.home / "projects" / "-workspaces-demo" / f"{THREAD}.jsonl"
+    resets = int((NOW + timedelta(minutes=60)).timestamp())
+    append(transcript, {"type": "user", "message": {"role": "user", "content": "go on"},
+                        "timestamp": "2026-10-19T12:10:00Z"},
+           claude_limit(resets=resets, when="2026-10-19T12:10:01Z"))
+    w.tick(NOW + timedelta(minutes=10), scan=True)
+    assert w.resume_at is not None and [a.kind for a in alerts] == ["limit"]
+
+
+@pytest.mark.parametrize("value", [1e20, -1e20, float("nan"), "soon", True])
+def test_numbers_that_are_no_times_are_no_resets(value):
+    """The transcript is the container's writing: nothing in it ends the host's watch."""
+    record = claude_limit(text="You've hit your session limit")
+    record["quotaLimits"] = {"resetsAt": value, "rateLimitType": "five_hour"}
+    assert claude_hit(record, NOW).resets_at is None
+    window = codex_tokens(resets=value)
+    window["payload"]["rate_limits"]["primary"]["resets_in_seconds"] = value
+    assert codex_window_reset(window, NOW) is None
+
+
+def test_a_time_across_the_change_of_summer_time_keeps_its_zone():
+    """Saturday before the change, 07:30 on Monday is CET (+01:00), not today's CEST offset."""
+    saturday = datetime(2026, 10, 24, 10, 0, tzinfo=timezone.utc)
+    assert parse_when("2026-10-26T07:30", saturday, ROME) == datetime(2026, 10, 26, 6, 30, tzinfo=timezone.utc)

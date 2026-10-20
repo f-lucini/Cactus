@@ -21,7 +21,7 @@ const DEFAULT_API_URL = 'http://127.0.0.1:8420';
 // The API revision this build relies on (api/main.py API_REVISION, as the Web
 // UI's REQUIRED_API_REVISION): a server that reports another one was updated
 // without this extension, or the other way round (see onRevision).
-export const API_REVISION = 9;
+export const API_REVISION = 10;
 // The token goes only to this machine's loopback: a user setting cannot point it elsewhere either.
 const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/;
 
@@ -187,6 +187,11 @@ export class ApiClient {
   // revokes the credentials issued before; the container keeps running.
   async removeGrant(sessionId: string, grantId: string): Promise<{ warnings: string[] }> {
     return this.fetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+  }
+
+  /** An agent at its usage limit: resume it at `at` (HH:MM, +2h, ISO; none: when the limit resets), now, or cancel. */
+  async resumeSession(sessionId: string, action: 'schedule' | 'now' | 'cancel', at?: string | null): Promise<{ status: string; local?: string }> {
+    return this.fetch(`/sessions/${sessionId}/resume`, { method: 'POST', body: JSON.stringify({ action, at: at ?? null }) });
   }
 
   async revokeCredentials(sessionId: string): Promise<{ warnings: string[] }> {

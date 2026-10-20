@@ -311,8 +311,10 @@ def apply_remote(remote_id: str) -> dict[str, Any]:
         outcome = apply_result(_layout(), remote_id)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    folder = getattr(outcome, "folder", None)  # a session on a new folder: where it was made
     return {"written": outcome.written, "deleted": outcome.deleted, "conflicts": outcome.conflicts,
-            "elsewhere": str(outcome.elsewhere) if outcome.elsewhere else None}
+            "elsewhere": str(outcome.elsewhere) if outcome.elsewhere else None,
+            "folder": str(folder) if folder else None, "notes": list(getattr(outcome, "notes", []))}
 
 
 @router.post("/{remote_id}/destroy", summary="Terminate the instance (its spot request cancelled first)")

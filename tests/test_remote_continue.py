@@ -289,9 +289,11 @@ class TestCloneOnTheInstance:
 
         token = tmp_path / "token"
         token.write_text("ghp_secret")
+        entry = {"host": "github.com", "token_file": str(token)}
+        if isinstance(credentials, list):
+            entry["remotes"] = credentials
         config = Config._from_dict({"profiles": [], "agent": "claude-code", "remote": {"profile": "sandbox"},
-                                    "git": {"credentials": [{"host": "github.com", "token_file": str(token)}]}
-                                    if credentials else {}})
+                                    "git": {"credentials": [entry]} if credentials else {}})
         root = tmp_path / "root"
         root.mkdir()
         bundle = tmp_path / "bundle.json"
@@ -341,6 +343,14 @@ class TestCloneOnTheInstance:
         host.clone_repos([{"url": "https://gitlab.com/acme/web", "path": "web"}])
         assert str(token) not in " ".join(commands[0][0])
 
+    def test_the_token_goes_only_to_the_repositories_its_credential_names(self, tmp_path, layout):
+        host, commands, token = self.host(tmp_path, layout, credentials=["acme/web*"])
+        host.clone_repos([{"url": "https://github.com/acme/api.git", "path": "api"}])
+        assert str(token) not in " ".join(commands[0][0])
+        commands.clear()
+        host.clone_repos([{"url": "https://github.com/acme/web-ui.git", "path": "web"}])
+        assert str(token) in " ".join(commands[0][0])
+
     @pytest.mark.parametrize("repo", [{"url": "file:///etc", "path": "x"}, {"url": "https://github.com/a/b",
                                       "path": "../x"}, {"url": "https://github.com/a/b", "path": "x",
                                                         "branch": "--upload-pack=sh"}])
@@ -349,3 +359,50 @@ class TestCloneOnTheInstance:
         with pytest.raises(RuntimeError):
             host.clone_repos([repo])
         assert commands == []
+
+
+def test_only_the_repositories_this_computer_sent_are_cloned_here():
+    """The instance's state is its own writing: it names commits, never the repositories the user's git fetches."""
+    state = RemoteState(id=REMOTE_ID, workspace="/w/new", ws_hash="h", profile="p", region="r", new_folder=True,
+                        planned_repos=[{"url": "https://github.com/acme/api.git", "branch": None, "path": "api"}])
+    reported = [{"url": "https://github.com/acme/api.git", "path": "api", "commit": "a" * 40},
+                {"url": "https://evil.example.com/x", "path": "x", "commit": "b" * 40},
+                {"url": "https://github.com/acme/api.git", "path": "elsewhere", "commit": "c" * 40}, "junk"]
+    assert remote_module.sent_repos(state, reported) == [
+        {"url": "https://github.com/acme/api.git", "path": "api", "commit": "a" * 40}]
+    assert remote_module.sent_repos(state, "not a list") == []
+
+
+def test_the_deadline_command_is_valid_shell():
+    command = remote_module.set_deadline_command(1893456000, 480)
+    assert subprocess.run(["bash", "-n", "-c", command]).returncode == 0
+    assert "cactus: the remote session's time limit" in subprocess.run(
+        ["bash", "-c", f"set -- {command.split('shutdown -h +480 ', 1)[1]}; echo \"$1\""], capture_output=True,
+        text=True).stdout
+
+
+def test_the_deadline_is_set_before_anything_else_is_sent(world, layout):
+    state, config, calls, uploads, bundles = world()
+    remote_module.continue_session(config, layout, REMOTE_ID, say=lambda _: None)
+    deadline = next(i for i, c in enumerate(Shell.commands) if "/etc/cactus-deadline" in c)
+    secrets = next(i for i, c in enumerate(Shell.commands) if c.startswith("rm -rf /run/cactus/"))
+    assert deadline < secrets
+
+
+def test_a_continuation_that_fails_stops_the_instance_again(world, layout, monkeypatch):
+    state, config, calls, uploads, bundles = world()
+    monkeypatch.setattr(remote_module, "prepare_bundle", lambda *a, **k: (_ for _ in ()).throw(RemoteError("no")))
+    with pytest.raises(RemoteError):
+        remote_module.continue_session(config, layout, REMOTE_ID, say=lambda _: None)
+    assert any("shutdown -h +1" in c for c in Shell.commands)
+
+
+def test_bring_back_waits_for_a_continuation(layout):
+    RemoteState(id=REMOTE_ID, workspace="/w", ws_hash="h", profile="p", region="r", status=STATUS_LAUNCHED,
+                instance_id="i-0123456789abcdef0").save(layout)
+    held = remote_module.hold_launch(layout, REMOTE_ID)
+    try:
+        with pytest.raises(RemoteError, match="being started or continued"):
+            remote_module.retrieve(layout, REMOTE_ID, stop_running=True, say=lambda _: None)
+    finally:
+        held.close()

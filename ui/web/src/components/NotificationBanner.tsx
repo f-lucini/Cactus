@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
 import type { NotificationRecord } from '../types';
 import { Button, colors, formatDate, s } from '../ui';
+import { isLimitNotice } from './LimitBanner';
 
 const POLL_MS = 30_000;
 
@@ -34,7 +35,8 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
   const load = useCallback(async () => {
     try {
       const list = await api.getNotifications(true);
-      setUnread(list.notifications);
+      // An agent's usage limit and what was scheduled are LimitBanner's: a decision, not a review.
+      setUnread(list.notifications.filter((n) => !isLimitNotice(n)));
     } catch {
       // The banner is a convenience; a backend hiccup must not break the page.
     }
@@ -51,7 +53,7 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
   const dismiss = async (ids?: string[]) => {
     try {
       const list = await api.markNotificationsRead(ids);
-      setUnread(list.notifications.filter((n) => !n.read));
+      setUnread(list.notifications.filter((n) => !n.read && !isLimitNotice(n)));
     } catch {
       // Leave the banner up rather than pretend it was acknowledged.
     }
@@ -93,7 +95,9 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
           <div style={s.muted}>
             {unread.length === 1
               ? `${worst.session_id} · ${formatDate(worst.time)}`
-              : 'The activity analysis found dangerous actions or security problems.'}
+              : unread.every((n) => (n.kind ?? 'report') === 'report')
+                ? 'The activity analysis found dangerous actions or security problems.'
+                : 'Alerts and reminders from your sessions: open the details.'}
           </div>
         </div>
         <div style={s.row}>

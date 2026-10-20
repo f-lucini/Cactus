@@ -12,7 +12,7 @@ answers only to the user). So the schedule lives here:
 
 - the jobs, in ~/.cactus/schedule.json (0600), one per session at most;
 - run by whichever cactus process keeps running on this computer: the Web
-  UI's server (`cactus ui`, which VS Code's extension starts), or
+  UI's server (`cactus-ui`, which VS Code's extension can start), or
   `cactus schedule run` in a terminal (or as a login item: docs/remote.md).
   One at a time: the runner holds a lock for as long as it runs.
 
@@ -27,19 +27,21 @@ Each run's outcome is a notification (the Web UI, VS Code, the phone).
 
 import fcntl
 import json
+from contextlib import contextmanager
 import re
 import secrets
 import threading
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from .config import Config, Layout
 from .credentials import atomic_write
 
 JOBS_FILE = "schedule.json"
-LOCK_FILE = "schedule.lock"
+LOCK_FILE = "schedule.lock"  # the runner's, held while it runs
+STORE_LOCK_FILE = "schedule.store.lock"  # every change to the jobs, by any process (the server, the CLI, the phone)
 LOG_DIR = "schedule-logs"
 MAX_JOBS = 100
 MAX_LATE = timedelta(hours=24)
@@ -73,6 +75,7 @@ class Job:
     created: str = ""
     finished: str = ""
     detail: str = ""
+    config: Optional[str] = None  # the config file it was scheduled with (cactus continue -c), else the default
 
     @property
     def when(self) -> datetime:
@@ -116,8 +119,17 @@ def save_jobs(layout: Layout, jobs: list[Job]) -> None:
 _store_lock = threading.Lock()
 
 
+@contextmanager
+def _locked(layout: Layout) -> Iterator[None]:
+    """One change to the jobs at a time: across this process's threads, and across processes (flock)."""
+    layout.ensure_dirs(layout.base)
+    with _store_lock, open(layout.base / STORE_LOCK_FILE, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def add_job(layout: Layout, target: str, at: datetime, task: str = "", by: str = "cli",
-            now: Optional[datetime] = None) -> Job:
+            now: Optional[datetime] = None, config: Optional[str] = None) -> Job:
     """
     Continue remote session `target` at `at`: replaces a job of the same
     session still waiting. ValueError for a time past its horizon, or a
@@ -136,17 +148,18 @@ def add_job(layout: Layout, target: str, at: datetime, task: str = "", by: str =
         raise ValueError(str(e)) from e
     if state.status not in OPEN_STATUSES or not state.instance_id:
         raise ValueError(f"remote session {target} has no work on an instance to continue")
-    with _store_lock:
+    with _locked(layout):
         jobs = [j for j in load_jobs(layout) if not (j.target == target and j.status == "scheduled")]
         job = Job(id=f"j{secrets.token_hex(4)}", kind="continue", target=target, at=_iso(max(at, now)),
-                  task=task.strip()[:4000], by=re.sub(r"[^a-z]", "", by)[:10] or "cli", created=_iso(now))
+                  task=task.strip()[:4000], by=re.sub(r"[^a-z]", "", by)[:10] or "cli", created=_iso(now),
+                  config=str(config) if config else None)
         save_jobs(layout, jobs + [job])
     return job
 
 
 def cancel_job(layout: Layout, job_or_target: str) -> Optional[Job]:
     """A waiting job, by its id or its session's: cancelled. None when there was none."""
-    with _store_lock:
+    with _locked(layout):
         jobs = load_jobs(layout)
         found = next((j for j in jobs if j.status == "scheduled" and job_or_target in (j.id, j.target)), None)
         if found is None:
@@ -160,8 +173,19 @@ def waiting_for(layout: Layout, target: str) -> Optional[Job]:
     return next((j for j in load_jobs(layout) if j.target == target and j.status == "scheduled"), None)
 
 
+def _claim(layout: Layout, job_id: str, now: datetime) -> Optional[Job]:
+    """The job, marked running, when it is still waiting and due (not cancelled or moved meanwhile); else None."""
+    with _locked(layout):
+        jobs = load_jobs(layout)
+        job = next((j for j in jobs if j.id == job_id and j.status == "scheduled" and j.when <= now), None)
+        if job is not None:
+            job.status = "running"
+            save_jobs(layout, jobs)
+        return job
+
+
 def _update(layout: Layout, job_id: str, **changes: Any) -> None:
-    with _store_lock:
+    with _locked(layout):
         jobs = load_jobs(layout)
         for job in jobs:
             if job.id == job_id:
@@ -226,7 +250,10 @@ class Runner:
     def run_once(self, now: Optional[datetime] = None) -> list[Job]:
         now = now or _now()
         ran = []
-        for job in self.due(now):
+        for due in self.due(now):
+            job = _claim(self.layout, due.id, now)
+            if job is None:
+                continue  # cancelled, moved or taken meanwhile
             if now - job.when > MAX_LATE:
                 _update(self.layout, job.id, status="missed", finished=_iso(now),
                         detail=f"not run: cactus was not running within {int(MAX_LATE.total_seconds() // 3600)} "
@@ -241,7 +268,6 @@ class Runner:
     def run_job(self, job: Job, late: bool = False) -> None:
         from .remote import RemoteError, continue_session
 
-        _update(self.layout, job.id, status="running")
         log = log_path(self.layout, job.id)
         self.layout.ensure_dirs(log.parent)
         lines: list[str] = []
@@ -255,7 +281,7 @@ class Runner:
             self.say(line)
 
         try:
-            config = self.load_config()
+            config = Config.load(config_path=Path(job.config)) if job.config else self.load_config()
             (self._continue or continue_session)(config, self.layout, job.target, job.task,
                                                  confirm_send=lambda _plan: True, say=say)
         except (RemoteError, ValueError, OSError) as e:
@@ -280,6 +306,22 @@ class Runner:
                  "missed": f"Remote session {job.target}: the scheduled continuation was missed"}[outcome]
         publish(Notification(session_id=job.target, severity="info" if outcome == "done" else "medium",
                              kind="schedule", title=title, reasons=reasons), self.layout.notifications)
+        self._tell_phone(f"cactus · {title}.\n{reasons[0][:400]}")
+
+    def _tell_phone(self, text: str) -> None:
+        """The outcome on the mobile device too, from the cactus bot (channel.notify): the user may be away."""
+        from .channel import ChannelError, ChannelStore, connect, untrusted
+
+        try:
+            config = self.load_config()
+            if not (config.channel.enabled and config.channel.notify):
+                return
+            first, _, rest = text.partition("\n")
+            # The reason can carry what the instance said (an error): shown as such.
+            connect(config.channel.type, ChannelStore(self.layout.channel)).send(
+                first + ("\n" + untrusted(rest, 400) if rest else ""))
+        except (ChannelError, ValueError, OSError) as e:
+            self.say(f"schedule: the phone was not told ({e})")
 
     # --- the loop -----------------------------------------------------------------------
 

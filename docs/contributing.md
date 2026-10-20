@@ -86,6 +86,8 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 - **The budget**: a limit over several sessions; real costs from the billing data, which arrives hours late.
 - **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
 - **The VS Code extension**: the Web UI's update banner, and an update that rebuilds it.
+- **Usage limits**: resuming Cursor's and Kiro's own AI; waking a sleeping computer for a local resume (today it must be on, or the resume waits until it wakes); a remote resume past `remote.max_hours`, which today ends the session to be continued later.
+- **Continuing remote sessions** from the phone or at a time while the computer is off (today a cactus process on it must run then), without giving anything in AWS the disk key ([Carrying a session on](design/remote.md#carrying-a-session-on)).
 - **Remote sessions and Telegram** (experimental): the role way, and Kiro's and Cursor's CLIs on the instance, run for real; Telegram, its managed session bots and the companion on a real mobile device (the companion's page is hosted in S3 behind CloudFront, in the `remote.profile` account); answers from the mobile device for local sessions; Set up's network, NAT gateway and image run for real; whether the Spot service's use of the disk key can be narrowed ([How remote sessions work](design/remote.md)).
 
 ## Reporting a vulnerability

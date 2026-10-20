@@ -80,6 +80,7 @@ def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watc
 
 def test_escalation_slider_saves_the_level(settings, server, expect):
     page = settings
+    settings_section(page, "Policies")
     guard = page.get_by_role("group", name="escalation_guard", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
     save = page.get_by_role("button", name="Save", exact=True)

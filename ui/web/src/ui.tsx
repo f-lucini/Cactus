@@ -29,6 +29,8 @@ export const colors = {
   warning: 'var(--c-warning)',
   warningBg: 'var(--c-warning-bg)',
   onWarning: 'var(--c-on-warning)',
+  info: 'var(--c-info)',
+  infoBg: 'var(--c-info-bg)',
   overlay: 'var(--c-overlay)',
   shadow: 'var(--c-shadow)',
   shadowRaised: 'var(--c-shadow-raised)',
@@ -384,4 +386,44 @@ export function formatDate(value?: string | null): string {
 
 export function baseName(path?: string | null): string {
   return path?.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Unknown';
+}
+
+export type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'primary';
+
+const TONES: Record<Tone, { fg: string; bg: string }> = {
+  success: { fg: colors.success, bg: colors.primaryBg },
+  primary: { fg: colors.primary, bg: colors.primaryBg },
+  warning: { fg: colors.warning, bg: colors.warningBg },
+  danger: { fg: colors.danger, bg: colors.dangerBg },
+  info: { fg: colors.info, bg: colors.infoBg },
+  neutral: { fg: colors.muted, bg: colors.surfaceRaised },
+};
+
+/** A state at a glance: a small rounded label in its tone's colours, with a dot when it is live. */
+export function Pill({ tone = 'neutral', live, children, title }: { tone?: Tone; live?: boolean; children: React.ReactNode; title?: string }) {
+  const t = TONES[tone];
+  return (
+    <span title={title} style={{
+      display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 9px', borderRadius: 999, fontSize: 11.5,
+      fontWeight: 650, color: t.fg, backgroundColor: t.bg, whiteSpace: 'nowrap', lineHeight: 1.5,
+    }}>
+      {live && <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: t.fg }} />}
+      {children}
+    </span>
+  );
+}
+
+/** The colour a tone stands for, for a card's edge. */
+export function toneColor(tone: Tone): string {
+  return TONES[tone].fg;
+}
+
+/** A time as the user reads it: today's as 16:52, another day's with its date. */
+export function shortTime(value?: string | null): string {
+  if (!value) return '';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return value;
+  const today = new Date();
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === today.toDateString() ? time : `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
 }

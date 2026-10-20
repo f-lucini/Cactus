@@ -549,6 +549,8 @@ class ConfigResponse(BaseModel):
     # were run, never their secrets).
     remote: dict[str, Any] = {}
     channel: dict[str, Any] = {}
+    # resume: what happens when an agent reaches its usage limit (src/limits.py): {local, remote, message, permissions}.
+    resume: dict[str, Any] = {}
     # models: {agent: {model, effort}}, the model and effort each agent starts with.
     models: dict[str, Any] = {}
     assistant: bool = True

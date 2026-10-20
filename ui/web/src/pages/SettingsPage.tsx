@@ -12,9 +12,9 @@
  * the built-in default). The raw tab edits the YAML text, comments included.
  */
 
-import { useCallback, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AnalysisEngine, AuthMode, ConfigResponse, EscalationLevel, GitCredential, OrgList, PolicyRule, PolicySpec, RemoteTemplate, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, DefaultSelect, Field, PageHeader, colors, s } from '../ui';
 import { ChannelSetup } from '../components/ChannelSetup';
 import { RemoteCleanup } from '../components/RemoteCleanup';
@@ -23,6 +23,7 @@ import { InlinePolicyInput } from '../components/PolicyJsonModal';
 import { EscalationSlider } from '../components/EscalationSlider';
 import { BuiltInList, ListEditor } from '../components/ListEditor';
 import { GitCredentialsEditor } from '../components/GitCredentialsEditor';
+import { TemplatesEditor } from '../components/TemplatesEditor';
 import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 type Data = Record<string, unknown>;
@@ -429,10 +430,17 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
   };
   // What the remote section shows depends on the way the session's credentials come.
   const credentials = String(getPath(data, ['remote', 'credentials']) ?? config.remote.credentials ?? 'user');
-  // The section in view, marked in the links (the first one whose top is in the upper part of the window).
-  const [current, setCurrent] = useState(SECTIONS[0][0]);
+  // The section shown (one at a time, unless "Show all"): a link opens it, `#/settings/<section>` too.
+  const [current, setCurrent] = useState(sectionFromHash);
+  const [showAll, setShowAll] = useState(loadShowAll);
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return;
+    const onHash = () => setCurrent(sectionFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  // With every section shown, the one in view is marked in the links (the first whose top is in the upper part of the window).
+  useEffect(() => {
+    if (!showAll || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver((seen) => {
       const top = seen.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
       if (top) setCurrent(top.target.id);
@@ -442,25 +450,46 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, []);
+  }, [showAll]);
+  const open = (id: string) => {
+    setCurrent(id);
+    // Kept in the address, so a reload (or a link) opens the same section.
+    window.history.replaceState(null, '', `#/settings/${id.replace('settings-', '')}`);
+    if (showAll) document.getElementById(id)?.scrollIntoView({ block: 'start' });
+    else window.scrollTo({ top: 0 });
+  };
 
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
 
   return (
+    <ShownSection.Provider value={showAll ? null : current}>
     <div className="settings-layout">
-      {/* The sections' links stay in view while the form scrolls: a column on the left, a bar on top in a narrow window. */}
+      {/* The sections' links, by what they are for, stay in view: a column on the left, a bar on top in a narrow window. */}
       <nav aria-label="Sections" className="settings-nav" style={styles.sectionNav}>
-        {SECTIONS.map(([id, title, , label], i) => (
-          <a key={id} href={`#/settings`} onClick={(e) => { e.preventDefault(); setCurrent(id); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}
-            className="section-link" aria-current={current === id ? 'location' : undefined}
-            style={{ ...styles.sectionLink, ...(current === id ? styles.sectionLinkOn : {}) }} title={title}>
-            <span style={{ color: colors.faint, minWidth: 16 }}>{i + 1}</span>
-            <span style={{ flex: 1 }}>{label}</span>
-            {changed[i] && <span style={styles.dirtyDot} aria-label="unsaved changes" />}
-          </a>
+        {NAV_GROUPS.map(([group, ids]) => (
+          <div key={group} style={{ display: 'contents' }}>
+            <div className="settings-group" aria-hidden>{group}</div>
+            {ids.map((id) => {
+              const i = SECTIONS.findIndex(([sid]) => sid === id);
+              const [, title, , label] = SECTIONS[i];
+              return (
+                <a key={id} href={`#/settings/${id.replace('settings-', '')}`} onClick={(e) => { e.preventDefault(); open(id); }}
+                  className="section-link" aria-current={current === id ? 'location' : undefined}
+                  style={{ ...styles.sectionLink, ...(current === id ? styles.sectionLinkOn : {}) }} title={title}>
+                  <span style={{ flex: 1 }}>{label}</span>
+                  {NEW_SECTIONS.has(id) && <span style={styles.newTag}>new</span>}
+                  {changed[i] && <span style={styles.dirtyDot} aria-label="unsaved changes" />}
+                </a>
+              );
+            })}
+          </div>
         ))}
+        <label style={{ ...s.checkbox, fontSize: 12, color: colors.muted, padding: '12px 10px 0' }}>
+          <input type="checkbox" checked={showAll} onChange={(e) => { setShowAll(e.target.checked); saveShowAll(e.target.checked); }} />
+          Show all sections
+        </label>
       </nav>
       <div style={{ minWidth: 0 }}>
 
@@ -896,6 +925,9 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
               {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
             </Field>
           )}
+        </div>
+        <Sub title="Each session">
+        <div style={GRID}>
           <Field label="remote.idle_minutes" hint="The session ends this long after the agent's last turn without your reply.">
             {text(['remote', 'idle_minutes'], config.remote.idle_minutes, { type: 'number' })}
           </Field>
@@ -913,6 +945,22 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             )}
           </Field>
         </div>
+        </Sub>
+        <Sub title="Templates">
+          <TemplatesEditor value={asRecord(getPath(data, ['remote', 'templates'])) as Record<string, RemoteTemplate>}
+            onChange={(v) => set(['remote', 'templates'], v)}
+            defaultName={(getPath(data, ['remote', 'template']) as string | undefined) ?? null}
+            onDefault={(name) => set(['remote', 'template'], name ?? undefined)} />
+        </Sub>
+        <Sub title="Carrying sessions on">
+          <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
+            A session whose run ended (idle, its time limit, its agent's usage limit) keeps its work and the agent's
+            conversation on its stopped instance: <b>Continue…</b> in Sessions starts it again, now or at a time. A time is
+            kept on this computer and run by the Web UI's server (<code>cactus-ui</code>, which serves this page)
+            or by <code>cactus schedule run</code>: nothing in AWS starts the instance for you. With phone commands on
+            (section Mobile), your cactus chat can do it too.
+          </div>
+        </Sub>
         <More>
           <div style={GRID}>
             <Field label="remote.region" hint="Empty: the profile's.">
@@ -939,6 +987,9 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
             <Field label="remote.disk_key" hint="What encrypts the instance's disk: cactus (a KMS key only you may use), account (the account's EBS key: anyone allowed EBS there can read it), or a KMS key's ARN or alias. With cactus and remote.spot off (on demand), the key is a hard boundary; with spot, a principal allowed to run spot instances in the account could have EC2 read the disk.">
               {text(['remote', 'disk_key'], config.remote.disk_key, { mono: true })}
             </Field>
+            <Field label="remote.folders" hint="Where a session on a new folder comes back, under a folder of its name.">
+              {text(['remote', 'folders'], config.remote.folders || '~/cactus-remote', { mono: true })}
+            </Field>
           </div>
         </More>
       </Section>
@@ -961,16 +1012,53 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
           <Field label="channel.notify" hint="Local sessions' notifications too.">
             {bool(['channel', 'notify'], config.channel.notify)}
           </Field>
-          <Field label="channel.agent_replies" hint="The agent's reply at each turn's end; it is told to keep secrets out, and credentials are masked. Off: only that the turn ended.">
-            {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
+          <Field label="channel.commands" hint="Your cactus chat takes commands: /sessions lists them and resumes a local one at its usage limit; /continue carries a remote one on; /new starts one on a new folder. Starting an instance there needs your authenticator's code. Read by this computer while the Web UI's server (cactus-ui) or cactus schedule run runs.">
+            {bool(['channel', 'commands'], config.channel.commands ?? false)}
           </Field>
           <Field label="channel.totp" hint="High-risk requests approved only with an authenticator code. Unset: on once an authenticator app is set up.">
             {bool(['channel', 'totp'], config.channel.totp ?? !!config.channel.authenticator)}
           </Field>
-          <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
-            {bool(['channel', 'voice'], config.channel.voice)}
+        </div>
+        <More>
+          <div style={GRID}>
+            <Field label="channel.agent_replies" hint="The agent's reply at each turn's end; it is told to keep secrets out, and credentials are masked. Off: only that the turn ended.">
+              {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
+            </Field>
+            <Field label="channel.voice" hint="Voice messages, transcribed on the instance; /y sends the text to the agent.">
+              {bool(['channel', 'voice'], config.channel.voice)}
+            </Field>
+          </div>
+        </More>
+      </Section>
+
+      <Section n={10}>
+        <div style={{ ...s.hint, marginBottom: 10 }}>
+          When an agent signed in to a plan (Claude, ChatGPT) reaches its usage limit, cactus tells you wherever it tells you
+          anything (here, VS Code, the terminal, your phone) and offers to resume it when the limit resets: the agent then
+          carries on the same conversation with the instruction below. On, it is set for that time by itself, and you can still
+          move or cancel it.
+        </div>
+        <div style={GRID}>
+          <Field label="resume.local" hint="Local sessions: resume by themselves when the limit resets. Off: you are asked. The session and this computer must still be running then; a sleeping computer resumes it when it wakes.">
+            {bool(['resume', 'local'], config.resume?.local ?? false)}
+          </Field>
+          <Field label="resume.remote" hint="Remote sessions: wait on their instance and resume by themselves, within remote.max_hours. Off: you are asked in the session's chat.">
+            {bool(['resume', 'remote'], config.resume?.remote ?? true)}
+          </Field>
+          <Field label="resume.permissions" hint="What a local session's agent may do when it resumes with nobody at the editor: file edits (and cactus-perm; other tools are refused, as a prompt nobody answers), or every tool. Codex runs as it always does in the container.">
+            {(id) => (
+              <DefaultSelect id={id} value={String(getPath(data, ['resume', 'permissions']) ?? '')}
+                onChange={(v) => set(['resume', 'permissions'], v || undefined)} configValue="edits" defaultTag="default"
+                options={[{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]} />
+            )}
           </Field>
         </div>
+        <Field label="resume.message" hint="The instruction the agent resumes with.">
+          {(id) => <textarea id={id} style={{ ...s.input, minHeight: 60, resize: 'vertical' }}
+            value={String(getPath(data, ['resume', 'message']) ?? '')}
+            placeholder="Your usage limit has reset. Carry on with the task where you left off; if it is already done, say so briefly."
+            onChange={(e) => set(['resume', 'message'], e.target.value || undefined)} />}
+        </Field>
       </Section>
 
       <Section n={9}>
@@ -1017,6 +1105,7 @@ function ConfigForm({ config, data, org, set, changed, onRemoteNetwork }: {
       </Section>
       </div>
     </div>
+    </ShownSection.Provider>
   );
 }
 
@@ -1078,7 +1167,45 @@ const SECTIONS: [string, string, string, string][] = [
   ['settings-remote', 'Remote', 'remote', 'Remote'],
   ['settings-notify', 'Mobile', 'telegram', 'Mobile'],
   ['settings-advanced', 'Advanced', 'configuration#9-advanced', 'Advanced'],
+  ['settings-limits', 'Usage limits', 'agents-and-editors#when-the-agent-reaches-its-usage-limit', 'Usage limits'],
 ];
+
+// The links, by what the sections are for: what a session is made of, what holds it in, what it leaves.
+const NAV_GROUPS: [string, string[]][] = [
+  ['Sessions', ['settings-aws', 'settings-container', 'settings-limits', 'settings-remote', 'settings-notify']],
+  ['Guardrails', ['settings-policies', 'settings-requests', 'settings-network']],
+  ['Review', ['settings-reports']],
+  ['Other', ['settings-advanced']],
+];
+const NEW_SECTIONS = new Set(['settings-limits']);
+const SHOW_ALL_KEY = 'cactus.settings.showAll';
+
+function loadShowAll(): boolean {
+  try {
+    return localStorage.getItem(SHOW_ALL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveShowAll(on: boolean) {
+  try {
+    if (on) localStorage.setItem(SHOW_ALL_KEY, '1');
+    else localStorage.removeItem(SHOW_ALL_KEY);
+  } catch {
+    /* private mode */
+  }
+}
+
+/** `#/settings/remote` opens that section; else the first one. */
+function sectionFromHash(): string {
+  const part = window.location.hash.replace(/^#\/?settings\/?/, '').split(/[/?#]/)[0];
+  const id = `settings-${part}`;
+  return SECTIONS.some(([sid]) => sid === id) ? id : SECTIONS[0][0];
+}
+
+/** The section shown alone, or null when every section is (Show all sections). */
+const ShownSection = createContext<string | null>(null);
 
 // The file's top-level keys under each section, in SECTIONS' order: a section shows unsaved changes to them.
 const SECTION_KEYS: string[][] = [
@@ -1091,6 +1218,7 @@ const SECTION_KEYS: string[][] = [
   ['remote'],
   ['channel'],
   ['orgs_dir', 'assistant', 'update_check', 'debug_renewal_seconds', 'allowed_tools'],
+  ['resume'],
 ];
 
 // Fields side by side while there is room, one per row in a narrow window.
@@ -1099,10 +1227,12 @@ const GRID: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto
 /** One settings card: its number, title and a link to the guide that explains it. */
 function Section({ n, children }: { n: number; children: ReactNode }) {
   const [id, title, doc] = SECTIONS[n - 1];
+  const shown = useContext(ShownSection);
+  if (shown !== null && shown !== id) return null;
   return (
     <div id={id} style={{ ...s.card, padding: '20px 22px', scrollMarginTop: 64 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
-        <h3 style={{ ...s.h3, fontSize: 17 }}><span style={{ color: colors.faint, marginRight: 4 }}>{n}.</span> {title}</h3>
+        <h3 style={{ ...s.h3, fontSize: 17 }}>{title}</h3>
         <a href={`#/docs/${doc}`} style={{ fontSize: 13, fontWeight: 550, color: colors.primary, textDecoration: 'none' }}>Guide →</a>
       </div>
       {children}
@@ -1270,6 +1400,7 @@ const styles: Record<string, CSSProperties> = {
   sectionLink: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 36, padding: '0 10px', borderRadius: 8, border: '1px solid transparent', textDecoration: 'none', color: colors.muted, fontSize: 13, fontWeight: 550 },
   sectionLinkOn: { color: colors.text, backgroundColor: colors.primaryBg, border: `1px solid ${colors.primaryRing}` },
   dirtyDot: { width: 8, height: 8, flexShrink: 0, borderRadius: 999, backgroundColor: colors.warning },
+  newTag: { fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: colors.info, backgroundColor: colors.infoBg, borderRadius: 999, padding: '1px 6px' },
   saveBar: {
     position: 'sticky', bottom: 12, zIndex: 5, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
     gap: 12, marginTop: 12, padding: '10px 16px', borderRadius: 12, border: `1px solid ${colors.borderStrong}`,

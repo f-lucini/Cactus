@@ -114,6 +114,8 @@ export interface SessionDetail {
   start_options?: Partial<StartSessionOptions> | null;
   /** The session's budget and what it used so far (null without a budget). */
   budget?: BudgetUsage | null;
+  /** The agent's usage limit and its resume (null until one was reached). */
+  resume?: ResumeState | null;
 }
 
 /** budget.json of a session (src/budget.py). */
@@ -154,6 +156,71 @@ export interface RemoteConfig {
   mobile_signin: boolean;
   /** cactus (the user's own KMS key), account (the account's EBS key), or a key's ARN or alias. */
   disk_key: string;
+  /** remote.templates, by name; `template` names the one a start uses when it names none. */
+  templates?: Record<string, RemoteTemplate>;
+  template?: string | null;
+  /** Where a session on a new folder comes back (default ~/cactus-remote). */
+  folders?: string;
+}
+
+/** A repository a template clones into a new folder, on the instance. */
+export interface RepoSpec {
+  url: string;
+  branch?: string | null;
+  /** Its folder in the session's folder; "." for the folder itself. */
+  path?: string;
+}
+
+/** remote.templates.<name>: what a remote session on a new folder starts with (src/config.py RemoteTemplate). */
+export interface RemoteTemplate {
+  name?: string;
+  description?: string | null;
+  /** debian-13 (default), debian-12, or an image of the instances' account's own (ami-...). */
+  base?: string;
+  repos?: (RepoSpec | string)[];
+  tools?: string[];
+  instance_type?: string | null;
+  volume_gb?: number | null;
+  spot?: boolean | null;
+  setup?: string | null;
+  task?: string | null;
+  instructions?: string | null;
+}
+
+/** resume: an agent stopped at its plan's usage limit (src/limits.py). */
+export interface ResumeConfig {
+  /** Local sessions resume by themselves when the limit resets (else they ask). */
+  local: boolean;
+  /** Remote sessions resume by themselves (default on). */
+  remote: boolean;
+  message: string;
+  /** What a local session's agent may do when it resumes with nobody at the editor. */
+  permissions: 'edits' | 'all';
+}
+
+/** The agent's usage limit and its resume, in a session's details (resume.json). */
+export interface ResumeState {
+  limit?: { agent: string; resets_at: string | null; kind: string; text: string; thread_id?: string | null } | null;
+  at?: string | null;
+  by?: string;
+  auto?: boolean;
+  status: 'idle' | 'waiting' | 'scheduled' | 'resuming' | 'resumed' | 'failed' | 'cancelled';
+  detail?: string;
+  updated?: string;
+}
+
+/** A scheduled continuation of a remote session (src/schedule.py). */
+export interface ScheduleJob {
+  id: string;
+  kind: 'continue';
+  target: string;
+  at: string;
+  task: string;
+  by: string;
+  status: 'scheduled' | 'running' | 'done' | 'failed' | 'missed' | 'cancelled';
+  created: string;
+  finished: string;
+  detail: string;
 }
 
 /** channel: Telegram on the mobile device (src/channel.py); off until `type` is set. */
@@ -165,6 +232,8 @@ export interface ChannelConfig {
   /** null: on when an authenticator app is set up. */
   totp: boolean | null;
   voice: boolean;
+  /** The cactus chat takes commands (src/phone.py), read while the Web UI's server (cactus-ui) runs. */
+  commands?: boolean;
   /** `cactus channel setup` was run here (never the token itself). */
   paired?: boolean;
   /** An authenticator app was set up (`cactus channel setup --totp`). */
@@ -196,6 +265,10 @@ export interface StartSessionOptions {
   task?: string | null;
   /** A local session carried on remotely (its conversation resumed). */
   continue_session?: string | null;
+  /** --template: a template of remote.templates. */
+  template?: string | null;
+  /** --new-folder: a new folder under remote.folders, made here only when the work comes back. */
+  new_folder?: string | null;
   permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n[@SOURCE]]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
@@ -403,9 +476,11 @@ export interface NotificationRecord {
   workspace: string | null;
   time: string;
   /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget; remote: a remote session's work to bring back. */
-  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote';
-  /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
-  actions?: ('stop' | 'revoke')[];
+  kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote' | 'limit' | 'resume' | 'schedule';
+  /** budget: what may be done about it (stop the session, revoke its AWS credentials); limit: resume it. */
+  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel')[];
+  /** limit: when it would resume, when the limit resets, and the agent (UTC ISO). */
+  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string };
   read: boolean;
 }
 
@@ -527,6 +602,8 @@ export interface ConfigResponse {
   budget: BudgetConfig;
   /** Remote sessions (none until remote.profile is set). */
   remote: RemoteConfig;
+  /** What happens at an agent's usage limit. */
+  resume: ResumeConfig;
   /** The model and effort each agent starts with (models:). */
   models: Record<string, { model: string | null; effort: string | null }>;
   /** Telegram on the mobile device (none until channel.type is set). */
@@ -590,6 +667,7 @@ export interface ConfigResponse {
     model_agents: string[];
     effort_levels: string[];
     channel: ChannelConfig;
+    resume: ResumeConfig;
     /** The messaging services, by `channel.type`, with their names. */
     channel_types: { value: string; label: string }[];
     known_keys: string[];
@@ -709,6 +787,14 @@ export interface RemoteRow {
   job: RemoteJob | null;
   /** The instance's EC2 state (running, stopped...), looked up at most once a minute; null when unknown. */
   instance_state?: string | null;
+  /** Its continuation scheduled on this computer, if any. */
+  scheduled?: ScheduleJob | null;
+  template?: string | null;
+  /** A session on a new folder: its folder exists here only once the work is back. */
+  new_folder?: boolean;
+  /** How many runs it had on its instance (Continue adds one). */
+  runs?: number;
+  continued_at?: string | null;
 }
 
 /** A release newer than the one running (api/routes/updates.py). */

@@ -265,6 +265,20 @@ budget:
 #   max_hours: 8
 #   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
+#   folders: ~/cactus-remote                # where sessions on a new folder come back (--new-folder NAME)
+#   template: null                          # the template a start uses when it names none (--template)
+#   templates:                              # named ways to start (docs/remote.md#templates)
+#     api:
+#       description: The API and its client
+#       repos:                              # cloned on the instance into a new folder only; https, no
+#         - https://github.com/acme/api     # credentials in the URL (a private one: git.credentials)
+#         - {url: https://github.com/acme/client, branch: develop, path: client}
+#       base: debian-13                     # debian-13, debian-12, or an image (ami-...) the account owns
+#       tools: [jq]                         # added to `tools`
+#       # instance_type: t3.xlarge          # volume_gb, spot: as remote's, for this template
+#       setup: make deps                    # in the container before the first turn; a failure is told
+#       task: Run the tests and fix what fails   # the first instruction when none is given
+#       instructions: Run `make test` before you say you are done.   # added to the agent's
 
 # ============================================================================
 # 8. Mobile                                                   docs/telegram.md
@@ -278,6 +292,9 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code (unset: on once one is set up)
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
+#   commands: false              # your cactus chat resumes, continues and starts sessions (starting an
+#                                # instance needs an authenticator code); read while cactus-ui or
+#                                # `cactus schedule run` runs
 
 # ============================================================================
 # 9. Advanced
@@ -304,3 +321,20 @@ update_check: true
 
 # Testing only: renew credentials when fewer than N seconds remain (default 1200).
 # debug_renewal_seconds: 3590
+
+# ============================================================================
+# 10. Usage limits                     docs/agents-and-editors.md, docs/remote.md
+# ============================================================================
+
+# When Claude Code or Codex signed in to a plan reaches its usage limit, you
+# are always told and asked whether to resume it when the limit resets (CLI:
+# cactus resume). On, the resume is set by itself; you can still move or
+# cancel it. A local session resumes by running the agent's CLI (agent_cli)
+# in its container, in the same conversation; a remote one waits on its
+# instance, within remote.max_hours.
+resume:
+  local: false          # local sessions resume by themselves
+  remote: true          # remote sessions wait and resume by themselves
+  permissions: edits    # local: what the resumed agent may do with nobody at the
+                        # editor: edits (and cactus-perm) or all (every tool)
+  # message: "Your usage limit has reset. Carry on with the task where you left off; if it is already done, say so briefly."

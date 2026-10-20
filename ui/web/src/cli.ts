@@ -44,11 +44,15 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   // '' is the main config alone, which `--org ''` asks for even when Settings selects an organization.
   if (options.org != null) parts.push('--org', shellQuote(options.org));
   if (options.remote) {
-    parts.push('--remote', '--task', options.task ? shellQuote(options.task) : "'<task>'");
+    parts.push('--remote');
+    if (options.template) parts.push('--template', shellQuote(options.template));
+    if (options.new_folder) parts.push('--new-folder');
+    if (options.task || !options.template) parts.push('--task', options.task ? shellQuote(options.task) : "'<task>'");
   } else if (options.launch_ide === false) {
     parts.push('--no-ide');
   }
-  parts.push(options.workspace ? shellQuote(options.workspace) : '<workspace>');
+  // A new folder by its name alone: the CLI makes it under remote.folders.
+  parts.push(options.new_folder ? shellQuote(options.new_folder) : options.workspace ? shellQuote(options.workspace) : '<workspace>');
   return parts.join(' ');
 }
 

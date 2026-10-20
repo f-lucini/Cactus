@@ -4,6 +4,7 @@
 
 - **Local sessions:** their notifications (`channel.notify`).
 - **[Remote sessions](remote.md):** the agent's replies, your instructions, permission requests and commands, in a chat per session; and AWS sign-ins in the companion.
+- **Your computer, from afar** (`channel.commands`): resume, continue and start sessions from your [cactus chat](#commands-in-your-cactus-chat).
 
 You make **one bot**, once. Cactus makes the others.
 
@@ -24,12 +25,30 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
 | `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code. Off, or with no authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.commands` | `false` | Your cactus chat takes [commands](#commands-in-your-cactus-chat) |
 
 ![Settings › Mobile: pairing, the authenticator, the companion, and the channel options](images/settings-mobile.png)
 
 **The authenticator** (recommended): *Set it up* (`cactus channel setup --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key.
 
 The session chat's commands: [Following it on Telegram](remote.md#following-it-on-telegram).
+
+## Commands in your cactus chat
+
+With `channel.commands` (*Settings › Mobile*), your cactus chat (the bot you made) is a remote control for this computer:
+
+| Command | What it does |
+|---|---|
+| `/sessions` | Local sessions waiting at their agent's [usage limit](agents-and-editors.md#when-the-agent-reaches-its-usage-limit) (`L1`…), with *resume then*, *resume now* or *cancel resume*; remote sessions with work on their instance (`R1`…), with *continue* |
+| `/continue R1 [HH:MM \| +2h] [task]` | [Continue](remote.md#continuing-a-session-on-its-instance) a remote session on its instance, now or at that time |
+| `/new [template] task` | A remote session on a [new folder](remote.md#on-a-new-folder), from a template (default `remote.template`); its work comes to `remote.folders` when you bring it back |
+| `/schedule`, `/cancel <job>` | What is scheduled, and cancel it |
+| `/help` | The commands |
+
+- **Starting an instance** (`/continue`, `/new`) costs money and sends it your AWS credentials, so the chat shows the plan and waits for a code from your [authenticator](#setting-up-the-bot): reply to the plan's message with it, within 10 minutes. Without an authenticator, it is refused. Five wrong codes, and that cactus process takes no more.
+- **The plan is your settings'**, as a start on the computer: the chat picks a session, a template and a task, never profiles, policies or permissions.
+- **Resuming a local session** needs no code: it already runs, and its agent gets `resume.message`.
+- **Read only while your computer runs cactus:** `cactus-ui`'s server or `cactus schedule run`, one of them per computer. Off or asleep, the chat waits.
 
 ## Session bots, made for you
 
@@ -94,6 +113,7 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 - **Only you are read,** in your private chat with each bot.
 - **Tokens:** your cactus bot's stays on your computer; an instance gets only its session bot's, worth that chat.
 - **Whoever holds your chat** can answer the agent and approve low-risk requests. High-risk ones need your authenticator code, and five wrong codes end that. Any message carrying a code is deleted.
+- **With `channel.commands`,** whoever holds your cactus chat can also list your sessions and resume a local one's agent. Starting an instance needs your authenticator code.
 - **Still possible:** a phisher getting you to sign in from their link and send them the address it ends on. Your phrase and the rule make it harder.
 
 ## When something goes wrong
@@ -115,4 +135,4 @@ The bot says it at pairing, in `/help`, and with every sign-in request: **cactus
 
 ## How it works
 
-Computer and instances poll Telegram: no webhook or listener. [The mobile channel](design/remote.md#the-mobile-channel), [Signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device).
+Computer and instances poll Telegram: no webhook or listener. [The mobile channel](design/remote.md#the-mobile-channel), [Commands in the cactus chat](design/remote.md#commands-in-the-cactus-chat), [Signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device).

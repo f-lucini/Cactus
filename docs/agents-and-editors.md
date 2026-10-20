@@ -128,6 +128,39 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 - **Claude Code starts only the MCP servers listed** (`mcp__github__...` allows `github`), unless an entry like `*` or `mcp__*` could name any. A server name is only a label: the per-call check enforces the list.
 - **Codex and the editor's AI** follow it too, with their own names. Only hooked calls are covered; Claude Code and Codex hook every call.
 
+## When the agent reaches its usage limit
+
+Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at the plan's usage limit and say when it resets. Cactus sees it in the [journal](reports.md#the-chat-journal)'s copy of the chat and **always tells you**, then offers to **resume the agent when the limit resets** (two minutes after):
+
+| Where | What you answer |
+|---|---|
+| Web UI | The banner: *Resume at 16:52*, *Other time…*, *Not now*. Later: the session's details, *Usage limit* |
+| VS Code | The notification: *Resume at 16:52*, *Resume at…* (`18:30`, `+2h`, `now`) |
+| The session's terminal | Enter (yes), a time (`18:30`, `+2h`), or `n` |
+| Any terminal | `cactus resume ~/proj` (when the limit resets), `--at 18:30`, `--at now`, `--cancel` ([Using the terminal](cli.md#resuming-after-a-usage-limit)) |
+| Your phone | A notification with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
+
+With `resume.local: true` (*Settings › Usage limits*) the resume is set for that time without asking; you can still move or cancel it in the same places.
+
+```yaml
+resume:
+  local: false          # true: local sessions resume by themselves when the limit resets
+  remote: true          # remote sessions wait on their instance and resume
+  permissions: edits    # what the resumed agent may do: edits, or all
+  # message: "Carry on with the task where you left off."
+```
+
+**At that time** the session runs the agent's CLI in its container, in the same conversation (`claude -p --resume`, `codex exec resume`), with `resume.message` as the instruction. Open the conversation in the editor to see the turn.
+
+- **The agent's CLI** in the container: the one `agent_cli: true` installs, else the one the agent's extension brings, once the editor has opened on the container. With neither, the resume says so and does nothing.
+- **What it may do** with nobody at the editor (`resume.permissions`): `edits` (default), file edits and `cactus-perm`, other tools refused; `all`, every tool. Codex runs as it always does in the container.
+- **You carried on first?** If the conversation goes on in the editor before that time, the resume is cancelled.
+- **No reset time said:** it is offered half an hour later. **Not reset yet** at that time: you are told again.
+- **The computer must be on** and the session running. A computer asleep at that time resumes the agent when it wakes.
+- **Not covered:** Cursor's and Kiro's own AI, and agents on Bedrock or an API key (no plan limit).
+
+A remote session waits for the reset on its instance: [Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit).
+
 ## How it works
 
-Design: [Agents](design/container.md#agents) and [Editors](design/container.md#editors).
+Design: [Agents](design/container.md#agents), [Editors](design/container.md#editors) and [Usage limits](design/overview.md#usage-limits).

@@ -584,7 +584,12 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
     const command = notification.kind === 'login' && detail.startsWith('Run: ') ? detail.slice(5) : '';
     // Over its budget: what the alert offers (nothing when budget.enforce already acted).
     const budget = notification.kind === 'budget';
-    const actions = budget ? [...(notification.actions?.includes('stop') ? ['Stop session'] : []),
+    // An agent at its usage limit: resume it when the limit resets, at another time, or (set by itself) cancel it.
+    const limit = notification.kind === 'limit';
+    const resumeAt = notification.details?.resume_at ? new Date(notification.details.resume_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const actions = limit ? (notification.actions?.includes('resume-cancel') ? ['Cancel resume', 'Dismiss']
+      : [...(resumeAt ? [`Resume at ${resumeAt}`] : []), 'Resume at…', 'Dismiss'])
+      : budget ? [...(notification.actions?.includes('stop') ? ['Stop session'] : []),
       ...(notification.actions?.includes('revoke') ? ['Revoke AWS session'] : []), 'Dismiss']
       : monitor ? ['Revoke AWS session', 'Dismiss']
       : command ? ['Copy command', 'Dismiss']
@@ -601,6 +606,21 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
           vscode.window.showInformationMessage(`Session ${notification.session_id} stopped.`);
         } catch (e) {
           vscode.window.showErrorMessage(`Could not stop (a session started from a terminal is stopped there, or with cactus stop): ${(e as Error).message}`);
+        }
+      } else if (choice?.startsWith('Resume at') || choice === 'Cancel resume') {
+        let at: string | null | undefined = notification.details?.resume_at;
+        if (choice === 'Resume at…') {
+          at = await vscode.window.showInputBox({ title: 'Resume the agent at', prompt: 'HH:MM, +2h, or now', value: resumeAt });
+          if (!at) return;
+        }
+        try {
+          const outcome = choice === 'Cancel resume' ? await api.resumeSession(notification.session_id, 'cancel')
+            : at?.trim().toLowerCase() === 'now' ? await api.resumeSession(notification.session_id, 'now')
+            : await api.resumeSession(notification.session_id, 'schedule', at);
+          vscode.window.showInformationMessage(choice === 'Cancel resume' ? 'Resume cancelled.'
+            : outcome.local ? `The agent resumes at ${outcome.local}.` : 'Resuming now.');
+        } catch (e) {
+          vscode.window.showErrorMessage(`Could not set the resume: ${(e as Error).message}`);
         }
       } else if (choice === 'Revoke AWS session') {
         try {

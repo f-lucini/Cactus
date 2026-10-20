@@ -25,6 +25,7 @@ from cactus.config import (
     REMOTE_CREDENTIALS,
     ChannelConfig,
     RemoteConfig,
+    ResumeConfig,
     ANALYSIS_ENGINE_CLAUDE,
     ANALYSIS_ENGINES,
     ANALYSIS_LEVELS,
@@ -190,6 +191,7 @@ DEFAULTS: dict[str, Any] = {
     "model_agents": list(MODEL_AGENTS),
     "effort_levels": list(EFFORT_LEVELS),
     "channel": asdict(ChannelConfig()),
+    "resume": asdict(ResumeConfig()),
     "channel_types": [{"value": kind, "label": CHANNEL_TITLES.get(kind, kind)} for kind in CHANNEL_TYPES],
     "assistant": DEFAULT_ASSISTANT,
     "update_check": DEFAULT_UPDATE_CHECK,
@@ -378,6 +380,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         models={agent: asdict(choice) for agent, choice in config.models.items()},
         # Whether `cactus channel setup` was run here: never the token or the seed.
         channel={**asdict(config.channel), **channel_status(config.channel.type)},
+        resume=asdict(config.resume),
         assistant=config.assistant,
         update_check=config.update_check,
         org=org,

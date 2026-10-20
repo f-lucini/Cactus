@@ -580,8 +580,8 @@ class ChannelConfig:
     # and sent to the agent once the user confirms the text.
     voice: bool = False
     # The cactus chat takes commands (phone.py): resume a session waiting for its agent's limit, continue a
-    # stopped remote session, start one on a new folder. Read by this computer only, while cactus's server
-    # (`cactus ui`) or `cactus schedule run` is running.
+    # stopped remote session, start one on a new folder. Read by this computer only, while the Web UI's server
+    # (`cactus-ui`) or `cactus schedule run` is running.
     commands: bool = False
 
     @property

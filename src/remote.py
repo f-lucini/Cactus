@@ -232,6 +232,9 @@ class RemoteState:
     new_folder: bool = False
     base: Optional[str] = None  # the instance's snapshot of a template's repositories, what the result is on
     repos: list[dict[str, Any]] = field(default_factory=list)  # those repositories, at the commits cloned
+    # The template's repositories as this computer sent them: the only ones it clones when the work comes back,
+    # whatever the instance's state names (it is the instance's writing).
+    planned_repos: list[dict[str, Any]] = field(default_factory=list)
     runs: int = 1  # how many times it ran on its instance (continue_session adds one)
     continued_at: Optional[str] = None
 
@@ -1890,11 +1893,15 @@ def network_line(remote: Any, record: dict[str, Any]) -> str:
                            "made now and deleted once the work is back (billed by the hour meanwhile)"))
 
 
-def image_line(config: Config, record: dict[str, Any], agent: str) -> str:
-    """What the instance starts from: cactus's image, and whether it has this session's tools image."""
+def image_line(config: Config, record: dict[str, Any], agent: str, template: Any = None) -> str:
+    """What the instance starts from: cactus's image (the template's own, if Set up built one), or its base."""
     from .devcontainer import dockerfile_digest
 
-    image = record.get("image")
+    image = (record.get("images") or {}).get(template.name) if template else None
+    if template and not image and template.base != DEFAULT_BASE:
+        return (f"Image: {template.base}" + (", the account's own" if template.base.startswith("ami-") else "")
+                + "; Docker, the tools and the tools image are installed at the start (some minutes)")
+    image = image or record.get("image")
     if not image:
         return ("Image: Debian's latest; Docker, the tools and the tools image are installed at the start (some "
                 "minutes; Set up can build an image that has them)")
@@ -1919,7 +1926,7 @@ def disk_line(remote: Any, record: dict[str, Any]) -> str:
 
 
 def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: str, mobile: bool,
-               native: bool, existing: bool = False) -> list[str]:
+               native: bool, existing: bool = False, template: Any = None) -> list[str]:
     """What a start would do, from the settings as they are (and Set up's record), never from the defaults."""
     from .remotesetup import load_record
 
@@ -1940,7 +1947,7 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
              f"stops {remote.idle_minutes} min after a turn with no reply",
              "Network: the instance's own, as at its start" if existing else network_line(remote, record),
-             image_line(config, record, agent),
+             image_line(config, record, agent, template),
              "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
              "Systems Manager agent, no other key; disk: " + disk_line(remote, record),
              f"Agent: {agent_title} ("
@@ -2045,7 +2052,8 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     permissions = agent_permissions_of(config)
     check_tools()
     ws_hash = workspace_hash(str(workspace))
-    lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native))
+    lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native),
+                       template=template)
     lines += template_lines(template)
     for profile in profiles:
         spec = select_spec(profile, config.policies)
@@ -2128,7 +2136,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
                         region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
-                        template=chosen.name if chosen else None, new_folder=new_folder)
+                        template=chosen.name if chosen else None, new_folder=new_folder,
+                        planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [])
     launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
@@ -2324,6 +2333,8 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
     except BlockingIOError as e:
         raise RemoteError(f"remote session {remote_id} is being started or continued already") from e
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
+    connection: Optional[Connection] = None
+    sent = False  # the host's run started: from then on its own end stops the instance
     try:
         session = aws_session(state.profile, state.region)
         ec2 = session.client("ec2")
@@ -2362,7 +2373,14 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
                               f"changed it, so nothing is sent. Terminate it: cactus stop --discard {remote_id}")
         status = remote_status(connection, remote_id)
         ended = status.get("status") in ("ended", "failed")
-        if not ended and host_alive(connection, remote_id):
+        alive = not ended and host_alive(connection, remote_id)
+        if not alive:
+            # Its own time limit at once, as a start sets it (kept at every boot: cactus-boot reads the file): a
+            # deadline left from the run before would stop it within minutes, in the middle of what follows.
+            minutes = config.remote.max_hours * 60
+            deadline = int((datetime.now(timezone.utc) + timedelta(minutes=minutes)).timestamp())
+            connection.ssh(set_deadline_command(deadline, minutes))
+        if alive:
             raise RemoteError("the session is still running on its instance: answer it in its chat")
         if not ended:
             say("The session's process stopped before its end: finishing it first...")
@@ -2393,11 +2411,6 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
         atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
         for note in bundle.notes:
             say(f"  Note: {note}")
-        minutes = config.remote.max_hours * 60
-        deadline = int(datetime.fromisoformat(bundle.data["ends_by"]).timestamp())
-        # Its own time limit, as a start sets it, and kept at every boot (cactus-boot reads the file).
-        connection.ssh(f"echo {deadline} | sudo -n tee /etc/cactus-deadline >/dev/null && "
-                       f"sudo -n shutdown -h +{minutes} 'cactus: the remote session\'s time limit'")
         say("  Sending the session (new credentials, its bot's new token, the logins)...")
         upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
         upload(connection, tar_directory(bundle.public), f"{REMOTE_ROOT}/{remote_id}")
@@ -2411,6 +2424,7 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
             f"--setenv=HOME={REMOTE_HOME} --setenv=PYTHONPATH={PACKAGE_DIR} "
             f"--property=WorkingDirectory={REMOTE_HOME} --property=StandardOutput=append:{log} "
             f"--property=StandardError=append:{log} {PYTHON} -m cactus.remotehost run {root}/bundle.json")
+        sent = True
         state.runs += 1
         state.continued_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         state.ends_by = bundle.data["ends_by"]
@@ -2432,6 +2446,16 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
         say(f"Remote session {remote_id} is running again"
             + (f": its chat is @{state.bot}." if state.bot else "."))
         return state
+    except BaseException:
+        if connection is not None and not sent:
+            # Started for a run that did not begin: it stops again rather than wait for its time limit.
+            try:
+                connection.ssh("sudo -n shutdown -h +1 \"cactus: the continuation did not start\"", check=False,
+                               timeout=60)
+                say(f"{state.instance_id} stops again in a minute; its work stays on it.")
+            except Exception:  # an SSH failure: its time limit stops it
+                say(f"{state.instance_id} stops by itself at its time limit.")
+        raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         launcher.close()
@@ -2523,6 +2547,12 @@ def other_ways_in(connection: Connection) -> list[str]:
     return [word for word in out if word != "checked"]
 
 
+def set_deadline_command(deadline: int, minutes: int) -> str:
+    """The instance's time limit set again (/etc/cactus-deadline, which cactus-boot reads at every boot) and armed."""
+    return (f"echo {int(deadline)} | sudo -n tee /etc/cactus-deadline >/dev/null && "
+            f"sudo -n shutdown -h +{int(minutes)} \"cactus: the remote session's time limit\"")
+
+
 def host_alive(connection: Connection, remote_id: str) -> bool:
     """Whether a run of the session's host is active on the instance (each run is a unit: cactus-<id>[-<n>])."""
     result = connection.ssh(f"systemctl list-units --state=active --no-legend --plain 'cactus-{remote_id}*' "
@@ -2598,8 +2628,21 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     The instance started again if it stopped, the session stopped if asked
     (StillRunning otherwise), its records copied into this computer's
     sessions, and its result fetched into the shadow repository. The folder
-    is not touched: `apply_result` does that.
+    is not touched: `apply_result` does that. Never while a continuation of
+    it runs (they hold the same lock).
     """
+    try:
+        guard = hold_launch(layout, remote_id)
+    except BlockingIOError as e:
+        raise RemoteError(f"remote session {remote_id} is being started or continued: bring it back once that is "
+                          f"done") from e
+    try:
+        return _retrieve(layout, remote_id, stop_running, say)
+    finally:
+        guard.close()
+
+
+def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = print) -> Retrieved:
     from .shadow import ShadowRepo
 
     say = plain(say)
@@ -2666,8 +2709,9 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         found.log_tail = log.stdout.decode("utf-8", errors="replace").rstrip()
 
     session_id = status.get("session_id")
-    # Every run of it on the instance has records of its own (continue_session): the earlier ones first.
-    runs = [r for r in (status.get("runs") or []) if isinstance(r, str)][:50]
+    # Every run of it on the instance has records of its own (continue_session): the earlier ones first, as many
+    # as this computer started (the list is the instance's writing).
+    runs = [r for r in (status.get("runs") or []) if isinstance(r, str)][-max(1, state.runs):]
     for run_id in dict.fromkeys([*runs, session_id] if isinstance(session_id, str) else runs):
         if not re.match(r"^[0-9A-Za-z_-]{1,64}$", run_id):
             continue
@@ -2707,7 +2751,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
                 if fetched != base:
                     raise RemoteError("the instance's base snapshot is not the one its state names: not brought back")
                 state.base = base
-                state.repos = [r for r in (status.get("repos") or []) if isinstance(r, dict)][:20]
+                state.repos = sent_repos(state, status.get("repos"))
             since = state.base or state.snapshot
             found.changes = shadow.changes(since, found.ref)
             if found.changes:
@@ -2735,6 +2779,18 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
     except (RemoteError, subprocess.TimeoutExpired):
         say(f"{state.instance_id} stops by itself within the hour.")
     return found
+
+
+def sent_repos(state: RemoteState, reported: Any) -> list[dict[str, str]]:
+    """
+    The repositories the instance says it cloned, kept only where this
+    computer sent them (the template's, at launch): the instance names the
+    commits, never which repositories the user's own git clones here.
+    """
+    planned = {(str(r.get("url")), str(r.get("path"))) for r in state.planned_repos if isinstance(r, dict)}
+    return [{"url": str(r.get("url")), "path": str(r.get("path")), "commit": str(r.get("commit"))}
+            for r in (reported if isinstance(reported, list) else []) if isinstance(r, dict)
+            and (str(r.get("url")), str(r.get("path"))) in planned][:20]
 
 
 def apply_result(layout: Layout, remote_id: str) -> Any:

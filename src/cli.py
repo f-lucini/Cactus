@@ -319,7 +319,7 @@ def build_parser() -> argparse.ArgumentParser:
                      description="Carry a remote session on where its work is: its stopped instance started again,\n"
                                  "checked as Bring back checks it, given new credentials and a new token for its\n"
                                  "bot, and its agent resumed in the same conversation. --at schedules it: run by\n"
-                                 "cactus's server (cactus ui) or cactus schedule run, whichever runs then.",
+                                 "the Web UI's server (cactus-ui) or cactus schedule run, whichever runs then.",
                      epilog="Docs: docs/remote.md")
     carry.add_argument("target", help="the remote session's id, or its workspace")
     carry.add_argument("--at", metavar="TIME", help="HH:MM, +2h, or a date and time: when (default now)")
@@ -345,7 +345,7 @@ def build_parser() -> argparse.ArgumentParser:
                         usage="cactus schedule [list | run | cancel <job>]",
                         description="The remote sessions scheduled to continue (cactus continue --at), and with\n"
                                     "`run`, the process that runs them: it also reads your cactus chat's commands\n"
-                                    "(channel.commands). cactus's server (cactus ui) does the same while it runs.",
+                                    "(channel.commands). The Web UI's server (cactus-ui) does the same while it runs.",
                         epilog="Docs: docs/remote.md")
     schedule.add_argument("action", nargs="?", default="list", choices=("list", "run", "cancel"), metavar="action")
     schedule.add_argument("job", nargs="?", help="cancel: the job's id, or its remote session's")
@@ -639,9 +639,10 @@ def cmd_continue(args: argparse.Namespace) -> int:
     layout = Layout()
     target = remote_target(layout, args.target)
     if args.at and args.at.strip().lower() != "now":
-        job = add_job(layout, target, parse_when(args.at), args.task or "", by="cli")
+        job = add_job(layout, target, parse_when(args.at), args.task or "", by="cli",
+                      config=str(args.config.resolve()) if args.config else None)
         print(f"{target} continues at {hhmm(job.when)} ({job.id}).")
-        print("It runs if cactus's server (cactus ui, which VS Code's extension starts) or `cactus schedule run` is "
+        print("It runs if the Web UI's server (cactus-ui) or `cactus schedule run` is "
               "running then; otherwise as soon as one starts (within a day). cactus schedule cancel "
               f"{job.id} cancels it.")
         return 0
@@ -709,7 +710,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     if args.action == "run":
         runner = Runner(layout, lambda: Config.load(config_path=args.config, org=selected_org(args)))
         if not runner.acquire():
-            print("Another cactus process runs the schedule already (cactus ui, or another cactus schedule run).",
+            print("Another cactus process runs the schedule already (cactus-ui, or another cactus schedule run).",
                   file=sys.stderr)
             return 1
         runner.release()

@@ -288,3 +288,34 @@ def test_what_the_chat_is_shown_of_a_session_is_untrusted(phone, layout):
     commands, chat, started = phone()
     commands.on_event(text("/sessions"))
     assert "evil[.]example[.]com" in chat.sent[-1][0]
+
+
+def test_a_job_cancelled_while_others_run_does_not_run(layout):
+    """Several jobs due at once (a computer that woke up): one cancelled while the first runs stays cancelled."""
+    open_remote(layout, REMOTE_ID)
+    other = "r20261019-100000-bbbbbb"
+    open_remote(layout, other, workspace="/home/u/other")
+    add_job(layout, REMOTE_ID, NOW, now=NOW)
+    second = add_job(layout, other, NOW + timedelta(minutes=1), now=NOW)
+    ran = []
+
+    def fake_continue(config, layout_, target, task, confirm_send, say):
+        ran.append(target)
+        if target == REMOTE_ID:
+            cancel_job(layout, other)  # the user cancels the next one meanwhile, from another process
+    runner = Runner(layout, lambda: Config(), say=lambda _: None, continue_session=fake_continue)
+    runner.run_once(NOW + timedelta(minutes=5))
+    assert ran == [REMOTE_ID]
+    assert {j.id: j.status for j in load_jobs(layout)}[second.id] == "cancelled"
+
+
+def test_the_job_runs_with_the_config_it_was_scheduled_with(layout, tmp_path):
+    open_remote(layout)
+    config_file = tmp_path / "other.yaml"
+    config_file.write_text("remote:\n  profile: elsewhere\n")
+    add_job(layout, REMOTE_ID, NOW, now=NOW, config=str(config_file))
+    seen = []
+    runner = Runner(layout, lambda: Config(), say=lambda _: None,
+                    continue_session=lambda config, *a, **k: seen.append(config.remote.profile))
+    runner.run_once(NOW + timedelta(minutes=1))
+    assert seen == ["elsewhere"]

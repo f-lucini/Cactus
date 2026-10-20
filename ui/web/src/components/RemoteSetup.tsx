@@ -129,6 +129,18 @@ export function RemoteSetup({ onNetwork }: { onNetwork?: (subnet: string, isPubl
                         onChange={(e) => set({ agents: e.target.checked ? [...choice.agents, value] : choice.agents.filter((a) => a !== value) })} /> {label}
                     </label>
                   ))}
+                  {(state.templates?.length ?? 0) > 0 && (
+                    <div style={{ ...s.row, marginTop: 6 }}>
+                      <span style={s.hint}>for</span>
+                      <select aria-label="Image for" style={{ ...s.input, maxWidth: 360 }} value={choice.template ?? ''}
+                        onChange={(e) => set({ template: e.target.value || null })}>
+                        <option value="">every session (the general image)</option>
+                        {state.templates?.map((t) => (
+                          <option key={t} value={t}>the template {t}{state.images?.[t] ? ` (now ${state.images[t].id})` : ''}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div style={{ ...s.row, marginTop: 6 }}>
                     <span style={s.hint}>tools</span>
                     <input aria-label="Tools of the image" style={{ ...s.input, ...s.mono, maxWidth: 360 }} value={tools}

@@ -31,7 +31,8 @@ def test_assistant_button_follows_its_setting(page, server, sign_in, expect, kee
     panel.get_by_role("button", name="Close").click()
     expect(panel).to_have_count(0)
 
-    # Off in Settings: gone as soon as the settings are saved, and after a reload.
+    # Off in Settings (its section Advanced): gone as soon as the settings are saved, and after a reload.
+    page.get_by_role("navigation", name="Sections").get_by_role("link", name="Advanced").click()
     setting = page.get_by_label("assistant", exact=True)
     save = page.get_by_role("button", name="Save", exact=True)
     setting.select_option("false")

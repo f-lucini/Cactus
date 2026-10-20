@@ -15,7 +15,7 @@ cactus-ui                                     # starts the server and opens the 
 
 ## Starting the Web UI
 
-`cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same (later starts update its icon). Closing the browser stops neither the server nor its sessions. At start, the server ends any session whose process was killed, with a notification.
+`cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same (later starts update its icon). Closing the browser stops neither the server nor its sessions. At start, the server ends any session whose process was killed, with a notification. While it runs, it also runs the [schedule](cli.md#the-schedule) and, with `channel.commands`, your cactus chat's commands.
 
 The API is on `127.0.0.1:8420`; the page gets a new port at every start, so open it from the shortcut, `cactus-ui` or VS Code.
 
@@ -31,12 +31,16 @@ The API is on `127.0.0.1:8420`; the page gets a new port at every start, so open
 
 ## Using the Web UI
 
-Five pages, and the [help assistant](#the-help-assistant) at the bottom of the sidebar. Findings show as a banner on every page, with **Revoke AWS session**; a session over [budget](reports.md#session-budget), with **Stop session**.
+Five pages, and the [help assistant](#the-help-assistant) at the bottom of the sidebar. Two banners show on every page:
+
+- **Security**: findings, with **Revoke AWS session**; a session over [budget](reports.md#session-budget), with **Stop session**.
+- **Usage limits**: an agent stopped at its [usage limit](agents-and-editors.md#when-the-agent-reaches-its-usage-limit), with **Resume at …**, **Other time…** and **Not now** (set by itself with `resume.local`: **Move…**, **Cancel resume**); what a resume or a scheduled continuation did, to dismiss.
 
 ### Sessions
 
-**Start a session** is `cactus start` as a form, with its **Equivalent command** (**Copy**) next to **Start session**.
+**New session** opens `cactus start` as a form, with its **Equivalent command** (**Copy**) next to **Start session**; **Remote session**, shown once `remote.profile` is set, opens it on a remote instance.
 
+- **Where it runs**: **This computer**, **A remote instance** (your folder goes to it), or **Remote, on a new folder** (nothing of yours goes; **New folder** names it under `remote.folders`). Remote adds **Template**, **Task** and **Check what is sent** ([Remote sessions](remote.md)).
 - **Workspace**, **coding agents** (none ticked: the configuration's), **editor** and how it **attaches** (SSH, or Dev Containers with what it forwards; [how](agents-and-editors.md#how-the-editor-attaches)).
 - **Configuration**: an [organization](cli.md#settings-per-organization) laid over yours (`--org`), preselected as in **Settings**, or **Main config only** (`--org ''`).
 - **AWS profiles**, each with a [session policy](session-policies.md). **Role and inline policy per profile** adds, for each profile, its role, its inline policy file, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). **Each profile's own role** (`-n`, in the **AWS** tab) runs [without the cactus role](cli.md#without-the-cactus-role), which is not recommended. In **Settings** it is `no_role`.
@@ -44,7 +48,9 @@ Five pages, and the [help assistant](#the-help-assistant) at the bottom of the s
 
 These apply to this session only: an empty field keeps the configuration's value, **Reset all** goes back, ✕ removes a built-in entry and ↺ restores it.
 
-Below the form: running sessions, then each workspace's latest run. Details show its access, credential expiry, [budget](reports.md#session-budget) use and git review, with *Stop* and *Start again*.
+Below the form: running sessions, then each workspace's latest run. Details show its access, credential expiry, [budget](reports.md#session-budget) use, its agent's usage limit and resume (**Resume when it resets**, **Resume at…** or **Move…**, **Cancel resume**) and git review, with *Stop* and *Start again*.
+
+**Remote**, above them, has a card per [remote session](remote.md), its state as a pill (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and, as that state allows, **Stop and bring back**, **Continue…** (now or at a time, with an instruction), **Bring back**, **Apply** and **Terminate**. It says when a continuation is scheduled but no cactus process runs the schedule.
 
 ### Session timeline
 
@@ -63,7 +69,7 @@ Click a point to find it in the list below. Lane chips, **Denials only**, the se
 
 - **Permissions**: each request with its reason, statements, warnings, review and Access Analyzer findings; answer **Approve**, **Always**, **Edit** or **Deny**. **Granted to running sessions** takes grants back ([Permission requests](permission-requests.md)).
 - **Reports**: **Scan** (or **Scan again**) at a level, and read the report ([Reports and monitoring](reports.md)).
-- **Settings**: pick your configuration or an organization's (**+ New organization…**); **Use for new sessions** makes it the default for `cactus start` without `--org`. Every [configuration key](configuration.md) has a plain-words label; an empty field shows the value that applies. **Save** checks the file first; *Raw YAML* edits the text.
+- **Settings**: pick your configuration or an organization's (**+ New organization…**); **Use for new sessions** makes it the default for `cactus start` without `--org`. One section at a time, from links grouped by purpose: *Sessions* (AWS access, Agent and editor, Usage limits, Remote, Mobile), *Guardrails* (Policies, Requests, Network and git), *Review* (Reports), *Other* (Advanced). The address names the section (`#/settings/remote`); **Show all sections** brings back one long page. Less used settings are under **More**; *Remote* has the **Templates** editor. Every [configuration key](configuration.md) has a plain-words label; an empty field shows the value that applies. **Save** checks the file first; *Raw YAML* edits the text.
 - **Documentation**: these pages. The search lists matching titles, then sections holding every word typed (as the start of a word).
 
 ## The help assistant
@@ -93,7 +99,7 @@ It calls the API at `cactus.apiUrl` (default `http://127.0.0.1:8420`, loopback o
 | Permission Requests | Approve, always, edit or deny, from the list or the notification |
 | Reports | **Scan Session…** and open the report |
 
-Alerts offer **Revoke AWS session** or **Stop session**. **Cactus: Edit Config File** opens the settings file.
+Alerts offer **Revoke AWS session** or **Stop session**; an agent at its usage limit, **Resume at …**, **Resume at…** (`18:30`, `+2h`, `now`) or, set by itself, **Cancel resume**. **Cactus: Edit Config File** opens the settings file.
 
 ## Updating
 

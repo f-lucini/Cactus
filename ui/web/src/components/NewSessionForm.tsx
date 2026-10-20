@@ -128,6 +128,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Where it runs: here, with the editor, or on an EC2 instance (remote:) working on `task`.
   const [remote, setRemote] = useState(initialOptions?.remote === true);
   const [task, setTask] = useState(initialOptions?.task || '');
+  // A remote session on a new folder (its name: made under remote.folders when the work comes back), and its template.
+  const [newFolder, setNewFolder] = useState(initialOptions?.new_folder || '');
+  const [onNewFolder, setOnNewFolder] = useState(!!initialOptions?.new_folder);
+  const [template, setTemplate] = useState(initialOptions?.template || '');
   const [plan, setPlan] = useState<RemotePlan | null>(null);
   const [planning, setPlanning] = useState(false);
   const [egressAllow, setEgressAllow] = useState<string[]>(initialOptions?.egress_allow || []);
@@ -255,7 +259,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     // The allowlist's hosts mean nothing to an open session: not sent then.
     const allowlist = (egress || config?.egress?.mode) === 'allowlist';
     return {
-      workspace: workspace.trim(),
+      // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
+      workspace: remote && onNewFolder ? `${(config?.remote?.folders || '~/cactus-remote').replace(/\/+$/, '')}/${newFolder.trim()}` : workspace.trim(),
+      template: remote ? template || null : null,
+      new_folder: remote && onNewFolder ? newFolder.trim() || null : null,
       permissions: noAws ? [] : permissions,
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
@@ -298,12 +305,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_push_branches: gitPushBranches,
     };
   }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, attach, extensions, tools, reportAfter, monitorEvery,
-      tokenBudget, awsBudget, launchIde, remote, task, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
+      tokenBudget, awsBudget, launchIde, remote, task, newFolder, onNewFolder, template, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
-  const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org },
-    Boolean(confirmCreate)), [options, confirmCreate, orgs]);
+  const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
+    new_folder: remote && onNewFolder ? (newFolder.trim() || '<folder>') : null },
+    Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, newFolder]);
   // A plan is about one start: any change to it asks for a new one.
   useEffect(() => { setPlan(null); }, [options]);
 
@@ -363,6 +371,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     e.preventDefault();
     if (!options.workspace) return;
     setError(null);
+    if (options.new_folder) {  // nothing to look at here: the folder is made when the work comes back
+      await start(false);
+      return;
+    }
     let stat;
     try {
       stat = await api.statPath(options.workspace);
@@ -385,7 +397,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setPlanning(true);
     setError(null);
     try {
-      if (!createWorkspace) {
+      if (!createWorkspace && !options.new_folder) {
         const stat = await api.statPath(options.workspace);
         if (stat.exists && !stat.is_dir) throw new Error(`${stat.path} exists and is not a directory.`);
         if (!stat.exists) {
@@ -410,6 +422,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   };
 
   const configProfiles = config?.profiles.join(', ') || 'default';
+  const templates = Object.keys(config?.remote?.templates || {});
+  const chosenTemplate = config?.remote?.templates?.[template || config?.remote?.template || ''];
   const agentLabel = (value?: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value || 'Claude Code';
   const ideLabel = (value?: string) => config?.defaults.ides?.find((i) => i.value === value)?.label || value || 'VS Code';
   const chosenIde = config?.defaults.ides?.find((i) => i.value === (ide || config?.ide));
@@ -486,6 +500,40 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
       <div className="form-essentials" style={styles.essentials}>
         <div style={{ gridColumn: '1 / -1' }}>
+          <Field label="Where it runs" hint={config?.remote?.profile
+            ? 'A remote instance keeps working while this computer is off: you follow it from your mobile device, and bring its work back with Bring back.'
+            : 'Remote instances need remote.profile and remote.subnet, in Settings › Remote.'}>
+            <div className="where-choices" role="radiogroup" aria-label="Where it runs">
+              {([
+                ['local', 'This computer', 'In the editor, on your folder'],
+                ['remote', 'A remote instance', 'Your folder goes to an EC2 instance'],
+                ['new', 'Remote, on a new folder', 'Nothing of yours goes: a template, or an empty folder'],
+              ] as const).map(([value, title, sub]) => {
+                const on = value === 'local' ? !remote : value === 'remote' ? remote && !onNewFolder : remote && onNewFolder;
+                const disabled = value !== 'local' && !config?.remote?.profile;
+                return (
+                  <label key={value} className="where-choice" style={{ ...styles.choice, ...(on ? styles.choiceOn : {}), opacity: disabled ? 0.55 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
+                    <input type="radio" name="where" checked={on} disabled={disabled} style={{ marginTop: 3, accentColor: 'var(--c-primary)' }}
+                      onChange={() => { setRemote(value !== 'local'); setOnNewFolder(value === 'new'); setPlan(null); }} />
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                      <span style={{ fontWeight: 600 }}>{title}</span>
+                      <span style={{ fontSize: 12, color: colors.muted }}>{sub}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
+        </div>
+        {remote && onNewFolder && (
+          <div style={{ gridColumn: '1 / -1' }}>
+            <Field label="New folder (--new-folder)" hint={`Made on this computer only when you bring the work back, under ${config?.remote?.folders || '~/cactus-remote'} (remote.folders). Letters, digits, '.', '_' and '-'.`}>
+              {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={newFolder} placeholder={`${template || config?.remote?.template || 'session'}-fix`}
+                onChange={(e) => setNewFolder(e.target.value.replace(/[^A-Za-z0-9._-]/g, ''))} />}
+            </Field>
+          </div>
+        )}
+        {!(remote && onNewFolder) && <div style={{ gridColumn: '1 / -1' }}>
           <Field label="Workspace directory" hint="The project folder opened in the container. A directory that does not exist yet is created after you confirm.">
             {(id) => <>
               <PathInput id={id} value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
@@ -507,7 +555,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               )}
             </>}
           </Field>
-        </div>
+        </div>}
 
         {orgs && orgs.orgs.length > 0 && (
           <div style={{ gridColumn: '1 / -1' }}>
@@ -607,41 +655,34 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </Field>
         </div>
         <div style={{ gridColumn: '1 / -1' }}>
-          <Field label="Where it runs" hint={config?.remote?.profile
-            ? 'A remote instance keeps working while this computer is off: you follow it from your mobile device, and bring its work back with Bring back.'
-            : 'Remote instances need remote.profile and remote.subnet, in Settings › Remote.'}>
-            {() => (
-              <div>
-                <label style={{ ...s.row, gap: 8, marginBottom: 4, cursor: 'pointer' }}>
-                  <input type="radio" name="where" checked={!remote} onChange={() => { setRemote(false); setPlan(null); }} />
-                  <span>This computer, in the editor</span>
-                </label>
-                <label style={{ ...s.row, gap: 8, cursor: config?.remote?.profile ? 'pointer' : 'not-allowed', opacity: config?.remote?.profile ? 1 : 0.55 }}>
-                  <input type="radio" name="where" checked={remote} disabled={!config?.remote?.profile}
-                    onChange={() => { setRemote(true); setPlan(null); }} />
-                  <span>A remote instance (experimental){config?.remote?.profile ? <> (profile <code style={s.mono}>{config.remote.profile}</code>)</> : ''}</span>
-                </label>
-              </div>
-            )}
-          </Field>
+          {remote && templates.length > 0 && (
+            <Field label="Template (--template)" hint={chosenTemplate?.description || (onNewFolder
+              ? "remote.templates: the repositories cloned into the new folder on the instance, the image, the tools, a setup command."
+              : 'remote.templates: its image, tools, setup command and instructions; its repositories are cloned only into a new folder.')}>
+              {(id) => (
+                <DefaultSelect id={id} value={template} onChange={setTemplate} configValue={config?.remote?.template ?? null}
+                  configLabel="none" options={templates.map((name) => ({ value: name, label: name }))} />
+              )}
+            </Field>
+          )}
           {remote && (
-            <Field label="Task (--task)" hint="The agent's first instruction. It works on it with no editor; its replies come to your mobile device, where you give it the next one.">
+            <Field label="Task (--task)" hint={`The agent's first instruction. It works on it with no editor; its replies come to your mobile device, where you give it the next one.${chosenTemplate?.task ? ' Empty: the template\'s task.' : ''}`}>
               {(id) => (
                 <textarea id={id} style={{ ...s.input, minHeight: 90, resize: 'vertical' }} value={task}
-                  placeholder="Fix the failing tests in api/, then sum up what you changed in NOTES.md" onChange={(e) => setTask(e.target.value)} />
+                  placeholder={chosenTemplate?.task || 'Fix the failing tests in api/, then sum up what you changed in NOTES.md'} onChange={(e) => setTask(e.target.value)} />
               )}
             </Field>
           )}
           {remote && (
             <div style={{ marginBottom: 12 }}>
-              <Button kind="outline" small disabled={planning || !options.workspace} onClick={() => checkPlan(false)}>
+              <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
                 {planning ? 'Checking…' : 'Check what is sent'}
               </Button>
               {plan && (
                 <div style={{ ...styles.note, marginTop: 8 }}>
                   {plan.lines.map((line) => <div key={line}>{line}</div>)}
                   <div style={{ marginTop: 6 }}>
-                    {plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'
+                    {onNewFolder ? 'The folder:' : plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'
                       : 'Not a git repository: cactus keeps a shadow repository for it, and the folder gets no .git:'}
                   </div>
                   {plan.folder.map((line) => <div key={line}>• {line}</div>)}
@@ -985,7 +1026,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <Button onClick={copyCommand} title="Copy the command">{copied ? 'Copied' : 'Copy'}</Button>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
-          <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (remote && (!task.trim() || !plan))}
+          <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan)) || (remote && onNewFolder && !newFolder.trim())}
             title={remote && !plan ? 'Check what is sent first' : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
             {submitting ? 'Starting…' : remote ? 'Start on the remote instance' : (submitLabel || 'Start session')}
           </Button>

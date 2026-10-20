@@ -721,9 +721,14 @@ class RemoteHost:
         """The host's git for a clone: no hooks or local transports; a token for the host only when one was sent."""
         safety = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
                   "-c", "credential.helper="]
+        import fnmatch
+
         host = url.split("/", 3)[2].lower()
+        repo = url.split("/", 3)[3].removesuffix(".git").strip("/") if url.count("/") >= 3 else ""
         for credential in self.config.git.credentials:
-            if credential.host.lower() == host and Path(credential.token_file).is_file():
+            # The token goes where git.credentials allows it: its host, and a repository its remotes name.
+            allowed = any(fnmatch.fnmatchcase(repo, pattern) for pattern in credential.remotes or ["*"])
+            if credential.host.lower() == host and allowed and Path(credential.token_file).is_file():
                 helper = (f"!f() {{ test \"$1\" = get || exit 0; echo username={credential.username}; "
                           f"printf 'password=%s\\n' \"$(cat {shlex.quote(str(credential.token_file))})\"; }}; f")
                 safety += ["-c", f"credential.https://{host}.helper={helper}"]
@@ -849,14 +854,14 @@ class RemoteHost:
         from .session import Session
         from .sshremote import start_container
 
+        if self.data.get("continued"):
+            self.carry_on()  # before the first state write: it reads what the earlier run left there
         self.write_state("starting")
         self.write_aws_config()
         self.checkout()
         self.install_saved()
         self.install_logins()
         self.install_handoff()
-        if self.data.get("continued"):
-            self.carry_on()
         self.connect_channel()
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
@@ -1456,7 +1461,8 @@ class RemoteHost:
         if self.limit_scanner is not None:
             try:
                 hits = self.limit_scanner.update()
-            except OSError:
+            except Exception as e:  # the transcript is the container's writing: it never ends the session
+                print(f"limits: {type(e).__name__}: {e}", flush=True)
                 hits = []
             found = hits[-1] if hits else None
         said = text_hit(self.agent, turn.reply or turn.detail, self.thread_id, zone=self.zone)
@@ -1473,8 +1479,8 @@ class RemoteHost:
         self._last_limit_scan = time.monotonic()
         try:
             self.limit_scanner.update()  # read, so a later turn's check sees only what is new
-        except OSError:
-            pass
+        except Exception as e:  # the transcript is the container's writing: it never ends the session
+            print(f"limits: {type(e).__name__}: {e}", flush=True)
 
     def on_limit(self, hit: Any) -> None:
         """
@@ -1855,7 +1861,8 @@ class RemoteHost:
         # session bot's token, after which this chat can no longer be written.
         _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
                                    + ("Its work is on its way to your computer." if not shutdown else
-                                      "Its work waits on the instance, stopped: Bring back from your computer.")))
+                                      "Its work waits on the instance, stopped: Bring back from your computer, "
+                                      "or Continue to carry it on there.")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                                           last_reply=self.last_reply[:4000]))

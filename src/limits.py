@@ -134,6 +134,16 @@ def _iso(moment: Optional[datetime]) -> Optional[str]:
     return moment.astimezone(timezone.utc).isoformat(timespec="seconds") if moment else None
 
 
+def _from_epoch(value: Any) -> Optional[datetime]:
+    """Epoch seconds the container wrote, as a time; None for what is not one (huge, NaN, a boolean)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc)
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
 def _believable(moment: Optional[datetime], now: datetime) -> Optional[datetime]:
     """A reset time as a time, or None when it is not one the plan would give (far past, far future)."""
     if moment is None:
@@ -172,7 +182,7 @@ def reset_from_text(text: str, now: Optional[datetime] = None, zone: Any = None)
     text = text or ""
     epoch = _EPOCH_SUFFIX.search(text)
     if epoch:
-        return _believable(datetime.fromtimestamp(int(epoch.group(1)), timezone.utc), now)
+        return _believable(_from_epoch(int(epoch.group(1))), now)
     found = _CLAUDE_RESET.search(text)
     if found:
         month, day, hour, minute, ampm, zone_name = found.groups()
@@ -243,10 +253,7 @@ def claude_hit(record: dict[str, Any], now: Optional[datetime] = None, zone: Any
     if record.get("error") == "rate_limit" and not quota and not looks_like_limit(text):
         return None  # a 429 the agent retries by itself (the API's own throttling), not the plan's limit
     now = now or _now()
-    resets = None
-    epoch = quota.get("resetsAt")
-    if isinstance(epoch, (int, float)) and not isinstance(epoch, bool):
-        resets = _believable(datetime.fromtimestamp(epoch, timezone.utc), now)
+    resets = _believable(_from_epoch(quota.get("resetsAt")), now)
     resets = resets or reset_from_text(text, now, zone)
     session = record.get("sessionId")
     return LimitHit(agent="claude-code", resets_at=resets, kind=_kind_of(text, quota.get("rateLimitType")),
@@ -274,13 +281,11 @@ def codex_window_reset(record: dict[str, Any], now: Optional[datetime] = None) -
         used = window.get("used_percent")
         if not isinstance(used, (int, float)) or isinstance(used, bool) or used < 100:
             continue
-        at = window.get("resets_at")
-        if isinstance(at, (int, float)) and not isinstance(at, bool):
-            moment = _believable(datetime.fromtimestamp(at, timezone.utc), now)
-        elif isinstance(window.get("resets_in_seconds"), (int, float)):
-            moment = _believable(_record_time(record, now) + timedelta(seconds=window["resets_in_seconds"]), now)
-        else:
-            moment = None
+        moment = _believable(_from_epoch(window.get("resets_at")), now)
+        seconds = window.get("resets_in_seconds")
+        if moment is None and isinstance(seconds, (int, float)) and not isinstance(seconds, bool) \
+                and 0 <= seconds <= RESUME_HORIZON.total_seconds():
+            moment = _believable(_record_time(record, now) + timedelta(seconds=seconds), now)
         if moment:
             found.append(moment)
     return max(found) if found else None
@@ -351,6 +356,8 @@ class LimitScanner:
         self.zone = zone
         self._files: dict[tuple[str, str], _File] = {}
         self._seen: set[str] = set()
+        # When each limit was last met: a retry in the editor meets the same one again, and is no going on.
+        self.last_met: dict[str, datetime] = {}
         # When each agent's conversation last went on (a prompt, a reply), to tell a resume no longer needed.
         self.activity: dict[str, datetime] = {}
 
@@ -370,6 +377,8 @@ class LimitScanner:
                         hits += self._read(root, rel, state, agent, now)
         fresh = []
         for hit in hits:
+            if hit.seen_at > self.last_met.get(hit.key, hit.seen_at - timedelta(seconds=1)):
+                self.last_met[hit.key] = hit.seen_at
             if hit.key not in self._seen:
                 self._seen.add(hit.key)
                 fresh.append(hit)
@@ -434,7 +443,7 @@ def parse_when(text: str, now: Optional[datetime] = None, zone: Any = None) -> d
     otherwise, or for one beyond RESUME_HORIZON.
     """
     now = now or _now()
-    zone = zone or datetime.now().astimezone().tzinfo
+    zone = zone or local_tz()
     text = (text or "").strip().lower()
     if text == "now":
         return now
@@ -462,6 +471,13 @@ def parse_when(text: str, now: Optional[datetime] = None, zone: Any = None) -> d
     if moment > now + RESUME_HORIZON:
         raise ValueError(f"{text}: more than {RESUME_HORIZON.days} days away")
     return max(moment, now)
+
+
+def local_tz() -> Any:
+    """This computer's zone by its name (so a time across a change of summer time is right), else its offset now."""
+    from .remote import local_zone
+
+    return _zone(local_zone()) or datetime.now().astimezone().tzinfo
 
 
 def hhmm(moment: datetime, zone: Any = None) -> str:
@@ -597,7 +613,7 @@ class LimitWatch:
         with self._lock:
             due = self.resume_at is not None and now >= self.resume_at
             hit = self.hit
-        if self.resume_at and hit and self.scanner.went_on_since(hit.agent, hit.seen_at):
+        if self.resume_at and hit and self.scanner.went_on_since(hit.agent, self.scanner.last_met.get(hit.key, hit.seen_at)):
             self.cancel("activity", detail="the conversation went on in the editor before the resume")
             return
         if due:
@@ -675,10 +691,16 @@ class LimitWatch:
             self._ended(False, "the session's container is not running" if not container else
                         f"{agent or 'this AI'} cannot be resumed by cactus")
             return
+        binary = agent_binary(container, agent, self.run)
+        if binary is None:
+            self._ended(False, f"{_title(agent)}'s CLI is not in the container: set agent_cli: true, or open the "
+                               f"session's editor once (its extension brings one)")
+            return
         message = self.config.message or DEFAULT_MESSAGE
         permissions = "all" if self.config.permissions == "all" else "edits"
         command = agent_command(agent, container, f"/workspaces/{Path(self.session.folder).name}",
                                 hit.thread_id if hit else None, permissions, self.session.config.models.get(agent))
+        command[command.index(container) + 1] = binary
         if not hit or not hit.thread_id:
             # No conversation to name: the folder's latest one.
             command = command + ["--continue"] if agent == "claude-code" else command[:-1] + ["resume", "--last", "-"]
@@ -710,6 +732,35 @@ class LimitWatch:
             atomic_write(self.path, data, 0o600)
         except OSError:
             pass
+
+
+# Where an agent's CLI is in a local session's container: on the PATH with agent_cli, else the one its editor
+# extension brings (VS Code's or Cursor's server, the newest version). A fixed script: nothing of the session's in it.
+_CLI_SEARCH = {
+    "claude-code": ("command -v claude || ls -d $HOME/.vscode-server/extensions/anthropic.claude-code-*/resources/"
+                    "native-binary/claude $HOME/.cursor-server/extensions/anthropic.claude-code-*/resources/"
+                    "native-binary/claude 2>/dev/null | sort -V | tail -n 1"),
+    "codex": ("command -v codex || ls -d $HOME/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "
+              "$HOME/.cursor-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -n 1"),
+}
+_CLI_PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,400}$")
+
+
+def agent_binary(container: str, agent: str, run: Optional[Callable[..., Any]] = None) -> Optional[str]:
+    """The agent's CLI in the container (an absolute path the container named, checked to be one), or None."""
+    import subprocess
+
+    script = _CLI_SEARCH.get(agent)
+    if script is None:
+        return None
+    try:
+        result = (run or subprocess.run)(["docker", "exec", "-u", "vscode", "-e", "HOME=/home/vscode", container,
+                                          "sh", "-c", script], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    found = (result.stdout or b"").decode("utf-8", errors="replace").strip().splitlines()
+    path = found[-1].strip() if found else ""
+    return path if result.returncode == 0 and _CLI_PATH.match(path) and ".." not in path.split("/") else None
 
 
 def _title(agent: str) -> str:

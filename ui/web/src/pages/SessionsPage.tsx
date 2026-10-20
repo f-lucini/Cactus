@@ -6,8 +6,9 @@
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
-import type { BudgetUsage, PermissionAction, PermissionStatement, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
-import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, baseName, colors, formatDate, s } from '../ui';
+import type { BudgetUsage, PermissionAction, PermissionStatement, ResumeState, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
+import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, Pill, baseName, colors, formatDate, s, shortTime, type Tone } from '../ui';
+import { WhenPicker } from '../components/WhenPicker';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { RemoteSessions } from '../components/RemoteSessions';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
@@ -28,7 +29,10 @@ export function SessionsPage() {
   const [selectedDetail, setSelectedDetail] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
+  // The start form, and where it starts: here, or (the Remote session button) on an instance.
+  const [showForm, setShowForm] = useState<false | 'local' | 'remote'>(false);
+  const [remoteReady, setRemoteReady] = useState(false);
+  useEffect(() => { api.getConfig().then((c) => setRemoteReady(!!c.remote?.profile)).catch(() => undefined); }, []);
   const [restarting, setRestarting] = useState<string | null>(null);
   // A finished session whose workspace is gone: asked before it is recreated
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
@@ -146,13 +150,24 @@ export function SessionsPage() {
   return (
     <div>
       <PageHeader title="Sessions" subtitle="One agent, one workspace, only the AWS access you chose.">
-        <Button kind={showForm ? 'secondary' : 'primary'} onClick={() => setShowForm((v) => !v)}>
-          {showForm ? 'Hide form' : <><IconPlus />New session</>}
-        </Button>
+        {showForm ? (
+          <Button onClick={() => setShowForm(false)}>Hide form</Button>
+        ) : (
+          <>
+            {remoteReady && (
+              <Button kind="outline" onClick={() => setShowForm('remote')} title="On an EC2 instance: the agent goes on while this computer is off">
+                <IconPlus />Remote session
+              </Button>
+            )}
+            <Button kind="primary" onClick={() => setShowForm('local')}><IconPlus />New session</Button>
+          </>
+        )}
       </PageHeader>
 
       {showForm && (
         <NewSessionForm
+          key={showForm}
+          initialOptions={showForm === 'remote' ? { remote: true } : undefined}
           onStarted={(id) => {
             loadSessions();
             setSelectedId(id);
@@ -423,6 +438,9 @@ function SessionDetailView({
             <Row label="AWS"><span style={{ color: colors.danger }}>credentials revoked (container still running)</span></Row>
           )}
           {detail.budget && <BudgetRows budget={detail.budget} />}
+          {detail.resume && detail.resume.status !== 'idle' && (
+            <Row label="Usage limit"><ResumeRow sessionId={detail.session_id} resume={detail.resume} running={!finished} /></Row>
+          )}
           {detail.error && <Row label="Error"><span style={{ color: colors.danger }}>{detail.error}</span></Row>}
           {detail.start_time && <Row label="Started">{formatDate(detail.start_time)}</Row>}
           {detail.end_time && <Row label="Ended">{formatDate(detail.end_time)}</Row>}
@@ -497,6 +515,57 @@ function SessionDetailView({
             ))}
           </ul>
         </>
+      )}
+    </div>
+  );
+}
+
+const RESUME_STATES: Record<ResumeState['status'], [string, Tone]> = {
+  idle: ['', 'neutral'], waiting: ['waiting for you', 'warning'], scheduled: ['resume set', 'info'],
+  resuming: ['resuming', 'info'], resumed: ['resumed', 'success'], failed: ['resume failed', 'danger'],
+  cancelled: ['cancelled', 'neutral'],
+};
+
+/** The agent's usage limit in a running session, and its resume: set it, move it, cancel it (src/limits.py). */
+function ResumeRow({ sessionId, resume, running }: { sessionId: string; resume: ResumeState; running: boolean }) {
+  const [picking, setPicking] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [label, tone] = RESUME_STATES[resume.status] ?? [resume.status, 'neutral'];
+  const resets = resume.limit?.resets_at;
+  const send = async (action: 'schedule' | 'now' | 'cancel', at?: string | null) => {
+    setError(null);
+    try {
+      const outcome = await api.resumeSession(sessionId, action, at);
+      setNote(action === 'cancel' ? 'Cancelling…' : action === 'now' ? 'Resuming now…' : `Resumes at ${outcome.local}.`);
+      setPicking(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div>
+      <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
+        <Pill tone={tone}>{label}</Pill>
+        {resume.limit && <span>{resume.limit.kind} limit{resets ? `, resets ${shortTime(resets)}` : ''}</span>}
+        {resume.status === 'scheduled' && resume.at && <span>· resumes at <b>{shortTime(resume.at)}</b> ({resume.by})</span>}
+      </div>
+      {resume.detail && <div style={s.muted}>{resume.detail}</div>}
+      {note && <div style={{ ...s.muted, color: colors.info }}>{note}</div>}
+      {error && <div style={{ ...s.muted, color: colors.danger }}>{error}</div>}
+      {running && (
+        <div style={{ ...s.row, flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+          {resume.status === 'waiting' && resets && (
+            <Button small kind="primary" onClick={() => void send('schedule')}>Resume when it resets</Button>
+          )}
+          <Button small onClick={() => setPicking(true)}>{resume.status === 'scheduled' ? 'Move…' : 'Resume at…'}</Button>
+          {resume.status === 'scheduled' && <Button small kind="danger" onClick={() => void send('cancel')}>Cancel resume</Button>}
+        </div>
+      )}
+      {picking && (
+        <WhenPicker title="Resume the agent" suggested={resets ? new Date(new Date(resets).getTime() + 120000).toISOString() : null}
+          suggestedLabel="When the limit resets" confirmLabel={(when) => `Resume ${when}`} error={error}
+          onConfirm={(choice) => void send(choice.at === null ? 'now' : 'schedule', choice.at)} onClose={() => setPicking(false)} />
       )}
     </div>
   );

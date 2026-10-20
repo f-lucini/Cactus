@@ -1,22 +1,26 @@
 /**
  * The remote sessions of this computer (src/remote.py): what each one's
- * instance is doing, and bringing its work back. A start, a fetch and a
- * termination take minutes, so each runs on the server as a job, and the list
- * shows what the job said, as `cactus start --remote` or `cactus stop`
- * prints it.
+ * instance is doing, carrying it on, and bringing its work back. A start, a
+ * continuation, a fetch and a termination take minutes, so each runs on the
+ * server as a job, and the card shows what the job said, as `cactus start
+ * --remote`, `cactus continue` or `cactus stop` prints it.
  *
- * Each card offers the one step its state calls for: a session still running
- * is stopped and brought back in one go; one that ended (its instance
- * stopped) is brought back; one brought back is applied, then terminated.
- * Terminating work that was never brought back asks first.
+ * Each card says its state first (a pill and the colour of its edge), then
+ * offers the steps that state allows: a session still running is stopped and
+ * brought back in one go; one whose run ended (its instance stopped, its work
+ * and the agent's conversation on it) is continued there, now or at a time
+ * (src/schedule.py runs it on this computer), or brought back; one brought
+ * back is applied, then terminated. Terminating work that was never brought
+ * back asks first.
  */
 
 import { useCallback, useEffect, useState } from 'react';
 
 import * as api from '../api';
 import { RemoteCleanup } from './RemoteCleanup';
-import type { RemoteRow } from '../types';
-import { Button, GroupLabel, Modal, baseName, colors, formatDate, s } from '../ui';
+import { WhenPicker } from './WhenPicker';
+import type { RemoteRow, ScheduleJob } from '../types';
+import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
 
 interface Fetched {
   status?: string;
@@ -32,28 +36,56 @@ interface Fetched {
   message?: string;
 }
 
+/** Where a session and its work are now, as a pill, its tone and a line. */
+function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; line: string } {
+  const job = row.job;
+  const open = row.status === 'launching' || row.status === 'launched';
+  const live = row.instance_state;
+  if (job?.running) {
+    const doing = { start: 'starting', fetch: 'bringing back', destroy: 'terminating', continue: 'continuing' }[job.action] ?? job.action;
+    return { label: doing, tone: 'info', live: true, line: `${doing[0].toUpperCase()}${doing.slice(1)}: some minutes.` };
+  }
+  if (row.status === 'launching') return { label: 'starting', tone: 'info', live: true, line: 'The instance is starting.' };
+  if (row.status === 'failed') return { label: 'failed', tone: 'danger', line: row.error || 'The start failed.' };
+  if (open && live === 'running') return { label: 'running', tone: 'success', live: true, line: 'The agent works on its instance; answer it in its chat.' };
+  if (open && row.scheduled) return { label: `continues ${shortTime(row.scheduled.at)}`, tone: 'info', line: 'Its run ended; it is scheduled to carry on.' };
+  if (open && (live === 'stopped' || live === 'stopping')) return { label: 'stopped', tone: 'warning', line: 'Its run ended: its work and the conversation wait on the stopped instance (only its disk is billed).' };
+  if (open) return { label: 'on its instance', tone: 'warning', line: 'Its work is on its instance (its state is unknown: sign in to AWS to see it).' };
+  if (row.status === 'fetched') return { label: 'brought back', tone: 'neutral', line: live === 'stopped' ? 'Its instance is stopped; its disk is kept until you terminate it.' : 'Its work is on this computer.' };
+  return { label: row.status, tone: 'neutral', line: '' };
+}
+
 export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
   const [rows, setRows] = useState<RemoteRow[]>([]);
+  const [jobs, setJobs] = useState<ScheduleJob[]>([]);
+  const [runner, setRunner] = useState<{ running: boolean; here: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applied, setApplied] = useState<Record<string, string>>({});
   // Asked before an action that cannot be undone or stops the agent: the row, and which action.
   const [asking, setAsking] = useState<{ row: RemoteRow; action: 'stop' | 'terminate' } | null>(null);
+  const [continuing, setContinuing] = useState<RemoteRow | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setRows(await api.getRemoteSessions());
+      const [list, schedule] = await Promise.all([api.getRemoteSessions(), api.getSchedule().catch(() => null)]);
+      setRows(list);
+      if (schedule) {
+        setJobs(schedule.jobs);
+        setRunner(schedule.runner);
+      }
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to list the remote sessions');
     }
   }, []);
 
-  const busy = rows.some((r) => r.job?.running);
+  const working = rows.some((r) => r.job?.running);
   useEffect(() => { void load(); }, [load, refreshKey]);
   useEffect(() => {
-    const timer = window.setInterval(() => { void load(); }, busy ? 3000 : 15000);
+    const timer = window.setInterval(() => { void load(); }, working ? 3000 : 15000);
     return () => window.clearInterval(timer);
-  }, [load, busy]);
+  }, [load, working]);
 
   const act = async (what: () => Promise<unknown>) => {
     setError(null);
@@ -67,98 +99,159 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
 
   const shown = rows.filter((r) => r.status !== 'destroyed' || r.job?.running);
   if (shown.length === 0 && !error) return null;
+  const counts = {
+    running: shown.filter((r) => stateOf(r).label === 'running').length,
+    waiting: shown.filter((r) => ['stopped', 'on its instance'].includes(stateOf(r).label) || r.scheduled).length,
+  };
+  const scheduled = jobs.filter((j) => j.status === 'scheduled');
+  // The last outcome of a session's scheduled continuation, when it did not run: worth a line on its card.
+  const lastMiss = (id: string) => jobs.filter((j) => j.target === id && (j.status === 'failed' || j.status === 'missed'))
+    .sort((a, b) => (a.finished < b.finished ? 1 : -1))[0];
 
   return (
-    <div style={{ marginBottom: 16 }}>
-      <div style={{ ...s.row, justifyContent: 'space-between' }}>
-        <GroupLabel hint="on an EC2 instance; bring the work back when you are here">Remote</GroupLabel>
-        <RemoteCleanup label="Clean up the account…" />
+    <section aria-labelledby="remote-title" style={{ marginBottom: 20 }}>
+      <div style={{ ...s.row, justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10 }}>
+        <div style={{ ...s.row, gap: 10, flexWrap: 'wrap' }}>
+          <h3 id="remote-title" style={{ ...s.h3, margin: 0 }}>Remote</h3>
+          {counts.running > 0 && <Pill tone="success" live>{counts.running} running</Pill>}
+          {counts.waiting > 0 && <Pill tone="warning">{counts.waiting} with work on their instance</Pill>}
+          {scheduled.length > 0 && <Pill tone="info">{scheduled.length} scheduled</Pill>}
+        </div>
+        <div style={{ ...s.row, gap: 8 }}>
+          {scheduled.length > 0 && runner && !runner.running && (
+            <span style={{ fontSize: 12.5, color: colors.warning }} title="The Web UI's server (cactus-ui), or cactus schedule run, runs the schedule">
+              No cactus process runs the schedule now
+            </span>
+          )}
+          <RemoteCleanup label="Clean up the account…" />
+        </div>
       </div>
       {error && <div style={s.error}>{error}</div>}
-      {shown.map((row) => {
-        const job = row.job;
-        const result = (job && !job.running && job.action === 'fetch' ? job.result : null) as Fetched | null;
-        const open = row.status === 'launching' || row.status === 'launched';
-        const live = row.instance_state;
-        // What the user reads: where the session and its work are now.
-        const where = job?.running ? `${job.action === 'start' ? 'starting' : job.action === 'fetch' ? 'bringing back' : 'terminating'}…`
-          : row.status === 'launching' ? 'starting'
-          : open && live === 'running' ? 'running on its instance'
-          : open && (live === 'stopped' || live === 'stopping') ? 'ended: its work waits on the stopped instance'
-          : open ? 'on its instance'
-          : row.status === 'fetched' ? `brought back${live === 'stopped' ? '; instance stopped, its disk kept until you terminate it' : ''}`
-          : row.status;
-        return (
-          <div key={row.id} style={{ ...s.card, padding: '12px 14px', marginBottom: 8 }}>
-            <div style={{ ...s.row, justifyContent: 'space-between', flexWrap: 'wrap' }}>
-              <div>
-                <strong>{baseName(row.workspace) || row.id}</strong>{' '}
-                <span style={{ fontSize: 12, color: colors.muted }}>
-                  {where}{row.instance_id ? ` · ${row.instance_id}` : ''}
-                  {row.launched_at ? ` · started ${formatDate(row.launched_at)}` : ''}
-                </span>
-                {row.task && <div style={{ ...s.hint, marginTop: 2 }}>Task: {row.task}</div>}
+      <div className="remote-grid">
+        {shown.map((row) => {
+          const job = row.job;
+          const result = (job && !job.running && job.action === 'fetch' ? job.result : null) as Fetched | null;
+          const open = row.status === 'launching' || row.status === 'launched';
+          const live = row.instance_state;
+          const state = stateOf(row);
+          const miss = open ? lastMiss(row.id) : undefined;
+          return (
+            <article key={row.id} data-testid="remote-card" aria-label={`Remote session ${baseName(row.workspace) || row.id}`}
+              style={{ ...s.card, margin: 0, padding: '12px 14px', borderLeft: `3px solid ${toneColor(state.tone)}`, minWidth: 0 }}>
+              <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
+                <strong style={{ fontSize: 15 }}>{baseName(row.workspace) || row.id}</strong>
+                <Pill tone={state.tone} live={state.live}>{state.label}</Pill>
+                {row.template && <Pill tone="neutral" title="remote.templates">{row.template}</Pill>}
+                {row.new_folder && <Pill tone="neutral" title="Its folder is made on this computer when the work comes back">new folder</Pill>}
+                {(row.runs ?? 1) > 1 && <Pill tone="neutral">run {row.runs}</Pill>}
               </div>
-              <div style={s.row}>
-                {open && row.instance_id && live === 'running' && (
-                  <Button kind="primary" small disabled={job?.running} onClick={() => setAsking({ row, action: 'stop' })}>
-                    Stop and bring back
-                  </Button>
-                )}
-                {open && row.instance_id && live !== 'running' && (
-                  <Button kind="primary" small disabled={job?.running} onClick={() => act(() => api.fetchRemote(row.id))}>
-                    Bring back
-                  </Button>
-                )}
-                {row.status !== 'destroyed' && row.instance_id && (
-                  <Button kind="danger" small disabled={job?.running} onClick={() => {
-                    if (open) setAsking({ row, action: 'terminate' });
-                    else if (window.confirm(`Terminate ${row.instance_id}? Its disk is deleted with it.`)) void act(() => api.destroyRemote(row.id));
-                  }}>Terminate</Button>
-                )}
+              <div style={{ ...s.hint, marginTop: 4 }}>{state.line}</div>
+              {row.task && <div style={{ fontSize: 12.5, marginTop: 6, color: colors.text, overflowWrap: 'anywhere' }}>{row.task}</div>}
+              <div style={{ fontSize: 12, color: colors.faint, marginTop: 4 }}>
+                {row.instance_id ?? row.id}{row.launched_at ? ` · started ${formatDate(row.launched_at)}` : ''}
+                {open && row.ends_by && live === 'running' ? ` · ends by ${shortTime(row.ends_by)}` : ''}
               </div>
-            </div>
-            {job && (job.running || job.error || job.lines.length > 0) && (
-              <pre style={{ ...s.pre, maxHeight: 160, overflow: 'auto', marginTop: 8, fontSize: 11.5 }}>
-                {job.lines.slice(-12).join('\n')}{job.running ? '\n…' : ''}
-              </pre>
-            )}
-            {job?.error && <div style={{ ...s.hint, color: colors.danger }}>{job.error}</div>}
-            {result?.still_running && (
-              <div style={{ ...s.row, marginTop: 8 }}>
-                <span style={s.hint}>The session is still running on the instance.</span>
-                <Button kind="outline" small onClick={() => act(() => api.fetchRemote(row.id, true))}>Stop it and bring it back</Button>
+              {miss && !row.scheduled && (
+                <div style={{ fontSize: 12.5, marginTop: 6, color: colors.warning }}>
+                  Its scheduled continuation {miss.status === 'missed' ? 'was missed' : 'failed'}: {miss.detail}
+                </div>
+              )}
+              <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginTop: 10, paddingTop: 10,
+                borderTop: `1px solid ${colors.border}` }}>
+                <div style={{ ...s.row, gap: 4, fontSize: 12.5, minWidth: 0 }}>
+                  {row.scheduled && (
+                    <>
+                      <span style={{ color: colors.info }}>Continues at {shortTime(row.scheduled.at)} (set from {row.scheduled.by})</span>
+                      <Button kind="link" small onClick={() => act(() => api.cancelScheduled(row.scheduled!.id))}>Cancel</Button>
+                    </>
+                  )}
+                </div>
+                <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' }}>
+                  {open && row.instance_id && live === 'running' && (
+                    <Button kind="primary" small disabled={job?.running} onClick={() => setAsking({ row, action: 'stop' })}>
+                      Stop and bring back
+                    </Button>
+                  )}
+                  {open && row.instance_id && live !== 'running' && (
+                    <>
+                      <Button kind="primary" small disabled={job?.running} onClick={() => setContinuing(row)}
+                        title="Start its instance again and carry the agent's conversation on, now or at a time">Continue…</Button>
+                      <Button small disabled={job?.running} onClick={() => act(() => api.fetchRemote(row.id))}>Bring back</Button>
+                    </>
+                  )}
+                  {row.status !== 'destroyed' && row.instance_id && (
+                    <Button kind="danger" small disabled={job?.running} onClick={() => {
+                      if (open) setAsking({ row, action: 'terminate' });
+                      else if (window.confirm(`Terminate ${row.instance_id}? Its disk is deleted with it.`)) void act(() => api.destroyRemote(row.id));
+                    }}>Terminate</Button>
+                  )}
+                </div>
               </div>
-            )}
-            {result && !result.still_running && (
-              <div style={{ marginTop: 8 }}>
-                {result.log_tail && <pre style={{ ...s.pre, fontSize: 11.5 }}>{result.log_tail}</pre>}
-                {!result.ref && <div style={s.hint}>No result to bring back: the session did not get as far as its end.</div>}
-                {result.ref && (result.changes?.length ?? 0) === 0 && <div style={s.hint}>The agent changed no file.</div>}
-                {result.ref && (result.changes?.length ?? 0) > 0 && (
-                  <>
-                    <div style={s.hint}>The agent's changes ({result.changes?.length} files):</div>
-                    <pre style={{ ...s.pre, maxHeight: 200, overflow: 'auto', fontSize: 11.5 }}>{result.stat}</pre>
-                    {(result.symlinks?.length ?? 0) > 0 && <div style={s.hint}>Symbolic links among them: {result.symlinks?.join(', ')}</div>}
-                    {(result.left_out?.length ?? 0) > 0 && <div style={s.hint}>Not brought back (secrets, large files): {result.left_out?.join(', ')}</div>}
-                    {applied[row.id] ? (
-                      <div style={{ ...s.hint, color: colors.success }}>{applied[row.id]}</div>
-                    ) : (
-                      <Button kind="primary" small style={{ marginTop: 6 }} onClick={() => act(async () => {
-                        const outcome = await api.applyRemote(row.id);
-                        setApplied((a) => ({ ...a, [row.id]: outcome.elsewhere
-                          ? `You changed some of the same files since the start: the whole result is in ${outcome.elsewhere}, your folder is untouched.`
-                          : `Applied: ${outcome.written.length} written, ${outcome.deleted.length} deleted.` }));
-                      })}>Apply to {baseName(row.workspace)}</Button>
-                    )}
-                  </>
-                )}
-                {result.session_id && <div style={s.hint}>Its records are in Reports (session {result.session_id}).</div>}
-              </div>
-            )}
-          </div>
-        );
-      })}
+              {job && (job.running || job.error || job.lines.length > 0) && (
+                <details open={job.running || !!job.error} style={{ marginTop: 8 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 12.5, color: colors.muted }}>
+                    {job.running ? 'What it is doing' : `What the ${job.action} said`}
+                  </summary>
+                  <pre style={{ ...s.pre, maxHeight: 160, overflow: 'auto', marginTop: 6, fontSize: 11.5 }}>
+                    {job.lines.slice(-12).join('\n')}{job.running ? '\n…' : ''}
+                  </pre>
+                </details>
+              )}
+              {job?.error && <div style={{ ...s.hint, color: colors.danger }}>{job.error}</div>}
+              {result?.still_running && (
+                <div style={{ ...s.row, marginTop: 8 }}>
+                  <span style={s.hint}>The session is still running on the instance.</span>
+                  <Button kind="outline" small onClick={() => act(() => api.fetchRemote(row.id, true))}>Stop it and bring it back</Button>
+                </div>
+              )}
+              {result && !result.still_running && (
+                <div style={{ marginTop: 8 }}>
+                  {result.log_tail && <pre style={{ ...s.pre, fontSize: 11.5 }}>{result.log_tail}</pre>}
+                  {!result.ref && <div style={s.hint}>No result to bring back: the session did not get as far as its end.</div>}
+                  {result.ref && (result.changes?.length ?? 0) === 0 && <div style={s.hint}>The agent changed no file.</div>}
+                  {result.ref && (result.changes?.length ?? 0) > 0 && (
+                    <>
+                      <div style={s.hint}>The agent's changes ({result.changes?.length} files):</div>
+                      <pre style={{ ...s.pre, maxHeight: 200, overflow: 'auto', fontSize: 11.5 }}>{result.stat}</pre>
+                      {(result.symlinks?.length ?? 0) > 0 && <div style={s.hint}>Symbolic links among them: {result.symlinks?.join(', ')}</div>}
+                      {(result.left_out?.length ?? 0) > 0 && <div style={s.hint}>Not brought back (secrets, large files): {result.left_out?.join(', ')}</div>}
+                      {applied[row.id] ? (
+                        <div style={{ ...s.hint, color: colors.success }}>{applied[row.id]}</div>
+                      ) : (
+                        <Button kind="primary" small style={{ marginTop: 6 }} onClick={() => act(async () => {
+                          const outcome = await api.applyRemote(row.id);
+                          setApplied((a) => ({ ...a, [row.id]: row.new_folder
+                            ? `Written to ${outcome.folder ?? row.workspace}.${outcome.notes?.length ? ` ${outcome.notes.join(' ')}` : ' Its repositories are cloned there: git status shows the agent\'s changes.'}`
+                            : outcome.elsewhere
+                            ? `You changed some of the same files since the start: the whole result is in ${outcome.elsewhere}, your folder is untouched.`
+                            : `Applied: ${outcome.written.length} written, ${outcome.deleted.length} deleted.` }));
+                        })}>{row.new_folder ? `Make ${baseName(row.workspace)} here` : `Apply to ${baseName(row.workspace)}`}</Button>
+                      )}
+                    </>
+                  )}
+                  {result.session_id && <div style={s.hint}>Its records are in Reports (session {result.session_id}).</div>}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+      {continuing && (
+        <WhenPicker
+          title={`Continue ${baseName(continuing.workspace) || continuing.id}`}
+          intro={<>Its instance starts again and is checked as Bring back checks it (the user data it was launched with, no other way in). It gets new temporary credentials and a new token for its bot, and the agent carries on the same conversation. A time is kept on this computer: this Web UI's server (cactus-ui) or <code style={s.mono}>cactus schedule run</code> must be running then.</>}
+          withTask taskPlaceholder="Leave empty: carry on where it left off (after a usage limit: resume.message)"
+          confirmLabel={(when) => (when === 'now' ? 'Continue now' : `Continue ${when}`)} busy={busy} error={error}
+          onConfirm={(choice) => {
+            setBusy(true);
+            void act(() => api.continueRemoteSession(continuing.id, choice.task, choice.at)).finally(() => {
+              setBusy(false);
+              setContinuing(null);
+            });
+          }}
+          onClose={() => setContinuing(null)}
+        />
+      )}
       {asking?.action === 'stop' && (
         <Modal title="Stop the session and bring its work back?" onClose={() => setAsking(null)} width={520}>
           <p style={{ fontSize: 14, marginBottom: 16 }}>
@@ -190,6 +283,6 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
           </div>
         </Modal>
       )}
-    </div>
+    </section>
   );
 }

@@ -53,7 +53,7 @@ Instances from the image still run their own user data (cloud-init goes off at t
 
 - **Clean up** finds what carries the `cactus:remote` tag, in the current profile's account and region only. It forgets a rule or key only once removed, and terminates no instance whose spot request it could not cancel. It keeps an instance with work not back, and the endpoint and groups of its VPC. The next session remakes what was removed: the endpoint in minutes, a key at once. It schedules a key's deletion at the minimum, seven days, and deletes its alias at once, so the next session makes a new key rather than adopt one in deletion. Nothing is removed until the user has seen the list and its costs.
 - **Stopping:** a session that ends by itself commits its work and stops the instance, leaving only the disk to pay. Stopped from the computer, the instance keeps running while the computer fetches the work through it, then the computer stops it. The fetch's own one-hour limit covers a computer that went away; it is set only once the fetch goes ahead, so a session left running keeps its own limits.
-- **Spot:** a persistent request that stops the instance when interrupted, so its disk and work stay. Only EC2 restarts it, when capacity returns; *Bring back* refuses until then. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
+- **Spot:** a persistent request that stops the instance when interrupted, so its disk and work stay. Only EC2 restarts it, when capacity returns; *Bring back* and *Continue* refuse until then. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
 - **Failed starts:** the time limit comes first in the user data; an instance that fails before anything was sent is terminated at once. A start killed on the computer is told by its lock: the next start, Clean up or the Web UI's remote list marks it failed and frees its bot, endpoint rule, NAT gateway and key.
 - **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule, so the containers never reach the instance's role.
 
@@ -124,6 +124,36 @@ The folder moves by git, through a shadow repository outside it, so any folder w
 
 To carry a local session on, the computer runs the plan's checks, asks, and only then stops it and sends its newest transcript. Only the workspace's latest session can be carried on. The containers open the folder at the same path on both machines, so the transcript has the same place in the agent's home and the first remote turn resumes it.
 
+## Templates and new folders
+
+A session on a new folder sends nothing of the computer's: its snapshot is an empty commit, and the folder exists on the computer only once the work is back.
+
+- **Repositories are cloned on the instance, outside the container,** by the host's git: no system or global configuration, no hooks, no submodules, HTTPS only, a `git.credentials` token only for its own host and the repositories its `remotes` name. Only the files go into the folder, as for any folder, so the agent never gets a `.git` to rewrite and a repository's hooks never run. The clones make the session's base snapshot: what comes back is the agent's work on them.
+- **Back on the computer,** each repository is cloned again with the user's own git, at the commit the instance cloned (hooks off, no local transports), and git writes the agent's changes over it, refusing a path through a symbolic link. The user reviews them as uncommitted changes of a repository they know. A clone that fails leaves the files without git, never a half-made repository.
+- **Images of the account's own only:** a template's `base` is Debian's public parameter, or an image checked at every start to be owned by the instances' account and of the instance's architecture. An image shared with the account or made public is refused whatever its id, as Set up's image is used only by the id the computer recorded. The first boot and the computer's check that no other way in is left apply to it as to Debian's.
+- **No repository in an image:** Set up's image for a template holds its base and tools images, nothing of the user's. An image outlives the sessions, under the account's EBS key: code or tokens baked in would outlive them too.
+- **The setup command** runs in the container, as the agent's user: no more reach than the agent. Its failure is told, not fatal.
+
+## Usage limits and carrying a session on
+
+### Waiting on the instance
+
+A remote session whose agent reaches its usage limit waits for the reset on its running instance, its idle end held, rather than stopping and starting again. The usual limit is a 5-hour window, so the wait costs a few hours of the instance at most. And the instance holds the session's secrets in memory only (credentials, tokens, the bot's token): a stop wipes them, and only the computer can send them again. Past `remote.max_hours` it does not wait: the time limit holds whatever happens, and the session ends as usual, to be carried on later.
+
+The limit is read from the journal's transcript copies, as for a local session ([Usage limits](overview.md#usage-limits)), and from the failed turn's own output for an agent whose transcript says nothing.
+
+### Carrying a session on
+
+A run that ended leaves its work and conversation on the stopped instance. Continuing it is a start without the folder: the computer starts the instance, checks it as Bring back does (the user data's digest, no other way in), and sends what a start sends, new: the credentials, the session bot's re-keyed token, the logins, its time limit. Each run is a session of its own on the instance, which keeps their list, so Bring back brings every run's records.
+
+A continuation at a time is the computer's to start, from its schedule (`~/.cactus/schedule.json`), run by the Web UI's server or `cactus schedule run`, one per computer by a lock. A job up to a day late runs and says so; later it is missed, since what the user wanted then may no longer hold. Nothing is decided at run time that the user did not decide when scheduling: the plan is the settings', and the checks run all the same.
+
+Starting it from AWS was weighed and dropped:
+
+- **EventBridge Scheduler, or a Lambda,** would start the instance. Whoever creates the schedule needs credentials in the instances' account that the instance never gets. The scheduler's role would need a grant on the disk key, which answers only to the user (the [spot residual](#the-disk-key) aside): a second principal able to start the instance, the very thing the key rules out.
+- **A stopped instance has no secrets left** to resume with: credentials, tokens and pairing lived in memory, and only the computer can send them again. Hibernation would keep them, by writing the memory to the disk.
+- **Spot's "valid from"** applies to a new request only: it cannot start an existing stopped instance later.
+
 ## The mobile channel
 
 Telegram, through a module with a two-step pairing (shared by the terminal and the Web UI) and five operations: send, receive, acknowledge a button, clear buttons, delete. The host always opens the connection (long polling), so there is no listener or webhook anywhere. Slack was weighed and dropped: one service is enough, and Slack without Socket Mode had no buttons.
@@ -152,6 +182,15 @@ A session bot's token gives access to that session's chat while it runs. It give
 - **Sign-in links:** a sign-in address or AWS sign-in link sent to the chat is deleted at once, with a warning.
 
 **Voice messages** are fetched only from the paired account and Telegram's own host, and transcribed on the instance by faster-whisper, installed at boot, so the audio goes to no other service.
+
+### Commands in the cactus chat
+
+`channel.commands` makes the cactus chat a remote control for the computer, read by the computer alone.
+
+- **Long polling only:** the cactus bot's token stays on the computer; there is no webhook, Lambda or listener. With the computer off or asleep, the chat waits.
+- **One reader at a time:** Telegram answers one `getUpdates` at a time, and what one reader acknowledges is gone for the others. A lock in the channel's directory, shared with pairing and the making of session bots, keeps the commands from taking their updates: the commands skip a turn while another holds it.
+- **By risk, as in a session's chat:** resuming a local session at its limit starts nothing new, so a button does it. Starting an instance costs money and sends it the user's credentials, so it needs an authenticator code, sent in reply to the plan the chat showed and approving that plan only. Without an authenticator it is refused; five wrong codes end it for that process.
+- **The settings decide what starts:** the chat picks a remote session, a template and a task, never profiles, policies or permissions. What it shows of a session (an error, a folder's name) is shown as untrusted text.
 
 ## Signing in on the mobile device
 
@@ -204,7 +243,7 @@ Hosts weighed:
 
 ## Not done, on purpose
 
-- **No Lambda or queue to wake a stopped instance:** it would need a public endpoint and the bot token in one more place, and a stopped instance has no secrets left to resume with.
+- **No Lambda, queue or scheduler to wake a stopped instance:** it would need credentials and a grant on the disk key that the user alone holds, the bot token in one more place, and a stopped instance has no secrets left to resume with. The computer's schedule continues it instead ([Carrying a session on](#carrying-a-session-on)).
 - **No network made by surprise:** only through Set up, which the user confirms, and a NAT gateway kept only when ticked.
 - **No Teams:** its bots need a public endpoint.
 - **No cactus code anywhere but the computer and the instance:** no Lambda, webhook or hosting that runs logic; only the companion's static page is served. A bot Serverless hosts gets a Telegram webhook, which would stop the cactus bot's long polling: another reason the page is not hosted on the cactus bot.

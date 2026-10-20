@@ -323,7 +323,9 @@ def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[
     cactus, pairing = cactus_bot(store, opener)
     check_management(cactus)
     with _Locked(store) as pool:
-        free = [b for b in pool.bots if b.session is None or not busy(b.session)]
+        # The session's own bot first (a remote session continued on its instance keeps its chat), else a free one.
+        free = [b for b in pool.bots if b.session == session_id] or \
+            [b for b in pool.bots if b.session is None or not busy(b.session)]
         if free:
             bot = free[0]
         else:

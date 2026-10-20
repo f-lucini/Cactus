@@ -6,6 +6,9 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 |---|---|
 | `cactus <workspace>` or `cactus start <workspace>` | [Starts a session](#starting-a-session) and keeps it running (credentials, requests) until you stop it |
 | `cactus stop <workspace>` | [Stops it](#stopping-a-session) from any terminal, or cleans up after a process that died |
+| `cactus resume <session\|workspace>` | [Resumes the agent](#resuming-after-a-usage-limit) stopped at its usage limit, when it resets or at a time |
+| `cactus continue <remote id\|workspace>` | [Continues a remote session](#continuing-a-remote-session) on its stopped instance, now or at a time |
+| `cactus schedule [list\|run\|cancel <job>]` | [The continuations scheduled](#the-schedule), and the process that runs them |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session) of a finished session; without an id, the recent sessions |
 | `cactus channel setup\|test\|companion\|bots` | [Telegram](#telegram) on your mobile device |
 | `cactus setup …` | [Deploys the roles](aws-setup.md); `cactus setup remote …` prepares [remote sessions](#setting-up-aws) |
@@ -56,6 +59,8 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `--org NAME` | [Organization settings](#settings-per-organization) (default: the Web UI's choice; `''`: none) |
 | `--no-ide` | Do not open the editor: open it yourself or with the `devcontainer` CLI (Kiro's container still starts) |
 | `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance, the agent alone on the task; `--continue`: the last conversation, stopping a running session once you confirm ([Remote sessions](remote.md)) |
+| `--template NAME` | `--remote`: a template of `remote.templates` (repositories, image, tools, setup); default `remote.template` ([Templates](remote.md#templates)) |
+| `--new-folder` | `--remote`: `<workspace>` is a new folder, made here only when the work comes back: a bare name goes under `remote.folders`. Nothing of this computer's is sent ([On a new folder](remote.md#on-a-new-folder)) |
 
 ### The -p option
 
@@ -92,6 +97,43 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 
 `Ctrl+C` in the session's terminal, the Web UI, or `cactus stop <workspace>` from any terminal. For a [remote session](remote.md) (by id, or by workspace when no local session runs there), its work and records come back, you are asked before they touch the folder, and the instance is terminated: `--discard` brings nothing back, `-y` does not ask.
 
+## Resuming after a usage limit
+
+When the agent of a running local session stops at its plan's usage limit ([Agents and editors](agents-and-editors.md#when-the-agent-reaches-its-usage-limit)):
+
+```bash
+cactus resume ~/proj                # when the limit resets (the session's id works too)
+cactus resume ~/proj --at 18:30     # or +2h, now, a date and time (2026-10-20T07:30)
+cactus resume ~/proj --cancel
+```
+
+The session's own process applies it within seconds, in whichever terminal or server runs it.
+
+## Continuing a remote session
+
+`cactus continue <remote id | workspace>` starts a remote session's stopped instance again and carries the agent's conversation on ([Remote sessions](remote.md#continuing-a-session-on-its-instance)). It shows the plan and asks first.
+
+| Option | Meaning |
+|---|---|
+| `--at TIME` | `HH:MM`, `+2h`, or a date and time, up to 8 days ahead: [scheduled](#the-schedule) (default now) |
+| `--task TEXT` | The agent's instruction (default: carry on where it left off; after a usage limit, `resume.message`) |
+| `-y`, `--yes` | Do not ask |
+| `-c`, `--config PATH` | Configuration file |
+
+Continuing now cancels a time set before.
+
+## The schedule
+
+Remote sessions scheduled to continue are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server while it runs, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `Ctrl+C` stops it.
+
+| Command | What it does |
+|---|---|
+| `cactus schedule` (`list`) | The jobs: scheduled, running, done, failed, missed, cancelled |
+| `cactus schedule run [-c PATH]` | Runs the schedule until stopped; refused while another cactus process runs it |
+| `cactus schedule cancel <job>` | Cancels a job, by its id or its remote session's |
+
+A job runs at its time, or when a runner starts up to 24 hours later (*ran late*); later still, it is missed. Each outcome is a notification.
+
 ## Scanning a session
 
 `cactus scan` lists recent sessions; `cactus scan <session id>` writes one's [report](reports.md).
@@ -119,6 +161,7 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 | `--prepare [--network config\|public\|private]` | Makes once what sessions need: with `public` or `private`, a VPC of cactus's (its subnet written to your settings). The options below cost money and are off by default |
 | `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway (else one is made at each start) or one disk key (else one per session) |
 | `--prepare --image [--image-agents A,B]` | An image (AMI) with the tools images of these agents (`claude-code`, `codex`, `editor`; default: your settings') |
+| `--prepare --image --image-template NAME` | An image for that [template](remote.md#templates), from its `base` and with its `tools`, kept apart from the general one |
 | `--cleanup` | Lists what cactus keeps there, with its cost, and removes what no session needs |
 
 ## Working with several accounts
