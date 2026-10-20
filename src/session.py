@@ -1816,7 +1816,7 @@ class Session:
                   "(S3 objects, Lambda invocations, DynamoDB items...), usage billed without a call (data transfer, "
                   "storage over time, requests), resources other services start for you, discounts and the free "
                   "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
-                  "(docs/reports.md#what-the-aws-estimate-does-not-see).")
+                  "(docs/budget.md#what-the-aws-estimate-does-not-see).")
 
     def _start_limits(self) -> None:
         """The agents' usage limits: told, and resumed when they reset, by the user's leave or resume.local."""

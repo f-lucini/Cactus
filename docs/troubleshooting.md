@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Symptoms and fixes, by where they show up. Not here? Open an issue: it is new, or a feature.
+Symptoms and fixes, by where they show up. Not here? Open an issue.
 
 ## Container engine and platform
 
@@ -8,29 +8,29 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 - **`permission denied while trying to connect to the Docker daemon socket`** (Linux, WSL): `sudo usermod -aG docker $USER`, then sign out and in (on WSL, `wsl --shutdown`).
 - **`native Windows is not supported`**: install and run Cactus inside WSL ([Windows](platforms.md#windows)).
-- **VS Code: "An error occurred setting up the container"** (Windows), *Show Log* has `Copy ...\.ssh\known_hosts` `Aborted`: `%USERPROFILE%\.ssh\known_hosts` is empty; delete it or add a host.
+- **VS Code: "An error occurred setting up the container"** (Windows), log shows `Copy ...\.ssh\known_hosts` `Aborted`: `%USERPROFILE%\.ssh\known_hosts` is empty; delete it or add a host.
 - **`failed to connect to the docker API at unix:///var/run/docker.sock`** (macOS): `colima start --vm-type vz --mount-type virtiofs`. In VS Code's log with colima running: wrong Docker context; start the session with Cactus.
 
 ## Starting a session
 
 - **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names. A running session renews within 30 seconds.
-- **"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: role `X` is missing in that account or does not trust your permission set (or role). Check its OUs and `trust` ([Setting up AWS](aws-setup.md)), or map the role name in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
-- **"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"**: check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one name. `AccessDenied` on the lookup: your profile cannot call `iam:GetPolicy` or `iam:ListPolicies`; use ARNs.
+- **"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: role `X` is missing in that account or does not trust your permission set (or role). Check its OUs and `trust` ([Setting up AWS](aws-setup.md)), or map the role in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
+- **"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"**: check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one name. `AccessDenied` on the lookup: your profile lacks `iam:GetPolicy` or `iam:ListPolicies`; use ARNs.
 - **"profile pattern … matches no host profile"**: compare with `aws configure list-profiles`.
 - **"no policy rule matches profile … and policies.default is null"**: with `default: null`, every profile needs a rule.
-- **"… is or contains a home directory" / "… is inside one of .aws, .cactus, …"**: the writable workspace cannot be your home, a folder above it (`/`, `/home`, `/mnt/c/Users/<you>`), or under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.claude`, `~/.gnupg` or `~/.config`.
+- **"… is or contains a home directory" / "… is inside one of .aws, .cactus, …"**: the workspace cannot be your home, a folder above it (`/`, `/home`, `/mnt/c/Users/<you>`), or under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.claude`, `~/.gnupg` or `~/.config`.
 - **"session … is already active on this workspace"**: `cactus stop <workspace>` ends it, or cleans up if its process is gone.
 - **"session … is running on …, which contains this workspace"** (or *is inside this workspace*): nested workspaces never run together ([Several sessions at once](cli.md#several-sessions-at-once)). Stop the other, or use a separate clone.
 - **The first start is slow**: it builds the tools image once (a few minutes, about 1.8 GB).
 - **"could not build the tools image"**: it needs `awscli.amazonaws.com`, a GPG key server, `apt.releases.hashicorp.com` (with `agent_cli`, `deb.nodesource.com` and npm). Error: `docker build -t cactus-devcontainer src/devcontainer-image/`. Behind a proxy, add your CA or an `HTTPS_PROXY` build argument to that Dockerfile.
 - **`docker: unknown command: docker buildx`** in the Dev Containers log: harmless (`docker-buildx` removes it).
-- **VS Code does not open** (Web UI: *VS Code did not open on the session*): run the `code --folder-uri …` command the message gives (with Dev Containers, or open the folder and run **Dev Containers: Reopen in Container**).
-- **`code` fails with `…/.vscode-server/…/node: not found`**: the `PATH` still starts with the `code` of a closed (or half-updated) VS Code window. Use a new terminal, or VS Code's own command (on WSL, `"/mnt/c/Users/<you>/AppData/Local/Programs/Microsoft VS Code/bin/code"`). Cactus itself skips such a `code`.
-- **Cursor does not open, or opens a local window**: `cursor` on the `PATH`, with `anysphere.remote-ssh` installed (with Dev Containers, `anysphere.remote-containers`; on WSL, also `anysphere.remote-wsl`).
+- **VS Code does not open** (Web UI: *VS Code did not open on the session*): run the `code --folder-uri …` command the message gives (with Dev Containers, open the folder and run **Dev Containers: Reopen in Container**).
+- **`code` fails with `…/.vscode-server/…/node: not found`**: the `PATH` still starts with the `code` of a closed or half-updated VS Code window. Use a new terminal, or VS Code's own command (on WSL, `"/mnt/c/Users/<you>/AppData/Local/Programs/Microsoft VS Code/bin/code"`). Cactus itself skips such a `code`.
+- **Cursor does not open, or opens a local window**: `cursor` on the `PATH`, with `anysphere.remote-ssh` (with Dev Containers, `anysphere.remote-containers`; on WSL, also `anysphere.remote-wsl`).
 - **`'cursor'` or `'kiro' command not found` on WSL** right after installing: open a new WSL terminal (or `wsl --shutdown`), or use the command Cactus printed.
 - **"Could not establish connection to cactus-…"** (over SSH): check (1) the editor's SSH extension (`./install.sh --check --ide <editor>`; Kiro: Open Remote - SSH 0.4.0 or later); (2) `~/.ssh/config` starts with `Include cactus.conf` (on WSL, the Windows file); (3) the container runs (`docker ps --filter name=cactus-`); (4) `ssh cactus-<hash> true` works from the editor's side. Log: *Output › Remote - SSH*.
 - **"sessions that attach over SSH need the Dev Containers CLI"**: install Node.js, then `npm install -g @devcontainers/cli`.
-- **"Installing the … server failed"**: the container downloads the editor's server for the editor's exact version; with the allowlist, its hosts are built in. Behind a proxy, check `egress.upstream`. Updating the editor during a session needs a new start.
+- **"Installing the … server failed"**: the container downloads the server for the editor's exact version; with the allowlist its hosts are built in. Behind a proxy, check `egress.upstream`. Updating the editor during a session needs a new start.
 - **Kiro attached, but no agent panel, the window stays open at stop, or Kiro's sign-in hangs on "We will take you to your default web browser…"** (log: `User declined to trust remote authority`): start again and answer **Trust and Connect** ([Over SSH](agents-and-editors.md#over-ssh)).
 - **The editor reopens a stopped session: `network cactus-… not found`** (Kiro: *Could not establish connection*): set `"window.restoreWindows": "none"` ([how](platforms.md#keep-the-editor-from-reopening-a-finished-session)).
 - **The Cursor window stays open after stop**: close it ([The window at stop](agents-and-editors.md#the-window-at-stop)).
@@ -38,18 +38,18 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 ## Inside the container
 
-- **No AWS credentials**: is Cactus running? `~/.cactus/sessions/<id>/aws/` on your machine must hold a `.json` per profile and `config`. Container older than the session: stop and start again (with Dev Containers, **Dev Containers: Rebuild Container**).
+- **No AWS credentials**: is Cactus running? `~/.cactus/sessions/<id>/aws/` must hold a `.json` per profile and `config`. Container older than the session: stop and start again (with Dev Containers, **Dev Containers: Rebuild Container**).
 - **`Unable to locate credentials`**: name the profile (`--profile <name>`, `AWS_PROFILE`), or set `default_profile`.
-- **`sudo` does not work**: by design. `pip install <package>` installs into `~/.local`; or add the tool to the image ([Container tools](container.md)).
+- **`sudo` does not work**: by design. `pip install <package>` installs into `~/.local`; or add the tool to the image ([Agent tools and container](container.md)).
 - **Claude Code or Codex asks to sign in again, or "Failed to refresh OAuth token"**: sign in again in any session (or `codex login --device-auth` with `agent_cli`); workspaces share the login. Keep Cactus's terminal running: it syncs the copies.
 - **The Claude Code or Codex extension is missing or does not start**: check the attach extension (`./install.sh --check --ide <editor>`), then start again (with Dev Containers, rebuild the container). Cursor's marketplace can lag behind; Kiro needs **Trust and Connect**.
 - **Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: choose *Agent (full access)*; *Agent* (workspace-write) falls back to read-only ([Codex](agents-and-editors.md#codex)).
-- **"cactus: the host did not record this within 20 seconds, so it was not run"**: the session's process on your machine is not answering ([why](reports.md#when-the-host-does-not-answer)). It is stopping, paused (`Ctrl+Z`, a laptop that slept) or gone; closing the browser does not stop it (reopen the page). If `cactus-ui --status` finds no server, `~/.cactus/api.log` may say why. On WSL, background processes can stop once no WSL terminal or window is open ([microsoft/WSL#13291](https://github.com/microsoft/WSL/issues/13291)): keep one open. The next `cactus-ui` start, or `cactus stop <workspace>`, ends the session; then start again.
+- **"cactus: the host did not record this within 20 seconds, so it was not run"**: the session's process on your machine is not answering ([why](reports.md#when-the-host-does-not-answer)): stopping, paused (`Ctrl+Z`, a laptop that slept) or gone. Closing the browser does not stop it (reopen the page). If `cactus-ui --status` finds no server, `~/.cactus/api.log` may say why. On WSL, background processes can stop once no WSL terminal or window is open ([microsoft/WSL#13291](https://github.com/microsoft/WSL/issues/13291)): keep one open. The next `cactus-ui` start, or `cactus stop <workspace>`, ends the session; then start again.
 
 ## Permission requests
 
 - **A request never gets an answer**: answer on Cactus's terminal, or in the Web UI for its sessions (no terminal: all denied). `cactus-perm wait` returns `pending` after 60 seconds, and the agent runs it again.
-- **`cactus-perm: /run/cactus/requests is not writable`**: the session has `ask_access: false`; start it again with requests on.
+- **`cactus-perm: /run/cactus/requests is not writable`**: the session has `ask_access: false`; start again with requests on.
 - **"the credentials issued before … could not be revoked"**: you lack `iam:PutRolePolicy` on the Cactus role ([Prerequisites and permissions](aws-setup.md#prerequisites-and-permissions)). New credentials follow the change; old ones stay valid until they expire.
 
 ## Network and git

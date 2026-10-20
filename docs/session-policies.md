@@ -1,19 +1,35 @@
 # Session policies
 
-A session policy decides what a session may do in each AWS account. You choose it per session and profile; the Cactus role in each account is the ceiling.
+A session reaches only the AWS accounts you choose, with less access than you have, inside a ceiling no request can pass.
+
+<!-- cards -->
+- 🧱 [Only the accounts you choose](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
+- 🪪 [A dedicated role as the ceiling](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
+- 🔐 [A narrower session policy](#choosing-a-session-policy): read-only by default, per session and profile.
+- 🚫 [Escalation guard](#escalation-guard): denies against lateral movement and privilege escalation.
 
 **In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
+![Your SSO access, narrowed to the chosen accounts: the Cactus role is the ceiling, the session policy narrows it, grants add to it, denies always win](images/cactus-permissions.png)
+
+## Only the accounts you choose
+
+A session gets only the profiles you name (`-p`, or `profiles:`), each as a container profile of the same name with its own short-lived credentials. Your `~/.aws` and SSO login stay on your machine: the agent cannot reach your other accounts, nor assume another role ([several accounts](cli.md#working-with-several-accounts)).
+
+## The Cactus role is the ceiling
+
+In each account the session assumes a dedicated role (`CactusAgentRole` by default). Its policy is the **ceiling**: no session policy or grant goes beyond it. Deploy it yourself with `cactus setup`, or an administrator deploys it across the organization, a ceiling per OU or team ([Setting up AWS](aws-setup.md)). IAM Identity Center cannot narrow a permission set's credentials; a role can.
+
 ## Choosing a session policy
 
-**For one session**, use `-p` ([syntax](cli.md#options)) or the Web UI's start form:
+**For one session**: `-p` ([syntax](cli.md#options)) or the Web UI's start form.
 
 ```bash
 cactus ~/proj -p default=poweruser                          # a short form, a name or an ARN
 cactus ~/proj -p dev=readonly -p dev=AWSLambda_FullAccess    # two policies for one profile
 ```
 
-**By default**, the configuration decides: `-p` first, then the first rule matching the profile name, then `default`. With `default: null`, a profile no rule matches stops the session.
+**By default** the configuration decides: `-p`, then the first rule matching the profile, then `default` (`null`: an unmatched profile stops the session).
 
 ```yaml
 policies:
@@ -27,21 +43,13 @@ policies:
       inline: ~/.cactus/policies/dev-extra.json
 ```
 
-**Policy names:**
+**Names**: an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit` (`Access` added, case ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy` and `iam:ListPolicies`.
 
-- **ARN**: used as is.
-- **Name**: an AWS managed policy, paths included, else a customer managed policy in that account.
-- **Short form**: `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`. Case and punctuation are ignored and `Access` is added. If several policies fit, Cactus names them and stops.
-
-Looking up a name needs `iam:GetPolicy` and `iam:ListPolicies` on your own profile.
-
-## Inline policies
-
-An inline JSON policy ([example](../examples/policies/dev-extra.json)) comes from a rule's `inline:`, or from `--policy-file [PROFILE=]PATH`, which replaces the rule's document. Cactus checks it locally and adds its own denies. A rule with no `Allow` is an error.
+**Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally; Cactus adds its denies. A rule with no `Allow` is an error.
 
 ## Keeping data in your accounts
 
-The agent could copy your data to someone else's bucket, queue or topic: `aws s3 cp s3://yours/data s3://theirs/data` copies inside AWS, unseen by the [network allowlist](egress.md). A data perimeter denies writes to other accounts' resources:
+`aws s3 cp s3://yours/data s3://theirs/data` copies inside AWS, unseen by the [network allowlist](egress.md). A data perimeter, [examples/policies/data-perimeter.json](../examples/policies/data-perimeter.json), denies writes to other accounts' resources:
 
 ```json
 {
@@ -58,17 +66,14 @@ The agent could copy your data to someone else's bucket, queue or topic: `aws s3
 }
 ```
 
-Use [the file](../examples/policies/data-perimeter.json) as a rule's `inline:` policy, next to its managed policies. A rule has one inline file, so merge the statement into an existing one.
-
-- **One file serves every account**: `${aws:PrincipalAccount}` is the session's account.
-- **Your other accounts are denied too.** To allow your organization, compare `"aws:ResourceOrgID": "${aws:PrincipalOrgID}"` instead.
-- **Add only actions whose service sets `aws:ResourceAccount`** ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference.html)). Otherwise the action is denied on your own resources too.
-- **Size**: about 400 of the 2,048 inline characters.
-- **Not covered**: requests signed with other keys or presigned URLs (need a TLS-inspecting network); exposing your own resources, such as a public bucket policy or a shared snapshot (need a narrower policy or SCPs).
+- **Use it as a rule's `inline:`** (one file per rule: merge it in). About 400 of the 2,048 characters; one file serves every account.
+- **Your other accounts are denied too.** To allow your organization, compare `"aws:ResourceOrgID": "${aws:PrincipalOrgID}"`.
+- **Add only actions whose service sets `aws:ResourceAccount`** ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference.html)), or your own resources are denied too.
+- **Not covered**: other keys or presigned URLs (need TLS inspection); exposing your own resources, such as a public bucket policy (need a narrower policy or SCPs).
 
 ## Escalation guard
 
-The guard adds denies against privilege escalation (using access to gain more) to the inline policy. A deny always wins, so nothing it denies can be granted back.
+Denies against privilege escalation, added to the inline policy. A deny always wins: nothing it denies can be granted back.
 
 | Level | Also denies | Use it when |
 |---|---|---|
@@ -77,13 +82,13 @@ The guard adds denies against privilege escalation (using access to gain more) t
 | `medium` | `iam:PassRole`, creating roles, changing IAM policies, trust policies, boundaries, Identity Center assignments | No IAM changes (blocks code that creates or passes roles) |
 | `high` | Running code as an existing role: Lambda, Glue, SSM and ECS exec, EC2 Instance Connect, CodeBuild, CloudFormation, EC2 user data and launch templates, SageMaker presigned URLs | Reviewing or operating, not building |
 
-Set it with `escalation_guard:`, `-g`, or the slider under *Launch options › AWS* in the Web UI.
+Set it with `escalation_guard:`, `-g`, or *Launch options › AWS* in the Web UI.
 
-**Automatic `medium`.** When a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`), Cactus raises it to `medium`. The terminal asks first (Enter means yes); the Web UI shows a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Whatever the level, such a session cannot change its own role ([why](design/overview.md#why-a-dedicated-role)).
+**Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
 
 ## Security
 
-- **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md), or raise the guard.
+- **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md).
 - **Left to your organization**: turning off Config, GuardDuty or Security Hub. Deny it with SCPs.
 
 ## Reference
@@ -93,15 +98,15 @@ Set it with `escalation_guard:`, `-g`, or the slider under *Launch options › A
 | Layer | Set by | Example |
 |---|---|---|
 | Role policy (the ceiling) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
-| Session policies | You: up to 10 managed policies, one inline document | `ReadOnlyAccess` (the default) |
-| Grants | [Permission requests](permission-requests.md) you approve, added to the inline policy | `s3:PutObject` on a prefix |
-| Denies | The role, and Cactus: role assumption, changes to the session's own role, the escalation guard | `sts:AssumeRole*` |
+| Session policies | You: up to 10 managed, one inline | `ReadOnlyAccess` (default) |
+| Grants | [Requests](permission-requests.md) you approve, in the inline policy | `s3:PutObject` on a prefix |
+| Denies | The role and Cactus: role assumption, changes to the own role, the guard | `sts:AssumeRole*` |
 
-**Role assumption is always denied**, so a session cannot leave its policies behind. When the role does not deny it itself ([how Cactus checks](design/overview.md#why-a-dedicated-role)), the session policy carries the deny. The table before the start shows which: `(deny sts:AssumeRole* only)` or `(none: the role denies sts:AssumeRole*)`.
+**Role assumption is always denied.** When the role does not deny it itself ([how Cactus checks](design/overview.md#why-a-dedicated-role)), the session policy does; the start's table says which: `(deny sts:AssumeRole* only)` or `(none: the role denies sts:AssumeRole*)`.
 
 ### Size limits
 
-AWS limits the inline policy to 2,048 characters, and the whole session token (all policies, compressed) to a size Cactus shows as a percentage. Cactus warns above 80% of either. Guard levels have a fixed budget (at most 256, 576 and 1,024 characters), so grants always fit. If space runs out, prefer managed policies.
+The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, so grants always fit. Short of space, prefer managed policies.
 
 ## How it works
 

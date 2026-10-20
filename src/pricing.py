@@ -1,6 +1,6 @@
 """
 The AWS spend of a session, priced on the host from what CloudTrail shows
-(budget.py; docs/reports.md#session-budget).
+(budget.py; docs/budget.md).
 
 For the resources agents start most, the cost does not need a model: the
 CloudTrail event says what was created (an instance type, a volume size, a

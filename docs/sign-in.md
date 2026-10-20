@@ -5,7 +5,7 @@ The agent needs a model. Choose how it reaches one with `auth:` (*Local › Conf
 | Mode | You do | The container gets |
 |---|---|---|
 | `login` (default) | Sign in once in a session. Claude Code: a claude.ai plan (Pro, Max, Team, Enterprise) or a Claude Console account. Codex: a ChatGPT plan or an OpenAI API key | The login, kept on your machine and shared by every session |
-| `bedrock` | Prepare an AWS profile for Amazon Bedrock, and name it | That profile, as short-lived credentials renewed with the session and deleted at stop |
+| `bedrock` | Prepare an AWS profile for Amazon Bedrock and name it | That profile, as short-lived credentials renewed with the session and deleted at stop |
 
 Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in the container, LLM gateways.
 
@@ -19,7 +19,7 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 - **macOS**: a Claude login in the Keychain is not read; sign in once in a session.
 - **Codex**: the start says which login it used. With both agents, each keeps its own. The container needs no Cursor account.
-- **Kiro with IAM Identity Center** (Kiro Enterprise): Cactus also takes the client registration the token names (`<hash>.json`), which Kiro needs to refresh it, and nothing else from that cache. Refreshed tokens go to `~/.cactus/kiro-auth/`, never to your file. With the [allowlist](egress.md), the token refreshes on `oidc.<region>.amazonaws.com`.
+- **Kiro with IAM Identity Center** (Kiro Enterprise): Cactus also takes the client registration the token names (`<hash>.json`), needed to refresh it, and nothing else from that cache. Refreshed tokens go to `~/.cactus/kiro-auth/`, never to your file. With the [allowlist](egress.md), it refreshes on `oidc.<region>.amazonaws.com`.
 
 ## Using Amazon Bedrock
 
@@ -33,7 +33,7 @@ auth:
 
 Cactus enables nothing in Bedrock. Before the first session:
 
-1. **Prepare the profile** in `~/.aws/config`: SSO, a role (`role_arn`) or a `credential_process` whose credentials expire; long-term keys are refused. Allow it to invoke the models, nothing more.
+1. **Prepare the profile** in `~/.aws/config`: SSO, a role (`role_arn`) or a `credential_process` whose credentials expire; long-term keys are refused. Allow it to invoke models, nothing more.
 2. **Make the models answer** in that account: model access and, for Anthropic's models, the Marketplace subscription and use-case form. Test:
 
    ```bash
@@ -45,7 +45,7 @@ Claude Code then needs no login. Codex uses its `amazon-bedrock` provider: OpenA
 
 ## The analysis login
 
-The [analyses](reports.md#which-model-runs-the-analyses) on the agent sign in as your sessions do: the shared login (picked up as at a start, so `cactus scan` works before any session), or the agent's profile with `auth: bedrock`. For Nova, `analysis.profile` must differ from `agent_profile`.
+The [analyses](reports.md#which-model-runs-the-analyses) on an agent sign in as your sessions do: the shared login (picked up as at a start, so `cactus scan` works before any session), or the agent's profile with `auth: bedrock`. For Nova, `analysis.profile` must differ from `agent_profile`.
 
 - **A refused Claude login** (revoked, or barred by its organization): up to three other valid logins are tried (`~/.claude`, the workspaces' copies); the first that works becomes the shared one.
 - **Claude on another account**: put `claude setup-token`'s output, or an Anthropic API key, in `~/.cactus/analyzer-token` (mode `0600`). It wins when present. Codex uses only its shared login.

@@ -4,8 +4,9 @@ with the official AWS icons of draw.io's aws4 library:
 
     python3 docs/images/generate_architecture.py docs/images/cactus-architecture.drawio
 
-The PNGs next to it (cactus-developer, cactus-environments, cactus-teams) are
-exported from that file, one per page: in draw.io, File > Export as > PNG; or
+The PNGs next to it (cactus-developer, cactus-environments, cactus-teams,
+cactus-session, cactus-permissions, cactus-request, cactus-observability,
+cactus-governance, cactus-remote) are exported from that file, one per page: in draw.io, File > Export as > PNG; or
 headless, with the draw.io viewer (viewer.diagrams.net/js/viewer-static.min.js)
 rendering each page in a browser and a screenshot of it at 2x. Passing the file
 to the viewer, in `data-mxgraph='{"xml": ..., "page": n}'`, the ampersands of
@@ -59,7 +60,39 @@ ICONS = {
     "user": (resource("user", "#232F3D"), 44),
     "users": (resource("users", "#232F3D"), 44),
     "laptop": (resource("client", "#232F3D"), 48),
+    "phone": (resource("mobile_client", "#232F3D"), 44),
+    "agent": (resource("source_code", "#232F3D"), 44),
+    "journal": (resource("logs", "#E7157B"), 44),
+    "request": (resource("document", "#232F3D"), 40),
+    "report": (resource("checklist_security", "#E7157B"), 44),
+    "alert": (resource("alert", "#DD344C"), 44),
+    "findings": (resource("search_documents", "#E7157B"), 44),
+    "proxy": (resource("generic_firewall", "#8C4FFF"), 48),
+    "internet": (resource("internet_alt1", "#232F3D"), 48),
+    "refused": (resource("internet_alt1", "#DD344C"), 48),
+    "tools": (resource("external_toolkit", "#232F3D"), 44),
+    "git": (resource("git_repository", "#C925D1"), 44),
+    "analyzer": (resource("access_analyzer", "#DD344C"), 44),
+    "draft": (resource("policy", "#232F3D"), 40),
+    "grant": (resource("policy", "#7AA116"), 40),
+    "deny": (resource("policy", "#DD344C"), 40),
+    "sts": (resource("sts", "#DD344C"), 44),
+    "eice": (resource("endpoints", "#8C4FFF"), 44),
+    "nat": (resource("nat_gateway", "#8C4FFF"), 44),
+    "host": (resource("traditional_server", "#232F3D"), 44),
+    "container": (resource("container_1", "#ED7100"), 44),
+    "bedrock": (service("bedrock", "#01A88D"), 52),
+    "budget": (service("budgets_2", "#7AA116"), 52),
+    "kms": (service("key_management_service", "#DD344C"), 52),
 }
+# Plain frames: a dashed one around what belongs together, the developer's computer, the container.
+DASHED = "rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;"
+FRAME = ("rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=none;dashed={dashed};strokeColor={color};verticalAlign=top;"
+         "align=left;spacingLeft=10;spacingTop=4;fontStyle=1;fontSize=12;fontColor={color};")
+COMPUTER = FRAME.format(color="#232F3E", dashed=0)
+CONTAINER = FRAME.format(color="#ED7100", dashed=1)
+MUTED = FRAME.format(color="#879196", dashed=1).replace("fontStyle=1", "fontStyle=0")
+NOTE = "text;html=1;align=center;verticalAlign=middle;fontSize=11;fontColor=#545B64;"
 EDGE = "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#545B64;fontSize=11;fontColor=#545B64;"
 
 
@@ -197,8 +230,141 @@ def teams():
     return p
 
 
+def session():
+    """One session at a glance: who decides, where the agent runs, what reaches AWS and the internet."""
+    p = Page("Session", 1200, 480)
+    p.box(COMPUTER, 120, 0, 600, 470, "Your computer")
+    p.box(group("group_account", "#CD2264"), 760, 0, 420, 220, "AWS account")
+    you = p.icon("user", 60, 100, f"You{BR}Web UI · IDE ·{BR}terminal · Telegram")
+    host = p.icon("laptop", 340, 110, f"cactus{BR}decides access, keeps the journal,{BR}reports and alerts", at="top")
+    role = p.icon("role", 860, 110, f"CactusAgentRole{BR}the ceiling", at="top")
+    policy = p.icon("policy", 1000, 114, f"session policy{BR}+ grants you approve")
+    trail = p.icon("trail", 1120, 106, "CloudTrail", at="top")
+    p.box(CONTAINER, 140, 250, 550, 200, "Dev container")
+    agent = p.icon("agent", 340, 290, f"coding agent{BR}Claude Code · Codex", at="left")
+    proxy = p.icon("proxy", 600, 350, f"egress proxy{BR}allowlist")
+    net = p.icon("internet", 860, 350, "allowed hosts")
+    p.edge(you, host, "approve · alerts", "startArrow=block;startFill=1;")
+    p.edge(host, role, "AssumeRole + session policy")
+    p.edge(role, policy, "", "dashed=1;endArrow=none;")
+    p.edge(role, agent, "1-hour credentials", "exitX=0.5;exitY=1;entryX=1;entryY=0.5;", [(860, 312)])
+    p.edge(agent, host, f"requests · every call{BR}recorded first", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
+    p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(340, 374)])
+    p.edge(proxy, net, "allowed only")
+    p.edge(trail, host, "the session's events → report", "exitX=0.5;exitY=1;entryX=1;entryY=0.85;",
+           [(1120, 196), (440, 196), (440, 151)])
+    return p
+
+
+def permissions():
+    """What a session can do: only the accounts chosen, the role's ceiling, the session policy, grants, denies."""
+    p = Page("Permissions", 1160, 500)
+    idc = p.icon("idc", 70, 180, f"IAM Identity Center{BR}your sign-in")
+    p.box(MUTED, 200, 10, 200, 120, "prod account")
+    p.icon("role", 300, 50, "AdministratorAccess")
+    p.box(MUTED, 200, 330, 200, 120, "sandbox account")
+    p.icon("role", 300, 370, "PowerUserAccess")
+    p.box(NOTE, 200, 140, 200, 40, "not in this session:<br>never reach the container")
+    p.box(NOTE, 200, 290, 200, 40, "not in this session:<br>never reach the container")
+    p.box(group("group_account", "#CD2264"), 440, 70, 700, 290, "dev account (-p dev=readonly)")
+    sso = p.icon("role", 520, 182, f"your permission set{BR}AdministratorAccess", at="top")
+    role = p.icon("role", 680, 182, f"CactusAgentRole{BR}ceiling: PowerUserAccess", at="top")
+    p.box(DASHED, 770, 150, 360, 130)
+    pol = p.icon("policy", 830, 170, f"session policy{BR}ReadOnlyAccess")
+    p.icon("grant", 950, 170, f"+ grants{BR}just in time")
+    p.icon("deny", 1070, 170, f"− denies: no hopping,{BR}escalation guard")
+    container = p.icon("container", 680, 420, f"dev container{BR}profile dev only", at="right")
+    p.edge(idc, sso, "sign in")
+    p.edge(sso, role, "AssumeRole")
+    p.edge(role, pol, "", "dashed=1;endArrow=none;")
+    p.edge(role, container, "1-hour credentials", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+    return p
+
+
+def request():
+    """A permission request: drafted in the container, checked and approved on the host, applied by STS."""
+    p = Page("Request", 1080, 210)
+    p.box(CONTAINER, 10, 10, 470, 150, "Dev container")
+    p.box(COMPUTER, 510, 10, 360, 150, "Your computer")
+    p.box(group("group_account", "#CD2264"), 900, 10, 170, 150, "AWS account")
+    agent = p.icon("agent", 90, 90, f"agent: AccessDenied,{BR}or about to deploy", at="top")
+    draft = p.icon("draft", 240, 92, f"IAM Policy Autopilot{BR}drafts least privilege", at="top")
+    req = p.icon("request", 390, 92, f"cactus-perm{BR}reason · statements", at="top")
+    checks = p.icon("analyzer", 590, 90, f"checks: Access Analyzer,{BR}AI review (advice)", at="top")
+    you = p.icon("user", 780, 90, f"You: approve, always,{BR}edit or deny", at="top")
+    sts = p.icon("sts", 985, 90, f"new credentials{BR}at once", at="top")
+    p.edge(agent, draft)
+    p.edge(draft, req)
+    p.edge(req, checks)
+    p.edge(checks, you)
+    p.edge(you, sts, "grant")
+    p.edge(sts, agent, "within the ceiling, never past a deny", "exitX=0.5;exitY=1;entryX=0.5;entryY=1;",
+           [(985, 195), (90, 195)])
+    return p
+
+
+def observability():
+    """Evidence the agent cannot change, read by rules and by a model with no tools: a report, live alerts."""
+    p = Page("Observability", 1060, 340)
+    ev = p.box(MUTED.replace("#879196", "#232F3E"), 10, 10, 330, 320, "The session's evidence")
+    p.icon("journal", 90, 60, f"chat journal: each prompt{BR}and call, before it runs")
+    p.icon("trail", 260, 56, f"CloudTrail: the{BR}session's own events")
+    p.icon("request", 90, 200, f"permission requests{BR}and answers")
+    p.icon("proxy", 260, 196, f"refused connections,{BR}git review")
+    an = p.box(MUTED.replace("#879196", "#232F3E"), 400, 10, 290, 320, "Analysis")
+    p.icon("findings", 545, 60, f"deterministic findings: destructive,{BR}IAM, exposure, AccessDenied, identity")
+    p.icon("bedrock", 545, 186, f"AI analysis, sandboxed, no tools:{BR}asked vs done, best practices,{BR}prompt injection")
+    out = p.box(MUTED.replace("#879196", "#232F3E"), 750, 10, 300, 320, "What you get")
+    p.icon("report", 900, 60, f"report after the session:{BR}verdict, findings, chat")
+    p.icon("alert", 900, 190, f"live alerts every N minutes:{BR}Web UI · VS Code · Telegram,{BR}with Revoke")
+    p.edge(ev, an)
+    p.edge(an, out)
+    return p
+
+
+def governance():
+    """Guardrails around the container: its tools, git, budget, and the only way out."""
+    p = Page("Governance", 940, 380)
+    p.box(CONTAINER, 10, 10, 560, 360, "Dev container")
+    agent = p.icon("agent", 120, 150, "coding agent")
+    p.icon("budget", 300, 34, f"budget: tokens and{BR}estimated AWS spend", at="right")
+    p.icon("git", 120, 270, f"git: your identity,{BR}scoped tokens, clone mode")
+    p.icon("tools", 330, 270, f"allowed_tools:{BR}only listed tools and MCP")
+    proxy = p.icon("proxy", 470, 150, f"egress proxy{BR}allowlist, logged")
+    ok = p.icon("internet", 800, 50, f"allowed: AWS APIs, the model,{BR}editor, packages, your hosts")
+    no = p.icon("refused", 800, 240, f"refused: hosts not listed,{BR}AWS names anyone can own{BR}(*.execute-api, *.elb …)")
+    p.edge(agent, proxy, "all traffic")
+    p.edge(proxy, ok, "allowed", "exitX=1;exitY=0.15;", [(660, 157), (660, 74)])
+    p.edge(proxy, no, "403, logged", "exitX=1;exitY=0.85;dashed=1;strokeColor=#DD344C;fontColor=#DD344C;",
+           [(700, 191), (700, 264)])
+    return p
+
+
+def remote():
+    """A remote session: the whole host moves to an instance, reached only by SSH through an endpoint."""
+    p = Page("Remote", 1180, 400)
+    p.box(COMPUTER, 10, 60, 200, 230, "Your computer")
+    laptop = p.icon("laptop", 110, 130, f"cactus: starts it,{BR}brings the work back")
+    p.box(group("group_account", "#CD2264"), 250, 10, 700, 380, "AWS account (remote.profile)")
+    eice = p.icon("eice", 350, 132, f"EC2 Instance Connect{BR}Endpoint: SSH only")
+    ec2 = p.box(group("group_ec2_instance_contents", "#ED7100"), 450, 60, 330, 210, "EC2 instance (spot, Debian)")
+    host = p.icon("host", 540, 130, f"cactus host: policies,{BR}requests, journal")
+    container = p.icon("container", 690, 130, f"dev container{BR}coding agent")
+    kms = p.icon("kms", 615, 300, "your disk key", at="right")
+    nat = p.icon("nat", 870, 132, "NAT gateway")
+    phone = p.icon("phone", 1100, 130, f"Telegram: replies,{BR}approvals, AWS sign-in,{BR}voice")
+    p.edge(laptop, eice, "SSH")
+    p.edge(eice, host)
+    p.edge(host, container, "", "startArrow=block;startFill=1;")
+    p.edge(kms, ec2, "encrypts its disk", "dashed=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
+    p.edge(container, nat)
+    p.edge(nat, phone, "Telegram", "startArrow=block;startFill=1;")
+    return p
+
+
 def main(out):
-    pages = [developer(), environments(), teams()]
+    pages = [developer(), environments(), teams(), session(), permissions(), request(), observability(),
+             governance(), remote()]
     with open(out, "w", encoding="utf-8") as f:
         f.write('<mxfile host="cactus">' + "".join(p.xml() for p in pages) + "</mxfile>\n")
 

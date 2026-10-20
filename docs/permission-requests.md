@@ -1,22 +1,39 @@
 # Permission requests
 
-When the agent needs an AWS permission the session lacks, or a host the [network allowlist](egress.md) refuses, it asks you with `cactus-perm`. You see the whole request, decide, and can take permissions back at any time.
+When the agent needs an AWS permission or a host the [allowlist](egress.md) refuses, it asks you with `cactus-perm`: access just in time, taken back at any time.
+
+<!-- cards -->
+- 🙋 [Just-in-time access](#answering-a-request): the agent asks for exact statements and says why; you approve, edit or deny.
+- 🎯 [Least privilege by default](#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its request from code with IAM Policy Autopilot.
+- 🔍 [Checks before you answer](#checks-before-you-answer): IAM Access Analyzer and an AI review advise.
+- ⏱️ [Take it back](#taking-permissions-back): remove a grant or revoke the session, effective at once.
 
 **In short:** requests appear where you started the session (terminal, Web UI or VS Code). Take grants back under *Permissions* in the Web UI.
 
+![The agent asks with cactus-perm, checks advise, you approve, new credentials arrive at once](images/cactus-request.png)
+
 ## What a session gets
 
-With `ask_access: true` (the default), each session gets:
+With `ask_access: true` (the default) the agent gets `cactus-perm` and [managed instructions](agents-and-editors.md#what-each-agent-is-told) it cannot override: its profiles and policies, how to ask, and the rules (report an `AccessDenied`; never work around it or look for other credentials).
 
-- **Instructions for the agent**, which its own settings cannot override: its profiles and policies, how to ask, and the rules (report an `AccessDenied`; never work around it or look for other credentials). [Where each agent reads them](agents-and-editors.md#what-each-agent-is-told).
-- **The `cactus-perm` command**, to send a request and wait for your answer.
-
-A request names the profile, the reason, up to 10 `Allow` statements (`Action`, `Resource`, optional `Condition`) and the expected calls. To try one:
+A request names the profile, the reason, up to 10 `Allow` statements (`Action`, `Resource`, optional `Condition`) and the expected calls:
 
 ```bash
 echo '{"reason": "test", "statements": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}], "expected_calls": ["aws s3 ls"]}' | cactus-perm request
 cactus-perm wait <id>          # repeat while "pending"
 ```
+
+## Least-privilege drafts with IAM Policy Autopilot
+
+The agent is told to ask for exact actions, drafted with `iam-policy-autopilot` (AWS open source, in the container) from boto3 code or a Terraform plan. It needs no credentials and changes nothing, but downloads AWS service data.
+
+```bash
+iam-policy-autopilot generate-policies lambda/handler.py --pretty     # Python files, not a directory
+terraform plan -out=plan.tfplan && terraform show -json plan.tfplan > plan.json
+iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
+```
+
+The draft is generous: the agent trims it to the task and fills in real ARNs before asking. It is told to avoid `--upload-policies` and `fix-access-denied`, which call AWS.
 
 ## Answering a request
 
@@ -36,34 +53,26 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 |---|---|
 | `y` Approve | Added to the profile's inline session policy, with new credentials at once |
 | `a` Always | The same, and saved for this workspace: later sessions start with it (`N granted statement(s)` in the start table) |
-| `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them. You see the diff and answer again |
+| `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them; you see the diff and answer again |
 | `n` Deny | Denied (also when nobody can answer); the agent is told not to ask again |
 
-- **Warnings**: lines starting with `!` flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, or a missing reason or expected calls. Nothing is refused for you.
-- **Rejected**: only a request Cactus cannot apply goes back to the agent: not JSON, an unknown profile, a statement without `Action` or `Resource`, or too large for the inline policy.
-- **The session's own role**: a grant that would allow changing it also brings a deny on that, so the session cannot rewrite its role's denies.
-- **Long-running tools**: the AWS CLI sees a grant at once, but a process that loaded credentials at start (an MCP server, a notebook, an SDK client) needs a restart; the agent is told so.
+- **Warnings** (`!` lines) flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls. Nothing is refused for you.
+- **Rejected** back to the agent: only what cannot be applied (not JSON, unknown profile, no `Action` or `Resource`, too large).
+- **The session's own role**: a grant allowing changes to it brings a deny on that.
+- **Long-running tools** (an MCP server, a notebook, an SDK client) need a restart to see a grant; the agent is told so.
 
 ## Checks before you answer
 
-With the analysis on (`analysis.auto_minutes`, off by default: it sends session data to a model), two checks advise you. If one fails or times out, you answer anyway.
+With `analysis.auto_minutes` set (off by default: it sends session data to a model), two checks advise; if one fails or times out, you answer anyway.
 
-- **AI review**: does the request follow from your task, and could it be narrower? In depth only for broad or risky permissions; on the [analysis engine](reports.md#which-model-runs-the-analyses) (Nova Micro with `bedrock`), three minutes at most.
-- **IAM Access Analyzer** (`policy_validation`, on with the analysis): `ValidatePolicy` finds actions that do not exist, ARNs that cannot match their action and conditions that never apply, and offers corrected statements when deleting what it flags is enough. `CheckAccessNotGranted` (does it grant a critical action?) is billed per call, so opt in with `policy_validation.check_access_not_granted: true`.
+- **AI review**: does the request follow from your task, could it be narrower? On the [analysis engine](reports.md#which-model-runs-the-analyses), three minutes at most.
+- **IAM Access Analyzer** (`policy_validation`): `ValidatePolicy` finds unknown actions, ARNs that cannot match and conditions that never apply, and offers corrected statements. `CheckAccessNotGranted` (critical actions) is billed per call: `policy_validation.check_access_not_granted: true`.
 
 ## Requests for a host
 
-With `egress: allowlist`, the agent can also ask for up to 10 hosts the proxy refuses, or `*.domain` patterns (warned about). You see the reason, expected calls, hosts and warnings.
+With `egress: allowlist`, the agent can ask for up to 10 hosts, or `*.domain` patterns (warned about). `y` lets them through at once; `a` also saves them in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete a line to stop); `n` denies.
 
-`y` lets the hosts through at once, with nothing restarted. `a` also saves them for later sessions in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete the file, or a line, to stop). `n` denies.
-
-Nothing to edit: deny, and the agent can ask for a narrower host. Cactus sends a request back to the agent without asking you when:
-
-- a host is on the deny list (only `egress.undeny` lifts it);
-- a host is already allowed (the proxy's `403` gave the real reason, such as a private address or port);
-- the network is open.
-
-Approved hosts never reach private addresses; use `egress.allow`.
+Sent back without asking you: hosts on the deny list (only `egress.undeny` lifts it), hosts already allowed (the proxy's `403` gave the real reason), and any request while the network is open. Approved hosts never reach private addresses; use `egress.allow`.
 
 ## Requests to push a branch
 
@@ -71,7 +80,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 ## What the agent receives
 
-`approved`, `denied`, `rejected` (fix and resend) or `pending` (wait again). After an edit it gets what you granted and the diff, and tells you if that is not enough. Every request and answer is kept in `permission-requests.jsonl` and shown in the [activity report](reports.md).
+`approved`, `denied`, `rejected` (fix and resend) or `pending`; after an edit, what you granted and the diff. Every request and answer is kept in `permission-requests.jsonl` and in the [report](reports.md).
 
 ## Taking permissions back
 
@@ -83,11 +92,9 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 | **Remove all additional permissions** | The same for every grant: only the starting policies remain |
 | **Revoke AWS session** | Credential files and git tokens are deleted and renewal stops. AWS commands fail; the container and editor keep running |
 
-The agent can also give back its own grant in a request (`"remove": ["<id>"]`), which you approve as usual. It can name only grants, by request id, not session policies or [escalation guard](session-policies.md#escalation-guard) denies.
+The agent can give back its own grants (`"remove": ["<id>"]` in a request), never session policies or [guard](session-policies.md#escalation-guard) denies.
 
-Each action also revokes credentials already issued (otherwise valid up to an hour), within seconds, cut off by AWS's clock, not your machine's. If the revocation does not stay in the role's policy (another writer keeps removing it), it is reported as failed. That needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns.
-
-In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
+Each action also revokes credentials already issued, within seconds, by AWS's clock; one that does not stay in the role's policy is reported as failed. It needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)). In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 
 ## Turning requests off
 

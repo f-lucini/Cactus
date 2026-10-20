@@ -139,6 +139,23 @@ const CARD_ICONS: Record<string, ReactNode> = {
   '🙋': <><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M10 9.5a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2V13" /><path d="M12 16h.01" /></>,
   '🔍': <><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></>,
   '💰': <><circle cx="12" cy="12" r="9" /><path d="M12 7v10" /><path d="M15 9.5c0-1.2-1.3-2-3-2s-3 .8-3 2 1.3 1.8 3 2.3 3 1 3 2.3-1.3 2.2-3 2.2-3-.8-3-2" /></>,
+  '🪪': <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="M6 16c.6-1.2 1.7-2 3-2s2.4.8 3 2" /><path d="M15 10h3" /><path d="M15 14h3" /></>,
+  '🎯': <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><path d="M12 12h.01" /></>,
+  '⏱': <><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2.5" /><path d="M10 2h4" /></>,
+  '🚫': <><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></>,
+  '📜': <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6" /><path d="M9 17h6" /></>,
+  '🤖': <><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M12 8V4" /><path d="M12 3h.01" /><path d="M9 13v2" /><path d="M15 13v2" /><path d="M2 14h2" /><path d="M20 14h2" /></>,
+  '🚨': <><path d="M6 17v-6a6 6 0 0 1 12 0v6" /><path d="M4 17h16" /><path d="M10 21h4" /><path d="M12 2v2" /></>,
+  '📊': <><path d="M3 3v18h18" /><path d="M8 16v-4" /><path d="M13 16V8" /><path d="M18 16V9" /></>,
+  '🌿': <><path d="M6 3v12" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></>,
+  '🧰': <><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" /></>,
+  '📦': <><path d="M2 4h20v4H2z" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></>,
+  '☁': <><path d="M7 18a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z" /></>,
+  '🔁': <><path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></>,
+  '📱': <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
+  '🖥': <><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
+  '⌨': <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M6 9l3 3-3 3" /><path d="M12 15h5" /></>,
+  '⚙': <><circle cx="12" cy="12" r="3" /><circle cx="12" cy="12" r="7" /><path d="M12 2v3" /><path d="M12 19v3" /><path d="M2 12h3" /><path d="M19 12h3" /></>,
 };
 
 function LineIcon({ children, color = colors.primary, size = 20 }: { children: ReactNode; color?: string; size?: number }) {

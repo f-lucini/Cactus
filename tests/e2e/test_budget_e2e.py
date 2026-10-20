@@ -5,7 +5,7 @@ The real Claude Code CLI runs in the container (agent_cli: true) on the
 scripted model (mock_models.py), whose answers carry token usage, against a
 budget the first prompt goes over. Nothing is stubbed on the host: the
 journal copies the transcript, the budget's own thread counts it every
-minute, and the session reacts as docs/reports.md#session-budget says.
+minute, and the session reacts as docs/budget.md says.
 
 - Alert only (`budget.agent_tokens` in the config file, enforce off by
   default): the count passes the budget, a notification is raised, the agent

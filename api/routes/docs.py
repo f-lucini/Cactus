@@ -28,29 +28,32 @@ DOCS_DIR = REPO_ROOT / "docs"
 DESIGN_DIR = DOCS_DIR / "design"
 
 # name -> (section, title, file), in reading order: the overview, then setting
-# up, then one page per feature, then everyday use, then the reference, then how
-# it works inside, then how to work on it. The UI groups the index by section and links each page to the next.
+# up, then the features by pillar (permissions, observability, governance,
+# sessions), then the reference, then how it works inside, then how to work on
+# it. The UI groups the index by section and links each page to the next.
 PAGES: dict[str, tuple[str, str, Path]] = {
     "readme": ("Overview", "What is Cactus?", REPO_ROOT / "README.md"),
     "getting-started": ("Get started", "Getting started", DOCS_DIR / "getting-started.md"),
     "aws-setup": ("Get started", "Setting up AWS", DOCS_DIR / "aws-setup.md"),
     "security": ("Get started", "Security at a glance", DOCS_DIR / "security.md"),
-    "session-policies": ("Features", "Session policies", DOCS_DIR / "session-policies.md"),
-    "permission-requests": ("Features", "Permission requests", DOCS_DIR / "permission-requests.md"),
-    "reports": ("Features", "Reports and monitoring", DOCS_DIR / "reports.md"),
-    "container": ("Features", "Container tools", DOCS_DIR / "container.md"),
-    "egress": ("Features", "Network access", DOCS_DIR / "egress.md"),
-    "git": ("Features", "Git security", DOCS_DIR / "git.md"),
-    "remote": ("Features", "Remote sessions", DOCS_DIR / "remote.md"),
-    "telegram": ("Features", "Telegram", DOCS_DIR / "telegram.md"),
-    "cli": ("Use", "Using the terminal", DOCS_DIR / "cli.md"),
-    "ui": ("Use", "Web UI and VS Code", DOCS_DIR / "ui.md"),
-    "sign-in": ("Use", "Agent sign-in", DOCS_DIR / "sign-in.md"),
-    "updating": ("Use", "Updating", DOCS_DIR / "updating.md"),
+    "session-policies": ("Permissions", "Session policies", DOCS_DIR / "session-policies.md"),
+    "permission-requests": ("Permissions", "Permission requests", DOCS_DIR / "permission-requests.md"),
+    "reports": ("Observability", "Reports and monitoring", DOCS_DIR / "reports.md"),
+    "budget": ("Governance", "Session budget", DOCS_DIR / "budget.md"),
+    "egress": ("Governance", "Network access", DOCS_DIR / "egress.md"),
+    "git": ("Governance", "Git security", DOCS_DIR / "git.md"),
+    "container": ("Governance", "Agent tools and container", DOCS_DIR / "container.md"),
+    "remote": ("Sessions", "Remote sessions", DOCS_DIR / "remote.md"),
+    "usage-limits": ("Sessions", "Usage limits and the schedule", DOCS_DIR / "usage-limits.md"),
+    "telegram": ("Sessions", "Telegram", DOCS_DIR / "telegram.md"),
+    "ui": ("Sessions", "Web UI and VS Code", DOCS_DIR / "ui.md"),
+    "cli": ("Sessions", "Using the terminal", DOCS_DIR / "cli.md"),
     "configuration": ("Reference", "Configuration", DOCS_DIR / "configuration.md"),
     "agents-and-editors": ("Reference", "Agents and editors", DOCS_DIR / "agents-and-editors.md"),
+    "sign-in": ("Reference", "Agent sign-in", DOCS_DIR / "sign-in.md"),
     "platforms": ("Reference", "Platforms and engines", DOCS_DIR / "platforms.md"),
     "troubleshooting": ("Reference", "Troubleshooting", DOCS_DIR / "troubleshooting.md"),
+    "updating": ("Reference", "Updating", DOCS_DIR / "updating.md"),
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
     "design-container": ("Architecture and design", "Container and platforms", DESIGN_DIR / "container.md"),
     "design-remote": ("Architecture and design", "How remote sessions work", DESIGN_DIR / "remote.md"),

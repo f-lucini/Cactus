@@ -1,6 +1,6 @@
 # Development
 
-For people working on Cactus itself. Read first [AGENTS.md](../AGENTS.md), the [security invariants](design/overview.md#security-invariants) and [Contributing](contributing.md); each module's docstring explains its design.
+For people working on Cactus itself. Read [AGENTS.md](../AGENTS.md), the [security invariants](design/overview.md#security-invariants) and [Contributing](contributing.md) first; each module's docstring explains its design.
 
 ## Setting up
 
@@ -17,11 +17,11 @@ On Windows, work inside WSL, as on Linux. From a Cactus session: [Cactus in Cact
 pytest
 ```
 
-Seconds, on every platform, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`, Docker faked in memory (`tests/conftest.py`), fixed model answers. The egress proxy and git credential helper run for real.
+Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`, Docker faked in memory (`tests/conftest.py`), fixed model answers. The egress proxy and git credential helper run for real.
 
 ## End-to-end tests
 
-Opt-in, with real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, needing Node.js, or `npx`). A test missing what it needs is skipped, with the reason. On macOS, colima shares only your home, not pytest's `/var/folders`: add `--basetemp ~/e2e-tmp`.
+Opt-in, with real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, or `npx`). A test missing what it needs is skipped, with the reason. On macOS, colima shares only your home: add `--basetemp ~/e2e-tmp`.
 
 ```bash
 CACTUS_E2E=1 pytest tests/e2e -v -s                        # everything this machine can run
@@ -31,18 +31,18 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 
 | File | Checks | Needs |
 |---|---|---|
-| `test_platform_e2e.py` | Platform basics with `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable, the time zone exists; on WSL, UNC paths and PowerShell | Docker |
+| `test_platform_e2e.py` | Platform basics with `docker run`: a read-only file blocks a socket path, internal networks have no route out, host-user files are readable, the time zone; on WSL, UNC paths and PowerShell | Docker |
 | `test_no_aws_git_e2e.py` | A `-p none` session's confinement: git reads only the session's config, serves the token for allowed repositories only, ignores a planted `~/.gitconfig`; the token is deleted at stop | Docker, Dev Containers CLI |
 | `test_egress_e2e.py` | An allowlist session: allowed hosts answer, others get the proxy's 403, no route around it, refusals logged, stop removes it. With AWS, the CLI reaches STS through it | + internet; `aws` for the last class |
 | `test_devcontainer_e2e.py` | The default AWS session: identity, profiles, read-only mounts, rotation, `cactus-perm` round trip, stop | + `aws sso login` (`aws` marker) |
-| `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`) on a scripted model in the container (`mock_models.py`: no account, no tokens): each prompt and tool call reaches the journal before it runs; a rewritten or truncated transcript is caught; nothing runs while the session process is paused (POSIX); Codex uses the container as its sandbox. With no agent in Cursor, only the hooks for Cursor's AI are in the container, and its records reach the journal. Over SSH (VS Code, Cursor, Kiro), Cactus starts the container, puts each editor's server where its SSH extension looks, and sshd answers over `docker exec`, nothing listening, no agent forwarded even when asked | Docker, Dev Containers CLI; the editor and the internet for the SSH tests (`network`) |
+| `test_agents_e2e.py` | The real Claude Code and Codex CLIs (`agent_cli: true`) on a scripted model (`mock_models.py`: no account, no tokens): each prompt and tool call reaches the journal before it runs; a rewritten transcript is caught; nothing runs while the session process is paused (POSIX); Codex uses the container as its sandbox; Cursor's AI hooks reach the journal. Over SSH (VS Code, Cursor, Kiro): each editor's server where its SSH extension looks, sshd over `docker exec`, nothing listening, no agent forwarded even when asked | Docker, Dev Containers CLI; the editor and the internet for the SSH tests (`network`) |
 | `test_sandbox_tools_e2e.py` | The analysis sandbox's Claude CLI, signed in on Bedrock, offers the model no tool but the one that returns its answer; no model call | Docker |
 | `test_analysis_e2e.py` | The analysis sandbox with the real model: the monitor's schema, and the sandbox behind its egress proxy | + a Claude login (and a Codex login for the Codex sandbox), `CACTUS_E2E_MODEL=1` |
 | `test_budget_e2e.py` | Claude Code on a scripted model passes a 10-token budget: without `enforce`, one alert and the session runs on; with it, the session stops and leaves nothing behind | Docker, Dev Containers CLI |
 | `test_cli_flags_e2e.py` | One `-p none` session with every start flag (`--agent` both, `-w tool=`/`ext=` added and left out, `--egress allow=`/`deny=`/`packages=false`, `--git token=`/`identity=`/`host_config=`), each effect checked in the container | + internet for the proxy's answers (`network`) |
 | `test_lifecycle_e2e.py` | `cactus stop` after the session process was killed cleans up everything; the git review reports hooks and config planted during the session | Docker, Dev Containers CLI |
 | `test_ui_server_e2e.py` | `cactus-ui` as a real process: health, token, 401s, a session started through the API, `--stop` ending server and session; the desktop shortcut on each platform | + the `ui` extra |
-| `test_api_permissions_e2e.py` | Permission requests answered through the Web UI API: deny, approve (new credentials, the call allowed), edit before approving, always (saved for the workspace, back after a restart), probed with EC2 `--dry-run` calls. With `aws_write`: a grant taken back, AWS refuses the old credentials | `aws` |
+| `test_api_permissions_e2e.py` | Requests answered through the Web UI API (deny, approve, edit, always: saved and back after a restart), probed with EC2 `--dry-run` calls. With `aws_write`: a grant taken back, AWS refuses the old credentials | `aws` |
 | `test_permission_checks_aws_e2e.py` | Access Analyzer's real findings on a broad request; an approved escalation action still refused by the guard's deny. With `aws_write`: credentials taken back, refused by AWS | `aws` |
 | `test_multi_profile_aws_e2e.py` | Two profiles: both delivered as the session role, `default_profile` honoured, a grant widens only its profile | `aws` |
 | `test_scan_e2e.py` | `cactus scan` finds the session's calls in CloudTrail (waits up to 20 minutes for delivery). With `model`: the analysis on Bedrock (`CACTUS_E2E_BEDROCK_PROFILE`) | `aws`, `slow` |
@@ -58,7 +58,7 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 
 ### What the AWS tests call
 
-Nothing is created: `sts:GetCallerIdentity`, `sts:AssumeRole`, EC2 `--dry-run` calls, IAM calls refused or read, and Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The one write is `CACTUS_E2E_AWS_WRITE=1`'s inline policy. The tests use the real `~/.cactus` and remove what they create. Run the whole set on each platform you ship to.
+Nothing is created: `sts:GetCallerIdentity`, `sts:AssumeRole`, EC2 `--dry-run` calls, IAM reads or refused calls, Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The one write is `CACTUS_E2E_AWS_WRITE=1`'s inline policy. The tests use the real `~/.cactus` and remove what they create.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
@@ -72,7 +72,7 @@ On Podman, the confinement checks read capabilities as the kernel sees them ([Kn
 
 ## Web UI and extension tests
 
-**The Web UI** (`tests/ui/`): the real server (temporary home, made-up AWS profiles) in Playwright's Chromium. It covers sign-in and API refusals, every page, the session form against the config's defaults, Settings saved, the documentation, notifications, reports, permissions, and a real `-p none` session from the form. Failures leave screenshots and the console in `CACTUS_UI_ARTIFACTS`.
+**The Web UI** (`tests/ui/`): the real server (temporary home, made-up AWS profiles) in Playwright's Chromium: sign-in and API refusals, every page, the session form, Settings, the documentation, notifications, reports, permissions, and a real `-p none` session. Failures leave screenshots and the console in `CACTUS_UI_ARTIFACTS`.
 
 ```bash
 pip install playwright && python -m playwright install --with-deps chromium
@@ -80,7 +80,7 @@ pip install playwright && python -m playwright install --with-deps chromium
 CACTUS_UI_TESTS=1 pytest tests/ui -m "not aws" -v -rs
 ```
 
-**The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server. It covers activation and commands; a server that cannot prove it holds the token (it gets nothing); a changed `cactus.apiUrl` (checked before the token goes there); version notices; reports; permissions (`CACTUS_E2E_PROFILE`, plus `CACTUS_E2E_AWS_WRITE=1` to take a grant back); a real session started, stopped and restarted, and other sessions' events; reconnecting after a server restart.
+**The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server: activation and commands, a server that cannot prove it holds the token, a changed `cactus.apiUrl`, version notices, reports, permissions (`CACTUS_E2E_PROFILE`, plus `CACTUS_E2E_AWS_WRITE=1` to take a grant back), a real session started, stopped and restarted, reconnecting after a server restart.
 
 ```bash
 cd ui/vscode-extension && npm ci
@@ -94,18 +94,17 @@ CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/
 
 ## Evaluating the AI analysis
 
-[`tests/analysis_eval/`](../tests/analysis_eval/README.md) checks the analysis prompt (`src/sandbox/system-prompt.md`) and each engine's model on made-up sessions, clean or with destructive, insecure, hidden or injected content. Not a test suite: run it after changing the prompt, its schema, the evidence or a model, and compare with its README's results. The Claude engine runs on your login; Nova costs a few US cents on a Bedrock profile you choose.
+[`tests/analysis_eval/`](../tests/analysis_eval/README.md) checks the analysis prompt (`src/sandbox/system-prompt.md`) and each engine's model on made-up sessions, clean or with destructive, insecure, hidden or injected content. Run it after changing the prompt, its schema, the evidence or a model, and compare with its README's results (Claude on your login; Nova, a few US cents).
 
 ## Platform test runs
 
-What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `tests/infra/scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for changes to what differs between platforms, and before a release.
+What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `tests/infra/scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for platform-specific changes, and before a release.
 
 They create billable resources, so run them only on purpose. Before creating anything:
 
-1. Choose the **AWS profile**. There is no default.
-2. Choose the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: a test role in that account, trusted by the machines' instance role).
-3. Check the **expected cost** (`tests/infra/scripts/full-run.sh --estimate` prints current prices and creates nothing).
-4. **Destroy everything** at the end. `full-run.sh` does it unless told `--keep`.
+1. Choose the **AWS profile** (no default), the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: a test role in that account, trusted by the machines' instance role).
+2. Check the **expected cost**: `tests/infra/scripts/full-run.sh --estimate` prints current prices and creates nothing.
+3. **Destroy everything** at the end; `full-run.sh` does unless told `--keep`.
 
 A Mac is billed 24 hours at least, on EC2 or Scaleway (cheaper; limited availability, no prepaid cards).
 
@@ -116,15 +115,15 @@ npx tsc --noEmit -p ui/web                    # type-check both
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload (no server restart). For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on. Start the server on a fixed port allowing the dev page (the API otherwise accepts only its own), and sign in with the `cactus-ui --url` address on port 3000:
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload. For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page, and sign in with the `cactus-ui --url` address on port 3000:
 
 ```bash
 CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser
 ```
 
-**An API change** raises together `API_REVISION` (`api/main.py`), `REQUIRED_API_REVISION` (`ui/web/src/App.tsx`) and the `cactus-api-revision` tag (`ui/web/index.html`); a test checks they agree. An older server then asks for a restart, an older page for a rebuild.
+**An API change** raises together `API_REVISION` (`api/main.py`), `REQUIRED_API_REVISION` (`ui/web/src/App.tsx`) and the `cactus-api-revision` tag (`ui/web/index.html`); a test checks they agree.
 
-**API** (`api/`): restart after a change. Only `/api/health` is public; the rest needs the token, new at every start. Schema: `/api/openapi.json`. No Swagger page: it would load CDN scripts into the origin holding the token.
+**API** (`api/`): restart after a change. Only `/api/health` is public; the rest needs the token. Schema: `/api/openapi.json` (no Swagger page: it would load CDN scripts into the origin holding the token).
 
 ```bash
 cactus-ui --stop && cactus-ui --no-browser
@@ -142,25 +141,24 @@ The Documentation page also builds as a static GitHub Pages site, without sideba
 python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then http://127.0.0.1:8000
 ```
 
-- **`--repository https://github.com/<owner>/<repo>`** makes links to repository files (`src/cli.py`) open on GitHub, at `--ref` (default `main`); without it they do nothing. **`--data-only`** rewrites only the pages after a Markdown change, without npm.
-- **Relative paths**: the site works at `https://<owner>.github.io/<repo>/` as at the preview's root.
-- **One source**: pages and search come from the API's code (`api/routes/docs.py`), written once as JSON; the browser search (`ui/web/src/docs-site/search.ts`) mirrors the API's, so change both. `tests/test_docs_site.py` checks the site has the API's pages and nothing of the host.
+- **`--repository https://github.com/<owner>/<repo>`** links repository files (`src/cli.py`) to GitHub, at `--ref` (default `main`). **`--data-only`** rewrites only the pages, without npm. The site works at `https://<owner>.github.io/<repo>/`.
+- **One source**: pages and search come from `api/routes/docs.py`, written once as JSON; the browser search (`ui/web/src/docs-site/search.ts`) mirrors the API's, so change both. `tests/test_docs_site.py` checks the site has the API's pages and nothing of the host.
 - **Publishing**: **Settings → Pages → Source: GitHub Actions**; `.github/workflows/docs-site.yml` deploys on pushes to `main` touching the docs or Web UI, or manually.
 
 ## CI security
 
 The workflows in `.github/workflows` run pull requests' code, so they hold nothing worth stealing and pin what they run.
 
-- **No secrets, read-only token.** `tests.yml` and `security.yml` get `contents: read`; `actions/checkout` leaves no token in `.git/config`. Only CodeQL (to code scanning; it runs no code) and the docs deploy (to Pages, from the `github-pages` environment) write. A step needing a secret or write permission goes in a workflow that never runs a pull request's code: never `pull_request_target` or `workflow_run` with its checkout.
-- **No cache.** One run's cache is read by the next, on other branches too; installs take a minute without one.
-- **Pinned.** Actions by full commit SHA (release in a comment), updated monthly by Dependabot (`.github/dependabot.yml`) for releases a week old: read their notes before merging. Analysers, Playwright and the Dev Containers CLI by version; npm from lock files with `--ignore-scripts`. Python dependencies from `pyproject.toml`'s ranges, as users get them.
-- **Checked.** `zizmor` checks the workflows: change one only with it clean. `security.yml` runs CodeQL (Python, TypeScript, workflows; not tests) on pull requests, pushes to `main` and weekly; dismiss a false positive in the **Security** tab with its reason. The dependency review fails a pull request that adds or changes a dependency with a known high or critical vulnerability.
-- **Not removed unnoticed.** A pull request runs its own copy of the workflows, which it could weaken. So:
+- **No secrets, read-only token.** `tests.yml` and `security.yml` get `contents: read`; `actions/checkout` leaves no token in `.git/config`. Only CodeQL (to code scanning; it runs no code) and the docs deploy (to Pages, from `github-pages`) write. A step needing a secret or write permission never runs a pull request's code: no `pull_request_target` or `workflow_run` with its checkout.
+- **No cache**, which one run would leave for the next, on other branches too.
+- **Pinned.** Actions by full commit SHA (release in a comment), updated monthly by Dependabot for releases a week old: read their notes before merging. Analysers, Playwright and the Dev Containers CLI by version; npm from lock files with `--ignore-scripts`; Python from `pyproject.toml`'s ranges, as users get them.
+- **Checked.** `zizmor` checks the workflows: change one only with it clean. CodeQL (Python, TypeScript, workflows) runs on pull requests, pushes to `main` and weekly; dismiss a false positive in the **Security** tab with its reason. The dependency review fails a pull request adding a dependency with a known high or critical vulnerability.
+- **Not removed unnoticed.** A pull request runs its own copy of the workflows, which it could weaken, so:
   - required checks are named jobs: a missing one leaves the pull request waiting (CodeQL has its own rule);
   - `.github/CODEOWNERS` requires the maintainer's approval for the workflows, release signers and analyser configuration (`pyproject.toml`, `.hadolint.yaml`);
   - the diff marks every line that silences a check (`nosec`, `nosemgrep`, `noqa`, …) and every change to those files.
 
-Once, in the repository's settings on GitHub (names change on GitHub's side; what matters is what each row asks for):
+Once, in the repository's settings on GitHub (names may change; what matters is what each row asks for):
 
 | Where | What |
 |---|---|
@@ -171,7 +169,7 @@ Once, in the repository's settings on GitHub (names change on GitHub's side; wha
 
 ## Releases
 
-A release is a signed tag `vX.Y.Z` on `main` plus a GitHub release. `cactus update` installs only tags signed by a key in the installed version's `.github/release-signers`, so list the key there before the first release.
+A release is a signed tag `vX.Y.Z` on `main` plus a GitHub release. `cactus update` installs only tags signed by a key in the installed version's `.github/release-signers`: list the key there before the first release.
 
 Once, the release key (an SSH key used only for this, with a passphrase):
 
@@ -189,9 +187,9 @@ Each release:
    git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/cactus-release" tag -s v0.3.0 -m "Cactus 0.3.0"
    git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag v0.3.0
    ```
-3. Make a GitHub release from the tag. Its notes **start with the main changes as bullets**, each standing alone: the banner and Updates page show the first six as plain text. A vulnerability fix has a `## Security` heading, which marks it everywhere: say what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
+3. Make a GitHub release from the tag. Its notes **start with the main changes as bullets**, each standing alone (the banner and Updates page show the first six). A vulnerability fix has a `## Security` heading: what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
 
-Never move or delete a published tag: `cactus update` refuses a changed one, so a mistake gets a new version. To change the key, add the new one to `.github/release-signers` in a release signed with the old, sign with the new from the next release, remove the old later.
+Never move or delete a published tag: `cactus update` refuses a changed one, so a mistake gets a new version. To change the key, add the new one in a release signed with the old, sign with the new from the next, remove the old later.
 
 ## Handling a vulnerability report
 
