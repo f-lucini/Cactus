@@ -734,7 +734,8 @@ class LimitWatch:
         self._write()
         agent = hit.agent if hit else (self.session.agents[0].name if self.session.agents else
                                        own_cli(self.session))
-        container = find_container_by_workspace(self.session.folder)
+        # Labelled by the workspace (with git.clone the folder it opens is the session's clone).
+        container = find_container_by_workspace(self.session.workspace_path)
         if not container or agent not in _CLI_SEARCH:
             self._ended(False, "the session's container is not running" if not container else
                         f"{agent or 'this AI'} cannot be resumed by cactus")

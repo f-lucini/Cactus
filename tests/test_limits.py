@@ -489,3 +489,17 @@ def test_no_cli_in_the_container_for_the_editors_ai(tmp_path, monkeypatch):
     w.schedule(NOW, "user")
     w.tick(NOW, scan=False)
     assert "install it there and sign in" in load_state(session.session_dir)["detail"]
+
+
+def test_with_git_clone_the_container_is_found_by_the_workspace(watch, monkeypatch, tmp_path):
+    session, w, alerts, calls = watch()
+    session.folder = str(tmp_path / "clones" / "demo")  # git.clone: the editor opens the session's clone
+    looked = []
+    monkeypatch.setattr("cactus.devcontainer.find_container_by_workspace", lambda path: looked.append(path) or "c0ffee")
+    hit_in(session)
+    w.tick(NOW, scan=True)
+    w.schedule(NOW, "user")
+    w.tick(NOW, scan=False)
+    assert looked == [session.workspace_path]
+    (command, _stdin), = calls
+    assert command[command.index("-w") + 1] == "/workspaces/demo"
