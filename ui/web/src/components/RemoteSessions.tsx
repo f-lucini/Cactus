@@ -14,10 +14,9 @@
  * back asks first.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
-import { RemoteCleanup } from './RemoteCleanup';
 import { WhenPicker } from './WhenPicker';
 import type { RemoteRow, ScheduleJob } from '../types';
 import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
@@ -55,7 +54,7 @@ function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; l
   return { label: row.status, tone: 'neutral', line: '' };
 }
 
-export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
+export function RemoteSessions({ refreshKey, empty = null }: { refreshKey: number; empty?: ReactNode }) {
   const [rows, setRows] = useState<RemoteRow[]>([]);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [runner, setRunner] = useState<{ running: boolean; here: boolean } | null>(null);
@@ -98,7 +97,7 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
   };
 
   const shown = rows.filter((r) => r.status !== 'destroyed' || r.job?.running);
-  if (shown.length === 0 && !error) return null;
+  if (shown.length === 0 && !error) return <>{empty}</>;
   const counts = {
     running: shown.filter((r) => stateOf(r).label === 'running').length,
     waiting: shown.filter((r) => ['stopped', 'on its instance'].includes(stateOf(r).label) || r.scheduled).length,
@@ -112,7 +111,7 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
     <section aria-labelledby="remote-title" style={{ marginBottom: 20 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10 }}>
         <div style={{ ...s.row, gap: 10, flexWrap: 'wrap' }}>
-          <h3 id="remote-title" style={{ ...s.h3, margin: 0 }}>Remote</h3>
+          <h3 id="remote-title" style={{ ...s.h3, margin: 0 }}>Instances</h3>
           {counts.running > 0 && <Pill tone="success" live>{counts.running} running</Pill>}
           {counts.waiting > 0 && <Pill tone="warning">{counts.waiting} with work on their instance</Pill>}
           {scheduled.length > 0 && <Pill tone="info">{scheduled.length} scheduled</Pill>}
@@ -123,7 +122,6 @@ export function RemoteSessions({ refreshKey }: { refreshKey: number }) {
               No cactus process runs the schedule now
             </span>
           )}
-          <RemoteCleanup label="Clean up the account…" />
         </div>
       </div>
       {error && <div style={s.error}>{error}</div>}

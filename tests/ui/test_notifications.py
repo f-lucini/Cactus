@@ -18,7 +18,7 @@ def records(path) -> list[dict]:
     return [json.loads(line) for line in lines if line.strip()]
 
 
-def test_notification_banner_shows_and_dismisses(page, server, sign_in, expect, keep_files):
+def test_notification_banner_shows_and_dismisses(page, server, sign_in, expect, keep_files, watch):
     from cactus.notify import Notification, publish
 
     queue = server.layout.notifications
@@ -38,9 +38,10 @@ def test_notification_banner_shows_and_dismisses(page, server, sign_in, expect, 
     expect(banner.get_by_text("s3:DeleteBucket on ui-test-bucket")).to_be_visible()
     expect(banner.get_by_text("[critical]")).to_be_visible()
 
-    # A finding leads to the reports; the banner stays above every page.
+    # A finding opens its session's report (none here: these sessions are made up); the banner stays above every page.
+    watch.allow(r"/api/reports/cactus-00000000000000a")
     banner.get_by_role("button", name="Open report").first.click()
-    expect(page).to_have_url(re.compile(r"#/reports$"))
+    expect(page).to_have_url(re.compile(r"#/reports/cactus-00000000000000a\d$"))
     expect(page.get_by_role("heading", name="Reports", exact=True)).to_be_visible()
 
     banner.get_by_role("button", name="Dismiss", exact=True).first.click()  # the newest: the credentials one

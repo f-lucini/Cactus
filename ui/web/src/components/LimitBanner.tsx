@@ -8,7 +8,7 @@
  * line to read and dismiss.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
 import type { NotificationRecord } from '../types';
@@ -23,7 +23,7 @@ export function isLimitNotice(n: NotificationRecord): boolean {
   return KINDS.has(n.kind ?? '');
 }
 
-export function LimitBanner({ refreshKey = 0 }: { refreshKey?: number }) {
+export function LimitBanner({ refreshKey = 0, empty = null }: { refreshKey?: number; empty?: ReactNode }) {
   const [notes, setNotes] = useState<NotificationRecord[]>([]);
   const [done, setDone] = useState<Record<string, string>>({});
   const [picking, setPicking] = useState<NotificationRecord | null>(null);
@@ -45,7 +45,7 @@ export function LimitBanner({ refreshKey = 0 }: { refreshKey?: number }) {
     return () => window.clearInterval(timer);
   }, [load, refreshKey]);
 
-  if (notes.length === 0) return null;
+  if (notes.length === 0) return <>{empty}</>;
 
   const dismiss = async (ids: string[]) => {
     try {

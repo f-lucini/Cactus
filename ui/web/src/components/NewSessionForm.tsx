@@ -91,13 +91,15 @@ interface NewSessionFormProps {
   onCancel?: () => void;
   /** Custom label for the submit button. */
   submitLabel?: string;
+  /** In a page's panel: a local session only, or a remote one (on the workspace or a new folder). */
+  where?: 'local' | 'remote';
 }
 
-export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel }: NewSessionFormProps) {
+export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [orgs, setOrgs] = useState<OrgList | null>(null);
   // The organization whose settings apply ('' = the main config alone); starts
-  // as the one selected in Settings, like `cactus start` without --org.
+  // as the one in use (Settings › Configuration files), like `cactus start` without --org.
   const [org, setOrg] = useState<string | null>(initialOptions?.org ?? null);
   const [hostProfiles, setHostProfiles] = useState<AwsProfile[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
@@ -126,7 +128,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [awsBudget, setAwsBudget] = useState(initialOptions?.aws_budget != null ? String(initialOptions.aws_budget) : '');
   const [launchIde, setLaunchIde] = useState(initialOptions?.launch_ide !== false);
   // Where it runs: here, with the editor, or on an EC2 instance (remote:) working on `task`.
-  const [remote, setRemote] = useState(initialOptions?.remote === true);
+  const [remote, setRemote] = useState(where === 'remote' || (where !== 'local' && initialOptions?.remote === true));
   const [task, setTask] = useState(initialOptions?.task || '');
   // A remote session on a new folder (its name: made under remote.folders when the work comes back), and its template.
   const [newFolder, setNewFolder] = useState(initialOptions?.new_folder || '');
@@ -286,7 +288,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       task: remote ? task.trim() || null : null,
       create_workspace: false,
       config_path: configPath.trim() || null,
-      // '' asks for the main config alone; null would mean "the one selected in Settings".
+      // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
       settings: [...otherSettings, ...SETTING_FIELDS.filter((k) => fieldSettings[k]).map((k) => `${k}=${fieldSettings[k]}`)],
       egress_allow: allowlist ? egressAllow : [],
@@ -318,7 +320,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
     const next = chosenHosts.includes(host) ? chosenHosts.filter((h) => h !== host) : [...chosenHosts, host];
-    // Every token ticked again is "the config's", so a later token in Settings is included too.
+    // Every token ticked again is "the config's", so a later token in the config is included too.
     setGitCredentials(tokenHosts.every((h) => next.includes(h)) ? null : next);
   };
   const configIdentity = config?.git?.identity === 'set' ? `${config.git.name} <${config.git.email}>` : config?.git?.identity || 'host';
@@ -492,23 +494,25 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   };
 
   return (
-    <form onSubmit={submit} style={styles.form}>
-      <div style={styles.header}>
-        <h3 style={{ ...s.h3, margin: 0, fontSize: 17 }}>Start a session</h3>
-        <a href="#/docs/cli#starting-a-session" style={{ fontSize: 12.5, fontWeight: 550, color: colors.primary, textDecoration: 'none' }}>Guide →</a>
-      </div>
+    <form onSubmit={submit} style={where ? styles.panelForm : styles.form}>
+      {!where && (
+        <div style={styles.header}>
+          <h3 style={{ ...s.h3, margin: 0, fontSize: 17 }}>Start a session</h3>
+          <a href="#/docs/cli#starting-a-session" style={{ fontSize: 12.5, fontWeight: 550, color: colors.primary, textDecoration: 'none' }}>Guide →</a>
+        </div>
+      )}
 
       <div className="form-essentials" style={styles.essentials}>
-        <div style={{ gridColumn: '1 / -1' }}>
+        {where !== 'local' && <div style={{ gridColumn: '1 / -1' }}>
           <Field label="Where it runs" hint={config?.remote?.profile
             ? 'A remote instance keeps working while this computer is off: you follow it from your mobile device, and bring its work back with Bring back.'
-            : 'Remote instances need remote.profile and remote.subnet, in Settings › Remote.'}>
+            : 'Remote instances need remote.profile and remote.subnet, in Remote › Configure.'}>
             <div className="where-choices" role="radiogroup" aria-label="Where it runs">
               {([
                 ['local', 'This computer', 'In the editor, on your folder'],
                 ['remote', 'A remote instance', 'Your folder goes to an EC2 instance'],
                 ['new', 'Remote, on a new folder', 'Nothing of yours goes: a template, or an empty folder'],
-              ] as const).map(([value, title, sub]) => {
+              ] as const).filter(([value]) => where !== 'remote' || value !== 'local').map(([value, title, sub]) => {
                 const on = value === 'local' ? !remote : value === 'remote' ? remote && !onNewFolder : remote && onNewFolder;
                 const disabled = value !== 'local' && !config?.remote?.profile;
                 return (
@@ -524,7 +528,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               })}
             </div>
           </Field>
-        </div>
+        </div>}
         {remote && onNewFolder && (
           <div style={{ gridColumn: '1 / -1' }}>
             <Field label="New folder (--new-folder)" hint={`Made on this computer only when you bring the work back, under ${config?.remote?.folders || '~/cactus-remote'} (remote.folders). Letters, digits, '.', '_' and '-'.`}>
@@ -559,13 +563,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
         {orgs && orgs.orgs.length > 0 && (
           <div style={{ gridColumn: '1 / -1' }}>
-            <Field label="Configuration (--org)" hint="The organization's settings are laid over the main config (profiles, role, logging account…). Change which one is preselected in Settings.">
+            <Field label="Configuration (--org)" hint="The organization's settings are laid over the main config (profiles, role, logging account…). Settings › Configuration files picks the one in use.">
               {(id) => (
                 <select id={id} style={s.input} value={org ?? ''} onChange={(e) => setOrg(e.target.value)}>
                   <option value="">Main config only</option>
                   {orgs.orgs.map((o) => (
                     <option key={o.name} value={o.name} disabled={!o.valid}>
-                      {o.name}{o.name === orgs.active ? ' (selected in Settings)' : ''}{o.valid ? '' : ' · invalid'}
+                      {o.name}{o.name === orgs.active ? ' (in use)' : ''}{o.valid ? '' : ' · invalid'}
                     </option>
                   ))}
                 </select>
@@ -936,8 +940,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   />}
                 </Field>
               </div>
-              <Field label="Access (--git token=, ssh_key=)" hint="Tick which of the config's this session gets (Settings keeps them for every session).">
-                {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (below, or in Settings).</span>}
+              <Field label="Access (--git token=, ssh_key=)" hint="Tick which of the config's this session gets (Guardrails › Git keeps them for every session).">
+                {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (below, or in Guardrails › Git).</span>}
                 {tokenHosts.map((host) => (
                   <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
                     <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
@@ -1064,6 +1068,8 @@ const styles: Record<string, CSSProperties> = {
     marginBottom: 12,
     boxShadow: colors.shadow,
   },
+  // In a side panel: the panel is the card.
+  panelForm: { margin: '0 -22px' },
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '18px 22px 6px' },
   essentials: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '2px 22px', padding: '10px 22px 4px' },
   recent: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 },

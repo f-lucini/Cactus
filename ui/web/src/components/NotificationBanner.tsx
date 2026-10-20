@@ -13,7 +13,7 @@
  * credentials, or nothing when budget.enforce already did it.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import type { NotificationRecord } from '../types';
 import { Button, colors, formatDate, s } from '../ui';
@@ -27,9 +27,16 @@ const SEVERITY_COLOR: Record<string, string> = {
   medium: colors.warning,
 };
 
-export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenReports?: (sessionId: string) => void; refreshKey?: number }) {
+export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false, empty = null }: {
+  onOpenReports?: (sessionId: string) => void;
+  refreshKey?: number;
+  /** Monitoring's list: the details shown from the start. */
+  open?: boolean;
+  /** What shows with nothing to see. */
+  empty?: ReactNode;
+}) {
   const [unread, setUnread] = useState<NotificationRecord[]>([]);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(open);
   const [revoked, setRevoked] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
@@ -48,7 +55,7 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0 }: { onOpenRe
     return () => clearInterval(interval);
   }, [load, refreshKey]);
 
-  if (unread.length === 0) return null;
+  if (unread.length === 0) return <>{empty}</>;
 
   const dismiss = async (ids?: string[]) => {
     try {

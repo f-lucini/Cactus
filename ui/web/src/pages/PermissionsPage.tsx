@@ -12,7 +12,11 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { GrantInfo, PermissionAction, PermissionRequestInfo, PermissionStatement, SessionDetail, WSEvent } from '../types';
-import { Button, PageHeader, baseName, colors, describeStatement, formatDate, s } from '../ui';
+import { Button, PageHeader, PageTabs, baseName, colors, describeStatement, formatDate, s, useHashTab } from '../ui';
+import { ContextBar } from '../components/ContextBar';
+import { ConfigureTab } from '../components/ConfigSections';
+import { useConfig } from '../configStore';
+import { permissionsBar } from '../bars';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 
 interface PendingPermission {
@@ -27,6 +31,8 @@ const REFRESH_EVENTS = new Set([
 ]);
 
 export function PermissionsPage() {
+  const tab = useHashTab(['requests', 'configure'] as const);
+  const store = useConfig();
   const [pending, setPending] = useState<PendingPermission[]>([]);
   const [running, setRunning] = useState<SessionDetail[]>([]);
   const [loading, setLoading] = useState(true);
@@ -104,6 +110,12 @@ export function PermissionsPage() {
       <PageHeader title="Permissions" subtitle="What the agents asked for, and what each session holds now.">
         <Button onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</Button>
       </PageHeader>
+
+      {store.config && <ContextBar label="Permission settings" items={permissionsBar(store.config)} />}
+      <PageTabs page="permissions" label="Permissions views" current={tab}
+        tabs={[{ id: 'requests', label: 'Requests', count: pending.length }, { id: 'configure', label: 'Configure' }]} />
+
+      {tab === 'configure' ? <ConfigureTab sections={['policies', 'requests']} /> : <>
 
       {error && <div style={s.error}>{error}</div>}
       {warnings.length > 0 && (
@@ -188,6 +200,7 @@ export function PermissionsPage() {
           credentials), so it does not live on in a copy of them.
         </p>
       </div>
+      </>}
     </div>
   );
 }

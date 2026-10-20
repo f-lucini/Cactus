@@ -6,7 +6,7 @@
  * model; each one lists the pages it drew on, linked to the Documentation
  * page. The conversation lives in this component (and is lost on reload): the
  * server keeps nothing, and the last turns are sent back with each question.
- * Off with `assistant: false` in Settings: the button is then not shown,
+ * Off with `assistant: false` (Settings › Advanced): the button is then not shown,
  * as soon as the settings are saved. The panel is rendered on <body>, above
  * the page's own sticky elements (the documentation's contents).
  */

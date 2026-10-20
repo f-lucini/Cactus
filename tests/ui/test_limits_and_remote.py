@@ -1,9 +1,11 @@
 """
-An agent's usage limit (its banner and its resume), the remote sessions' cards (their state, Continue now or at a
-time, a schedule cancelled), and remote templates in Settings: what the page writes is checked on disk.
+An agent's usage limit (its banner in Schedule and its resume), the remote sessions' cards (their state, Continue
+now or at a time, a schedule cancelled), remote templates and the usage-limit settings: what the page writes is
+checked on disk.
 """
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 
@@ -39,6 +41,10 @@ def check_the_banner(page, server, sign_in, expect, queue, session_id):
                          reasons=["Resets at 16:50 (session limit)."], actions=["resume", "resume-at"],
                          details={"resume_at": resume_at, "agent": "claude-code"}), queue)
     sign_in(page)
+    # The Schedule page holds it; its link counts what waits there.
+    schedule = page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Schedule"))
+    expect(schedule).to_contain_text("1")
+    schedule.click()
     banner = page.get_by_test_id("limit-banner")
     expect(banner).to_contain_text("Claude Code reached its usage limit")
     # Not the security banner's: it asks for a decision, not a review.
@@ -65,7 +71,7 @@ def test_remote_cards_say_their_state_and_continue_later(page, server, sign_in, 
                 status="launched", instance_id="i-0123456789abcdef0", launched_at="2026-10-19T09:00:00+00:00",
                 task="Fix the tests", template="api", new_folder=True, runs=2).save(server.layout)
     try:
-        sign_in(page)
+        sign_in(page, "remote")
         card = page.get_by_test_id("remote-card").filter(has_text="ui-remote")
         expect(card).to_contain_text("on its instance")
         for chip in ("api", "new folder", "run 2"):
@@ -86,10 +92,10 @@ def test_remote_cards_say_their_state_and_continue_later(page, server, sign_in, 
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def test_templates_are_edited_in_settings(page, server, sign_in, expect, keep_files):
+def test_templates_are_edited_in_the_remote_page(page, server, sign_in, expect, keep_files):
     keep_files(server.config_file)
     write_config(server, {"remote": {"profile": "sandbox"}})
-    sign_in(page, "settings/remote")
+    sign_in(page, "remote/templates")
     page.get_by_label("New template's name").fill("api")
     page.get_by_role("button", name="Add a template").click()
     page.get_by_label("description", exact=True).fill("The API, with its tests")
@@ -103,15 +109,15 @@ def test_templates_are_edited_in_settings(page, server, sign_in, expect, keep_fi
     assert saved["remote"]["templates"] == {"api": {"description": "The API, with its tests", "repos": [
         {"url": "https://github.com/acme/api.git", "branch": "main"}]}}
     assert saved["remote"]["template"] == "api"
-    # The section stays open across a reload: it is in the address.
+    # The tab stays open across a reload: it is in the address.
     page.reload()
-    expect(page.get_by_role("heading", name="Remote", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Templates", exact=True)).to_be_visible()
 
 
 def test_usage_limits_section_saves_resume(page, server, sign_in, expect, keep_files):
     keep_files(server.config_file)
     server.config_file.unlink(missing_ok=True)
-    sign_in(page, "settings/limits")
+    sign_in(page, "schedule/configure")
     page.get_by_label("resume.local", exact=True).select_option("true")
     page.get_by_label("resume.message", exact=True).fill("Go on, then run the tests.")
     page.get_by_role("button", name="Save", exact=True).click()

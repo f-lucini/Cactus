@@ -1,5 +1,5 @@
 /**
- * remote.templates in Settings: named ways to start a remote session with no
+ * remote.templates (Remote › Templates): named ways to start a remote session with no
  * folder of this computer's (src/config.py RemoteTemplate). One card per
  * template, its common fields first (what it is for, its repositories, its
  * task), the rest folded: the image it starts from, the container's extra

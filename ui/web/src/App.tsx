@@ -1,32 +1,40 @@
 /**
  * Main App component for the Cactus Web UI.
  *
- * Pages behind a hash (#/sessions, #/permissions, #/reports, #/settings,
- * #/docs, and #/updates, reached from its banner and the sidebar's link): no
- * router dependency, and any path the API serves the SPA on lands here.
- * Layout is a fixed sidebar (logo, nav, connection status, theme switch, and
- * at its bottom right the help assistant) plus the page.
+ * Pages behind a hash, `#/<page>/<tab>` (#/sessions, #/remote/configure...):
+ * no router dependency, and any path the API serves the SPA on lands here.
+ * Layout is a fixed sidebar (logo, the configuration file the pages edit, the
+ * pages in groups, connection status, theme switch, the help assistant) plus
+ * the page. The configuration is loaded once (ConfigProvider) and shared.
  */
 
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { SessionsPage } from './pages/SessionsPage';
+import { RemotePage } from './pages/RemotePage';
+import { SchedulePage } from './pages/SchedulePage';
 import { PermissionsPage } from './pages/PermissionsPage';
+import { GuardrailsPage } from './pages/GuardrailsPage';
+import { MonitoringPage } from './pages/MonitoringPage';
 import { ReportsPage } from './pages/ReportsPage';
+import { MobilePage } from './pages/MobilePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
 import { UpdatesPage } from './pages/UpdatesPage';
 import { NotificationBanner } from './components/NotificationBanner';
-import { LimitBanner } from './components/LimitBanner';
+import { isLimitNotice } from './components/LimitBanner';
 import { UpdateBanner } from './components/UpdateBanner';
+import { ConfigProvider, useConfig } from './configStore';
 import { AssistantButton } from './components/AssistantPanel';
 import { Logo } from './components/Logo';
 import { useNotifications, useWebSocket } from './hooks';
-import { getPreferences, getSession, getSessions, savePreferences } from './api';
+import { getNotifications, getPreferences, getSession, getSessions, savePreferences } from './api';
 import { authHeaders } from './auth';
-import { applyTheme, colors, loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from './ui';
+import { applyTheme, colors, loadThemeMode, resolveTheme, s, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
-type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs' | 'updates';
+const PAGES = ['sessions', 'remote', 'schedule', 'permissions', 'guardrails', 'monitoring', 'reports', 'mobile',
+  'settings', 'docs', 'updates'] as const;
+type Page = typeof PAGES[number];
 
 // The API revision this build relies on (api/main.py API_REVISION). A server
 // started before an upgrade reports a lower one: the page asks for a restart
@@ -34,12 +42,26 @@ type Page = 'sessions' | 'permissions' | 'reports' | 'settings' | 'docs' | 'upda
 // in index.html, for the other way round: a server newer than this build.
 const REQUIRED_API_REVISION = 10;
 
-const NAV: { to: Page; label: string; icon: ReactNode }[] = [
-  { to: 'sessions', label: 'Sessions', icon: <IconGrid /> },
-  { to: 'permissions', label: 'Permissions', icon: <IconShield /> },
-  { to: 'reports', label: 'Reports', icon: <IconDoc /> },
-  { to: 'settings', label: 'Settings', icon: <IconGear /> },
-  { to: 'docs', label: 'Documentation', icon: <IconBook /> },
+// The pages by what they are for: running sessions, what holds them in, what they did; then the rest.
+const NAV: { group?: string; items: { to: Page; label: string; icon: ReactNode }[] }[] = [
+  { group: 'Sessions', items: [
+    { to: 'sessions', label: 'Local', icon: <IconGrid /> },
+    { to: 'remote', label: 'Remote', icon: <IconCloud /> },
+    { to: 'schedule', label: 'Schedule', icon: <IconClock /> },
+  ] },
+  { group: 'Governance', items: [
+    { to: 'permissions', label: 'Permissions', icon: <IconShield /> },
+    { to: 'guardrails', label: 'Guardrails', icon: <IconLock /> },
+  ] },
+  { group: 'Observability', items: [
+    { to: 'monitoring', label: 'Monitoring', icon: <IconPulse /> },
+    { to: 'reports', label: 'Reports', icon: <IconDoc /> },
+    { to: 'mobile', label: 'Mobile', icon: <IconPhone /> },
+  ] },
+  { items: [
+    { to: 'settings', label: 'Settings', icon: <IconGear /> },
+    { to: 'docs', label: 'Documentation', icon: <IconBook /> },
+  ] },
 ];
 
 // The name is an acronym, spelled out under the title.
@@ -48,8 +70,8 @@ const ACRONYM_LINE1 = 'Coding Agents Cloud';
 const ACRONYM_LINE2 = 'Temporary User Sessions';
 
 function pageFromHash(): Page {
-  const h = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0];
-  return h === 'permissions' || h === 'reports' || h === 'settings' || h === 'docs' || h === 'updates' ? h : 'sessions';
+  const h = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0] as Page;
+  return PAGES.includes(h) ? h : 'sessions';
 }
 
 export function App() {
@@ -57,6 +79,8 @@ export function App() {
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline' | 'signed-out'>('checking');
   const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  // Unread notices: the alerts (Monitoring) and the usage limits and what was scheduled (Schedule).
+  const [notices, setNotices] = useState({ alerts: 0, limits: 0 });
   // Bumped by a live-monitor alert, so the banner reloads at once instead of at its next poll.
   const [alertsVersion, setAlertsVersion] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode);
@@ -114,6 +138,17 @@ export function App() {
     const interval = setInterval(checkHealth, 10000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (serverStatus !== 'online') return;
+    const count = () => getNotifications(true).then((list) => setNotices({
+      alerts: list.notifications.filter((n) => !isLimitNotice(n)).length,
+      limits: list.notifications.filter(isLimitNotice).length,
+    })).catch(() => undefined);
+    void count();
+    const interval = setInterval(count, 20000);
+    return () => clearInterval(interval);
+  }, [serverStatus, alertsVersion, page]);
 
   // Live events: the badge counts the requests waiting for an answer and each
   // new one raises a desktop notification.
@@ -184,17 +219,30 @@ export function App() {
     );
   }
 
+  const badges: Partial<Record<Page, { n: number; tone: 'warning' | 'danger' | 'info' }>> = {
+    permissions: { n: pendingCount, tone: 'warning' },
+    monitoring: { n: notices.alerts, tone: 'danger' },
+    schedule: { n: notices.limits, tone: 'info' },
+  };
+
   return (
+    <ConfigProvider>
+    <ReloadConfig page={page} />
     <div style={styles.container}>
       <aside style={styles.sidebar}>
         <Brand />
+        <ConfigSwitcher />
 
-        <nav className="app-nav" style={styles.nav}>
-          {NAV.map((item) => (
-            <NavLink key={item.to} to={item.to} current={page} icon={item.icon}
-              badge={item.to === 'permissions' && pendingCount > 0 ? pendingCount : undefined}>
-              {item.label}
-            </NavLink>
+        <nav className="app-nav" aria-label="Pages" style={styles.nav}>
+          {NAV.map((g, i) => (
+            <div key={g.group ?? i} role="group" aria-label={g.group} style={{ ...styles.navGroup, ...(g.group ? {} : styles.navGroupPlain) }}>
+              {g.group && <div style={styles.navGroupTitle} aria-hidden>{g.group}</div>}
+              {g.items.map((item) => (
+                <NavLink key={item.to} to={item.to} current={page} icon={item.icon} badge={badges[item.to]}>
+                  {item.label}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -222,21 +270,64 @@ export function App() {
             <code>cactus-ui</code> again — and reload this page.
           </div>
         )}
-        {/* Shows only when a finished analysis found something dangerous. */}
-        <NotificationBanner refreshKey={alertsVersion} onOpenReports={() => { window.location.hash = '#/reports'; }} />
-        {/* Shows only when an agent stopped at its usage limit, or a resume or scheduled start said how it went. */}
-        <LimitBanner refreshKey={alertsVersion} />
+        {/* Shows only when an alert is unread; Monitoring lists them itself. */}
+        {page !== 'monitoring' && (
+          <NotificationBanner refreshKey={alertsVersion} onOpenReports={(id) => { window.location.hash = `#/reports/${id}`; }} />
+        )}
         {/* Shows only when a newer release is known and not dismissed. */}
         {page !== 'updates' && <UpdateBanner />}
         <ErrorBoundary key={page}>
           {page === 'sessions' && <SessionsPage />}
+          {page === 'remote' && <RemotePage />}
+          {page === 'schedule' && <SchedulePage />}
           {page === 'permissions' && <PermissionsPage />}
+          {page === 'guardrails' && <GuardrailsPage />}
+          {page === 'monitoring' && <MonitoringPage refreshKey={alertsVersion} />}
           {page === 'reports' && <ReportsPage />}
+          {page === 'mobile' && <MobilePage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'docs' && <DocsPage />}
           {page === 'updates' && <UpdatesPage />}
         </ErrorBoundary>
       </main>
+    </div>
+    </ConfigProvider>
+  );
+}
+
+/** The file is read again on each page, unless a change is not saved yet: a CLI or an editor may have changed it. */
+function ReloadConfig({ page }: { page: Page }) {
+  const { reload, reloadOrgs, dirty } = useConfig();
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    void reloadOrgs();
+    if (!dirty) void reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on a page change only
+  }, [page]);
+  return null;
+}
+
+/**
+ * The configuration file every page edits: the main one or an organization's.
+ * It starts as the one new sessions use; another is marked as not in use.
+ */
+function ConfigSwitcher() {
+  const store = useConfig();
+  const { orgs, target } = store;
+  if (!orgs || orgs.orgs.length === 0) return null;
+  const inUse = (name: string | null) => (name === orgs.active ? ' (in use)' : '');
+  return (
+    <div style={styles.switcher}>
+      <label htmlFor="config-file" style={styles.switcherLabel}>Configuration</label>
+      <select id="config-file" style={{ ...s.input, padding: '5px 8px', fontSize: 13 }} value={target ?? ''}
+        onChange={(e) => store.setTarget(e.target.value || null)}>
+        <option value="">cactus.yaml{inUse(null)}</option>
+        {orgs.orgs.map((o) => <option key={o.name} value={o.name}>{o.name}{inUse(o.name)}{o.valid ? '' : ' · invalid'}</option>)}
+      </select>
+      {target !== orgs.active && (
+        <a href="#/settings" style={{ fontSize: 11.5, color: colors.warning }}>Not used by new sessions</a>
+      )}
     </div>
   );
 }
@@ -298,7 +389,13 @@ function ThemeSwitch({ current, onChange }: { current: 'light' | 'dark'; onChang
   );
 }
 
-function NavLink({ to, current, icon, badge, children }: { to: Page; current: Page; icon: ReactNode; badge?: number; children: ReactNode }) {
+const BADGE_TONES = {
+  warning: { backgroundColor: colors.warning, color: colors.onWarning },
+  danger: { backgroundColor: colors.danger, color: colors.onDanger },
+  info: { backgroundColor: colors.infoBg, color: colors.info },
+};
+
+function NavLink({ to, current, icon, badge, children }: { to: Page; current: Page; icon: ReactNode; badge?: { n: number; tone: keyof typeof BADGE_TONES }; children: ReactNode }) {
   const isActive = current === to;
   return (
     <a href={`#/${to}`} aria-current={isActive ? 'page' : undefined} style={{ ...styles.navLink, ...(isActive ? styles.navLinkActive : {}) }}>
@@ -306,7 +403,7 @@ function NavLink({ to, current, icon, badge, children }: { to: Page; current: Pa
       <span style={styles.navLabel}>
         {children}
         {/* A little space after the label, centred on its line. */}
-        {badge !== undefined && <span style={styles.badge}>{badge}</span>}
+        {badge && badge.n > 0 && <span style={{ ...styles.badge, ...BADGE_TONES[badge.tone] }}>{badge.n}</span>}
       </span>
     </a>
   );
@@ -401,6 +498,49 @@ function IconShield() {
   );
 }
 
+function IconCloud() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <path d="M4.5 12.5h7.2a2.8 2.8 0 0 0 .4-5.6A4 4 0 0 0 4.4 6a3.2 3.2 0 0 0 .1 6.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconClock() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 4.8V8l2.2 1.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconLock() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="3" y="7" width="10" height="7.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+function IconPulse() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <path d="M1.5 8.5h3l2-5 3 9 2-4h3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconPhone() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="4" y="1.5" width="8" height="13" rx="1.6" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M7 12h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconSun() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -432,7 +572,12 @@ const styles: Record<string, CSSProperties> = {
   // The acronym spelled out: tiny caps with wide tracking, muted (two lines)
   brandSubtitle: { fontSize: 9.5, lineHeight: 1.35, color: colors.faint, textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 3 },
 
-  nav: { display: 'flex', flexDirection: 'column', gap: 2 },
+  nav: { display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto', minHeight: 0, paddingBottom: 12 },
+  navGroup: { display: 'flex', flexDirection: 'column', gap: 2 },
+  navGroupPlain: { borderTop: `1px solid ${colors.border}`, paddingTop: 12 },
+  navGroupTitle: { fontSize: 10.5, fontWeight: 700, letterSpacing: 0.9, textTransform: 'uppercase', color: colors.faint, padding: '0 10px 4px' },
+  switcher: { display: 'flex', flexDirection: 'column', gap: 4, padding: '0 4px 16px' },
+  switcherLabel: { fontSize: 11, fontWeight: 600, color: colors.muted },
   navLink: { minHeight: 36, padding: '7px 10px', borderRadius: 8, textDecoration: 'none', color: colors.muted, fontSize: 14, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 10 },
   navLinkActive: { backgroundColor: colors.surfaceRaised, color: colors.primary, fontWeight: 600, boxShadow: `inset 0 0 0 1px ${colors.border}` },
   navLabel: { flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between' },

@@ -104,7 +104,7 @@ def test_banner_announces_a_release_and_its_dismissal_sticks(page, server, sign_
         expect(page.get_by_text("Update Cactus the way you installed it.")).to_be_visible()
     expect(page.get_by_role("link", name=re.compile(r"Guide: Updating"))).to_have_attribute("href", "#/docs/updating")
 
-    page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Sessions")).click()
+    page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Local")).click()
     banner.get_by_role("button", name="Dismiss").click()
     expect(banner).to_have_count(0)
     status, info = server.api("GET", "/updates")
@@ -140,13 +140,13 @@ def test_update_check_off_shows_no_banner(page, server, sign_in, expect, keep_fi
     seed_cache(server, keep_files, [release(NEWEST, ["Sessions resume where they stopped"])])
     info = open_signed_in_waiting_for_updates(page, sign_in)
     assert info["enabled"] is False and info["newer"], info
-    expect(page.get_by_role("heading", name="Sessions", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Local sessions", exact=True)).to_be_visible()
     expect(page.get_by_test_id("update-banner")).to_have_count(0)
 
     page.get_by_role("link", name="Updates", exact=True).click()
     expect(page.get_by_role("heading", name="Updates", exact=True)).to_be_visible()
     if updates.repository():
-        expect(page.get_by_text(re.compile(r"The daily check is off \(Settings → update_check\)"))).to_be_visible()
+        expect(page.get_by_text(re.compile(r"The daily check is off \(Settings › Advanced, update_check\)"))).to_be_visible()
     else:
         expect(page.get_by_text(re.compile(r"^No release channel"))).to_be_visible()
 

@@ -1,7 +1,7 @@
 /**
  * Clean up: what cactus keeps for remote sessions in the remote account
  * (src/remote.py, `leftovers`), and removing what no session needs, from
- * Settings › Remote and the Remote group in Sessions. The list comes first,
+ * the Remote page's Configure tab. The list comes first,
  * with what each thing costs and why something stays: an instance whose work
  * is not brought back, or one this computer did not start, is never removed,
  * nor the disk key while a disk uses it.

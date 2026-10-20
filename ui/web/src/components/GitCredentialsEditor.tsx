@@ -1,7 +1,7 @@
 /**
  * git.credentials entries: a host, the file on this machine that holds its
  * token (never the token itself), and the owner/repo globs it is for. Used in
- * Settings (the config's tokens) and in the session form (tokens for one
+ * Guardrails › Git (the config's tokens) and in the session form (tokens for one
  * session); the backend checks them with the config file's parser.
  */
 

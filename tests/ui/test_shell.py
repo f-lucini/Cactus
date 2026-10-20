@@ -12,9 +12,14 @@ pytestmark = pytest.mark.ui
 
 # Navigation label -> what shows the page is there.
 ROUTES = {
-    "Sessions": ("heading", "Sessions"),
+    "Local": ("heading", "Local sessions"),
+    "Remote": ("heading", "Remote sessions"),
+    "Schedule": ("heading", "Schedule"),
     "Permissions": ("heading", "Permissions"),
+    "Guardrails": ("heading", "Guardrails"),
+    "Monitoring": ("heading", "Monitoring"),
     "Reports": ("heading", "Reports"),
+    "Mobile": ("heading", "Mobile"),
     "Settings": ("heading", "Settings"),
     "Documentation": ("navigation", "Documentation pages"),
 }
@@ -30,9 +35,10 @@ def test_every_route_renders_without_errors(page, server, sign_in, expect, watch
         expect(page.get_by_role(role, name=name, exact=True)).to_be_visible()
         expect(page.get_by_text("This page failed to render")).to_have_count(0)
 
-    # Straight to an address, as a bookmark or the extension opens it; an
-    # unknown one is the sessions page.
-    for route, heading in (("#/reports", "Reports"), ("#/permissions", "Permissions"), ("#/nowhere", "Sessions")):
+    # Straight to an address, as a bookmark or the extension opens it, a tab
+    # of a page included; an unknown one is the local sessions page.
+    for route, heading in (("#/reports", "Reports"), ("#/permissions", "Permissions"),
+                           ("#/remote/configure", "Remote sessions"), ("#/nowhere", "Local sessions")):
         page.goto(f"{server.ui_url}/{route}")
         expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
 

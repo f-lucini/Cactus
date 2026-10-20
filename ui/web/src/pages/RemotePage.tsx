@@ -1,0 +1,54 @@
+/**
+ * Remote sessions: on an EC2 instance of an account of their own, going on
+ * while this computer is off (src/remote.py). Their cards, a new one in a
+ * panel, the templates new folders start from, and the account's settings
+ * (with Set up and Clean up) in Configure.
+ */
+
+import { useState } from 'react';
+import { Button, IconPlus, Modal, PageHeader, PageTabs, s, useHashTab } from '../ui';
+import { NewSessionForm } from '../components/NewSessionForm';
+import { RemoteSessions } from '../components/RemoteSessions';
+import { ContextBar } from '../components/ContextBar';
+import { ConfigureTab } from '../components/ConfigSections';
+import { useConfig } from '../configStore';
+import { remoteBar } from '../bars';
+
+export function RemotePage() {
+  const tab = useHashTab(['sessions', 'templates', 'configure'] as const);
+  const store = useConfig();
+  const [showForm, setShowForm] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const ready = !!store.config?.remote.profile;
+  const templates = Object.keys(store.config?.remote.templates ?? {}).length;
+
+  return (
+    <div>
+      <PageHeader title="Remote sessions" subtitle="On an EC2 instance: they go on while this computer is off.">
+        <Button kind="primary" disabled={!ready} title={ready ? undefined : 'Set the account in Configure first'}
+          onClick={() => setShowForm(true)}><IconPlus />New remote session</Button>
+      </PageHeader>
+
+      {store.config && <ContextBar label="Defaults of new remote sessions" items={remoteBar(store.config)} />}
+      <PageTabs page="remote" label="Remote views" current={tab}
+        tabs={[{ id: 'sessions', label: 'Sessions' }, { id: 'templates', label: 'Templates', count: templates }, { id: 'configure', label: 'Configure' }]} />
+
+      {tab === 'configure' ? <ConfigureTab sections={['remote']} />
+        : tab === 'templates' ? <ConfigureTab sections={['templates']} />
+          : <RemoteSessions refreshKey={refresh} empty={ready || !store.config
+            ? <div style={s.empty}>No remote sessions.</div>
+            : <div style={{ ...s.card, ...s.empty }}>Off: set the account in <a href="#/remote/configure">Configure</a>.</div>} />}
+
+      {showForm && (
+        <Modal title="New remote session" side width={880} onClose={() => setShowForm(false)}>
+          <NewSessionForm
+            where="remote"
+            onStarted={() => setShowForm(false)}
+            onRemoteStarted={() => { setShowForm(false); setRefresh((n) => n + 1); window.location.hash = '#/remote'; }}
+            onCancel={() => setShowForm(false)}
+          />
+        </Modal>
+      )}
+    </div>
+  );
+}

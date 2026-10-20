@@ -284,7 +284,11 @@ export function DefaultSelect({ id, value, onChange, options, configValue, confi
 // confirmation, the file picker), and Escape closes only the innermost.
 const openModals: object[] = [];
 
-export function Modal({ title, onClose, children, width }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
+/**
+ * A dialog over the page: centred, or (`side`) a panel along the right edge,
+ * the height of the window, for a long form such as a new session.
+ */
+export function Modal({ title, onClose, children, width, side }: { title: string; onClose: () => void; children: React.ReactNode; width?: number; side?: boolean }) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   // The latest handler, read when Escape is pressed: callers pass a new one at every render.
@@ -314,14 +318,14 @@ export function Modal({ title, onClose, children, width }: { title: string; onCl
   }, []);
 
   return (
-    <div style={s.modalOverlay} onClick={onClose}>
+    <div style={{ ...s.modalOverlay, ...(side ? { justifyContent: 'flex-end', alignItems: 'stretch' } : {}) }} onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="modal"
-        style={{ ...s.modal, width: width ?? s.modal.width, outline: 'none' }} onClick={(e) => e.stopPropagation()}>
+        style={{ ...s.modal, width: width ?? s.modal.width, outline: 'none', ...(side ? styles.side : {}) }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexShrink: 0 }}>
           <h3 id={titleId} style={{ ...s.h3, margin: 0 }}>{title}</h3>
           <Button kind="link" onClick={onClose} aria-label="Close">✕</Button>
         </div>
-        <div style={{ overflowY: 'auto', flex: 1 }}>
+        <div style={{ overflowY: 'auto', overscrollBehavior: 'contain', flex: 1 }}>
           {children}
         </div>
       </div>
@@ -427,3 +431,55 @@ export function shortTime(value?: string | null): string {
   const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   return d.toDateString() === today.toDateString() ? time : `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
 }
+
+/** The tab in the address, `#/<page>/<tab>`: one of `tabs`, else the first. */
+export function useHashTab<T extends string>(tabs: readonly T[]): T {
+  const read = () => {
+    const part = window.location.hash.replace(/^#\/?[^/]*\/?/, '').split(/[/?#]/)[0] as T;
+    return tabs.includes(part) ? part : tabs[0];
+  };
+  const [tab, setTab] = React.useState<T>(read);
+  const key = tabs.join();
+  useEffect(() => {
+    const onHash = () => setTab(read());
+    onHash();
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `read` follows `tabs`, named by `key`
+  }, [key]);
+  return tab;
+}
+
+export interface PageTab { id: string; label: string; count?: number }
+
+/** A page's views, as links: `#/<page>/<tab>`, so a reload or a link keeps the view. */
+export function PageTabs({ page, tabs, current, label }: { page: string; tabs: PageTab[]; current: string; label: string }) {
+  return (
+    <nav aria-label={label} className="page-tabs" style={styles.tabs}>
+      {tabs.map((t, i) => {
+        const on = t.id === current;
+        return (
+          <a key={t.id} href={i === 0 ? `#/${page}` : `#/${page}/${t.id}`} aria-current={on ? 'page' : undefined}
+            style={{ ...styles.tab, ...(on ? styles.tabOn : {}) }}>
+            {t.label}
+            {t.count ? <span style={styles.tabCount}>{t.count}</span> : null}
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
+const styles: Record<string, React.CSSProperties> = {
+  side: { height: '100vh', maxHeight: '100vh', maxWidth: '100vw', borderRadius: 0, borderTop: 'none', borderBottom: 'none', borderRight: 'none', padding: '18px 22px' },
+  tabs: { display: 'flex', flexWrap: 'wrap', gap: 22, borderBottom: `1px solid ${colors.border}`, marginBottom: 16 },
+  tab: {
+    display: 'inline-flex', alignItems: 'center', gap: 6, padding: '10px 2px', marginBottom: -1, fontSize: 14, fontWeight: 600,
+    color: colors.muted, textDecoration: 'none', borderBottom: '2px solid transparent',
+  },
+  tabOn: { color: colors.text, borderBottom: `2px solid ${colors.primary}` },
+  tabCount: {
+    minWidth: 18, height: 18, padding: '0 6px', borderRadius: 999, backgroundColor: colors.surfaceRaised, color: colors.muted,
+    fontSize: 11, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+  },
+};

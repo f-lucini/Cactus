@@ -1,5 +1,5 @@
 /**
- * Set up (Settings › Remote): what remote sessions need in the remote
+ * Set up (Remote › Configure): what remote sessions need in the remote
  * account, made once rather than at a first start (src/remotesetup.py). The
  * security group and the EC2 Instance Connect Endpoint cost nothing and are
  * kept. A network of cactus's is an advanced option, closed by default: made,

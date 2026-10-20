@@ -71,7 +71,7 @@ def test_session_started_and_stopped_from_the_ui(page, live_server, sign_in, exp
         expect(page.get_by_role("button", name="Revoke AWS session")).to_be_disabled()
 
         # Stopped from its card, after the browser's confirmation.
-        nav.get_by_role("link", name=re.compile(r"^Sessions")).click()
+        nav.get_by_role("link", name=re.compile(r"^Local")).click()
         page.once("dialog", lambda dialog: dialog.accept())
         card.get_by_role("button", name="Stop", exact=True).click()
         expect(card).to_contain_text("stopped", timeout=180_000)

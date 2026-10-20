@@ -60,7 +60,7 @@ export function UpdatesPage() {
             )}
             {info.repository && !info.enabled && (
               <div style={{ ...s.muted, marginTop: 10 }}>
-                The daily check is off (Settings → update_check): only <em>Check now</em> asks GitHub.
+                The daily check is off (Settings › Advanced, update_check): only <em>Check now</em> asks GitHub.
               </div>
             )}
           </div>

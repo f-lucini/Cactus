@@ -1,6 +1,8 @@
 """
-The Settings page writes the config file the CLI reads: through the form and
-as raw YAML, checked by the server before anything is written.
+The configuration the CLI reads, written from the Web UI: each page's
+Configure tab and Settings (through the form, and as raw YAML, checked by the
+server before anything is written), and each page's context bar, which saves
+one key at once and can undo it.
 """
 
 import re
@@ -25,18 +27,29 @@ def settings(page, server, sign_in, keep_files):
     return sign_in(page, "settings")
 
 
+def go(page, route: str) -> None:
+    """A page and tab by its address, as a link or a bookmark opens it."""
+    page.evaluate(f"window.location.hash = '#/{route}'")
+
+
+def save_and_wait(page, server, expect) -> None:
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+
+
 def test_form_edit_is_saved_to_the_file_and_reverted(settings, server, expect):
     page = settings
-    expect(page.get_by_text(re.compile(r"not created yet"))).to_be_visible()
+    expect(page.get_by_text("Not created yet: the defaults apply.")).to_be_visible()
     expect(page.get_by_text(str(server.config_file), exact=True)).to_be_visible()
+    page.get_by_role("navigation", name="Sections").get_by_role("link", name="AWS access").click()
     save = page.get_by_role("button", name="Save", exact=True)
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)  # nothing to save yet
     role = page.get_by_label("role_name", exact=True)
     expect(role).to_have_attribute("placeholder", "CactusAgentRole")  # the default that applies
 
     role.fill("UiTestRole")
-    save.click()
-    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+    expect(page.get_by_role("region", name="Save the configuration")).to_contain_text("Unsaved changes in AWS access")
+    save_and_wait(page, server, expect)
     assert saved_config(server) == {"role_name": "UiTestRole"}
     assert server.api("GET", "/config")[1]["role_name"] == "UiTestRole"
     page.reload()
@@ -44,18 +57,82 @@ def test_form_edit_is_saved_to_the_file_and_reverted(settings, server, expect):
 
     # Emptied, the key leaves the file and the default applies again.
     role.fill("")
-    save.click()
-    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+    save_and_wait(page, server, expect)
     assert saved_config(server) == {}
     assert server.api("GET", "/config")[1]["role_name"] == "CactusAgentRole"
+
+
+def test_unsaved_changes_follow_the_user_across_pages(settings, server, expect):
+    """A change not saved yet stays while another page is open, and the save bar there names where it is."""
+    page = settings
+    go(page, "settings/aws")
+    page.get_by_label("role_name", exact=True).fill("UiKeptRole")
+    page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Guardrails")).click()
+    bar = page.get_by_role("region", name="Save the configuration")
+    expect(bar.get_by_role("link", name="AWS access")).to_be_visible()
+    bar.get_by_role("link", name="AWS access").click()
+    expect(page.get_by_label("role_name", exact=True)).to_have_value("UiKeptRole")
+    page.get_by_role("button", name="Discard", exact=True).click()
+    expect(page.get_by_label("role_name", exact=True)).to_have_value("")
+    assert not server.config_file.exists()
+
+
+def test_context_bar_saves_at_once_and_undoes(settings, server, expect):
+    """
+    The bar above a page saves the choice to the file at once and says so;
+    Undo writes back what was there. The agents are several at once.
+    """
+    page = settings
+    go(page, "guardrails")
+    bar = page.get_by_role("group", name="Guardrails", exact=True)
+    bar.get_by_role("button", name=re.compile(r"^Network")).click()
+    bar.get_by_role("option", name=re.compile(r"Allowlist$")).click()
+    expect(bar.get_by_role("status")).to_contain_text("Network saved to cactus.yaml")
+    assert saved_config(server) == {"egress": {"mode": "allowlist"}}
+    expect(bar.get_by_role("button", name=re.compile(r"^Network"))).to_contain_text("Allowlist")
+    # The tab below shows the same value.
+    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("allowlist")
+
+    bar.get_by_role("button", name="Undo", exact=True).click()
+    expect(bar.get_by_role("status")).to_have_count(0)
+    assert saved_config(server) == {}
+    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("open")
+
+    go(page, "sessions")
+    agents = page.get_by_role("group", name="Defaults of new local sessions")
+    agents.get_by_role("button", name=re.compile(r"^Agents")).click()
+    agents.get_by_role("option", name=re.compile(r"Codex$")).click()
+    expect(agents.get_by_role("status")).to_contain_text("Agents saved")
+    assert saved_config(server) == {"agent": ["claude-code", "codex"]}
+    agents.get_by_role("option", name=re.compile(r"Claude Code$")).click()
+    expect(agents.get_by_role("button", name=re.compile(r"^Agents"))).to_contain_text("Codex")
+    assert saved_config(server) == {"agent": "codex"}
+
+
+def test_an_invalid_file_says_why_and_is_fixed_as_text(page, server, sign_in, keep_files, expect, watch):
+    """A file the server cannot read shows its reason on every page that edits it, and Raw YAML still opens it."""
+    keep_files(server.config_file)
+    server.config_file.parent.mkdir(parents=True, exist_ok=True)
+    server.config_file.write_text("role_name: [unclosed\n", encoding="utf-8")
+    watch.allow(r"/api/config")
+    sign_in(page, "guardrails")
+    expect(page.get_by_text(re.compile(rf"^Cannot read {re.escape(str(server.config_file))}"))).to_be_visible()
+    page.get_by_role("link", name="Settings › Raw YAML").click()
+    raw = page.get_by_role("textbox", name="Raw YAML", exact=True)
+    expect(raw).to_have_value("role_name: [unclosed\n")
+    raw.fill("role_name: UiRole\n")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+    go(page, "guardrails")
+    expect(page.get_by_label("egress.mode", exact=True)).to_be_visible()
 
 
 def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watch):
     page = settings
     server.config_file.parent.mkdir(parents=True, exist_ok=True)
     server.config_file.write_bytes(b"# kept as typed\nrole_name: UiRawRole\n")
+    page.get_by_role("navigation", name="Sections").get_by_role("link", name="Raw YAML").click()
     page.get_by_role("button", name="Reload").click()
-    page.get_by_role("button", name="Raw YAML").click()
     raw = page.get_by_role("textbox", name="Raw YAML", exact=True)
     expect(raw).to_have_value("# kept as typed\nrole_name: UiRawRole\n")
     save = page.get_by_role("button", name="Save", exact=True)
@@ -74,39 +151,26 @@ def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watc
     save.click()
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     assert server.config_file.read_text(encoding="utf-8") == "# still kept\nrole_name: UiRawTwo\n"
-    page.get_by_role("button", name="Form").click()
+    page.get_by_role("navigation", name="Sections").get_by_role("link", name="AWS access").click()
     expect(page.get_by_label("role_name", exact=True)).to_have_value("UiRawTwo")
 
 
 def test_escalation_slider_saves_the_level(settings, server, expect):
     page = settings
-    settings_section(page, "Policies")
+    go(page, "permissions/configure")
     guard = page.get_by_role("group", name="escalation_guard", exact=True)
     slider = guard.get_by_role("slider", name="Escalation guard level")
-    save = page.get_by_role("button", name="Save", exact=True)
     expect(slider).to_have_value("0")
 
     guard.get_by_role("button", name=re.compile(r"^\s*high\s*$", re.I)).click()
     expect(slider).to_have_value("3")
-    save.click()
-    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+    save_and_wait(page, server, expect)
     assert saved_config(server) == {"escalation_guard": "high"}
 
     guard.get_by_role("button", name=re.compile(r"^use the config default")).click()
-    save.click()
-    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
+    save_and_wait(page, server, expect)
     assert saved_config(server) == {}
     expect(slider).to_have_value("0")
-
-
-def settings_section(page, label: str) -> None:
-    """Scroll the form to one of its sections through the links bar (AWS access, Policies, ... Advanced)."""
-    page.get_by_role("navigation", name="Sections").get_by_role("link", name=re.compile(rf"{re.escape(label)}$")).click()
-
-
-def save_and_wait(page, server, expect) -> None:
-    page.get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
 
 
 def test_organization_is_created_used_and_deleted(settings, server, expect, keep_files):
@@ -124,9 +188,6 @@ def test_organization_is_created_used_and_deleted(settings, server, expect, keep
     keep_files(org_file, active)
     org_file.unlink(missing_ok=True)
     active.unlink(missing_ok=True)
-    chooser = page.get_by_label("Configuration file", exact=True)
-
-    chooser.select_option(label="+ New organization…")
     name = page.get_by_label("Name of the organization", exact=True)
     create = page.get_by_role("button", name="Create", exact=True)
     name.fill("../acme")
@@ -141,32 +202,35 @@ def test_organization_is_created_used_and_deleted(settings, server, expect, keep
 
     name.fill("ui-acme")
     create.click()
-    expect(page.get_by_text("Created ui-acme. Set what differs from the main config, then Save.")).to_be_visible()
+    expect(page.get_by_text("Created ui-acme: the pages now edit it.")).to_be_visible()
+    # The sidebar's chooser: the file every page edits, here the new one, not used by new sessions yet.
+    chooser = page.get_by_label("Configuration", exact=True)
     expect(chooser).to_have_value("ui-acme")
+    expect(page.get_by_text("Not used by new sessions")).to_be_visible()
     assert org_file.is_file()
 
-    page.get_by_role("button", name="Use for new sessions").click()
+    page.get_by_test_id("config-file").filter(has_text="ui-acme").get_by_role("button", name="Use for new sessions").click()
     expect(page.get_by_text("New sessions now use ui-acme (laid over the main config).")).to_be_visible()
-    expect(page.get_by_text("✓ used by new sessions")).to_be_visible()
+    expect(page.get_by_test_id("config-file").filter(has_text="ui-acme")).to_contain_text("✓ used by new sessions")
+    expect(page.get_by_text("Not used by new sessions")).to_have_count(0)
     assert active.read_text(encoding="utf-8").strip() == "ui-acme"
 
-    page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Sessions")).click()
+    page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Local")).click()
     open_session_form(page, expect)
     org = page.get_by_label("Configuration (--org)", exact=True)
     expect(org).to_have_value("ui-acme")
-    expect(org.locator("option:checked")).to_have_text("ui-acme (selected in Settings)")
+    expect(org.locator("option:checked")).to_have_text("ui-acme (in use)")
     expect(open_advanced(page)).to_contain_text("--org ui-acme")
     # The main config alone, chosen in the form, is said too: without --org the CLI would take Settings' choice.
     org.select_option(label="Main config only")
     expect(open_advanced(page)).to_contain_text("--org ''")
 
+    page.get_by_role("button", name="Close", exact=True).click()
     page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Settings")).click()
-    chooser.select_option("ui-acme")
-    expect(page.get_by_text("✓ used by new sessions")).to_be_visible()
     page.once("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="Delete", exact=True).click()
-    expect(chooser).to_have_value("")
-    expect(chooser.locator("option", has_text="ui-acme")).to_have_count(0)
+    page.get_by_test_id("config-file").filter(has_text="ui-acme").get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_test_id("config-file").filter(has_text="ui-acme")).to_have_count(0)
+    expect(chooser).to_have_count(0)  # with no organization, there is nothing to choose
     assert not org_file.exists()
     assert not active.exists(), "the deleted organization is still the one new sessions use"
 
@@ -180,7 +244,7 @@ def test_egress_allowlist_and_upstream_are_saved_and_checked(settings, server, e
     and without writing anything.
     """
     page = settings
-    settings_section(page, "Network, git")
+    go(page, "guardrails/network")
     page.get_by_label("egress.mode", exact=True).select_option("allowlist")
     page.get_by_label("egress.allow", exact=True).fill("registry.example.com")
     page.get_by_label("egress.allow", exact=True).press("Enter")
@@ -219,7 +283,7 @@ def test_egress_allowlist_and_upstream_are_saved_and_checked(settings, server, e
 def test_update_check_turned_off_is_saved(settings, server, expect):
     """Turning the daily release check off is written as update_check: false, which the server and the CLI read."""
     page = settings
-    settings_section(page, "Advanced")
+    go(page, "settings/advanced")
     check = page.get_by_label("update_check", exact=True)
     expect(check).to_have_value("true")  # on unless the user says otherwise
     check.select_option("false")
@@ -237,7 +301,7 @@ def test_allowed_tools_list_is_saved(settings, server, expect):
     Unticked, the key leaves the file and every tool is allowed again.
     """
     page = settings
-    settings_section(page, "Advanced")
+    go(page, "guardrails/tools")
     tools = field(page, "allowed_tools")
     limit = tools.get_by_role("checkbox", name="Limit the agent's tools")
     limit.check()

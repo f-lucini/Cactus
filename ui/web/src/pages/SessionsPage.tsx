@@ -1,16 +1,20 @@
 /**
- * Sessions page: start a session (every CLI option), list sessions, stop
- * them, and answer permission requests.
+ * Local sessions: start one (every CLI option, in a panel), list them, stop
+ * them, and answer their permission requests. The bar above holds the agent
+ * and editor new sessions get; Configure, the rest of the container.
  */
 
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { BudgetUsage, PermissionAction, PermissionStatement, ResumeState, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
-import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, Pill, baseName, colors, formatDate, s, shortTime, type Tone } from '../ui';
+import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, PageTabs, Pill, baseName, colors, formatDate, s, shortTime, useHashTab, type Tone } from '../ui';
 import { WhenPicker } from '../components/WhenPicker';
 import { NewSessionForm } from '../components/NewSessionForm';
-import { RemoteSessions } from '../components/RemoteSessions';
+import { ContextBar } from '../components/ContextBar';
+import { ConfigureTab } from '../components/ConfigSections';
+import { useConfig } from '../configStore';
+import { localBar } from '../bars';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { SessionTimeline } from '../components/SessionTimeline';
 import { agentsAndEditor, cliCommand } from '../cli';
@@ -29,17 +33,15 @@ export function SessionsPage() {
   const [selectedDetail, setSelectedDetail] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // The start form, and where it starts: here, or (the Remote session button) on an instance.
-  const [showForm, setShowForm] = useState<false | 'local' | 'remote'>(false);
-  const [remoteReady, setRemoteReady] = useState(false);
-  useEffect(() => { api.getConfig().then((c) => setRemoteReady(!!c.remote?.profile)).catch(() => undefined); }, []);
+  const [showForm, setShowForm] = useState(false);
+  const tab = useHashTab(['sessions', 'configure'] as const);
+  const store = useConfig();
   const [restarting, setRestarting] = useState<string | null>(null);
   // A finished session whose workspace is gone: asked before it is recreated
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
   // Edit options before restarting a session
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
-  // Remote sessions: refreshed when one starts; a session carried on remotely, and its next instruction.
-  const [remoteRefresh, setRemoteRefresh] = useState(0);
+  // A session carried on remotely, and its next instruction.
   const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
 
   const loadSessions = useCallback(async () => {
@@ -149,40 +151,31 @@ export function SessionsPage() {
 
   return (
     <div>
-      <PageHeader title="Sessions" subtitle="One agent, one workspace, only the AWS access you chose.">
-        {showForm ? (
-          <Button onClick={() => setShowForm(false)}>Hide form</Button>
-        ) : (
-          <>
-            {remoteReady && (
-              <Button kind="outline" onClick={() => setShowForm('remote')} title="On an EC2 instance: the agent goes on while this computer is off">
-                <IconPlus />Remote session
-              </Button>
-            )}
-            <Button kind="primary" onClick={() => setShowForm('local')}><IconPlus />New session</Button>
-          </>
-        )}
+      <PageHeader title="Local sessions" subtitle="One agent, one workspace, only the AWS access you chose.">
+        <Button kind="primary" onClick={() => setShowForm(true)}><IconPlus />New session</Button>
       </PageHeader>
 
+      {store.config && <ContextBar label="Defaults of new local sessions" items={localBar(store.config, store.original)} />}
+      <PageTabs page="sessions" label="Local sessions views" current={tab}
+        tabs={[{ id: 'sessions', label: 'Sessions', count: active.length }, { id: 'configure', label: 'Configure' }]} />
+
       {showForm && (
-        <NewSessionForm
-          key={showForm}
-          initialOptions={showForm === 'remote' ? { remote: true } : undefined}
-          onStarted={(id) => {
-            loadSessions();
-            setSelectedId(id);
-            setShowForm(false);
-          }}
-          onRemoteStarted={() => {
-            setShowForm(false);
-            setRemoteRefresh((n) => n + 1);
-          }}
-        />
+        <Modal title="New local session" side width={880} onClose={() => setShowForm(false)}>
+          <NewSessionForm
+            where="local"
+            onStarted={(id) => {
+              loadSessions();
+              setSelectedId(id);
+              setShowForm(false);
+              window.location.hash = '#/sessions';
+            }}
+            onCancel={() => setShowForm(false)}
+          />
+        </Modal>
       )}
 
+      {tab === 'configure' ? <ConfigureTab sections={['agents']} /> : <>
       {error && <div style={s.error}>{error}</div>}
-
-      <RemoteSessions refreshKey={remoteRefresh} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 20, alignItems: 'start' }}>
         <div>
@@ -252,6 +245,8 @@ export function SessionsPage() {
         </div>
       </div>
 
+      </>}
+
       {confirmRestart && (
         <Modal title="Create the workspace directory?" onClose={() => setConfirmRestart(null)} width={520}>
           <p style={{ fontSize: 14, marginBottom: 8 }}>
@@ -286,8 +281,8 @@ export function SessionsPage() {
               try {
                 await api.continueRemote(continuing.sessionId, continuing.task.trim());
                 setContinuing(null);
-                setRemoteRefresh((n) => n + 1);
                 loadSessions();
+                window.location.hash = '#/remote';
               } catch (e) {
                 setContinuing({ ...continuing, busy: false, error: e instanceof Error ? e.message : String(e) });
               }
@@ -297,8 +292,9 @@ export function SessionsPage() {
       )}
 
       {editingOptions && (
-        <Modal title="Modify session options" onClose={() => setEditingOptions(null)} width={700}>
+        <Modal title="Modify session options" side width={880} onClose={() => setEditingOptions(null)}>
           <NewSessionForm
+            where="local"
             initialOptions={editingOptions.options}
             onStarted={(id) => {
               loadSessions();

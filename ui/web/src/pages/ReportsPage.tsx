@@ -6,7 +6,11 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import type { ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
-import { Button, PageHeader, baseName, colors, formatDate, s } from '../ui';
+import { Button, PageHeader, PageTabs, baseName, colors, formatDate, s, useHashTab } from '../ui';
+import { ContextBar } from '../components/ContextBar';
+import { ConfigureTab } from '../components/ConfigSections';
+import { useConfig } from '../configStore';
+import { reportsBar } from '../bars';
 import { ReportView } from '../components/ReportView';
 import { verdictTone } from '../report';
 import { agentsAndEditor } from '../cli';
@@ -23,10 +27,12 @@ const LEVELS: { value: Level; label: string }[] = [
 /** `#/reports/<session id>`: the report open in the page, so a reload or a link keeps it. */
 function idFromHash(): string | null {
   const m = /^#\/?reports\/([\w-]+)/.exec(window.location.hash);
-  return m ? m[1] : null;
+  return m && m[1] !== 'configure' ? m[1] : null;
 }
 
 export function ReportsPage() {
+  const tab = useHashTab(['reports', 'configure'] as const);
+  const store = useConfig();
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [selectedId, setSelectedIdState] = useState<string | null>(idFromHash);
   const [content, setContent] = useState<ReportContent | null>(null);
@@ -107,6 +113,12 @@ export function ReportsPage() {
         </select>
       </PageHeader>
 
+      {store.config && <ContextBar label="Report settings" items={reportsBar(store.config, store.original)} />}
+      <PageTabs page="reports" label="Reports views" current={tab}
+        tabs={[{ id: 'reports', label: 'Reports' }, { id: 'configure', label: 'Configure' }]} />
+
+      {tab === 'configure' ? <ConfigureTab sections={['analysis']} /> : <>
+
       {error && <div style={s.error}>{error}</div>}
       {notice && (
         <div style={{ ...s.success, ...s.row, justifyContent: 'space-between' }}>
@@ -154,6 +166,7 @@ export function ReportsPage() {
           )}
         </div>
       </div>
+      </>}
     </div>
   );
 }
