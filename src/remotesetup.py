@@ -52,6 +52,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from .config import Config, Layout
@@ -318,8 +319,14 @@ systemctl poweroff --no-block
 """
 
 
+def rm_default_base() -> str:
+    from .remote import DEFAULT_BASE
+    return DEFAULT_BASE
+
+
 def build_image(session: Any, layout: Layout, config: Config, network: Optional[dict[str, Any]], agents: list[str],
-                tools: list[str], say: Say, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+                tools: list[str], say: Say, sleep: Callable[[float], None] = time.sleep,
+                base: str = "debian-13") -> dict[str, Any]:
     """
     The image (AMI): an instance of its own, never given anything of the
     user's, installs what a session needs and builds the tools images, is
@@ -340,7 +347,10 @@ def build_image(session: Any, layout: Layout, config: Config, network: Optional[
         shutil.rmtree(workdir)
     public_key = rm.session_key(workdir)
     arch = rm.instance_architecture(ec2, config.remote.instance_type)
-    base = session.client("ssm").get_parameter(Name=rm.AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
+    if base in rm.AMI_PARAMETERS:
+        base = rm.debian_image(session, base, arch)
+    else:  # a template's image of the account's own, checked as a start checks it
+        base = rm.base_image(session, {}, arch, SimpleNamespace(name="", base=base), say) or ""
     root_device = ec2.describe_images(ImageIds=[base])["Images"][0].get("RootDeviceName", "/dev/sda1")
     private = bool(network) and network.get("kind") == "private"
     if private:
@@ -409,16 +419,18 @@ def remove_image(ec2: Any, image: dict[str, Any]) -> None:
         ec2.delete_snapshot(SnapshotId=snapshot)
 
 
-def usable_image(ec2: Any, record: dict[str, Any], arch: str, say: Say) -> Optional[str]:
+def usable_image(ec2: Any, record: dict[str, Any], arch: str, say: Say, template: Optional[str] = None) -> Optional[str]:
     """
-    The image Set up made, when it is still there, the account's own, of the
-    instance's architecture: else None (the instance installs everything).
-    The id is this computer's record: an image someone registers under the
-    same name is never picked up.
+    The image Set up made (for `template`, when one was built for it), when it
+    is still there, the account's own, of the instance's architecture: else
+    None (the instance installs everything). The id is this computer's
+    record: an image someone registers under the same name is never picked up.
     """
     from .remote import REMOTE_TAG
 
-    image = record.get("image")
+    image = (record.get("images") or {}).get(template) if template else record.get("image")
+    if template and not image:
+        return None
     if not image:
         return None
     if image.get("arch") != arch:
@@ -447,10 +459,14 @@ class Choice:
     companion: bool = False  # the companion's page (remote.mobile_signin), free within CloudFront's free tier
     agents: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
+    # The image is built for this template of remote.templates (its base and tools), kept apart from the general one.
+    template: Optional[str] = None
 
     def check(self) -> None:
         if self.network not in ("config", *NETWORKS):
             raise SetupError("network: config, public or private")
+        if self.template is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", self.template):
+            raise SetupError("invalid template name")
         if not all(AGENT_NAME.match(a) for a in self.agents) or not all(TOOL_NAME.match(t) for t in self.tools):
             raise SetupError("invalid agent or tool name")
 
@@ -729,15 +745,29 @@ def prepare(layout: Layout, config: Config, choice: Choice, say: Say = print,
         record["companion"] = companion_page(layout, config, say, make=True, session=session)
         save_record(layout, remote.profile, region, record)
     if choice.image:
-        if record.get("image"):
-            say(f"  Replacing the image {record['image']['id']}...")
-        built = build_image(session, layout, config, network, choice.agents, choice.tools, say)
-        if record.get("image"):
+        template = None
+        if choice.template:
             try:
-                remove_image(ec2, record["image"])
+                template = remote.template_named(choice.template)
+            except ValueError as e:
+                raise SetupError(str(e)) from e
+            if template.instance_type:
+                remote.instance_type = template.instance_type
+        before = (record.get("images") or {}).get(choice.template) if template else record.get("image")
+        if before:
+            say(f"  Replacing the image {before['id']}...")
+        tools = sorted(dict.fromkeys([*choice.tools, *(template.tools if template else [])]))
+        built = build_image(session, layout, config, network, choice.agents, tools, say,
+                            base=template.base if template else rm_default_base())
+        if before:
+            try:
+                remove_image(ec2, before)
             except Exception as e:  # botocore's errors: Clean up finds it by its tag
                 say(f"  The image before could not be removed ({type(e).__name__}): Clean up removes it.")
-        record["image"] = built
+        if template:
+            record.setdefault("images", {})[template.name] = {**built, "template": template.name}
+        else:
+            record["image"] = built
         save_record(layout, remote.profile, region, record)
     say("Ready." + (f" The instances go in {network['subnet']} ({network['kind']})." if network else ""))
     return record
@@ -753,7 +783,8 @@ def describe(layout: Layout, config: Config, region: str) -> dict[str, Any]:
         agents = list(config.agents or config.config_agents or [])
     return {
         "profile": config.remote.profile, "region": region, "subnet": config.remote.subnet,
-        "network": network, "image": record.get("image"), "disk_key": record.get("disk_key"),
+        "network": network, "image": record.get("image"), "images": record.get("images") or {},
+        "templates": sorted(config.remote.templates), "disk_key": record.get("disk_key"),
         "companion": record.get("companion"),
         # No network is made unless the user opens the advanced part and asks for one; the companion's page is
         # preselected when the mobile sign-in is on.

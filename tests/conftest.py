@@ -45,6 +45,19 @@ def no_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_schedule_runner(monkeypatch):
+    """
+    The Web UI server's lifespan starts the schedule's runner, which reads the developer's own config and, with
+    channel.commands, their cactus chat: never in a test (test_schedule.py runs it on its own).
+    """
+    try:
+        from api import schedule_runner
+    except ImportError:  # the UI's extras are not installed
+        return
+    monkeypatch.setattr(schedule_runner, "start", lambda layout: True)
+
+
+@pytest.fixture(autouse=True)
 def no_host_git_identity(monkeypatch):
     """The developer's own ~/.gitconfig must not reach a test session (gitaccess.host_identity)."""
     from cactus import gitaccess

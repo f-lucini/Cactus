@@ -78,8 +78,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:
         print(f"Could not check the remote sessions: {e!r}")
     await session_manager.start_polling()
+    # The remote sessions scheduled to continue, and the cactus chat's commands (src/schedule.py, src/phone.py).
+    from . import schedule_runner
+    if not schedule_runner.start(session_manager.layout):
+        print("The schedule runs in another cactus process (cactus schedule run).")
 
     yield
+
+    schedule_runner.stop()
 
     # Shutdown (cactus-ui --stop, a SIGTERM): every running session must be
     # torn down here or its credential files and container outlive the server.

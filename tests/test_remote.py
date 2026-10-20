@@ -1503,7 +1503,7 @@ class TestTheStart:
         events = []
         the_plan = remote_module.Plan(remote_id="r20300101-000000-abcdef", workspace=workspace, ws_hash="h",
                                       profiles=[], lines=["a plan line"], folder=[], git=True)
-        monkeypatch.setattr(remote_module, "plan", lambda config, layout, workspace: events.append("plan") or the_plan)
+        monkeypatch.setattr(remote_module, "plan", lambda config, layout, workspace, *a: events.append("plan") or the_plan)
         monkeypatch.setattr(shadow, "ShadowRepo", lambda *a: SimpleNamespace(
             git_dir="/s", snapshot=lambda *a: events.append("snapshot") or SimpleNamespace(commit="c" * 40)))
         ec2 = SimpleNamespace()
@@ -1511,7 +1511,7 @@ class TestTheStart:
         session = SimpleNamespace(region_name="eu-west-1", client=lambda name: {"ec2": ec2, "sts": sts}[name])
         monkeypatch.setattr(remote_module, "aws_session", lambda profile, region: session)
         monkeypatch.setattr(remotesetup, "load_record", lambda *a: {})
-        monkeypatch.setattr(remotesetup, "usable_image", lambda *a: None)
+        monkeypatch.setattr(remotesetup, "usable_image", lambda *a, **k: None)
         monkeypatch.setattr(remote_module, "resources", lambda *a, **kw: remote_module.Resources(
             subnet="subnet-0123abcd", vpc="vpc-1", security_group=self.RULE[1], endpoint="eice-0123456789abcdef0"))
         monkeypatch.setattr(diskkey, "disk_key", lambda *a, **kw: (None, False))

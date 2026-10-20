@@ -111,6 +111,8 @@ PYTHON = "/opt/cactus/venv/bin/python"
 # Debian's cloud images: no Systems Manager agent preinstalled (Ubuntu's has one, which registers at boot,
 # before the user data could remove it, wherever the account attaches an instance profile by itself).
 AMI_PARAMETER = "/aws/service/debian/release/13/latest/{arch}"
+# Debian's public parameters, by remote.templates' `base`.
+AMI_PARAMETERS = {"debian-13": AMI_PARAMETER, "debian-12": "/aws/service/debian/release/12/latest/{arch}"}
 READY_FILE = "/var/lib/cactus/ready"
 FAILED_FILE = "/var/lib/cactus/failed"
 REMOTE_ID_PATTERN = re.compile(r"^r\d{8}-\d{6}-[0-9a-f]{6}$")
@@ -224,6 +226,14 @@ class RemoteState:
     destroyed_at: Optional[str] = None
     notified: bool = False
     error: Optional[str] = None
+    # The template it started from (remote.templates), and whether its folder is a new one, which exists on
+    # this computer only once the work is back (the snapshot was empty: the instance made the base itself).
+    template: Optional[str] = None
+    new_folder: bool = False
+    base: Optional[str] = None  # the instance's snapshot of a template's repositories, what the result is on
+    repos: list[dict[str, Any]] = field(default_factory=list)  # those repositories, at the commits cloned
+    runs: int = 1  # how many times it ran on its instance (continue_session adds one)
+    continued_at: Optional[str] = None
 
     def save(self, layout: Layout) -> None:
         directory = layout.remote_dir(self.id)
@@ -800,7 +810,7 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
     ec2 = session.client("ec2")
     if image is None:
         arch = instance_architecture(ec2, remote.instance_type)
-        image = session.client("ssm").get_parameter(Name=AMI_PARAMETER.format(arch=arch))["Parameter"]["Value"]
+        image = debian_image(session, DEFAULT_BASE, arch)
     root_device = ec2.describe_images(ImageIds=[image])["Images"][0].get("RootDeviceName", "/dev/sda1")
     tags = [{"Key": "Name", "Value": f"cactus-{remote_id}"}, {"Key": REMOTE_TAG, "Value": remote_id},
             {"Key": "cactus:workspace", "Value": ws_hash}]
@@ -824,6 +834,44 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
         **spot,
     )
     return response["Instances"][0]["InstanceId"]
+
+
+DEFAULT_BASE = "debian-13"
+
+
+def debian_image(session: Any, base: str, arch: str) -> str:
+    """Debian's latest image of a release, from Debian's public parameter (never looked up by name)."""
+    return session.client("ssm").get_parameter(Name=AMI_PARAMETERS[base].format(arch=arch))["Parameter"]["Value"]
+
+
+def base_image(session: Any, record: dict[str, Any], arch: str, template: Any,
+               say: Callable[[str], None]) -> Optional[str]:
+    """
+    What the instance starts from: the image Set up built (for the template,
+    when it names one it was built for), else the template's `base`: an image
+    of the instances' account's own, checked to be its own (an image someone
+    shares or makes public is never used, whatever its id), or a Debian
+    release. None: Debian 13, the default.
+    """
+    from .remotesetup import usable_image
+
+    ec2 = session.client("ec2")
+    built = usable_image(ec2, record, arch, say, template=template.name if template else None)
+    if built or template is None:
+        return built
+    if template.base == DEFAULT_BASE:  # Set up's general image, when it built none for this template
+        return usable_image(ec2, record, arch, say)
+    if template.base in AMI_PARAMETERS:
+        return debian_image(session, template.base, arch)
+    found = ec2.describe_images(ImageIds=[template.base], Owners=["self"]).get("Images", [])
+    if not found or found[0].get("State") != "available":
+        raise RemoteError(f"remote.templates.{template.name}.base: {template.base} is not an available image of this "
+                          f"account's own (an image shared with it, or public, is not used)")
+    if found[0].get("Architecture", "").replace("x86_64", "amd64") != arch:
+        raise RemoteError(f"{template.base} is for {found[0].get('Architecture')}, the instance type for {arch}")
+    say(f"  Image: {template.base}, this account's own ({found[0].get('Name', '')[:60]}); the first boot removes any "
+        f"other way in and the computer checks it, as on Debian's")
+    return template.base
 
 
 def spot_request_of(ec2: Any, instance_id: str) -> Optional[str]:
@@ -1307,7 +1355,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
                    identities: Optional[dict[str, tuple[str, str]]] = None,
                    handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
-                   say: Callable[[str], None] = print, instance_role: Optional[str] = None) -> Bundle:
+                   say: Callable[[str], None] = print, instance_role: Optional[str] = None,
+                   template: Any = None, new_folder: bool = False) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
@@ -1441,6 +1490,10 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "agent_permissions": agent_permissions_of(config),
         # The times said on the mobile device are the user's own.
         "timezone": local_zone(),
+        # remote.templates: its repositories (cloned on the instance into a new folder), setup and instructions.
+        "template": ({"name": template.name, "repos": [asdict(r) for r in template.repos] if new_folder else [],
+                      "instructions": template.instructions} if template else None),
+        "setup": template.setup if template else None,
     }
     if handoff:
         for rel, content in handoff.files:
@@ -1866,7 +1919,7 @@ def disk_line(remote: Any, record: dict[str, Any]) -> str:
 
 
 def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: str, mobile: bool,
-               native: bool) -> list[str]:
+               native: bool, existing: bool = False) -> list[str]:
     """What a start would do, from the settings as they are (and Set up's record), never from the defaults."""
     from .remotesetup import load_record
 
@@ -1886,7 +1939,7 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
              f"stops {remote.idle_minutes} min after a turn with no reply",
-             network_line(remote, record),
+             "Network: the instance's own, as at its start" if existing else network_line(remote, record),
              image_line(config, record, agent),
              "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
              "Systems Manager agent, no other key; disk: " + disk_line(remote, record),
@@ -1919,7 +1972,55 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     return lines
 
 
-def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
+def apply_template(config: Config, name: Optional[str]) -> Any:
+    """
+    The template a start names (or remote.template), laid over this start's
+    config: its tools added, its instance's size and market. None without one.
+    """
+    try:
+        template = config.remote.template_named(name)
+    except ValueError as e:
+        raise RemoteError(str(e)) from e
+    if template is None:
+        return None
+    config.tools = sorted(dict.fromkeys([*config.tools, *template.tools]))
+    if template.instance_type:
+        config.remote.instance_type = template.instance_type
+    if template.volume_gb:
+        config.remote.volume_gb = template.volume_gb
+    if template.spot is not None:
+        config.remote.spot = template.spot
+    return template
+
+
+def new_folder_path(config: Config, name: str) -> Path:
+    """
+    Where a session on a new folder comes back: `remote.folders`/NAME, which
+    must not exist yet (nothing of this computer's goes; the work comes
+    back there).
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name or ""):
+        raise RemoteError("a new folder's name: letters, digits, '.', '_' and '-', up to 64 characters")
+    folder = Path(os.path.expanduser(config.remote.folders)).resolve() / name
+    if folder.exists():
+        raise RemoteError(f"{folder} exists already: a new folder needs a name of its own")
+    return folder
+
+
+def template_lines(template: Any) -> list[str]:
+    if template is None:
+        return []
+    lines = [f"Template: {template.name}" + (f" ({template.description})" if template.description else "")
+             + (f", image {template.base}" if template.base != "debian-13" else "")]
+    for repo in template.repos:
+        lines.append(f"  Cloned on the instance into {'the folder' if repo.path == '.' else repo.path + '/'} "
+                     f"(a new folder only): {repo.url}" + (f" ({repo.branch})" if repo.branch else ""))
+    if template.setup:
+        lines.append(f"  Setup, in the container before the first turn: {template.setup[:200]}")
+    return lines
+
+
+def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, new_folder: bool = False) -> Plan:
     """The checks a remote start makes, and what it would send (the folder's files, minus what is left out)."""
     from .devcontainer import workspace_hash
     from .policies import PolicyError, expand_profiles, select_spec
@@ -1945,10 +2046,17 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
     check_tools()
     ws_hash = workspace_hash(str(workspace))
     lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native))
+    lines += template_lines(template)
     for profile in profiles:
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
         lines.append(f"Profile {profile}: {', '.join(spec.managed) or 'no managed policy'}{inline}")
+    if new_folder:
+        repos = template.repos if template else []
+        folder = [f"A new folder: nothing of this computer's is sent. The work comes back to {workspace} when you "
+                  f"bring it back" + (", over fresh clones of the template's repositories" if repos else "") + "."]
+        return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
+                    folder=folder, git=False, snapshot=None, agent=agent)
     shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
     shadow.ensure()
     _tree, snapshot = shadow._tree_of_folder(workspace)
@@ -1962,7 +2070,8 @@ def plan(config: Config, layout: Layout, workspace: Path) -> Plan:
 def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
            confirm_send: Callable[[Plan], bool], say: Say = print, handoff: Optional[Handoff] = None,
            remote_id: Optional[str] = None, public_address: bool = False,
-           carry_on: Optional[Callable[[], Handoff]] = None) -> RemoteState:
+           carry_on: Optional[Callable[[], Handoff]] = None, template: Optional[str] = None,
+           new_folder: bool = False) -> RemoteState:
     """
     `cactus start --remote`, and the Web UI's: everything up to a running
     session on the instance. `confirm_send` sees the plan before anything
@@ -1973,18 +2082,27 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     from .shadow import ShadowRepo
 
     remote = config.remote
-    the_plan = plan(config, layout, workspace)
+    chosen = apply_template(config, template)
+    if new_folder and handoff is not None:
+        raise RemoteError("a session on a new folder carries on no local conversation")
+    the_plan = plan(config, layout, workspace, chosen, new_folder)
     if remote_id:
         the_plan.remote_id = remote_id
     remote_id, ws_hash, profiles = the_plan.remote_id, the_plan.ws_hash, the_plan.profiles
-    say(f"Remote session {remote_id}: {workspace}")
+    if not task.strip() and chosen is not None and chosen.task:
+        task = chosen.task
+    if not task.strip():
+        raise RemoteError("a remote session needs the agent's first instruction (task)")
+    say(f"Remote session {remote_id}: {workspace}" + (" (a new folder)" if new_folder else ""))
     for line in the_plan.lines:
         say(f"  {line}")
-    shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
-    say(("The folder goes as it is now, uncommitted changes included, through a shadow repository "
-         f"({shadow.git_dir}); your repository is not touched.") if the_plan.git else
-        ("Remote sessions move files with git, and this folder is not a git repository: cactus keeps a shadow "
-         f"repository for it in {shadow.git_dir}, and the folder itself gets no .git."))
+    empty_dir = Path(tempfile.mkdtemp(prefix="cactus-new-folder-")) if new_folder else None
+    shadow = ShadowRepo(layout.shadow_repo(ws_hash), empty_dir or workspace)
+    if not new_folder:
+        say(("The folder goes as it is now, uncommitted changes included, through a shadow repository "
+             f"({shadow.git_dir}); your repository is not touched.") if the_plan.git else
+            ("Remote sessions move files with git, and this folder is not a git repository: cactus keeps a shadow "
+             f"repository for it in {shadow.git_dir}, and the folder itself gets no .git."))
     for line in the_plan.folder:
         say(f"  {line}")
     if handoff:
@@ -1997,16 +2115,26 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     if carry_on:
         handoff = carry_on()
     reap_launches(layout, say)  # a start killed before: what it held (its bot first) is free again
-    snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}", f"cactus: {remote_id}, the folder at the start")
+    try:
+        if new_folder:
+            snapshot = shadow.empty_snapshot(f"refs/cactus/snapshot/{remote_id}",
+                                             f"cactus: {remote_id}, a new folder")
+        else:
+            snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}",
+                                       f"cactus: {remote_id}, the folder at the start")
+    finally:
+        if empty_dir:
+            shutil.rmtree(empty_dir, ignore_errors=True)
 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
-                        region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled)
+                        region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
+                        template=chosen.name if chosen else None, new_folder=new_folder)
     launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
     sent = False  # whether anything of the user's reached the instance
     try:
-        from .remotesetup import cactus_network, load_record, nat_up, usable_image
+        from .remotesetup import cactus_network, load_record, nat_up
 
         session = aws_session(remote.profile, remote.region)
         state.region = session.region_name
@@ -2029,7 +2157,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         if own_key:
             state.session_key = key
             state.save(layout)
-        image = usable_image(ec2, record, instance_architecture(ec2, remote.instance_type), say)
+        image = base_image(session, record, instance_architecture(ec2, remote.instance_type), chosen, say)
         public_key = session_key(layout.remote_dir(remote_id))
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
@@ -2039,7 +2167,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         channel_lease = lease_bot(config, layout, state, say)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
-                                channel_lease=channel_lease, aws=session, say=say, instance_role=found.role)
+                                channel_lease=channel_lease, aws=session, say=say, instance_role=found.role,
+                                template=chosen, new_folder=new_folder)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
@@ -2133,6 +2262,181 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         launcher.close()
 
 
+CONTINUE_TASK = ("Carry on with the task where you left off. If it is already done, say so briefly and summarise "
+                 "what you changed.")
+
+
+def continue_plan(config: Config, layout: Layout, state: RemoteState) -> Plan:
+    """
+    What continuing a session on its instance would do: the start's own
+    checks and plan, without the folder (it is on the instance already).
+    """
+    from .policies import PolicyError, expand_profiles
+
+    if state.status != STATUS_LAUNCHED or not state.instance_id:
+        raise RemoteError(f"remote session {state.id} can be continued only while its work is on its instance "
+                          f"(not brought back, not terminated)")
+    remote = config.remote
+    if (remote.profile, _region_of(remote) or state.region) != (state.profile, state.region):
+        # Its instance lives where it was started: the settings now name another account or region.
+        remote.profile, remote.region = state.profile, state.region
+    agent = remote_agent(config)
+    profiles: list[str] = []
+    if not config.no_aws:
+        import boto3
+        try:
+            profiles = expand_profiles(config.profiles, list(boto3.session.Session().available_profiles))
+        except PolicyError as e:
+            raise RemoteError(str(e)) from e
+    mobile = mobile_signin_on(config, layout)
+    permissions = agent_permissions_of(config)
+    check_tools()
+    native = NATIVE_CLIS.get(agent)
+    lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native),
+                       existing=True)
+    lines = [f"Continues on its instance {state.instance_id} (run {state.runs + 1}), its folder and the agent's "
+             f"conversation as the last run left them"] + lines[1:2] + lines[4:]
+    return Plan(remote_id=state.id, workspace=Path(state.workspace), ws_hash=state.ws_hash, profiles=profiles,
+                lines=lines, folder=[], git=False, agent=agent)
+
+
+def continue_session(config: Config, layout: Layout, remote_id: str, task: str = "",
+                     confirm_send: Callable[[Plan], bool] = lambda _plan: True, say: Say = print) -> RemoteState:
+    """
+    A remote session whose run ended (idle, its time limit, its agent's
+    usage limit, /stop) carried on where its work is: its instance started
+    again, checked as a Bring back checks it (the user data it was launched
+    with, no other way in), then given what a start gives, new: the
+    credentials, its bot's token, the logins, a time limit of its own, and
+    its run started on the same folder, resuming the agent's conversation.
+    What comes back later is the work of every run.
+    """
+    say = plain(say)
+    state = load_state(layout, remote_id)
+    the_plan = continue_plan(config, layout, state)
+    say(f"Remote session {remote_id}: continuing ({state.workspace})")
+    for line in the_plan.lines:
+        say(f"  {line}")
+    if not confirm_send(the_plan):
+        raise RemoteError("aborted by the user")
+    try:
+        launcher = hold_launch(layout, remote_id)
+    except BlockingIOError as e:
+        raise RemoteError(f"remote session {remote_id} is being started or continued already") from e
+    staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
+    try:
+        session = aws_session(state.profile, state.region)
+        ec2 = session.client("ec2")
+        current = instance_state(ec2, state.instance_id)
+        if current in ("terminated", "shutting-down"):
+            destroy(layout, remote_id, session, say=say)
+            raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
+        if current in ("stopping", "stopped"):
+            wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
+            reason = ((describe_instance(ec2, state.instance_id) or {}).get("StateReason") or {}).get("Code")
+            if reason == "Server.SpotInstanceShutdown":
+                raise RemoteError(f"{state.instance_id} was stopped by EC2 (a spot interruption): EC2 starts it "
+                                  f"again when capacity returns; continue it then")
+            check_user_data(ec2, state)
+            if not state.endpoint:
+                raise RemoteError(f"remote session {remote_id} has no EC2 Instance Connect Endpoint in its state")
+            from .remotesetup import cactus_network, load_record, nat_up
+            network = cactus_network(config.remote, load_record(layout, state.profile, state.region))
+            if network and network.get("kind") == "private" and not state.nat:
+                state.nat = True
+                state.save(layout)
+                nat_up(ec2, network, say, keep=bool(network.get("nat_kept")))
+            say(f"Starting {state.instance_id} again...")
+            ec2.start_instances(InstanceIds=[state.instance_id])
+        else:
+            check_user_data(ec2, state)
+        wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
+        connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
+                                state.endpoint or "")
+        connection.prepare()
+        wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
+                 "SSH to the instance")
+        open_ways = other_ways_in(connection)
+        if open_ways:
+            raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have "
+                              f"changed it, so nothing is sent. Terminate it: cactus stop --discard {remote_id}")
+        status = remote_status(connection, remote_id)
+        ended = status.get("status") in ("ended", "failed")
+        if not ended and host_alive(connection, remote_id):
+            raise RemoteError("the session is still running on its instance: answer it in its chat")
+        if not ended:
+            say("The session's process stopped before its end: finishing it first...")
+            connection.ssh(f"PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost finalize "
+                           f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
+            status = remote_status(connection, remote_id)
+        limit = status.get("limit") if isinstance(status.get("limit"), dict) else None
+        if not task.strip():
+            task = (config.resume.message or CONTINUE_TASK) if limit else CONTINUE_TASK
+        runs = [r for r in (status.get("runs") or [status.get("session_id")]) if isinstance(r, str)][:50]
+        thread_id = status.get("thread_id") if isinstance(status.get("thread_id"), str) else None
+        instance_account = state.instance_account or session.client("sts").get_caller_identity()["Account"]
+        identities = profile_identities(the_plan.profiles)
+        channel_lease = lease_bot(config, layout, state, say)
+        template = None
+        if state.template:
+            try:
+                template = config.remote.template_named(state.template)
+            except ValueError:
+                say(f"  Note: the template {state.template} is no longer in the settings: its instructions are not "
+                    f"given again")
+        bundle = prepare_bundle(config, layout, Path(state.workspace), state.ws_hash, remote_id, task.strip(),
+                                {"remote": True, "remote_id": remote_id}, the_plan.profiles, staging,
+                                instance_account=instance_account, identities=identities,
+                                channel_lease=channel_lease, aws=session, say=say, instance_role=state.instance_role,
+                                template=template)
+        bundle.data.update({"continued": True, "thread_id": thread_id, "runs": runs, "setup": None})
+        atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
+        for note in bundle.notes:
+            say(f"  Note: {note}")
+        minutes = config.remote.max_hours * 60
+        deadline = int(datetime.fromisoformat(bundle.data["ends_by"]).timestamp())
+        # Its own time limit, as a start sets it, and kept at every boot (cactus-boot reads the file).
+        connection.ssh(f"echo {deadline} | sudo -n tee /etc/cactus-deadline >/dev/null && "
+                       f"sudo -n shutdown -h +{minutes} 'cactus: the remote session\'s time limit'")
+        say("  Sending the session (new credentials, its bot's new token, the logins)...")
+        upload(connection, package_tarball(), f"{PACKAGE_DIR}/cactus")
+        upload(connection, tar_directory(bundle.public), f"{REMOTE_ROOT}/{remote_id}")
+        connection.ssh(f"rm -rf {SECRETS_ROOT}/{remote_id}")
+        upload(connection, tar_directory(bundle.secret), f"{SECRETS_ROOT}/{remote_id}")
+        root = f"{REMOTE_ROOT}/{remote_id}"
+        log = f"{root}/host.log"
+        unit = f"cactus-{remote_id}-{state.runs + 1}"
+        connection.ssh(
+            f"sudo -n systemd-run --unit {unit} --uid={OS_USER} --gid={OS_USER} "
+            f"--setenv=HOME={REMOTE_HOME} --setenv=PYTHONPATH={PACKAGE_DIR} "
+            f"--property=WorkingDirectory={REMOTE_HOME} --property=StandardOutput=append:{log} "
+            f"--property=StandardError=append:{log} {PYTHON} -m cactus.remotehost run {root}/bundle.json")
+        state.runs += 1
+        state.continued_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        state.ends_by = bundle.data["ends_by"]
+        state.notified = False
+        state.save(layout)
+        status = {}
+
+        def started() -> bool:
+            nonlocal status
+            status = remote_status(connection, remote_id)
+            return status.get("status") == "failed" or (status.get("status") == "running"
+                                                         and status.get("session_id") not in runs)
+
+        wait_for(started, START_TIMEOUT, "the session on the instance", every=15)
+        if status.get("status") == "failed":
+            raise RemoteError(f"the session did not start again on the instance: {status.get('error', 'see host.log')}")
+        if bundle.data.get("signin"):
+            send_signin_button(layout, bundle.data["signin"], remote_id, Path(state.workspace).name, say)
+        say(f"Remote session {remote_id} is running again"
+            + (f": its chat is @{state.bot}." if state.bot else "."))
+        return state
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        launcher.close()
+
+
 LAUNCH_LOCK = "launch.lock"
 
 
@@ -2217,6 +2521,13 @@ def other_ways_in(connection: Connection) -> list[str]:
     if "checked" not in out:
         return ["the check did not run"]
     return [word for word in out if word != "checked"]
+
+
+def host_alive(connection: Connection, remote_id: str) -> bool:
+    """Whether a run of the session's host is active on the instance (each run is a unit: cactus-<id>[-<n>])."""
+    result = connection.ssh(f"systemctl list-units --state=active --no-legend --plain 'cactus-{remote_id}*' "
+                            f"| grep -q .", check=False)
+    return result.returncode == 0
 
 
 def instance_ready(connection: Connection) -> bool:
@@ -2330,8 +2641,7 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
                           f"it, so nothing is read from it. Terminate it: cactus stop --discard {remote_id}")
     status = remote_status(connection, remote_id)
     ended = status.get("status") in ("ended", "failed")
-    alive = not ended and connection.ssh(f"systemctl is-active --quiet cactus-{remote_id}",
-                                         check=False).returncode == 0
+    alive = not ended and host_alive(connection, remote_id)
     if alive and not stop_running:
         # Left as it is: a fetch's time limit now would stop the running session within the hour.
         raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
@@ -2356,32 +2666,56 @@ def retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = prin
         found.log_tail = log.stdout.decode("utf-8", errors="replace").rstrip()
 
     session_id = status.get("session_id")
-    if isinstance(session_id, str) and re.match(r"^[0-9A-Za-z_-]{1,64}$", session_id):
-        if (layout.sessions / session_id).exists() and session_id != state.session_id:
-            raise RemoteError(f"the instance names its session {session_id}, which this computer already has: its "
-                              f"records are not brought back over it")
-        records = connection.ssh(f"tar -C {REMOTE_HOME}/.cactus/sessions -czf - {shlex.quote(session_id)} "
+    # Every run of it on the instance has records of its own (continue_session): the earlier ones first.
+    runs = [r for r in (status.get("runs") or []) if isinstance(r, str)][:50]
+    for run_id in dict.fromkeys([*runs, session_id] if isinstance(session_id, str) else runs):
+        if not re.match(r"^[0-9A-Za-z_-]{1,64}$", run_id):
+            continue
+        if (layout.sessions / run_id).exists():
+            if run_id == session_id and run_id != state.session_id:
+                raise RemoteError(f"the instance names its session {run_id}, which this computer already has: its "
+                                  f"records are not brought back over it")
+            continue
+        records = connection.ssh(f"tar -C {REMOTE_HOME}/.cactus/sessions -czf - {shlex.quote(run_id)} "
                                  f"| head -c {MAX_RECORD_BYTES + 1}", check=False, timeout=900)
         if len(records.stdout) > MAX_RECORD_BYTES:
             raise RemoteError("the session's records are larger than expected; not brought back")
         if records.stdout:
             try:
-                count = extract_records(records.stdout, layout.sessions, session_id)
+                count = extract_records(records.stdout, layout.sessions, run_id)
             except (tarfile.TarError, EOFError, OSError) as e:
                 raise RemoteError(f"the session's records could not be read ({type(e).__name__})") from e
-            state.session_id = found.session_id = session_id
-            say(f"Session records: {count} files in {layout.sessions / session_id} (cactus scan {session_id})")
+            if run_id == session_id:
+                state.session_id = found.session_id = session_id
+            say(f"Session records: {count} files in {layout.sessions / run_id} (cactus scan {run_id})")
 
     result = status.get("result")
     if isinstance(result, str) and re.match(r"^[0-9a-f]{40}$", result):
-        shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), Path(state.workspace))
-        found.ref = f"refs/cactus/result/{remote_id}"
-        shadow.git("fetch", "-q", connection.url(f"{REMOTE_ROOT}/{remote_id}/repo.git"),
-                   f"+refs/heads/{RESULT_BRANCH}:{found.ref}", extra_env=connection.git_env())
-        found.changes = shadow.changes(state.snapshot, found.ref)
-        if found.changes:
-            found.stat = shadow.stat(state.snapshot, found.ref).rstrip()
-            found.symlinks = shadow.symlinks(found.ref, [p for s, p in found.changes if s != "D"])
+        scratch = Path(tempfile.mkdtemp(prefix="cactus-fetch-")) if state.new_folder else None
+        try:
+            shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), scratch or Path(state.workspace))
+            found.ref = f"refs/cactus/result/{remote_id}"
+            refs = [f"+refs/heads/{RESULT_BRANCH}:{found.ref}"]
+            base = status.get("base")
+            if isinstance(base, str) and re.match(r"^[0-9a-f]{40}$", base):
+                # A template's repositories, cloned on the instance: the result is the agent's work on them.
+                refs.append(f"+refs/heads/{SNAPSHOT_BRANCH}:refs/cactus/base/{remote_id}")
+            shadow.git("fetch", "-q", connection.url(f"{REMOTE_ROOT}/{remote_id}/repo.git"), *refs,
+                       extra_env=connection.git_env())
+            if len(refs) > 1:
+                fetched = shadow.git("rev-parse", f"refs/cactus/base/{remote_id}").decode().strip()
+                if fetched != base:
+                    raise RemoteError("the instance's base snapshot is not the one its state names: not brought back")
+                state.base = base
+                state.repos = [r for r in (status.get("repos") or []) if isinstance(r, dict)][:20]
+            since = state.base or state.snapshot
+            found.changes = shadow.changes(since, found.ref)
+            if found.changes:
+                found.stat = shadow.stat(since, found.ref).rstrip()
+                found.symlinks = shadow.symlinks(found.ref, [p for s, p in found.changes if s != "D"])
+        finally:
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
     # The session is over: its bot is re-keyed, so the instance's copy is worthless. Before its state says so:
     # until then no other start takes the bot (open_ids), whose new token the release would undo.
     release_bot(layout, state, say)
@@ -2408,10 +2742,103 @@ def apply_result(layout: Layout, remote_id: str) -> Any:
     from .shadow import ShadowRepo
 
     state = load_state(layout, remote_id)
+    if state.new_folder:
+        return apply_new_folder(layout, state)
     shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), Path(state.workspace))
     ref = f"refs/cactus/result/{remote_id}"
     elsewhere = Path(state.workspace).parent / f"{Path(state.workspace).name}.cactus-{remote_id}"
     return shadow.apply(state.snapshot, ref, elsewhere)
+
+
+@dataclass
+class NewFolderOutcome:
+    """What bringing back a session on a new folder wrote: where, and how (clones laid under it, or files only)."""
+
+    folder: Path
+    written: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    cloned: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    elsewhere: Optional[Path] = None
+    conflicts: list[str] = field(default_factory=list)
+
+
+def local_clone(repo: dict[str, Any], target: Path) -> Optional[str]:
+    """
+    A template's repository cloned on this computer at the commit the
+    instance cloned, with the user's own git (their credentials), no hooks
+    run and no local transport: a repository to review the agent's work in.
+    None when it worked, else why not.
+    """
+    url, commit = str(repo.get("url", "")), str(repo.get("commit", ""))
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~-][A-Za-z0-9._~/-]*", url) or \
+            not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return "not a repository and commit cactus clones"
+    safe = ["-c", "core.hooksPath=" + os.devnull, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        clone = subprocess.run(["git", *safe, "clone", "-q", "--no-checkout", "--no-recurse-submodules", "--", url,
+                                str(target)], capture_output=True, timeout=1800, env=env)
+        if clone.returncode != 0:
+            return clone.stderr.decode("utf-8", errors="replace").strip()[-300:] or "git clone failed"
+        checkout = subprocess.run(["git", *safe, "-C", str(target), "checkout", "-q", commit], capture_output=True,
+                                  timeout=600, env=env)
+        if checkout.returncode != 0:
+            return checkout.stderr.decode("utf-8", errors="replace").strip()[-300:] or "git checkout failed"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None
+
+
+def apply_new_folder(layout: Layout, state: RemoteState) -> NewFolderOutcome:
+    """
+    A session on a new folder, brought back: the folder made now, under
+    `remote.folders`. With a template's repositories, each is cloned here at
+    the commit the instance had and the agent's changes are written over it,
+    so they show as the repository's own uncommitted changes; without them,
+    or when a clone fails here, the folder gets every file of the result.
+    """
+    from .shadow import ShadowRepo
+
+    folder = Path(state.workspace)
+    if folder.exists():
+        folder = folder.parent / f"{folder.name}.cactus-{state.id}"
+    outcome = NewFolderOutcome(folder=folder)
+    ref = f"refs/cactus/result/{state.id}"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".cactus-new-", dir=folder.parent))
+    try:
+        target = staging / folder.name
+        shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), staging)
+        failed = []
+        if state.base and state.repos:
+            target.mkdir()
+            for repo in state.repos:
+                path = str(repo.get("path") or "")
+                if not (path == "." or re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,99}", path)) or path == "..":
+                    failed.append(f"{path}: not a folder name")
+                    continue
+                why = local_clone(repo, target if path == "." else target / path)
+                if why:
+                    failed.append(f"{repo.get('url')}: {why}")
+                else:
+                    outcome.cloned.append(path)
+        if state.base and state.repos and not failed:
+            shadow.worktree = target
+            outcome.written, outcome.deleted = shadow.write_changes(state.base, ref, target)
+        else:
+            if target.exists():
+                shutil.rmtree(target)
+            shadow.materialize(ref, target)
+            outcome.cloned = []
+            outcome.written = [p for _s, p in shadow.changes(state.snapshot, ref)]
+            if failed:
+                outcome.notes.append("The repositories could not be cloned here (" + "; ".join(failed)[:500]
+                                     + "): the folder has the session's files, without git.")
+        target.rename(folder)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return outcome
 
 
 def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callable[[str], str] = input,
@@ -2440,7 +2867,13 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
             say(f"  Not brought back, they look like secrets or are too large: {', '.join(found.left_out[:10])}")
         if assume_yes or confirm(f"Apply them to {state.workspace}?", prompt_input, True):
             outcome = apply_result(layout, remote_id)
-            if outcome.elsewhere:
+            if isinstance(outcome, NewFolderOutcome):
+                say(f"Written to the new folder {outcome.folder}"
+                    + (f", over fresh clones of {', '.join(outcome.cloned)}: git status shows the agent's changes."
+                       if outcome.cloned else "."))
+                for note in outcome.notes:
+                    say(f"  {note}")
+            elif outcome.elsewhere:
                 say(f"You changed some of the same files since the start ({', '.join(outcome.conflicts[:8])}): "
                     f"the whole result is in {outcome.elsewhere}, and your folder is untouched.")
             else:
@@ -2633,6 +3066,11 @@ def leftovers(layout: Layout, session: Any, profile: str = "") -> list[Leftover]
     if image:
         found.append(Leftover("image", image["id"], f"cactus's image (AMI), built {image.get('built_at', '')[:10]}",
                               cost="its snapshot, by the GB-month"))
+    for name, built in sorted((record.get("images") or {}).items()):
+        if isinstance(built, dict) and built.get("id"):
+            found.append(Leftover("image", built["id"], f"cactus's image for the template {name} (AMI), built "
+                                                        f"{str(built.get('built_at', ''))[:10]}",
+                                  cost="its snapshot, by the GB-month"))
     for state in _ended_holding(layout, "session_key", profile, region):
         found.append(Leftover("session-key", state.session_key, f"the disk key of session {state.id}, its "
                               f"deletion not scheduled yet", cost="about 1 USD a month, by the hour"))
@@ -2781,8 +3219,16 @@ def clean_up(layout: Layout, session: Any, say: Say = print, profile: str = "") 
                 record["network"]["nat_kept"] = False  # from now on, made for each session again
                 save()
         attempt(item, delete_nat, "deleted, and its Elastic IP released")
+    def forget_image(image_id: str) -> None:
+        if (record.get("image") or {}).get("id") == image_id:
+            record.pop("image", None)
+        record["images"] = {n: b for n, b in (record.get("images") or {}).items() if b.get("id") != image_id}
+        if not record["images"]:
+            record.pop("images")
+        save()
+
     for item in [i for i in found if i.removable and i.kind == "image"]:
-        attempt(item, lambda i=item: remove_image(ec2, record["image"]) or forget("image"),
+        attempt(item, lambda i=item: remove_image(ec2, {"id": i.id}) or forget_image(i.id),
                 "deregistered, its snapshot deleted")
     for item in [i for i in found if i.removable and i.kind == "companion"]:
         def remove_page() -> None:
@@ -2847,7 +3293,8 @@ def what_remains(layout: Layout, state: RemoteState) -> Optional[str]:
 
     record = load_record(layout, state.profile, state.region)
     costs = [what for what, there in (("your disk key (about 1 USD a month)", record.get("disk_key")),
-                                      ("cactus's image (its snapshot, by the GB-month)", record.get("image")),
+                                      ("cactus's images (their snapshots, by the GB-month)",
+                                       record.get("image") or record.get("images")),
                                       ("the NAT gateway you kept (by the hour)",
                                        (record.get("network") or {}).get("nat_kept"))) if there]
     return (f"No other remote session of this computer in {state.profile} ({state.region}). Cactus keeps there "

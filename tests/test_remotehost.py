@@ -1010,3 +1010,104 @@ def test_the_folder_on_the_instance_has_no_git_of_cactus(host, tmp_path):
                            capture_output=True, check=True).stdout
     assert shown == b"print(2)\n"
     assert "## This folder is a copy, without git" in "\n".join(h.reply_context())
+
+
+class TestUsageLimit:
+    """The agent's usage limit on the instance: told in the chat, and resumed with a turn of the host's own."""
+
+    LIMIT = json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": "t1",
+                        "result": "You've hit your session limit · resets 4:50pm (Europe/Rome)"})
+
+    def limited_turn(self, minutes=60):
+        at = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).astimezone(
+            __import__("zoneinfo").ZoneInfo("Europe/Rome"))
+        hour = at.strftime("%I").lstrip("0") + (f":{at:%M}" if at.minute else "") + at.strftime("%p").lower()
+        return remotehost.Turn(ok=False, reply=f"You've hit your session limit · resets {hour} (Europe/Rome)",
+                               thread_id="t1", detail="success")
+
+    def test_resume_remote_sets_the_next_turn_and_holds_the_idle_end(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(self.limited_turn())
+        assert h.resume_at is not None and h.idle_since is None
+        text, buttons = h.client.sent[-1]
+        assert "reached its usage limit" in text and "by itself (resume.remote)" in text
+        assert [b[0] for b in buttons] == ["Cancel the resume", "End the session"]
+        ended = []
+        h.finish = ended.append
+        h.check_limits()
+        assert ended == []  # the idle end waits for the resume
+        state = json.loads((h.root / "state.json").read_text())
+        assert state["resume_at"] and state["limit"]["agent"] == "claude-code" and state["thread_id"] == "t1"
+
+    def test_the_resume_runs_as_a_turn_at_its_time(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+        started = []
+        monkeypatch.setattr(h, "start_turn", started.append)
+        h.on_turn(self.limited_turn())
+        h.check_resume()
+        assert started == []
+        h.resume_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        h.check_resume()
+        assert started and "usage limit has reset" in started[0] and h.resume_at is None
+
+    def test_a_successful_turn_clears_the_limit(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(self.limited_turn())
+        h.on_turn(remotehost.Turn(ok=True, reply="done"))
+        assert h.limit is None and h.resume_at is None
+
+    def test_without_resume_remote_the_user_is_asked(self, host):
+        h = host(bundle_extra={})
+        h.config.resume.remote = False
+        h.session = FakeSession()
+        h.on_turn(self.limited_turn())
+        text, buttons = h.client.sent[-1]
+        assert h.resume_at is None and "Resume it then?" in text and buttons[0][0].startswith("Resume at")
+        tapped = buttons[0][1]
+        h.on_button(Event(kind="button", data=tapped, message_id="9"))
+        assert h.resume_at is not None
+
+    def test_a_reset_after_the_session_end_is_not_waited_for(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.ends_by = datetime.now(timezone.utc) + timedelta(minutes=30)
+        h.on_turn(self.limited_turn(minutes=120))
+        assert h.resume_at is None and "after this session's end" in h.client.sent[-1][0]
+
+    def test_resume_command(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(self.limited_turn())
+        h.on_event(Event(kind="text", text="/resume off", message_id="5"))
+        assert h.resume_at is None and "cancelled" in h.client.sent[-1][0]
+        h.on_event(Event(kind="text", text="/resume +10m", message_id="6"))
+        assert h.resume_at is not None
+        assert (h.resume_at - datetime.now(timezone.utc)) < timedelta(minutes=11)
+        h.on_event(Event(kind="text", text="/resume tomorrow-ish", message_id="7"))
+        assert "/resume:" in h.client.sent[-1][0]
+        decisions = (h.root / "decisions.jsonl").read_text()
+        assert "resume-set" in decisions and "resume-cancelled" in decisions
+
+    def test_status_says_it_waits(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(self.limited_turn())
+        assert "waiting for the agent's usage limit to reset" in h.status_text()
+
+    def test_other_failures_are_not_limits(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.on_turn(remotehost.Turn(ok=False, detail="API Error: 500"))
+        assert h.limit is None and "ended with a problem" in h.client.sent[-1][0]
+
+    def test_setup_command_runs_in_the_container_once(self, host):
+        h = host(bundle_extra={"setup": "npm ci"})
+        h.container = "c1"
+        h.run_setup()
+        assert h.commands[-1][-3:] == ["bash", "-lc", "npm ci"] and "c1" in h.commands[-1]
+        h = host(bundle_extra={"setup": "npm ci", "continued": True})
+        h.run_setup()
+        assert h.commands == []

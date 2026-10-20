@@ -109,6 +109,22 @@ SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
 # ARN or alias.
 DISK_KEY_PATTERN = re.compile(r"^(cactus|account|arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:(key|alias)/[\w/+=,.@-]+|"
                               r"alias/[\w/+=,.@-]+)$")
+# `remote.templates`: named ways to start a remote session without a folder of the computer's (remote.py,
+# remotehost.py). The image the instance starts from (`base`): Debian, by its release, or an image of the
+# instances' account's own (checked to be its own at every start: a public image anyone shares is never used).
+REMOTE_BASES = ("debian-13", "debian-12")
+DEFAULT_REMOTE_BASE = "debian-13"
+AMI_PATTERN = re.compile(r"^ami-[0-9a-f]{8,17}$")
+TEMPLATE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# A repository a template clones on the instance: https only (the instances go out on 443 and 80 alone), with
+# no credentials in it (they come from git.credentials), no option-like text, no file:// or local path.
+REPO_URL_PATTERN = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~-][A-Za-z0-9._~/-]*$")
+REPO_BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}$")
+REPO_PATH_PATTERN = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,99}$")
+MAX_TEMPLATES = 20
+MAX_TEMPLATE_REPOS = 10
+MAX_TEMPLATE_TEXT = 4000
+DEFAULT_REMOTE_FOLDERS = "~/cactus-remote"
 
 # `models:` - the model and the reasoning effort each agent starts with, by
 # agent: Claude Code and Codex (their managed settings, and their CLI in a
@@ -311,7 +327,7 @@ KNOWN_KEYS = {
     "analysis",
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
-    "assistant", "allowed_tools", "update_check", "remote", "channel", "models",
+    "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
 }
 
 
@@ -463,10 +479,80 @@ class RemoteConfig:
     credentials: str = "user"
     mobile_signin: bool = False
     disk_key: str = "cactus"
+    # Named templates (RemoteTemplate) and the one a start uses when it names none.
+    templates: dict[str, "RemoteTemplate"] = field(default_factory=dict)
+    template: Optional[str] = None
+    # Where a session started on a new folder (no folder of the computer's) puts its work when it comes back.
+    folders: str = DEFAULT_REMOTE_FOLDERS
 
     @property
     def enabled(self) -> bool:
         return self.profile is not None
+
+    def template_named(self, name: Optional[str]) -> Optional["RemoteTemplate"]:
+        """The template `name` (or the default one), None for none; ValueError for a name the config lacks."""
+        name = name or self.template
+        if not name:
+            return None
+        if name not in self.templates:
+            raise ValueError(f"remote.templates has no {name!r} (it has: {', '.join(self.templates) or 'none'})")
+        return self.templates[name]
+
+
+@dataclass
+class RepoSpec:
+    """A repository a template clones into the session's folder, on the instance."""
+
+    url: str
+    branch: Optional[str] = None
+    # Where in the folder: its own subfolder (named after the repository by default), or the folder itself (".").
+    path: str = ""
+
+
+@dataclass
+class RemoteTemplate:
+    """
+    `remote.templates.<name>`: what a remote session starts with when it has
+    no folder of the computer's (a new folder, from the computer or the
+    phone), or what it adds to one: the repositories cloned into its folder
+    on the instance (git's data stays out of the agent's reach, as for any
+    folder), the image it starts from, the container's extra tools, a setup
+    command run in the container before the first turn, the instance's
+    size, the task it gets when none is given and lines added to the
+    agent's instructions. Set up can build an image of its own for it.
+    """
+
+    name: str
+    base: str = DEFAULT_REMOTE_BASE
+    repos: list[RepoSpec] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    instance_type: Optional[str] = None
+    volume_gb: Optional[int] = None
+    spot: Optional[bool] = None
+    setup: Optional[str] = None
+    task: Optional[str] = None
+    instructions: Optional[str] = None
+    description: Optional[str] = None
+
+
+@dataclass
+class ResumeConfig:
+    """
+    `resume:` - what happens when an agent reaches its plan's usage limit
+    (limits.py): the user is always told, in every place the session tells
+    them anything, and asked whether to resume it when the limit resets. With
+    `local` (local sessions, off by default) or `remote` (remote sessions, on
+    by default) it is resumed then without asking, and the user can still
+    cancel or move it. `message` is the instruction the agent resumes with;
+    `permissions` what a local session's agent may do when it resumes with
+    nobody at the editor (`edits`: file edits and cactus-perm, other tools
+    refused; `all`: every tool; Codex runs as it always does in the container).
+    """
+
+    local: bool = False
+    remote: bool = True
+    message: str = ""
+    permissions: str = "edits"
 
 
 @dataclass
@@ -493,6 +579,10 @@ class ChannelConfig:
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
     # and sent to the agent once the user confirms the text.
     voice: bool = False
+    # The cactus chat takes commands (phone.py): resume a session waiting for its agent's limit, continue a
+    # stopped remote session, start one on a new folder. Read by this computer only, while cactus's server
+    # (`cactus ui`) or `cactus schedule run` is running.
+    commands: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -775,6 +865,7 @@ class Config:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     remote: RemoteConfig = field(default_factory=RemoteConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
+    resume: ResumeConfig = field(default_factory=ResumeConfig)
     # The model and effort each agent starts with (`models:`), by agent.
     models: dict[str, ModelChoice] = field(default_factory=dict)
     # The Web UI's help assistant (assistant.py).
@@ -1108,6 +1199,9 @@ class Config:
 
         if "channel" in data:
             config.channel = parse_channel(data["channel"])
+
+        if "resume" in data:
+            config.resume = parse_resume(data["resume"])
 
         if "models" in data:
             config.models = parse_models(data["models"])
@@ -2104,7 +2198,7 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "mobile_signin", "disk_key", "public_subnet"}
+             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2142,7 +2236,128 @@ def parse_remote(value: Any) -> RemoteConfig:
     remote.disk_key = text("disk_key", DISK_KEY_PATTERN, "cactus, account, or a KMS key's ARN or alias") or "cactus"
     if value.get("mobile_signin") is not None:
         remote.mobile_signin = _bool_key(value, "mobile_signin", "remote", False)
+    remote.templates = parse_templates(value.get("templates"))
+    if value.get("template") is not None:
+        if value["template"] not in remote.templates:
+            raise ValueError(f"remote.template must name one of remote.templates "
+                             f"({', '.join(remote.templates) or 'none defined'})")
+        remote.template = value["template"]
+    if value.get("folders") is not None:
+        folders = value["folders"]
+        if not isinstance(folders, str) or not folders.strip() or "\0" in folders or len(folders) > 1024:
+            raise ValueError("remote.folders must be a directory (where sessions on a new folder come back)")
+        remote.folders = folders.strip()
     return remote
+
+
+def _template_text(entry: dict[str, Any], key: str, where: str) -> Optional[str]:
+    text = entry.get(key)
+    if text is None:
+        return None
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEMPLATE_TEXT or "\0" in text:
+        raise ValueError(f"{where}.{key} must be text of up to {MAX_TEMPLATE_TEXT} characters")
+    return text.strip()
+
+
+def parse_repo(value: Any, where: str) -> RepoSpec:
+    """A template's repository: its URL alone, or {url, branch, path}."""
+    if isinstance(value, str):
+        value = {"url": value}
+    if not isinstance(value, dict) or set(value) - {"url", "branch", "path"}:
+        raise ValueError(f"{where} must be a repository URL or a mapping with url, branch and path")
+    url = value.get("url")
+    if not isinstance(url, str) or not REPO_URL_PATTERN.match(url) or ".." in url.split("/"):
+        raise ValueError(f"{where}.url must be an https:// git URL without credentials in it (a private "
+                         f"repository's token comes from git.credentials)")
+    branch = value.get("branch")
+    if branch is not None and (not isinstance(branch, str) or not REPO_BRANCH_PATTERN.match(branch)
+                               or ".." in branch):
+        raise ValueError(f"{where}.branch must be a branch or tag name")
+    path = value.get("path")
+    if path is None:
+        path = url.rstrip("/").rsplit("/", 1)[-1]
+        path = path[:-4] if path.endswith(".git") else path
+    if not isinstance(path, str) or not (path == "." or (REPO_PATH_PATTERN.match(path) and path != "..")):
+        raise ValueError(f"{where}.path must be a folder name (no slash), or . for the session's folder itself")
+    return RepoSpec(url=url, branch=branch, path=path)
+
+
+def parse_templates(value: Any) -> dict[str, RemoteTemplate]:
+    """`remote.templates` - {name: {base, repos, tools, instance_type, volume_gb, spot, setup, task, ...}}."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("remote.templates must be a mapping of template name to its settings")
+    if len(value) > MAX_TEMPLATES:
+        raise ValueError(f"remote.templates: at most {MAX_TEMPLATES}")
+    known = {"base", "repos", "tools", "instance_type", "volume_gb", "spot", "setup", "task", "instructions",
+             "description"}
+    templates: dict[str, RemoteTemplate] = {}
+    for name, entry in value.items():
+        where = f"remote.templates.{name}"
+        if not isinstance(name, str) or not TEMPLATE_NAME_PATTERN.match(name):
+            raise ValueError(f"remote.templates: {name!r} is not a template name (lowercase letters, digits, -)")
+        entry = entry or {}
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where} must be a mapping")
+        unknown = sorted(set(entry) - known)
+        if unknown:
+            raise ValueError(f"{where}: unknown keys {', '.join(unknown)}")
+        template = RemoteTemplate(name=name)
+        base = entry.get("base")
+        if base is not None:
+            if not isinstance(base, str) or not (base in REMOTE_BASES or AMI_PATTERN.match(base)):
+                raise ValueError(f"{where}.base must be one of {', '.join(REMOTE_BASES)}, or the id of an image "
+                                 f"of the instances' account (ami-...)")
+            template.base = base
+        repos = entry.get("repos") or []
+        if not isinstance(repos, list) or len(repos) > MAX_TEMPLATE_REPOS:
+            raise ValueError(f"{where}.repos must be a list of up to {MAX_TEMPLATE_REPOS} repositories")
+        template.repos = [parse_repo(r, f"{where}.repos[{i}]") for i, r in enumerate(repos)]
+        paths = [r.path for r in template.repos]
+        if len(set(paths)) != len(paths) or ("." in paths and len(paths) > 1):
+            raise ValueError(f"{where}.repos: each needs a path of its own (. only for a single repository)")
+        template.tools = _parse_tools(entry.get("tools"))
+        if entry.get("instance_type") is not None:
+            if not isinstance(entry["instance_type"], str) or not INSTANCE_TYPE_PATTERN.match(entry["instance_type"]):
+                raise ValueError(f"{where}.instance_type must be an EC2 instance type (t3.large)")
+            template.instance_type = entry["instance_type"]
+        if entry.get("volume_gb") is not None:
+            template.volume_gb = _int_key(entry, "volume_gb", where, DEFAULT_REMOTE_VOLUME_GB, MIN_REMOTE_VOLUME_GB,
+                                          MAX_REMOTE_VOLUME_GB)
+        if entry.get("spot") is not None:
+            template.spot = _bool_key(entry, "spot", where, True)
+        for key in ("setup", "task", "instructions", "description"):
+            setattr(template, key, _template_text(entry, key, where))
+        templates[name] = template
+    return templates
+
+
+RESUME_PERMISSIONS = ("edits", "all")
+MAX_RESUME_MESSAGE = 2000
+
+
+def parse_resume(value: Any) -> ResumeConfig:
+    """`resume:` - {local, remote, message, permissions}, each optional."""
+    if value is None:
+        return ResumeConfig()
+    if not isinstance(value, dict):
+        raise ValueError("resume must be a mapping with local, remote, message and/or permissions")
+    unknown = sorted(set(value) - {"local", "remote", "message", "permissions"})
+    if unknown:
+        raise ValueError(f"resume: unknown keys {', '.join(unknown)}")
+    resume = ResumeConfig(local=_bool_key(value, "local", "resume", False),
+                          remote=_bool_key(value, "remote", "resume", True))
+    message = value.get("message")
+    if message is not None:
+        if not isinstance(message, str) or not message.strip() or len(message) > MAX_RESUME_MESSAGE:
+            raise ValueError(f"resume.message must be text of up to {MAX_RESUME_MESSAGE} characters")
+        resume.message = message.strip()
+    if value.get("permissions") is not None:
+        if value["permissions"] not in RESUME_PERMISSIONS:
+            raise ValueError(f"resume.permissions must be one of {', '.join(RESUME_PERMISSIONS)}")
+        resume.permissions = value["permissions"]
+    return resume
 
 
 def parse_models(value: Any) -> dict[str, ModelChoice]:
@@ -2175,7 +2390,7 @@ def parse_channel(value: Any) -> ChannelConfig:
         return ChannelConfig()
     if not isinstance(value, dict):
         raise ValueError("channel must be a mapping")
-    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice"})
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "commands"})
     if unknown:
         raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
                          f"in ~/.cactus/channel/: Settings, or cactus channel setup)")
@@ -2188,6 +2403,7 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
+    channel.commands = _bool_key(value, "commands", "channel", False)
     return channel
 
 

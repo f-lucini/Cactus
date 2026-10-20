@@ -95,10 +95,14 @@ def _run(remote_id: str, action: str, work: Callable[[Callable[[str], None]], Op
 
 
 def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: str,
-               continue_session: Optional[str] = None) -> dict[str, Any]:
+               continue_session: Optional[str] = None, template: Optional[str] = None,
+               new_folder: bool = False) -> dict[str, Any]:
     """The start of a remote session (routes/sessions.py), confirmed already on the page that showed the plan."""
-    if not task.strip():
+    chosen = config.remote.template_named(template)  # ValueError for a name the settings lack
+    if not task.strip() and not (chosen and chosen.task):
         raise ValueError("a remote session needs the agent's first instruction (task)")
+    if new_folder and continue_session:
+        raise ValueError("a new folder carries no local conversation on")
     layout = _layout()
     handoff = None
     if continue_session:
@@ -111,7 +115,7 @@ def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: s
 
     def work(say: Callable[[str], None]) -> dict[str, Any]:
         state = launch(config, layout, workspace, task.strip(), options, confirm_send=lambda _plan: True, say=say,
-                       handoff=handoff, remote_id=remote_id)
+                       handoff=handoff, remote_id=remote_id, template=template, new_folder=new_folder)
         return {"instance_id": state.instance_id}
 
     _run(remote_id, "start", work)
@@ -151,12 +155,64 @@ def _carry_on(config: Config, layout: Layout, workspace: Path, session_id: str) 
 def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
     from .sessions import session_config
 
+    from cactus.remote import apply_template
+
     try:
         workspace, config, _options, _path = session_config(request)
-        found = plan(config, _layout(), workspace)
+        chosen = apply_template(config, request.template)
+        found = plan(config, _layout(), workspace, chosen, bool(request.new_folder))
     except (ValueError, RemoteError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles}
+    return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles,
+            "workspace": str(workspace)}
+
+
+class ContinueRequest(BaseModel):
+    task: str = Field("", max_length=20000, description="The agent's instruction (default: carry on where it left off)")
+    at: Optional[str] = Field(None, max_length=40, description="HH:MM, +2h or an ISO date and time: scheduled; "
+                                                               "none: now")
+
+
+@router.post("/{remote_id}/continue", summary="Carry a remote session on, on its stopped instance: now, or at a time")
+def continue_remote(remote_id: str, request: ContinueRequest) -> dict[str, Any]:
+    from cactus.limits import hhmm, parse_when
+    from cactus.remote import continue_session
+    from cactus.schedule import add_job, cancel_job
+
+    layout = _layout()
+    _checked(remote_id)
+    if request.at and request.at.strip().lower() != "now":
+        try:
+            job = add_job(layout, remote_id, parse_when(request.at), request.task, by="web")
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+        return {"remote_id": remote_id, "status": "scheduled", "job": asdict(job), "local": hhmm(job.when)}
+    cancel_job(layout, remote_id)  # it continues now: a time set before is moot
+    config = Config.load()
+    _run(remote_id, "continue", lambda say: asdict(continue_session(config, layout, remote_id, request.task,
+                                                                    say=say)))
+    return {"remote_id": remote_id, "status": "continuing"}
+
+
+@router.get("/schedule", summary="What is scheduled to continue (cactus continue --at, the Web UI, the phone)")
+def list_schedule() -> dict[str, Any]:
+    from cactus.schedule import load_jobs
+
+    from ..schedule_runner import runner_status
+
+    return {"jobs": [asdict(j) for j in load_jobs(_layout())], "runner": runner_status()}
+
+
+@router.delete("/schedule/{job_id}", summary="Cancel a scheduled continuation")
+def cancel_schedule(job_id: str) -> dict[str, Any]:
+    from cactus.schedule import JOB_ID, cancel_job
+
+    if not JOB_ID.match(job_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="not a job id")
+    job = cancel_job(_layout(), job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no such scheduled job")
+    return asdict(job)
 
 
 # What the instances are doing (running, stopped...), looked up at most once a minute each: the list is
@@ -202,7 +258,10 @@ def list_remote() -> list[dict[str, Any]]:
         running = {k for k, v in _jobs.items() if v.running}
         for k in running:
             _live.pop(k, None)  # a job changes the instance's state: looked up again once it is done
-    rows = [{**asdict(s), "job": jobs.get(s.id),
+    from cactus.schedule import load_jobs
+
+    scheduled = {j.target: asdict(j) for j in load_jobs(_layout()) if j.status == "scheduled"}
+    rows = [{**asdict(s), "job": jobs.get(s.id), "scheduled": scheduled.get(s.id),
              "instance_state": None if s.id in running else _instance_state(s)} for s in states]
     # A start whose state is not written yet (it is still checking the folder); Set up's job is not a session.
     rows += [{"id": k, "status": "launching", "workspace": "", "job": j} for k, j in jobs.items()
@@ -316,6 +375,7 @@ class SetupRequest(BaseModel):
     companion: bool = Field(False, description="Host the companion's page (remote.mobile_signin): S3 and CloudFront")
     agents: list[str] = Field(default_factory=list, description="The tools images the image holds")
     tools: list[str] = Field(default_factory=list, description="The config's tools, for those images")
+    template: Optional[str] = Field(None, description="Build the image for this template of remote.templates")
 
 
 @router.get("/setup", summary="What Set up made already in the remote account, and what the settings preselect")
@@ -339,7 +399,7 @@ def run_setup(request: SetupRequest) -> dict[str, Any]:
     config = Config.load()
     choice = Choice(network=request.network, keep_nat=request.keep_nat, keep_disk_key=request.keep_disk_key,
                     image=request.image, companion=request.companion, agents=list(request.agents),
-                    tools=list(request.tools))
+                    tools=list(request.tools), template=request.template)
     try:
         choice.check()
     except SetupError as e:

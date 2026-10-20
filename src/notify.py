@@ -53,11 +53,17 @@ class Notification:
     time: str = ""
     # "report": a finished analysis; "monitor": a window of a running session
     # (monitor.py), which the UI pairs with a Revoke button; "budget": a
-    # running session over its budget (budget.py).
+    # running session over its budget (budget.py); "limit": an agent stopped
+    # by its plan's usage limit, "resume": what its resume did (limits.py);
+    # "schedule": what a scheduled start did (schedule.py).
     kind: str = "report"
     # What the UI offers to do about it, for a budget alert: "stop" (the
-    # session), "revoke" (its AWS credentials).
+    # session), "revoke" (its AWS credentials); for an agent's usage limit
+    # ("limit", limits.py): "resume" (at the time in `details`), "resume-at"
+    # (another time), "resume-cancel".
     actions: list[str] = field(default_factory=list)
+    # What those actions need: a usage limit's resume_at, resets_at and agent (UTC ISO times).
+    details: dict[str, Any] = field(default_factory=dict)
     # What dismissing it names. Unique: the time alone is not (two alerts of
     # one session in the same millisecond, and dismissing one dismissed both).
     # Set once, so the copy in the file and the one broadcast to the UI agree.
@@ -80,6 +86,7 @@ class Notification:
             "time": self.time or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "kind": self.kind,
             "actions": list(self.actions),
+            "details": dict(self.details),
             "read": False,
         }
 

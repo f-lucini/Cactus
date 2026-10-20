@@ -47,7 +47,7 @@ def saved_state(layout, remote_id="r20300101-000000-abcdef"):
 def test_a_remote_start_runs_as_a_job(client, monkeypatch, tmp_path):
     seen = {}
 
-    def fake_launch(config, layout, workspace, task, options, confirm_send, say, handoff, remote_id):
+    def fake_launch(config, layout, workspace, task, options, confirm_send, say, handoff, remote_id, template=None, new_folder=False):
         seen.update(task=task, remote_id=remote_id, confirmed=confirm_send(None), handoff=handoff)
         say("Starting the instance...")
         return RemoteState(id=remote_id, workspace=str(workspace), ws_hash="h", profile="sandbox", region="r",
@@ -73,7 +73,7 @@ def test_a_remote_start_needs_a_task(client, tmp_path):
 def test_plan(client, monkeypatch, tmp_path):
     from cactus.remote import Plan
 
-    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace: Plan(
+    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace, *a: Plan(
         remote_id="r1", workspace=workspace, ws_hash="h", profiles=["dev"], lines=["Agent: claude-code"],
         folder=["3 files, 0.1 MB", "Left out, they look like secrets: .env"], git=False))
     workspace = tmp_path / "proj"
@@ -195,9 +195,57 @@ def test_continuing_remotely_checks_before_it_stops_anything(client, monkeypatch
     with pytest.raises(ValueError, match="remote.profile"):
         routes.launch_job(Config(), workspace, {}, "go on", continue_session="cactus-old")
     assert stopped == []
-    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace: None)
+    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace, *a: None)
     for name, start in (("cactus-old", "2030-01-01T10:00:00+00:00"), ("cactus-new", "2030-01-02T10:00:00+00:00")):
         save_metadata(SessionMetadata(name, start, workspace_path=str(workspace)), layout.sessions / name)
     with pytest.raises(ValueError, match="not the latest session on this workspace"):
         routes.launch_job(Config(), workspace, {}, "go on", continue_session="cactus-old")
     assert stopped == []
+
+
+def test_continue_now_runs_as_a_job_and_later_is_scheduled(client, monkeypatch, layout):
+    remote_id = saved_state(layout)
+    seen = []
+
+    def fake_continue(config, layout_, target, task, say):
+        seen.append((target, task))
+        say("Starting it again...")
+        return RemoteState(id=target, workspace="/w/proj", ws_hash="h", profile="sandbox", region="eu-west-1")
+    monkeypatch.setattr("cactus.remote.continue_session", fake_continue)
+    later = client.post(f"/api/remote/{remote_id}/continue", json={"at": "+2h", "task": "go on"}).json()
+    assert later["status"] == "scheduled" and later["job"]["by"] == "web"
+    rows = {r["id"]: r for r in client.get("/api/remote").json()}
+    assert rows[remote_id]["scheduled"]["task"] == "go on"
+    jobs = client.get("/api/remote/schedule").json()
+    assert [j["target"] for j in jobs["jobs"]] == [remote_id] and "running" in jobs["runner"]
+    # Now: the job's own thread, and the time set before is cancelled.
+    assert client.post(f"/api/remote/{remote_id}/continue", json={}).json()["status"] == "continuing"
+    row = wait(client, remote_id)
+    assert seen == [(remote_id, "")] and row["job"]["lines"] == ["Starting it again..."] and row["scheduled"] is None
+    assert client.post(f"/api/remote/{remote_id}/continue", json={"at": "someday"}).status_code == 400
+
+
+def test_cancel_a_scheduled_continuation(client, layout):
+    remote_id = saved_state(layout)
+    job = client.post(f"/api/remote/{remote_id}/continue", json={"at": "+1h"}).json()["job"]
+    assert client.delete(f"/api/remote/schedule/{job['id']}").json()["status"] == "cancelled"
+    assert client.delete(f"/api/remote/schedule/{job['id']}").status_code == 404
+    assert client.delete("/api/remote/schedule/jnotahexid").status_code == 400
+
+
+def test_resume_a_local_session(client, layout):
+    import json
+
+    session_dir = layout.session_dir("cactus-0123456789abcdef")
+    session_dir.mkdir(parents=True)
+    (session_dir / "meta.json").write_text("{}")
+    (session_dir / "resume.json").write_text(json.dumps({"status": "waiting", "limit": {
+        "agent": "codex", "resets_at": "2030-01-01T10:00:00+00:00"}}))
+    answer = client.post("/api/sessions/cactus-0123456789abcdef/resume", json={"action": "schedule", "at": "+30m"})
+    assert answer.status_code == 200 and answer.json()["status"] == "scheduled"
+    request = json.loads((session_dir / "resume-request.json").read_text())
+    assert request["action"] == "schedule" and request["by"] == "web"
+    assert client.post("/api/sessions/cactus-0123456789abcdef/resume", json={"action": "cancel"}).status_code == 200
+    assert json.loads((session_dir / "resume-request.json").read_text())["action"] == "cancel"
+    assert client.post("/api/sessions/cactus-0123456789abcdef/resume", json={"action": "explode"}).status_code == 422
+    assert client.post("/api/sessions/nope-000/resume", json={"action": "now"}).status_code in (400, 404)

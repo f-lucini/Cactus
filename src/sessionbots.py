@@ -329,7 +329,9 @@ def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[
         else:
             if len(pool.bots) >= MAX_BOTS:
                 raise ChannelError(f"all {MAX_BOTS} session bots are in use: bring a remote session back first")
-            bot = create(cactus, pairing, len(pool.bots) + 1, say, seconds, clock)
+            from .channel import cactus_bot_updates
+            with cactus_bot_updates(store.dir):
+                bot = create(cactus, pairing, len(pool.bots) + 1, say, seconds, clock)
             pool.bots.append(bot)
         bot.session = session_id  # taken now: a start running at the same time picks another
         pool.save()

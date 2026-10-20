@@ -41,6 +41,7 @@ import os
 import posixpath
 import queue
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -114,6 +115,7 @@ SUMMARY_TEXT_CHARS = 300
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
+        "/resume [HH:MM | +2h | now | off]: when the agent resumes after its usage limit\n"
         "Request r1: its buttons; high risk: reply to it with a code from your authenticator app "
         "(or /approve r1 <code>, /deny r1)\n"
         "Tool call t1: its buttons (or /allow t1, /always t1, /deny t1)\n"
@@ -522,14 +524,35 @@ class RemoteHost:
         self.asks: dict[int, ToolAsk] = {}
         self.always: set[str] = set()
         self._ask_count = 0
+        # The agent's usage limit (limits.py): the last one it reached, when it resumes (resume.remote, or the
+        # user's /resume), and the transcripts' scanner, which knows the reset to the second.
+        self.limit: Any = None
+        self.resume_at: Optional[datetime] = None
+        # A template's repositories, cloned at the start: the snapshot they make, and what was cloned.
+        self.base: Optional[str] = None
+        self.repos: list[dict[str, Any]] = []
+        self.limit_scanner: Any = None
+        self._last_limit_scan = 0.0
 
     # --- records ------------------------------------------------------------------
 
     def write_state(self, status: str, **extra: Any) -> None:
         record = {"status": status, "time": _now().isoformat(timespec="seconds"),
                   "session_id": self.session.session_id if self.session else None,
-                  "ends_by": self.ends_by.isoformat(), "turns": self.turns, **extra}
+                  "ends_by": self.ends_by.isoformat(), "turns": self.turns,
+                  # What the computer needs to continue it later (remote.continue_session): the conversation,
+                  # and the records of every run of it on this instance.
+                  "thread_id": self.thread_id, "runs": self.runs(),
+                  "limit": self.limit.to_dict() if self.limit else None,
+                  "resume_at": self.resume_at.isoformat(timespec="seconds") if self.resume_at else None,
+                  **({"base": self.base, "repos": self.repos} if self.base else {}), **extra}
         atomic_write(self.root / "state.json", json.dumps(record, indent=2) + "\n", 0o600)
+
+    def runs(self) -> list[str]:
+        """The session ids of this remote session's runs on the instance, the earlier ones first."""
+        earlier = [r for r in self.data.get("runs") or [] if isinstance(r, str) and re.match(r"^[\w-]{1,64}$", r)]
+        current = [self.session.session_id] if self.session and self.session.session_id not in earlier else []
+        return earlier + current
 
     def log_decision(self, **record: Any) -> None:
         line = json.dumps({"time": _now().isoformat(timespec="seconds"), **record})
@@ -638,6 +661,78 @@ class RemoteHost:
             return
         self.workspace.parent.mkdir(parents=True, exist_ok=True)
         ShadowRepo(self.root / "repo.git", self.workspace).materialize(f"refs/heads/{SNAPSHOT_BRANCH}", self.workspace)
+        repos = (self.data.get("template") or {}).get("repos") or []
+        if repos:
+            self.clone_repos(repos)
+
+    def clone_repos(self, repos: list[dict[str, Any]]) -> None:
+        """
+        A template's repositories into the folder, before anything else runs:
+        cloned here by the host's git (no hooks, no submodules, no local or
+        file transport, the session's own git.credentials token for the host),
+        their files only into the folder, as for any folder: git's data stays
+        out of the agent's reach. The folder is then the session's snapshot
+        (`base` in state.json, on top of the computer's empty one): what comes
+        back is the agent's work on those files, and the computer can lay it
+        over its own clones of the same commits.
+        """
+        from .shadow import ShadowRepo
+
+        cloned = []
+        for repo in repos[:20]:
+            url, branch, path = str(repo.get("url", "")), repo.get("branch"), str(repo.get("path") or "")
+            if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~-][A-Za-z0-9._~/-]*", url) or \
+                    not (path == "." or re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,99}", path)) or path == "..":
+                raise RuntimeError(f"not a repository a template may name: {url[:200]}")
+            if branch is not None and (not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}", str(branch))
+                                       or ".." in str(branch)):
+                raise RuntimeError(f"not a branch: {str(branch)[:100]}")
+            scratch = self.root / "clones" / (path if path != "." else "_root")
+            shutil.rmtree(scratch, ignore_errors=True)
+            scratch.parent.mkdir(parents=True, exist_ok=True)
+            print(f"Cloning {url}{f' ({branch})' if branch else ''}...", flush=True)
+            command = ["git", *self.git_safety(url), "clone", "-q", "--depth", "1", "--no-recurse-submodules"]
+            command += (["--branch", str(branch)] if branch else []) + ["--", url, str(scratch)]
+            result = self._run(command, capture_output=True, timeout=1800, env=self.git_env())
+            if result.returncode != 0:
+                detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-500:]
+                raise RuntimeError(f"git clone {url} failed: {detail}")
+            commit = self._run(["git", "-C", str(scratch), "rev-parse", "HEAD"], capture_output=True,
+                               timeout=60).stdout.decode().strip()
+            shutil.rmtree(scratch / ".git", ignore_errors=True)
+            target = self.workspace if path == "." else self.workspace / path
+            target.mkdir(parents=True, exist_ok=True)
+            for item in scratch.iterdir():
+                destination = target / item.name
+                if item.is_dir() and not item.is_symlink():
+                    shutil.copytree(item, destination, symlinks=True, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, destination, follow_symlinks=False)
+            shutil.rmtree(scratch, ignore_errors=True)
+            cloned.append({"url": url, "branch": branch, "path": path, "commit": commit[:40]})
+        repo = ShadowRepo(self.root / "repo.git", self.workspace)
+        empty = repo.git("rev-parse", f"refs/heads/{SNAPSHOT_BRANCH}").decode().strip()
+        base = repo.snapshot(f"refs/heads/{SNAPSHOT_BRANCH}", f"cactus: {self.id}, the template's repositories",
+                             parent=empty)
+        self.base = base.commit
+        self.repos = cloned
+
+    def git_safety(self, url: str) -> list[str]:
+        """The host's git for a clone: no hooks or local transports; a token for the host only when one was sent."""
+        safety = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+                  "-c", "credential.helper="]
+        host = url.split("/", 3)[2].lower()
+        for credential in self.config.git.credentials:
+            if credential.host.lower() == host and Path(credential.token_file).is_file():
+                helper = (f"!f() {{ test \"$1\" = get || exit 0; echo username={credential.username}; "
+                          f"printf 'password=%s\\n' \"$(cat {shlex.quote(str(credential.token_file))})\"; }}; f")
+                safety += ["-c", f"credential.https://{host}.helper={helper}"]
+        return safety
+
+    def git_env(self) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"})
+        return env
 
     def install_saved(self) -> None:
         """The workspace's grants and hosts saved on the computer ('always'), for this workspace here."""
@@ -715,6 +810,9 @@ class RemoteHost:
         from .context import phone_reply_lines, remote_folder_lines
 
         lines = remote_folder_lines()
+        instructions = (self.data.get("template") or {}).get("instructions")
+        if isinstance(instructions, str) and instructions.strip():
+            lines += ["", "## From the session's template", "", instructions.strip()[:4000]]
         if self.messenger is None or not self.config.channel.agent_replies:
             return lines
         return lines + phone_reply_lines(self.messenger.title)
@@ -757,9 +855,12 @@ class RemoteHost:
         self.install_saved()
         self.install_logins()
         self.install_handoff()
+        if self.data.get("continued"):
+            self.carry_on()
         self.connect_channel()
         session = Session(self.config, str(self.workspace), launch_ide=False, assume_yes=True,
                           options=self.data.get("options"), layout=self.layout)
+        session.watch_limits = False  # this host watches the limits itself, and resumes with a turn of its own
         self.build_image()
         session.request_checks = bool(self.data.get("checks"))
         if self.permissions == "ask":
@@ -774,9 +875,13 @@ class RemoteHost:
                                   instance_deny_statements(self.data.get("instance_role"))}
         self.session = session
         session.start()
+        if not self.native:
+            from .limits import LimitScanner
+            self.limit_scanner = LimitScanner(session.chat_sources(), zone=self.zone)
         self.container = start_container(Path(session.folder))
         if self.native:
             self.install_native_cli()
+        self.run_setup()
         self.write_state("running")
         end = self.source_end()
         ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
@@ -788,6 +893,42 @@ class RemoteHost:
             + " /help: the commands."))
         self.start_polling()
         self.start_turn(self.data["task"])
+
+    def carry_on(self) -> None:
+        """
+        A run that continues this remote session on its instance (remote.continue_session): the conversation
+        the earlier run left, and the template's snapshot it made, so the end's state says them again.
+        """
+        if re.match(r"^[\w-]{1,64}$", str(self.data.get("thread_id") or "")):
+            self.thread_id = self.data["thread_id"]
+        try:
+            earlier = json.loads((self.root / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            earlier = {}
+        if isinstance(earlier, dict) and re.match(r"^[0-9a-f]{40}$", str(earlier.get("base") or "")):
+            self.base = earlier["base"]
+            self.repos = [r for r in earlier.get("repos") or [] if isinstance(r, dict)][:20]
+
+    def run_setup(self) -> None:
+        """
+        The template's setup command (remote.templates.<name>.setup), in the
+        container as the agent's user, before the first turn: the user's
+        own command, with no more reach than the agent's. Its failure is
+        said, not fatal: the agent can still work, or fix it.
+        """
+        command = self.data.get("setup")
+        if not command or not isinstance(command, str) or self.data.get("continued"):
+            return
+        print("Running the template's setup command in the container...", flush=True)
+        result = self._run(["docker", "exec", "-u", CONTAINER_USER, "-w", self.container_folder, "-e",
+                            f"HOME=/home/{CONTAINER_USER}", self.container or "", "bash", "-lc", command],
+                           capture_output=True, timeout=1800)
+        output = (result.stdout or b"").decode("utf-8", errors="replace")[-2000:] + \
+            (result.stderr or b"").decode("utf-8", errors="replace")[-2000:]
+        print(output, flush=True)
+        if result.returncode != 0:
+            self.send(f"cactus · {self.workspace.name}: the template's setup command failed (exit "
+                      f"{result.returncode}; host.log has its output). The agent starts all the same.")
 
     # --- the channel ---------------------------------------------------------------
 
@@ -843,6 +984,8 @@ class RemoteHost:
                 self.send("This session's AWS access was revoked: it stays off until the session ends.")
             else:
                 self.ask_signin("sign in to AWS again from the companion")
+        elif command == "/resume":
+            self.on_resume_command(args)
         elif command in ("/allow", "/always", "/approve", "/deny") and args and ASK_ID.match(args[0]):
             verdict = {"/allow": "allow", "/approve": "allow", "/always": "always", "/deny": "deny"}[command]
             self.answer_ask(int(ASK_ID.match(args[0]).group(1)), verdict, event.message_id)
@@ -932,6 +1075,13 @@ class RemoteHost:
             self.revoke()
         elif action in ("tool-allow", "tool-always", "tool-deny") and target.isdigit():
             self.answer_ask(int(target), action[len("tool-"):], None)
+        elif action == "resume":
+            try:
+                self.set_resume(datetime.fromisoformat(target), "user")
+            except ValueError:
+                pass
+        elif action == "resume-cancel":
+            self.cancel_resume("you cancelled it")
 
     # --- the agent's tool calls, asked on the mobile device (remote.agent_permissions: ask) ---
 
@@ -1167,6 +1317,10 @@ class RemoteHost:
         if not self.busy and self.idle_since:
             idle = f" (ends at {self._hhmm(self.idle_since + self.idle)} without one)"
         aws = "; AWS: renewed by your mobile sign-in" if self.signed_in else ""
+        if not self.busy and self.resume_at:
+            state, idle = f"waiting for the agent's usage limit to reset (resumes at {self._hhmm(self.resume_at)})", ""
+        elif not self.busy and self.limit:
+            state = "stopped at the agent's usage limit (/resume sets when it goes on)"
         return message(f"{self.workspace.name}: {state}{idle}.",
                        f"Turns: {self.turns}. Requests waiting: {waiting}.",
                        f"Ends by {self._hhmm(self.ends_by)}"
@@ -1261,6 +1415,9 @@ class RemoteHost:
     def on_turn(self, turn: Turn) -> None:
         self.busy = False
         self.turns += 1
+        hit = None if turn.ok or self.native else self.limit_of(turn)
+        if turn.ok:
+            self.limit, self.resume_at = None, None
         print(f"Turn {self.turns}: {'done' if turn.ok else 'ended with a problem'} after {int(turn.seconds)} s"
               + (f" ({turn.detail[:300]})" if turn.detail else ""), flush=True)
         if turn.thread_id:
@@ -1274,6 +1431,10 @@ class RemoteHost:
             self.idle_since = _now()
             head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "
                     f"{self._hhmm(self.idle_since + self.idle)}.")
+        if hit is not None:
+            self.on_limit(hit)
+            self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
+            return
         if not turn.ok:
             # The detail is the CLI's own output, so the container's: shown as such.
             detail = untrusted(turn.detail or "no detail", 300)
@@ -1284,6 +1445,129 @@ class RemoteHost:
         stop = self.buttons.issue("stop", "")
         self.send(message(head, body), [("End the session", stop)])
         self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
+
+    # --- the agent's usage limit (limits.py) ---------------------------------------------
+
+    def limit_of(self, turn: Turn) -> Any:
+        """The usage limit a failed turn met: its transcript's (the reset to the second), else its own words."""
+        from .limits import text_hit
+
+        found = None
+        if self.limit_scanner is not None:
+            try:
+                hits = self.limit_scanner.update()
+            except OSError:
+                hits = []
+            found = hits[-1] if hits else None
+        said = text_hit(self.agent, turn.reply or turn.detail, self.thread_id, zone=self.zone)
+        if found is None:
+            return said
+        if said is not None and found.resets_at is None:
+            found.resets_at = said.resets_at
+        return found
+
+    def scan_limits(self) -> None:
+        """Between turns too: a limit the transcript shows that no turn said (an agent's subagent, a retry)."""
+        if self.limit_scanner is None or self.busy or time.monotonic() - self._last_limit_scan < 15:
+            return
+        self._last_limit_scan = time.monotonic()
+        try:
+            self.limit_scanner.update()  # read, so a later turn's check sees only what is new
+        except OSError:
+            pass
+
+    def on_limit(self, hit: Any) -> None:
+        """
+        Told in the chat. With resume.remote (the default) the next turn is
+        set for the reset and the session waits for it (the idle time does
+        not count meanwhile); otherwise the user is asked. A reset after the
+        session's own end cannot be waited for here: the session ends then,
+        and the computer can continue it on this instance later.
+        """
+        from .limits import _title
+
+        again = self.limit is not None and self.limit.key == hit.key
+        self.limit = hit
+        at = hit.resume_at()
+        when = f"resets at {self._hhmm(hit.resets_at)}" if hit.resets_at else "did not say when it resets"
+        head = f"cactus · {self.workspace.name}: {_title(hit.agent)} reached its usage limit ({hit.kind}): it {when}."
+        said = untrusted(hit.text, 300) if hit.text else ""
+        stop = ("End the session", self.buttons.issue("stop", ""))
+        if at > self.ends_by - END_MARGIN:
+            self.resume_at = None
+            self.idle_since = _now()
+            self.send(message(head, said, f"That is after this session's end ({self._hhmm(self.ends_by)}), so it "
+                                          f"cannot wait for it here: it ends as usual, its work waiting on the "
+                                          f"instance. Continue it from your computer (Continue in Sessions, "
+                                          f"cactus continue), or from your cactus chat (/sessions) with phone "
+                                          f"commands on."), [stop])
+            return
+        if self.resume_at is not None:
+            self.resume_at = max(self.resume_at, at)
+            if not again:
+                self.send(message(head, said, f"It resumes at {self._hhmm(self.resume_at)}."))
+            self.idle_since = None
+            return
+        if self.config.resume.remote:
+            self.set_resume(at, "auto", head=head, said=said)
+            return
+        self.idle_since = _now()
+        resume = (f"Resume at {self._hhmm(at)}", self.buttons.issue("resume", at.isoformat(timespec="seconds")))
+        self.send(message(head, said, "Resume it then? Or /resume HH:MM for another time. With no answer it ends "
+                                      f"at {self._hhmm(self.idle_since + self.idle)}, as after any turn."),
+                  [resume, stop])
+
+    def set_resume(self, at: datetime, by: str, head: str = "", said: str = "") -> None:
+        if at > self.ends_by - END_MARGIN:
+            self.send(f"{self._hhmm(at)} is after this session's end ({self._hhmm(self.ends_by)}): not set.")
+            return
+        self.resume_at, self.idle_since = max(at, _now()), None
+        self.log_decision(action="resume-set", at=at.isoformat(timespec="seconds"), by=by,
+                          channel_user=self.channel_user if by != "auto" else None)
+        cancel = ("Cancel the resume", self.buttons.issue("resume-cancel", ""))
+        self.send(message(head, said, f"It resumes at {self._hhmm(self.resume_at)}"
+                          + (" by itself (resume.remote)" if by == "auto" else "")
+                          + "; the session waits for it. /resume HH:MM moves it, /resume off cancels it."),
+                  [cancel, ("End the session", self.buttons.issue("stop", ""))])
+        self.write_state("running")
+
+    def cancel_resume(self, why: str) -> None:
+        if self.resume_at is None:
+            self.send("No resume is set.")
+            return
+        self.resume_at, self.idle_since = None, _now()
+        self.log_decision(action="resume-cancelled", channel_user=self.channel_user)
+        self.send(f"The resume is cancelled ({why}). Without a reply the session ends at "
+                  f"{self._hhmm(self.idle_since + self.idle)}.")
+        self.write_state("running")
+
+    def on_resume_command(self, args: list[str]) -> None:
+        from .limits import parse_when
+
+        if args and args[0].lower() in ("off", "cancel", "no"):
+            self.cancel_resume("you cancelled it")
+            return
+        if self.busy:
+            self.send("The agent is working: /resume is for when it has stopped at its usage limit.")
+            return
+        try:
+            at = parse_when(" ".join(args), zone=self.zone) if args else \
+                (self.limit.resume_at() if self.limit else _now())
+        except ValueError as e:
+            self.send(f"/resume: {e}.")
+            return
+        self.set_resume(at, "user")
+
+    def check_resume(self) -> None:
+        """The resume's time come: the agent's next turn, with resume.message, in the same conversation."""
+        from .limits import DEFAULT_MESSAGE
+
+        if self.resume_at is None or self.busy or _now() < self.resume_at:
+            return
+        self.resume_at = None
+        self.log_decision(action="resumed")
+        self.send(f"cactus · {self.workspace.name}: resuming the agent after its usage limit.")
+        self.start_turn(self.config.resume.message or DEFAULT_MESSAGE)
 
     # --- permission requests ---------------------------------------------------------
 
@@ -1496,7 +1780,7 @@ class RemoteHost:
             after = ("and the session with them" if self.config.remote.end_with_credentials
                      else "and the agent goes on without AWS access")
             self.send(f"The session's AWS credentials end at {self._hhmm(end)}, {after}.")
-        elif not self.busy and self.idle_since and now - self.idle_since >= self.idle:
+        elif not self.busy and self.idle_since and now - self.idle_since >= self.idle and self.resume_at is None:
             self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
 
     def loop(self) -> None:
@@ -1519,6 +1803,8 @@ class RemoteHost:
             self.scan_requests()
             self.forward_alerts()
             self.check_signin()
+            self.scan_limits()
+            self.check_resume()
             if self.asks:
                 self.expire_asks()
             if time.monotonic() - self._last_sync > 30:

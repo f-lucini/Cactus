@@ -1057,7 +1057,7 @@ class TestOriginAndHost:
         seen = []
         monkeypatch.setattr(sm_module._manager, "start_session", lambda *a, **k: pytest.fail("started locally"))
         monkeypatch.setattr(remote_routes, "launch_job",
-                            lambda config, workspace, options, task, continue_session=None:
+                            lambda config, workspace, options, task, continue_session=None, **kw:
                             seen.append((options, task, continue_session)) or {"remote_id": "r20300102-000000-abcdef"})
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         ws = tmp_path / "proj"

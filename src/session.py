@@ -88,6 +88,7 @@ from .gitguard import describe_findings, introduced, snapshot_state
 from .host import detached, process_alive
 from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
+from .limits import LimitWatch
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import (ATTACH_SSH, close_editor_window, editor_version, install_extension_command,
@@ -709,6 +710,10 @@ class Session:
         self._alerts: "queue.SimpleQueue[Notification]" = queue.SimpleQueue()
         # The session's budget (budget:), counted every minute; its alerts share the queue.
         self.budget: Optional[BudgetWatch] = None
+        # The agents' usage limits and their resume (limits.py, `resume:`); its alerts share the queue too.
+        # A remote session's host watches them itself (remotehost.py), so it turns this off.
+        self.limits: Optional[LimitWatch] = None
+        self.watch_limits = True
         # channel.notify: the session's notifications on the mobile device too (channel.py), sent only.
         self._phone: Optional[NotificationForwarder] = None
         # Whether permission requests are checked, when not analysis.auto's choice (remotehost.py).
@@ -895,6 +900,7 @@ class Session:
 
         self._start_rotation()
         self._start_budget()
+        self._start_limits()
         self._start_monitor()
         self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED")
@@ -926,6 +932,7 @@ class Session:
         if self._agent_profile:
             self._start_rotation()
         self._start_budget()
+        self._start_limits()
         self._start_monitor()
         self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED (no AWS access)")
@@ -1180,6 +1187,8 @@ class Session:
             self.monitor.stop()  # the final report covers what it did not get to
         if self.budget:
             self.budget.stop()
+        if self.limits:
+            self.limits.stop()
         if self._rotator:
             self._rotator.stop()
         if self._phone:
@@ -1809,6 +1818,17 @@ class Session:
                   "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
                   "(docs/reports.md#what-the-aws-estimate-does-not-see).")
 
+    def _start_limits(self) -> None:
+        """The agents' usage limits: told, and resumed when they reset, by the user's leave or resume.local."""
+        if not self.watch_limits or not any(a.name in ("claude-code", "codex") for a in self.agents) \
+                or self.config.auth.bedrock:
+            return
+        self.limits = LimitWatch(self, self._alerts.put)
+        self.limits.start()
+        print("Usage limits: when the agent reaches its plan's limit you are told"
+              + (", and it resumes by itself when the limit resets (resume.local)." if self.config.resume.local
+                 else ", and asked whether to resume it when the limit resets."))
+
     def _start_phone(self) -> None:
         """channel.notify: what this session publishes, and the requests waiting here, on the mobile device too."""
         channel = self.config.channel
@@ -1847,6 +1867,10 @@ class Session:
         alerts = self.drain_alerts()
         for alert in alerts:
             print(desktop_hint(alert))
+        limits = [a for a in alerts if a.kind == "limit" and "resume" in a.actions]
+        if limits and self.limits and not self.assume_yes:
+            self._offer_resume(limits[-1], prompt_input)
+        alerts = [a for a in alerts if a.kind not in ("limit", "resume")]
         # A budget alert offers what it names (budget.py); the monitor's, the revocation.
         offered = {action for a in alerts if a.kind == "budget" for action in a.actions}
         if offered and not self.assume_yes:
@@ -1862,6 +1886,30 @@ class Session:
                 for warning in self.revoke_credentials():
                     print(f"  Warning: {warning}")
         return len(alerts)
+
+    def _offer_resume(self, alert: Notification, prompt_input) -> None:
+        """An agent at its usage limit: resume it when the limit resets, at another time, or not. The user decides."""
+        from .limits import hhmm, parse_when
+
+        try:
+            at = datetime.fromisoformat(str(alert.details.get("resume_at")))
+        except ValueError:
+            at = None
+        when = hhmm(at) if at else "a time you give"
+        try:
+            answer = prompt_input(f"Resume the agent at {when}? [Enter: yes, a time like 18:30 or +2h, n: no] ")
+        except EOFError:
+            answer = "n"
+        answer = answer.strip().lower()
+        if answer in ("n", "no"):
+            print("Not resumed: the Web UI and VS Code can still set it.")
+            return
+        try:
+            moment = at if (answer in ("", "y", "yes") and at) else parse_when(answer)
+        except ValueError as e:
+            print(f"Not resumed: {e}.")
+            return
+        self.limits.schedule(moment, "user")
 
     def _offer_budget_actions(self, actions: set[str], prompt_input) -> None:
         """A session over its budget: stop it, revoke its AWS credentials, or carry on. The user decides."""

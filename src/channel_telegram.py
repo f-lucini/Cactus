@@ -298,7 +298,9 @@ def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECO
     if not token:
         raise ChannelError("no bot token: start the pairing again")
     api = TelegramAPI(token, opener)
-    pairing = pair(api, start.code, seconds)
+    from .channel import cactus_bot_updates
+    with cactus_bot_updates(store.dir):
+        pairing = pair(api, start.code, seconds)
     store.save_pairing(PROVIDER, pairing)
     api.send(pairing.chat, "cactus: this chat is now paired with your computer. Only this account, in this chat, "
                            "is listened to.\n\n" + CHAT_RULES)

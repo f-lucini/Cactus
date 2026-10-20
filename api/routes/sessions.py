@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
 
 from typing import Any, Optional
 
@@ -85,9 +86,10 @@ def _start(request: StartSessionRequest) -> dict:
         workspace, config, options, config_path = session_config(request)
         if request.remote:
             from .remote import launch_job
-            return launch_job(config, workspace, options, request.task or "", request.continue_session)
-        if request.task or request.continue_session:
-            raise ValueError("task and continue_session are for remote sessions")
+            return launch_job(config, workspace, options, request.task or "", request.continue_session,
+                              template=request.template, new_folder=bool(request.new_folder))
+        if request.task or request.continue_session or request.template or request.new_folder:
+            raise ValueError("task, continue_session, template and new_folder are for remote sessions")
         session_id = manager.start_session(
             workspace=str(workspace),
             config=config,
@@ -110,7 +112,17 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     Raises:
         ValueError: an option or the config is invalid.
     """
-    workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
+    if request.new_folder:
+        if not request.remote:
+            raise ValueError("new_folder is for remote sessions")
+        from cactus.remote import RemoteError, new_folder_path
+        try:
+            workspace = new_folder_path(Config.load(config_path=Path(request.config_path) if request.config_path
+                                                    else None), request.new_folder)
+        except RemoteError as e:
+            raise ValueError(str(e)) from e
+    else:
+        workspace = resolve_workspace(request.workspace, create=request.create_workspace, assume_yes=True)
     no_aws = wants_no_aws(request.permissions, bool(request.no_aws))
     # The organization chosen in Settings applies here exactly as it does to
     # `cactus start` without --org, so the UI and the terminal start the same session.
@@ -152,6 +164,8 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         org=org if org or request.org is None else "",
     )
     options.update(recorded_settings(request))  # recorded too, so Start again keeps them
+    if request.template or request.new_folder:
+        options.update({"template": request.template, "new_folder": request.new_folder})
     return workspace, config, options, config_path
 
 
@@ -239,6 +253,46 @@ def continue_remote(session_id: str, request: ContinueRemoteRequest) -> dict:
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
     return {**_start(start_request), "continued_from": session_id}
+
+
+class ResumeRequest(BaseModel):
+    action: str = Field("schedule", pattern="^(schedule|now|cancel)$",
+                        description="schedule (at `at`, or when the limit resets), now, or cancel")
+    at: Optional[str] = Field(None, max_length=40, description="HH:MM, +2h, or an ISO date and time")
+
+
+@router.post(
+    "/{session_id}/resume",
+    summary="Resume an agent stopped at its usage limit (limits.py), at a time, now, or cancel the resume",
+    description="Written for the session's own process, which applies it within seconds, whichever process runs "
+                "it (this server or a terminal).",
+)
+def resume_session(session_id: str, request: ResumeRequest) -> dict[str, Any]:
+    from datetime import datetime
+
+    from cactus.limits import LimitHit, hhmm, load_state, parse_when, write_request
+
+    session_id = _validate_session_id(session_id)
+    session_dir = get_session_manager().layout.session_dir(session_id)
+    if not (session_dir / "meta.json").is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    try:
+        if request.action == "cancel":
+            write_request(session_dir, "cancel", by="web")
+            return {"status": "cancelling"}
+        if request.action == "now":
+            write_request(session_dir, "now", by="web")
+            return {"status": "resuming"}
+        if request.at:
+            at = parse_when(request.at)
+        else:
+            limit = (load_state(session_dir) or {}).get("limit") or {}
+            resets = datetime.fromisoformat(limit["resets_at"]) if limit.get("resets_at") else None
+            at = LimitHit(agent=str(limit.get("agent", "")), resets_at=resets).resume_at()
+        write_request(session_dir, "schedule", at, by="web")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return {"status": "scheduled", "at": at.isoformat(timespec="seconds"), "local": hhmm(at)}
 
 
 @router.get(

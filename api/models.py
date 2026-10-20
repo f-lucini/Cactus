@@ -183,6 +183,11 @@ class StartSessionRequest(BaseModel):
     continue_session: Optional[str] = Field(
         None, description="A local session to carry on remotely: stopped if it runs, its conversation resumed "
                           "on the instance")
+    template: Optional[str] = Field(None, max_length=32,
+                                    description="--template: a template of remote.templates (remote sessions)")
+    new_folder: Optional[str] = Field(
+        None, max_length=64, description="--new-folder: the name of a new folder under remote.folders, made on this "
+                                         "computer only when the work comes back; `workspace` is then ignored")
 
     @field_validator("workspace")
     @classmethod
@@ -417,6 +422,9 @@ class SessionDetail(BaseModel):
     # The session's budget and what it has used (budget.json, src/budget.py);
     # None for a session without a budget.
     budget: Optional[dict[str, Any]] = None
+    # The agent's usage limit and its resume (resume.json, src/limits.py): {limit, at, by, status, detail};
+    # None until a limit was reached.
+    resume: Optional[dict[str, Any]] = None
 
 
 class TimelineItem(BaseModel):

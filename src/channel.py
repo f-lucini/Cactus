@@ -38,6 +38,7 @@ instance's memory-only file system for as long as it runs, and the
 authenticator's seed.
 """
 
+import fcntl
 import itertools
 import json
 import os
@@ -49,13 +50,18 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from .credentials import atomic_write
 
 TOTP_SEED_FILE = "totp-seed"
+# One reader of the cactus bot's updates at a time on this computer: the phone's commands (phone.py), a pairing,
+# the making of a session bot. Telegram answers one getUpdates at a time, and what one reader acknowledges is
+# gone for the others.
+CACTUS_BOT_LOCK = ".cactus-bot-updates.lock"
 TOTP_STATE_FILE = "totp-state.json"
 MAX_MESSAGE_CHARS = 4000  # within every service's limit for one message (Telegram: 4096)
 MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
@@ -104,6 +110,26 @@ CHAT_RULES = ("cactus never asks you in this chat for a password, a sign-in code
 _SIGNIN_SECRET = re.compile(r"(?i)https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/[^\s]*[?&]code=|"
                             r"oidc\.[a-z0-9-]+\.amazonaws\.com/authorize|device\.sso\.[a-z0-9-]+\.amazonaws\.com|"
                             r"/start/?#/device")
+
+
+@contextmanager
+def cactus_bot_updates(directory: Path, wait: bool = True) -> Iterator[bool]:
+    """
+    Hold the reading of the cactus bot's updates (flock: across processes,
+    and across opens in one). With `wait` False, yields False at once when
+    another reader holds it (the phone's commands then skip a turn).
+    """
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = open(directory / CACTUS_BOT_LOCK, "a")  # noqa: SIM115 (closed below)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            yield False
+            return
+        yield True
+    finally:
+        handle.close()
 
 
 def looks_like_signin_secret(text: str) -> bool:

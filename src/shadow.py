@@ -195,6 +195,14 @@ class ShadowRepo:
         outcome.commit = commit
         return outcome
 
+    def empty_snapshot(self, ref: str, message: str) -> Snapshot:
+        """A snapshot of no files: the start of a session on a new folder, whose files the instance makes."""
+        self.ensure()
+        tree = self.git("mktree", stdin=b"").decode().strip()
+        commit = self.git("commit-tree", tree, "-m", message).decode().strip()
+        self.git("update-ref", ref, commit)
+        return Snapshot(commit=commit, files=0, total_bytes=0)
+
     def changed_since(self, commit: str) -> set[str]:
         """The folder's files that differ from `commit` now (added, changed or deleted)."""
         tree, _ = self._tree_of_folder(self.worktree)
@@ -232,6 +240,38 @@ class ShadowRepo:
             index = Path(tmp) / "index"
             self.git("read-tree", commit, worktree=destination, index=index)
             self.git("checkout-index", "-a", "-f", worktree=destination, index=index)
+
+    def write_changes(self, base: str, result: str, folder: Path) -> tuple[list[str], list[str]]:
+        """
+        The result's changes on `base` written into `folder` (a new one, over
+        fresh clones of the repositories `base` was made from): git writes the
+        files, refusing a path through a symbolic link, and a deletion removes
+        only a file inside the folder. (written, deleted).
+        """
+        changes = self.changes(base, result)
+        write = [path for status, path in changes if status != "D"]
+        if write:
+            with tempfile.TemporaryDirectory(prefix="cactus-shadow-") as tmp:
+                index = Path(tmp) / "index"
+                self.git("read-tree", result, index=index, worktree=folder)
+                self.git("checkout-index", "-f", "-z", "--stdin", index=index, worktree=folder,
+                         stdin="\0".join(write).encode("utf-8", errors="surrogateescape") + b"\0")
+        deleted = []
+        root = os.path.realpath(folder)
+        for status, path in changes:
+            if status != "D":
+                continue
+            target = folder / path
+            parent = os.path.realpath(target.parent)
+            if parent != root and not parent.startswith(root + os.sep):
+                continue
+            try:
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                    deleted.append(path)
+            except OSError:
+                continue
+        return write, deleted
 
     def _over_unsent(self, path: str, sent: set[str]) -> bool:
         """
