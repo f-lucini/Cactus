@@ -4,7 +4,7 @@ The container reaches the whole internet by default, or only an allowlist: every
 
 <!-- cards -->
 - 🌐 [Allowlist](#turning-on-the-allowlist): only AWS, the model, the editor, package registries and your hosts.
-- 🚫 [AWS names anyone can own](#aws-names-refused-by-default): refused, so data cannot leave disguised as AWS traffic.
+- 🚫 [AWS names anyone can own](#aws-names-refused-by-default): refused, so data cannot leave through them disguised as AWS traffic.
 - 🙋 [The agent asks](#letting-the-agent-reach-a-host): a host it needs comes to you as a request.
 - 🔍 [Every refusal logged](#refused-connections): and reported, with probing flagged.
 
@@ -23,18 +23,18 @@ One session: `--egress allowlist|open`, or *Launch options › Network*. The age
 
 ## What is reachable
 
-HTTPS on port 443 only, for the session's own agents and editor:
+HTTPS on port 443 only, for the session's own agents and editor (a Kiro session with no agent reaches Kiro and AWS, not Anthropic or OpenAI):
 
 | Group | Hosts |
 |---|---|
 | AWS | `*.amazonaws.com`, `*.api.aws`, minus the names [anyone can own](#aws-names-refused-by-default) |
-| The model | `api.anthropic.com`, `api.openai.com` and their sign-in hosts; on Bedrock, the AWS group |
-| The editor | Its server and marketplace (Kiro: Open VSX and its AI's hosts) |
+| The model | `api.anthropic.com` and the Claude sign-in hosts; `api.openai.com`, `auth.openai.com`, `chatgpt.com`. On Bedrock, the AWS group (Codex's Mantle endpoint is under `*.api.aws`) |
+| The editor | Its server and marketplace. Kiro: its remote server, Open VSX, `runtime.*.kiro.dev` and `prod.us-east-1.auth.desktop.kiro.dev` for its own AI |
 | Packages (`egress.packages`, on) | PyPI, npm, Yarn, the Terraform registry, HashiCorp releases |
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
 | Yours | `egress.allow` |
 
-Plain HTTP, other ports and IP addresses are refused; a built-in name must resolve to a public address. The AWS CLI and SDKs, git, curl, Terraform, pip and Python use the proxy on their own.
+Plain HTTP, other ports and IP addresses are refused; a built-in name must resolve to a public address (not your network or the instance metadata service). The AWS CLI and SDKs, git, curl, Terraform, pip and Python use the proxy on their own. Claude Code's telemetry and Terraform's version check are off.
 
 ## Letting the agent reach a host
 
@@ -78,7 +78,7 @@ cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj
 
 `egress.upstream: http://proxy.corp.example:8080` (`--egress upstream=…`, *Guardrails › Network*): the session's proxy checks the allowlist, then connects through yours. The analysis sandbox uses it too.
 
-- **Only `http://HOST:PORT`**, without credentials. A proxy that asks you to sign in needs a local helper ([Px](https://github.com/genotrance/px), [Cntlm](https://cntlm.sourceforge.net/)) on Docker's bridge address: `http://host.docker.internal:PORT`.
+- **Only `http://HOST:PORT`**, without credentials: the setting is kept in the session's directory for its report. A proxy that asks you to sign in (password, NTLM, Kerberos) needs a local helper ([Px](https://github.com/genotrance/px), [Cntlm](https://cntlm.sourceforge.net/)) listening on Docker's bridge address, not only `127.0.0.1`: `http://host.docker.internal:PORT`.
 - **Open sessions** use your Docker client's `proxies` (`~/.docker/config.json`); image pulls and builds, the engine's own proxy.
 
 ## Refused connections
@@ -96,6 +96,7 @@ A refused connection gets HTTP `403` with the reason (`example.org is not reacha
 - **No DNS out**: a lookup cannot carry data, even on Docker Engine older than 26.0.0, 25.0.4 or 23.0.11 ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)); update Docker anyway.
 - **Allowed services are still a way out**: the proxy sees host names, not content. Anyone can own an S3 bucket; a request can name another site on the same CDN.
 - **Copies inside AWS bypass the proxy**: add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
+- **A tool that ignores `HTTPS_PROXY`** gets no connection.
 
 ## How it works
 

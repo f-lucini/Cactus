@@ -6,7 +6,7 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 - 🧱 [Only the accounts you choose](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
 - 🪪 [A dedicated role as the ceiling](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
 - 🔐 [A narrower session policy](#choosing-a-session-policy): read-only by default, per session and profile.
-- 🚫 [Escalation guard](#escalation-guard): denies against lateral movement and privilege escalation.
+- 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 
 **In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
@@ -43,7 +43,7 @@ policies:
       inline: ~/.cactus/policies/dev-extra.json
 ```
 
-**Names**: an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit` (`Access` added, case ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy` and `iam:ListPolicies`.
+**Names**: an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy` and `iam:ListPolicies`.
 
 **Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally; Cactus adds its denies. A rule with no `Allow` is an error.
 
@@ -69,7 +69,7 @@ policies:
 - **Use it as a rule's `inline:`** (one file per rule: merge it in). About 400 of the 2,048 characters; one file serves every account.
 - **Your other accounts are denied too.** To allow your organization, compare `"aws:ResourceOrgID": "${aws:PrincipalOrgID}"`.
 - **Add only actions whose service sets `aws:ResourceAccount`** ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference.html)), or your own resources are denied too.
-- **Not covered**: other keys or presigned URLs (need TLS inspection); exposing your own resources, such as a public bucket policy (need a narrower policy or SCPs).
+- **Not covered**: other keys or presigned URLs (need TLS inspection); exposing your own resources, such as a public bucket policy or a shared snapshot (need a narrower policy or SCPs).
 
 ## Escalation guard
 
@@ -84,11 +84,11 @@ Denies against privilege escalation, added to the inline policy. A deny always w
 
 Set it with `escalation_guard:`, `-g`, or *Launch options › AWS* in the Web UI.
 
-**Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
+**Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
 
 ## Security
 
-- **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md).
+- **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md), or raise the guard.
 - **Left to your organization**: turning off Config, GuardDuty or Security Hub. Deny it with SCPs.
 
 ## Reference

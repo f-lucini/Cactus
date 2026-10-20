@@ -7,7 +7,8 @@
  * With `doc`, the documentation's look on top of that: a lead paragraph under
  * the title, numbered `Step N:` headings, code blocks with a copy button,
  * block quotes as callouts (amber when they start with **Warning** or
- * **Approximate**), images as framed figures, and a list after an
+ * **Approximate**), images as framed figures (a click opens them at full
+ * size), the README's `<img>` screenshots side by side, and a list after an
  * `<!-- cards -->` comment as a grid of cards. The comment is invisible on
  * GitHub, where the same list reads as a plain list.
  */
@@ -155,7 +156,7 @@ const CARD_ICONS: Record<string, ReactNode> = {
   '📱': <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
   '🖥': <><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
   '⌨': <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M6 9l3 3-3 3" /><path d="M12 15h5" /></>,
-  '⚙': <><circle cx="12" cy="12" r="3" /><circle cx="12" cy="12" r="7" /><path d="M12 2v3" /><path d="M12 19v3" /><path d="M2 12h3" /><path d="M19 12h3" /></>,
+  '⚙': <><path d="M4 21v-7" /><path d="M4 10V3" /><path d="M12 21v-9" /><path d="M12 8V3" /><path d="M20 21v-5" /><path d="M20 12V3" /><path d="M1 14h6" /><path d="M9 8h6" /><path d="M17 16h6" /></>,
 };
 
 function LineIcon({ children, color = colors.primary, size = 20 }: { children: ReactNode; color?: string; size?: number }) {
@@ -230,6 +231,12 @@ const WARNING_CALLOUT = /^\*\*(Warning|Approximate|Caution|Important)\b/i;
 export type ImageResolver = (src: string) => string | null;
 
 const IMAGE_LINE = /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
+// The README's side-by-side screenshots: `<p>`, `<img src alt width>` tags,
+// `</p>` (raw HTML, which GitHub renders and this renderer otherwise shows as text).
+const HTML_IMAGES = /^\s*<(p|img)\b/i;
+const IMG_TAG = /<img\b[^>]*>/gi;
+const IMG_ATTRS = { src: /\bsrc="([^"]*)"/i, alt: /\balt="([^"]*)"/i, width: /\bwidth="(\d+)"/i };
+const attr = (tag: string, name: keyof typeof IMG_ATTRS) => IMG_ATTRS[name].exec(tag)?.[1] ?? '';
 
 export function Markdown({ text, resolver, imageResolver, doc = false }: { text: string; resolver?: LinkResolver; imageResolver?: ImageResolver; doc?: boolean }) {
   resolveLink = resolver || defaultResolver;
@@ -355,6 +362,27 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
       i++;
       continue;
     }
+    if (doc && HTML_IMAGES.test(line)) {
+      const html: string[] = [];
+      while (i < lines.length && lines[i].trim()) {
+        html.push(lines[i]);
+        if (/<\/p>/i.test(lines[i++])) break;
+      }
+      const images = (html.join(' ').match(IMG_TAG) || []).map((tag) => ({
+        src: imageResolver ? imageResolver(attr(tag, 'src')) : null,
+        alt: attr(tag, 'alt'),
+        width: Math.min(parseInt(attr(tag, 'width'), 10) || 320, 720),
+      }));
+      blocks.push(
+        <div key={key++} style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start', margin: '8px 0 22px' }}>
+          {images.map((im, j) => im.src
+            ? <img key={j} src={im.src} alt={im.alt} title={im.alt} style={{ width: im.width, maxWidth: '100%', height: 'auto', borderRadius: 12, border: `1px solid ${colors.border}` }} />
+            : <span key={j} style={s.muted}>[{im.alt}]</span>)}
+        </div>
+      );
+      lead = false;
+      continue;
+    }
     const image = IMAGE_LINE.exec(line);
     if (image) {
       const src = imageResolver ? imageResolver(image[2]) : null;
@@ -363,9 +391,10 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
         : doc
           ? (
             <figure key={key++} style={{ margin: '8px 0 22px' }}>
-              <div style={styles.figureFrame}>
+              {/* A diagram is drawn wider than the page: a click opens it at full size. */}
+              <a href={src} target="_blank" rel="noopener" title="Open at full size" style={{ ...styles.figureFrame, display: 'block', cursor: 'zoom-in' }}>
                 <img src={src} alt={image[1]} style={{ display: 'block', width: '100%', height: 'auto' }} />
-              </div>
+              </a>
               {image[1] && <figcaption style={{ ...s.muted, fontSize: 12.5, textAlign: 'center', marginTop: 8 }}>{image[1]}</figcaption>}
             </figure>
           )

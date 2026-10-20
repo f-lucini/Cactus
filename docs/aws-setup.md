@@ -29,7 +29,7 @@ cactus setup -m org-management -o r-abcd=readonly -a org-logging=my-org-cloudtra
 ```
 
 - **Role names**: one ceiling, `CactusAgentRole` (no client setting). Several: named after the policy (`CactusReadOnlyAccess`); OUs with the same policy share it.
-- **The management account** never gets a StackSet's role: use `-p` there.
+- **The management account** never gets a StackSet's role: use `-p` (or `target: account`) there.
 - **`-a`** adds [the Athena table](#the-athena-table); **`--org`** writes the [client settings](#client-settings). Team roles, single accounts, source identity and `profiles:` need a setup file.
 
 ## Deploying from a setup file
@@ -65,7 +65,7 @@ Edit the file and run it again; OUs removed from it are reported and left alone.
 
 ### Client settings
 
-`--org <name>` (or `client.org`) writes `~/.cactus/orgs/<name>.yaml` (never over an existing one): the Athena table, `role_name`, and a `roles:` mapping from `profiles:` ([Settings per organization](cli.md#settings-per-organization)). Deployed another way, with another role name? Set it yourself (*Settings › AWS access*):
+`--org <name>` (or `client.org`) writes `~/.cactus/orgs/<name>.yaml` (never over an existing one): the Athena table, `role_name`, and a `roles:` mapping from `profiles:` (else a comment listing the roles for you to map); no session policies. Use it with `--org <name>` or in **Settings** ([Settings per organization](cli.md#settings-per-organization)). Deployed another way, with another role name? Set it yourself (*Settings › AWS access*):
 
 ```yaml
 role_name: CactusReadOnly        # one role everywhere
@@ -81,7 +81,7 @@ logging_account:                 # only with the Athena table
 
 - **Trusted access**, once: `aws cloudformation activate-organizations-access --profile <management>` (setup tells you if it is off).
 - **A delegated administrator** (optional), registered once: `aws organizations register-delegated-administrator --service-principal member.org.stacksets.cloudformation.amazonaws.com --account-id <id>`.
-- **The deployer's policy**: [cactus-stacksets-deployer-policy.json](../examples/identity-center/cactus-stacksets-deployer-policy.json). It has no IAM permission, yet service-managed StackSets create IAM resources in every account: **administrators only**.
+- **The deployer's policy**: [cactus-stacksets-deployer-policy.json](../examples/identity-center/cactus-stacksets-deployer-policy.json). StackSets `cactus-*` and a few Organizations reads; no IAM permission, not even `iam:PassRole`, yet service-managed StackSets create IAM resources in every account: **administrators only**.
 
 **A single account's stack, or the Athena stack**: an administrator (IAM roles and policies; for Athena, also S3, Glue, Athena).
 
@@ -98,11 +98,11 @@ logging_account:                 # only with the Athena table
 
 Keep the `Cactus` name prefix, or edit the policy. Name profiles so one glob covers each role's accounts (`dev-*`) and map them in `roles:` ([several accounts](cli.md#working-with-several-accounts)).
 
-**Reports from the log archive account**: `logging_account.profile`'s permission set needs the Athena stack's `<stack name>-reader` policy (default `cactus-athena-audit-reader`).
+**Reports from the log archive account**: `logging_account.profile`'s permission set, assigned there only, needs the Athena stack's `<stack name>-reader` policy (default `cactus-athena-audit-reader`).
 
 ## Remote sessions, the role way
 
-`--remote PROFILE=ROLE` (in a file, `remote:`) deploys the [remote instances'](remote.md) role (default `CactusRemoteHost`), then cactus roles trusting it. Roles deployed before: `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` updates their trust, after asking. With a role ARN, only the trust is set.
+`--remote PROFILE=ROLE` (in a file, `remote:`) deploys the [remote instances'](remote.md) role (default `CactusRemoteHost`), then cactus roles trusting it for sessions named `session-*` with a source identity. Roles deployed before: `cactus setup remote --remote PROFILE=ROLE --roles-in <deploying profile>` updates their trust, after asking. With a role ARN, nothing is deployed for the instances: the cactus roles only trust that role. No role at all: [not recommended](cli.md#without-the-cactus-role).
 
 ## Reference
 
@@ -156,7 +156,7 @@ Reports then see every account, region and data event. [templates/cactus-athena-
 
 ## Deploying from the AWS console
 
-**A StackSet**, in the management account: *CloudFormation › StackSets › Create StackSet* with [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml), service-managed permissions, `CAPABILITY_NAMED_IAM`, the parameters of the [Setup file reference](#setup-file-reference), the OUs with automatic deployment, and exactly one region (IAM is global). One StackSet per policy.
+**A StackSet**, in the management account (trusted access on): *CloudFormation › StackSets › Create StackSet* with [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml), service-managed permissions, `CAPABILITY_NAMED_IAM`, the parameters of the [Setup file reference](#setup-file-reference), the OUs with automatic deployment, and exactly one region (IAM is global: a second collides on the role name). One StackSet per policy; the same screen updates it.
 
 **A single account, from the CLI:**
 
@@ -184,8 +184,8 @@ aws iam attach-role-policy --role-name CactusAgentRole \
 
 ### Removing
 
-- **A role**: first delete its `CactusRevokedSessions` inline policy, if any (revocations add it; CloudFormation cannot delete it).
-- **The Athena stack** keeps its results bucket (`cactus-athena-results-<account>-<region>`): delete it yourself.
+- **A role**: first delete its `CactusRevokedSessions` inline policy, if any (revocations add it; CloudFormation cannot delete a role with a policy it does not manage). Cactus removes it at the first start after its entries expire.
+- **The Athena stack** keeps its results bucket (`cactus-athena-results-<account>-<region>`): empty and delete it yourself.
 
 ## How it works
 

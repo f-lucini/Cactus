@@ -5,7 +5,7 @@ An indicative limit per session on the agents' tokens and the AWS spend, with an
 <!-- cards -->
 - 💰 [Token budget](#tokens): every agent's tokens, counted exactly from the journal.
 - 💰 [AWS spend](#aws-spend): an estimate from the session's CloudTrail events, priced on your machine.
-- 🚨 [Costly commitments](#costly-commitments): calls that spend a lot at once alert immediately, budget or not.
+- 🚨 [Costly commitments](#costly-commitments): calls that spend a lot at once are flagged, budget or not.
 - ⚙️ [Alert or enforce](#over-the-budget): you are offered to stop, or Cactus stops the session or its AWS access.
 
 **In short:** set `budget.agent_tokens` and `budget.aws_usd` (the latter needs [live monitoring](reports.md#live-monitoring)). None by default.
@@ -22,12 +22,12 @@ One session: `-b tokens=500000,aws=5,enforce=true` (`0`: none), or *Launch optio
 
 ## Tokens
 
-- **Counted every minute** from the [journal](reports.md#the-chat-journal): input, cache writes and output of every agent and subagent. Cache reads are shown, not counted; nor are the editor's own AI and the analyses.
-- **The agent knows** its budget (managed instructions) and its use (`cactus-budget.txt`, read-only), so it can avoid costly calls. With `ask_access: false`, only the file.
+- **Counted every minute** from the [journal](reports.md#the-chat-journal): input, cache writes and output of every agent and subagent. Cache reads (a tenth of the input price) are shown, not counted; nor are the editor's own AI and the analyses.
+- **The agent knows** its budget (managed instructions, also with `-p none`) and its use (`cactus-budget.txt`, read-only), so it can avoid costly calls. With `ask_access: false`, only the file.
 
 ## AWS spend
 
-Each live monitoring window is priced: your machine prices the resources agents start most from the AWS Price List, the model estimates the rest. Exact prices need `pricing:GetProducts` for `budget.pricing_profile` or the session's profiles; without it, only EC2 is priced, from public data.
+With an AWS budget (`aws_usd`), each live monitoring window is priced: your machine prices the resources agents start most from the AWS Price List, the model estimates the rest. Exact prices need `pricing:GetProducts` for `budget.pricing_profile` or the session's profiles; without it, only EC2 is priced, from public data.
 
 ### What the AWS estimate does not see
 
@@ -35,7 +35,7 @@ Each live monitoring window is priced: your machine prices the resources agents 
 
 ## Costly commitments
 
-Calls that spend a lot at once, or start a charge hard to stop, alert immediately, budget or not, and appear in the report:
+Calls that spend a lot at once, or start a charge hard to stop, alert immediately with [live monitoring](reports.md#live-monitoring) on, budget or not, and appear in the report:
 
 | Severity | Calls |
 |---|---|

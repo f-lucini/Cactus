@@ -117,7 +117,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
-| `remote.subnet` | none | A subnet with a way out: best behind a NAT gateway (a public subnet needs `remote.public_subnet`). *Set up* can make one and write it here |
+| `remote.subnet` | none | A subnet with a way out: best behind a NAT gateway, with a private address only (a public subnet needs `remote.public_subnet`). *Set up* can make one and write it here |
 | `remote.credentials` | `user` | `user`: your temporary credentials. `role`: the instances' role, trusted by each account's cactus role |
 | `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your phone renews them ([Telegram](telegram.md)) |
 | `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
@@ -134,7 +134,7 @@ models:
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
 | `remote.templates` | `{}` | Named ways to start ([below](#remote-templates)) |
 | `remote.template` | none | The template a start uses when it names none. CLI: `--template` |
-| `remote.folders` | `~/cactus-remote` | Where sessions on a [new folder](remote.md#on-a-new-folder) come back. CLI: `--new-folder` |
+| `remote.folders` | `~/cactus-remote` | Where sessions on a [new folder](remote.md#on-a-new-folder) come back, each in a folder of its name. CLI: `--new-folder` |
 
 ### Remote templates
 
@@ -143,7 +143,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `description` | none | Shown in the form and the plan |
-| `repos` | `[]` | Up to 10 repositories cloned on the instance into a new folder: an `https://` URL without credentials (a private one's token comes from `git.credentials`), or `{url, branch, path}`; `path` `.` is the folder itself, for one repository |
+| `repos` | `[]` | Up to 10 repositories cloned on the instance into a new folder: an `https://` URL without credentials (a private one's token comes from `git.credentials`), or `{url, branch, path}`; `path`: a folder name, or `.` for a single repository in the folder itself |
 | `base` | `debian-13` | `debian-13`, `debian-12`, or an image the instances' account owns (`ami-…`) |
 | `tools` | `[]` | Packages added to `tools` |
 | `instance_type`, `volume_gb`, `spot` | `remote.`'s | The instance |
@@ -158,7 +158,7 @@ models:
 | Key | Default | What it does |
 |---|---|---|
 | `channel.type` | none | `telegram`. The bot token and pairing live in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus channel setup`) |
-| `channel.notify` | `true` | Local sessions' notifications too; waiting requests in one message, with their number |
+| `channel.notify` | `true` | Local sessions' notifications too (answered on the computer); waiting requests in one message, with their number |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |

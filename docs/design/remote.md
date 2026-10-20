@@ -29,7 +29,7 @@ Nobody is there to answer a prompt, and a CLI run without a terminal refuses wha
 
 File edits need no answer, except outside the folder, into the agents' and editors' settings (`.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`), whose hooks and MCP servers run later, outside any tool call, or where the target cannot be told: a patch line that only looks like a file line, a symbolic link or `..` in the path (each part is checked; a link made between check and write by a leftover process remains), a clipped input (then only *Deny* from the phone). These get no *Always*: one *Always Write* for a file in `/tmp` would let the next write change the settings unasked.
 
-*Always* allows the tool for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. The container, the session policy and the egress allowlist stay the limits.
+*Always* allows the tool for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
 
 ## The account, the network, the instance
 
@@ -50,7 +50,7 @@ Set up (`remotesetup.py`) makes once what a first start would make. Free things 
 
 ### Clean up, stopping, spot
 
-- **Clean up** finds what carries the `cactus:remote` tag in the profile's account and region, and removes nothing until you have seen the list and its costs. It keeps an instance with work not back (and its VPC's endpoint and groups), terminates none whose spot request it could not cancel, and schedules a key's deletion at the minimum (seven days), deleting its alias at once so the next session makes a new key.
+- **Clean up** finds what carries the `cactus:remote` tag in the profile's account and region, and removes nothing until you have seen the list and its costs. It keeps an instance with work not back (and its VPC's endpoint and groups), terminates none whose spot request it could not cancel, and schedules a key's deletion at the minimum (seven days), deleting its alias at once so the next session makes a new key. The next session remakes what was removed: the endpoint in minutes, a key at once.
 - **Stopping:** a session that ends by itself commits its work and stops the instance, leaving only the disk to pay. Stopped from the computer, the instance runs while the computer fetches the work, then stops. The fetch's own one-hour limit, set only once the fetch goes ahead, covers a computer that went away.
 - **Spot:** a persistent request that stops the instance when interrupted, so disk and work stay. Only EC2 restarts it, when capacity returns; *Bring back* and *Continue* refuse until then. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
 - **Failed starts:** the time limit comes first in the user data; an instance that fails before anything was sent is terminated at once. A start killed on the computer is told by its lock: the next start, Clean up or the Web UI's remote list marks it failed and frees its bot, endpoint rule, NAT gateway and key.
@@ -130,7 +130,7 @@ A session on a new folder sends nothing of the computer's: its snapshot is an em
 
 ### Waiting on the instance
 
-A remote session at its usage limit waits for the reset on its running instance, its idle end held: the usual window is 5 hours, and the session's secrets live in memory only, which a stop would wipe (only the computer can send them again). Past `remote.max_hours` it does not wait: the session ends, to be carried on later.
+A remote session at its usage limit waits for the reset on its running instance, its idle end held: the usual window is 5 hours, so the wait costs a few hours of the instance at most, and the session's secrets live in memory only, which a stop would wipe (only the computer can send them again). Past `remote.max_hours` it does not wait: the session ends, to be carried on later.
 
 The limit is read from the journal's transcript copies, as locally ([Usage limits](overview.md#usage-limits)), and from the failed turn's own output for an agent whose transcript says nothing.
 
@@ -190,7 +190,7 @@ A device-code sign-in started by the instance was weighed and dropped: the insta
 ### The flow
 
 1. **Pairing, once:** the companion scans the computer's QR code: a 32-byte key shared with this computer, and the AWS config's portals (start URL, region). It keeps them with your phrase in the cactus bot's SecureStorage (the device's keychain; DeviceStorage on a client without one), never in the page's own storage, which any bot opening the page would share.
-2. **The request:** at launch the computer makes a request for the session's end, portal and session bot, with a nonce and an HMAC of the shared key. The cactus bot sends it as a *Sign in* button (the instance has no cactus bot token). The instance gets only the session's sealing key, derived from the shared key and the nonce (HKDF).
+2. **The request:** at launch the computer makes a request for the session's end, portal and session bot, with a nonce and an HMAC of the shared key. The cactus bot sends it as a *Sign in* button (the instance has no cactus bot token); the session's chat says where to tap and gives the request as text too. The instance gets only the session's sealing key, derived from the shared key and the nonce (HKDF).
 3. **The sign-in:** the companion registers a public OAuth client and signs in with the authorization code and PKCE, the verifier never leaving the page. Such clients get only a loopback redirect, so the browser ends on `http://127.0.0.1/...` and you paste that address back.
 4. **The reply:** the token cache, compressed and sealed (AES-256-GCM, the nonce as associated data), sent by you in the session bot's chat; the instance reads it and deletes the message.
 5. **The instance** checks the portal and that the role credentials match the profiles' identities on the computer (GetCallerIdentity), or logs the token out. Then it behaves as the CLI: `credential_process` calls GetRoleCredentials and refreshes the token under a file lock, asking for a new sign-in when it can no longer renew. A new sign-in is checked before it replaces the old one; none is taken after a revoke. `/revoke` and the session's end log it out.

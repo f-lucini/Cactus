@@ -65,10 +65,10 @@ Codex runs in **full access mode**: its own sandbox cannot run in the locked-dow
 Cactus starts the container, installs the editor's server and the session's extensions, and the editor connects to the host `cactus-<workspace hash>` through `docker exec`. No SSH port opens, on your machine or in the container, and nothing is forwarded either way.
 
 - **Needs** the editor's SSH extension (Kiro: `kiro --install-extension jeanp413.open-remote-ssh --force`; earlier releases lack a security fix, and Cactus warns), the OpenSSH client, and the Dev Containers CLI (`npm install -g @devcontainers/cli`; without it Cactus runs a pinned release through `npx`).
-- **Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf`: one `Host cactus-????????????` entry, Cactus's own key (`~/.cactus/ssh/id_ed25519`; on WSL a copy in `~/.ssh/cactus_ed25519` on Windows, whose OpenSSH refuses keys under `\\wsl.localhost`), no agent, no display. Do not name your own hosts `cactus-` plus 12 characters. To undo, remove both. `remote.SSH.configFile` is not used.
+- **Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf`: one `Host cactus-????????????` entry, Cactus's own key (`~/.cactus/ssh/id_ed25519`; on WSL a copy in `~/.ssh/cactus_ed25519` on Windows, whose OpenSSH refuses keys under `\\wsl.localhost`), no agent, no display. Do not name your own hosts `cactus-` plus 12 characters: Cactus's entry comes first. To undo, remove both. `remote.SSH.configFile` is not used.
 - **On Windows, VS Code asks for the remote platform** the first time per workspace: choose **Linux**. To never be asked: `"remote.SSH.remotePlatform": {"cactus-*": "linux"}` in VS Code's user settings. Cursor may ask too, once per workspace (it takes no `*`).
 - **Kiro asks to trust the remote host**, since an extension in the container can act on your machine. Answer **Trust and Connect** (*Always trust*: asked once per workspace). With **Don't Connect** nothing starts: no agent, no window closing, and Kiro's sign-in waits forever.
-- **Ports**: none forwarded on its own; use the editor's *Ports* view.
+- **Ports**: none forwarded on its own; use the editor's *Ports* view. The editor gets the session's editor settings.
 - **`--no-ide`** starts the container anyway. Without the editor on this machine, its server and extensions are not installed.
 
 ### With Dev Containers
@@ -80,7 +80,7 @@ The editor builds and starts the container from `.devcontainer/devcontainer.json
 
 Git in the container never uses them, but any other program can, and a prompt injection can make the agent do it. VS Code cannot turn this off; Cursor turns agent forwarding off with `"dev.containers.enableSSHAgentForwarding": false`.
 
-**Before the editor opens, Cactus lists what they reach**: the agent's keys (on WSL, Windows' agent too), the git credentials your helpers hold for github.com, gitlab.com, bitbucket.org, dev.azure.com, your remotes and `git.credentials` hosts, and the Docker registries. It says so in the terminal and as a notification, then goes on. To avoid it, attach over SSH, or empty the agent (`ssh-add -D`) and sign out of those helpers during the session.
+**Before the editor opens, Cactus lists what they reach**: the agent's keys (on WSL, Windows' agent too), the git credentials your helpers hold for github.com, gitlab.com, bitbucket.org, dev.azure.com, your remotes and `git.credentials` hosts, and the Docker registries. It says so in the terminal and as a notification (hosts only), then goes on. To avoid it, attach over SSH, or empty the agent (`ssh-add -D`) and sign out of those helpers during the session.
 
 **Cursor recreates the container** as its window closes; that one cannot start, and the stop removes it seconds later.
 

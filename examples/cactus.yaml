@@ -217,7 +217,7 @@ analysis:
   # profile: ai-platform   # bedrock: the host profile Nova runs on; stays on your machine (setting it chooses Nova)
   # region: eu-west-1      # bedrock: default region, then the profile's
 
-# A budget per session, none by default (docs/reports.md#session-budget). Tokens are counted on
+# A budget per session, none by default (docs/budget.md). Tokens are counted on
 # this machine from the recorded chat (input, cache writes, output); the AWS
 # spend is estimated by live monitoring (analysis.monitor_minutes) in the same
 # model call. Over it you are notified and offered to stop the session or

@@ -8,7 +8,7 @@ These hold whatever the agent, editor or platform. A way around one is a vulnera
 
 - **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login, SSH agent, git and Docker credentials and Cactus's configuration never enter a container. Only the agents' logins do (Kiro's from `~/.aws/sso/cache`), scoped to the model provider, not AWS. Over SSH the editor forwards nothing; Dev Containers does ([below](#what-it-does-not-protect)).
 - **Only the session's profiles, each narrowed** by a session policy decided on your machine, or given no credentials. Credentials last an hour at most, only while the session runs.
-- **You decide.** The agent can only ask; checks and reviews advise. Cactus acts alone only as you set beforehand (`budget.enforce`, `resume.local`, `resume.remote`, a scheduled continuation), and on timeouts: a remote tool call unanswered in 15 minutes is denied, a remote session [ends on its own](remote.md#when-it-ends-and-bringing-the-work-back).
+- **You decide.** The agent can only ask, and only you approve; checks and reviews advise. Cactus never approves or widens access on its own. It acts alone only as you set beforehand (`budget.enforce`, `resume.local`, `resume.remote`, a scheduled continuation), and on timeouts: a remote tool call unanswered in 15 minutes is denied, a remote session [ends on its own](remote.md#when-it-ends-and-bringing-the-work-back). A resume or continuation gives the agent a turn with your instruction, within the same session's limits.
 - **No hopping, no self-escalation.** A session cannot assume another role, nor change its own.
 - **Revoking works at once**, also on credentials already issued, cut off by AWS's clock. A revocation that does not stay in the role's policy is reported as failed.
 - **Remote hosts out of reach.** Where remote instances or the companion live, every session is denied their instances, SSH keys, keys, page and role.
@@ -43,7 +43,7 @@ These hold whatever the agent, editor or platform. A way around one is a vulnera
 | **Escalation guard** | `off` (default): a shorter policy | IAM access turned into more | `medium` when IAM is in reach ([Escalation guard](session-policies.md#escalation-guard)) |
 | **No cactus role** (`-n`, `no_role`) | Nothing to deploy | No ceiling but an admin role | A deployed role ([why](cli.md#without-the-cactus-role)) |
 | **AI analyses** (`analysis.*`) | Reports, reviews, live alerts | Chat and CloudTrail events to the model's provider; with `auth: bedrock`, the agent profile in the sandbox | Off by default; Nova (`analysis.profile`), `egress.analysis: true` ([Reports](reports.md)) |
-| **Agent sign-in** (`auth`) | `login`: a claude.ai or ChatGPT plan | One login every session can use; prompts to Anthropic or OpenAI | `bedrock`, its profile limited to invoking models ([Agent sign-in](sign-in.md)) |
+| **Agent sign-in** (`auth`) | `login`: a claude.ai or ChatGPT plan | One login every session can use or replace; prompts to Anthropic or OpenAI | `bedrock`, its profile limited to invoking models ([Agent sign-in](sign-in.md)) |
 | **Git tokens, SSH keys** | Pushes | Readable in the container | Short-lived per-repository tokens, deploy keys, protected branches ([Git](git.md)) |
 | **Clone mode** (`git.clone`) | `false` (default): your repository | Two `.git` files your git reads stay writable (reviewed at stop) | `true`: branches come back on approval |
 | **`budget.enforce`** | A hard stop | A stop or revocation on an estimate | `false`: alerts ([Session budget](budget.md)) |
@@ -54,7 +54,7 @@ These hold whatever the agent, editor or platform. A way around one is a vulnera
 | **Spot** (`remote.spot`) | `true` (default): cheaper | Whoever runs spot there could have EC2 read the disk | `false`: only you use the disk key |
 | **Mobile sign-in** (`remote.mobile_signin`) | Outlives your sign-in | The instance holds a sign-in to all your accounts and roles | `false` ([Telegram](telegram.md)) |
 | **Remote agent permissions** (`remote.agent_permissions`) | `all`: no questions | Every tool call runs unasked | `ask` with Telegram, else `edits` (not Codex) |
-| **Telegram replies** (`channel.agent_replies`) | `true` (default) | Bot chats are not end-to-end encrypted | `false` if work must stay in the company; `channel.totp` |
+| **Telegram replies** (`channel.agent_replies`) | `true` (default) | Bot chats are not end-to-end encrypted; Telegram keeps them | `false` if work must stay in the company; `channel.totp` |
 | **Phone commands** (`channel.commands`) | Drive sessions from your chat | The chat's holder lists sessions and resumes local ones; instances need your code | `false` (default); an authenticator ([Commands](telegram.md#commands-in-your-cactus-chat)) |
 | **Unattended resume** (`resume.local`, `resume.permissions`) | Work goes on after a usage limit | `all`: every tool, nobody watching | `resume.local: false`, `permissions: edits` ([Usage limits](usage-limits.md)) |
 

@@ -63,10 +63,10 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `--region REGION` | STS region (default: the profile's) |
 | `--org NAME` | [Organization settings](#settings-per-organization) (default: the Web UI's choice; `''`: none) |
-| `--no-ide` | Do not open the editor (Kiro's container still starts) |
-| `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance on the task; `--continue`: the last conversation, stopping a running session once you confirm ([Remote sessions](remote.md)) |
-| `--template NAME` | `--remote`: a template of `remote.templates` ([Templates](remote.md#templates)) |
-| `--new-folder` | `--remote`: `<workspace>` is a new folder, made here only when the work comes back; nothing of this computer's is sent ([On a new folder](remote.md#on-a-new-folder)) |
+| `--no-ide` | Do not open the editor: open it yourself or with the `devcontainer` CLI (Kiro's container still starts) |
+| `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance, the agent alone on the task; `--continue`: the last conversation, stopping a running session once you confirm ([Remote sessions](remote.md)) |
+| `--template NAME` | `--remote`: a template of `remote.templates` (repositories, image, tools, setup); default `remote.template` ([Templates](remote.md#templates)) |
+| `--new-folder` | `--remote`: `<workspace>` is a new folder, made here only when the work comes back (a bare name goes under `remote.folders`); nothing of this computer's is sent ([On a new folder](remote.md#on-a-new-folder)) |
 
 ### The -p option
 
@@ -113,7 +113,7 @@ cactus resume ~/proj --at 18:30     # or +2h, now, a date and time (2026-10-20T0
 cactus resume ~/proj --cancel
 ```
 
-The session's own process applies it within seconds. With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation in the container.
+The session's own process applies it within seconds. With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation in the container, if you use it there: Cactus cannot tell their limit, so the time is yours.
 
 ## Continuing a remote session
 
@@ -128,7 +128,7 @@ The session's own process applies it within seconds. With Cursor or Kiro and no 
 
 ## The schedule
 
-Scheduled continuations are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat). `Ctrl+C` stops it.
+Scheduled continuations are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `Ctrl+C` stops it.
 
 | Command | What it does |
 |---|---|
@@ -163,14 +163,14 @@ A job runs at its time, or when a runner starts up to 24 hours later (*ran late*
 |---|---|
 | `--remote PROFILE[=ROLE]\|ROLE_ARN [--roles-in PROFILE]` | Deploys the instances' role (with an ARN, uses that role) and updates the roles that profile deployed before to trust it |
 | `--prepare [--network config\|public\|private]` | Makes once what sessions need; `public` or `private`: a VPC of Cactus's, its subnet written to your settings. The options below cost money and are off by default |
-| `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway, or one disk key for every session |
+| `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway (else one is made at each start), or one disk key for every session (else one per session) |
 | `--prepare --image [--image-agents A,B]` | An image (AMI) with the tools images of these agents (`claude-code`, `codex`, `editor`; default: your settings') |
-| `--prepare --image --image-template NAME` | An image for that [template](remote.md#templates), from its `base` and with its `tools` |
+| `--prepare --image --image-template NAME` | An image for that [template](remote.md#templates), from its `base` and with its `tools`, kept apart from the general one |
 | `--cleanup` | Lists what Cactus keeps there, with its cost, and removes what no session needs |
 
 ## Working with several accounts
 
-Map a role and a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), edited by the Web UI's **Settings** ([Configuration](configuration.md), annotated [examples/cactus.yaml](../examples/cactus.yaml)).
+Map a role and a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), on your machine only, edited by the Web UI's **Settings** ([Configuration](configuration.md), annotated [examples/cactus.yaml](../examples/cactus.yaml)).
 
 ```yaml
 profiles: [dev-payments, dev-orders, "prod-*"]
@@ -196,9 +196,9 @@ Sessions on different workspaces each get their own credentials, container, netw
 | What is shared | What Cactus does | What you do |
 |---|---|---|
 | **Nested workspaces** (`~/proj`, `~/proj/api`): the outer could plant a git hook run with the inner's access | Refuses the second | Two clones, or [clone mode](git.md#clone-mode) |
-| **A repository both can push to** | Warns when tokens overlap; lists moved branches at stop | Separate tokens, protected branches, clone mode |
-| **The workspace's agent and editor files** (`.claude/`, `.mcp.json`, `.vscode/tasks.json`, `.cursor/`, `.kiro/`) | Lists changed ones at stop | Look before opening the folder outside Cactus |
-| **The agent's home** (per workspace): hooks, MCP servers, permissions, instructions | Lists them at start, changes at stop and in [live monitoring](reports.md#live-monitoring) | Review them, or delete all but the login (`.credentials.json`, `auth.json`) in `~/.cactus/workspaces/<hash>/claude-data` or `codex-data` |
+| **A repository both can push to**: others run what one pushed | Warns when tokens overlap; lists moved branches at stop | Separate tokens, protected branches, clone mode |
+| **The workspace's agent and editor files** (`.claude/`, `.mcp.json`, `.vscode/tasks.json`, `.cursor/`, `.kiro/`), obeyed on your machine | Lists changed ones at stop | Look before opening the folder outside Cactus |
+| **The agent's home** (per workspace): hooks, MCP servers, permissions, instructions | Lists them at start, changes at stop and in [live monitoring](reports.md#live-monitoring) | Review them, or delete all but the login (`.credentials.json`, `auth.json`) in `~/.cactus/workspaces/<hash>/claude-data` or `codex-data` (the start prints the hash) |
 | **AWS resources others run** (function code, images, SSM documents and parameters, build projects, pipelines, launch templates) | Reports mark *code or settings that other principals run* | Keep them out of less trusted sessions' policies |
 | **The agent's sign-in** | Shared by every workspace ([Agent sign-in](sign-in.md)) | |
 | **Docker's default bridge**, when the session's own network cannot be made | Says so, in the terminal and as a notification | Stop, and start again once it can |
@@ -209,7 +209,7 @@ Design: [Sessions side by side](design/container.md#sessions-side-by-side).
 
 **Recommended: a [deployed cactus role](aws-setup.md)**, whose ceiling no session can pass. With administrator access from the management account, a session can instead assume an administrator role of each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`):
 
-> **Warning** There is no ceiling but that role, usually administrator: an approved [request](permission-requests.md) can grant anything it can do. Hopping stays denied, and Cactus offers the `medium` [escalation guard](session-policies.md#escalation-guard).
+> **Warning** There is no ceiling but that role, usually administrator: an approved [request](permission-requests.md) can grant anything it can do. The session policy always denies `sts:AssumeRole*`; when the role can rewrite IAM, Cactus offers the `medium` [escalation guard](session-policies.md#escalation-guard). Revoking works as on a cactus role.
 
 **The role a profile switches to.** Cactus makes the AssumeRole a `role_arn` profile makes, with the session policy added:
 
@@ -219,7 +219,7 @@ role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole
 source_profile = acme-management
 ```
 
-`-p acme-dev-admin=readonly/n` for this profile, `-n` for every profile. Identity Center profiles (`sso_session`, `sso_role_name`) have no such role: name one with `:ROLE` and `@SOURCE`, below. Profiles with `mfa_serial` or `credential_source` are not supported.
+`-p acme-dev-admin=readonly/n` for this profile, `-n` for every profile. Identity Center profiles (`sso_session`, `sso_role_name`) have no such role (theirs trusts only SSO): name one with `:ROLE` and `@SOURCE`, below. Profiles with `mfa_serial` or `credential_source` are not supported.
 
 ### From a management profile
 
@@ -229,10 +229,10 @@ No `role_arn` profile per account: name the role with `:ROLE` and the host profi
 cactus ~/proj -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'   # every acme-* account
 ```
 
-- **A matching profile only names the account** (its `role_arn`'s, `sso_account_id`, or its credentials'); the container profile keeps its name.
+- **A matching profile only names the account** (its `role_arn`'s, `sso_account_id` even with a read-only permission set, or its credentials'); the container profile keeps its name.
 - **Either part alone**: `-p acme-dev:OtherRole/n` uses the profile's `source_profile`; `-p acme-dev/n@acme-management` assumes its `role_arn` from `acme-management`.
 - **Check the listed accounts**: a glob can match `SOURCE` (left out if its account lacks the role) or other organizations' profiles.
-- **`@SOURCE`** is a profile name, read from the end (`-p dev=team@policy/n@acme-management`).
+- **`@SOURCE`** is a profile name, not a glob, read from the end (`-p dev=team@policy/n@acme-management`).
 
 In the configuration, `no_role: true`, a list of profile globs, or entries naming the role and source (first match applies):
 

@@ -92,13 +92,14 @@ FRAME = ("rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=none;dashed={dash
 COMPUTER = FRAME.format(color="#232F3E", dashed=0)
 CONTAINER = FRAME.format(color="#ED7100", dashed=1)
 MUTED = FRAME.format(color="#879196", dashed=1).replace("fontStyle=1", "fontStyle=0")
-NOTE = "text;html=1;align=center;verticalAlign=middle;fontSize=11;fontColor=#545B64;"
+NOTE = "text;html=1;align=center;verticalAlign=middle;fontSize=13;fontColor=#545B64;"
 EDGE = "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#545B64;fontSize=11;fontColor=#545B64;"
 
 
 class Page:
-    def __init__(self, name, width, height):
-        self.name, self.width, self.height = name, width, height
+    def __init__(self, name, width, height, font=12):
+        # The overview diagrams are shown at the page's width: a larger font keeps their labels readable.
+        self.name, self.width, self.height, self.font = name, width, height, font
         self.cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
         self.n = 0
 
@@ -116,6 +117,7 @@ class Page:
     def icon(self, kind, cx, y, label, at="bottom"):
         """An icon centred on cx, its top at y, the label on side `at`."""
         style, size = ICONS[kind]
+        style = style.replace("fontSize=12;", f"fontSize={self.font};")
         i = self._id()
         self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{style}{self.LABEL[at]}" vertex="1" parent="1">'
                           f'<mxGeometry x="{cx - size / 2}" y="{y}" width="{size}" height="{size}" as="geometry"/></mxCell>')
@@ -130,7 +132,8 @@ class Page:
     def edge(self, source, target, label="", style="", points=()):
         i = self._id()
         waypoints = "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in points)
-        self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{EDGE}{style}" edge="1" parent="1" '
+        edge = EDGE.replace("fontSize=11;", f"fontSize={self.font - 1};")
+        self.cells.append(f'<mxCell id="{i}" value="{html.escape(label)}" style="{edge}{style}" edge="1" parent="1" '
                           f'source="{source}" target="{target}"><mxGeometry relative="1" as="geometry">'
                           f'<Array as="points">{waypoints}</Array></mxGeometry></mxCell>')
         return i
@@ -232,33 +235,32 @@ def teams():
 
 def session():
     """One session at a glance: who decides, where the agent runs, what reaches AWS and the internet."""
-    p = Page("Session", 1200, 480)
-    p.box(COMPUTER, 120, 0, 600, 470, "Your computer")
+    p = Page("Session", 1200, 480, font=15)
+    p.box(COMPUTER, 160, 0, 560, 470, "Your computer")
     p.box(group("group_account", "#CD2264"), 760, 0, 420, 220, "AWS account")
     you = p.icon("user", 60, 100, f"You{BR}Web UI · IDE ·{BR}terminal · Telegram")
-    host = p.icon("laptop", 340, 110, f"cactus{BR}decides access, keeps the journal,{BR}reports and alerts", at="top")
+    host = p.icon("laptop", 390, 110, f"cactus{BR}decides access, keeps the journal,{BR}reports and alerts", at="top")
     role = p.icon("role", 860, 110, f"CactusAgentRole{BR}the ceiling", at="top")
     policy = p.icon("policy", 1000, 114, f"session policy{BR}+ grants you approve")
     trail = p.icon("trail", 1120, 106, "CloudTrail", at="top")
-    p.box(CONTAINER, 140, 250, 550, 200, "Dev container")
-    agent = p.icon("agent", 340, 290, f"coding agent{BR}Claude Code · Codex", at="left")
+    p.box(CONTAINER, 180, 250, 510, 200, "Dev container")
+    agent = p.icon("agent", 390, 290, f"coding agent{BR}Claude Code · Codex", at="left")
     proxy = p.icon("proxy", 600, 350, f"egress proxy{BR}allowlist")
     net = p.icon("internet", 860, 350, "allowed hosts")
     p.edge(you, host, "approve · alerts", "startArrow=block;startFill=1;")
-    p.edge(host, role, "AssumeRole + session policy")
+    p.edge(host, role, f"AssumeRole + session policy{BR}→ 1-hour credentials", "startArrow=block;startFill=1;")
     p.edge(role, policy, "", "dashed=1;endArrow=none;")
-    p.edge(role, agent, "1-hour credentials", "exitX=0.5;exitY=1;entryX=1;entryY=0.5;", [(860, 312)])
-    p.edge(agent, host, f"requests · every call{BR}recorded first", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
-    p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(340, 374)])
+    p.edge(agent, host, f"↓ credentials, read-only{BR}↑ requests · each call{BR}recorded first", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;startArrow=block;startFill=1;")
+    p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(390, 374)])
     p.edge(proxy, net, "allowed only")
     p.edge(trail, host, "the session's events → report", "exitX=0.5;exitY=1;entryX=1;entryY=0.85;",
-           [(1120, 196), (440, 196), (440, 151)])
+           [(1120, 196), (470, 196), (470, 151)])
     return p
 
 
 def permissions():
     """What a session can do: only the accounts chosen, the role's ceiling, the session policy, grants, denies."""
-    p = Page("Permissions", 1160, 500)
+    p = Page("Permissions", 1160, 500, font=15)
     idc = p.icon("idc", 70, 180, f"IAM Identity Center{BR}your sign-in")
     p.box(MUTED, 200, 10, 200, 120, "prod account")
     p.icon("role", 300, 50, "AdministratorAccess")
@@ -267,47 +269,47 @@ def permissions():
     p.box(NOTE, 200, 140, 200, 40, "not in this session:<br>never reach the container")
     p.box(NOTE, 200, 290, 200, 40, "not in this session:<br>never reach the container")
     p.box(group("group_account", "#CD2264"), 440, 70, 700, 290, "dev account (-p dev=readonly)")
-    sso = p.icon("role", 520, 182, f"your permission set{BR}AdministratorAccess", at="top")
-    role = p.icon("role", 680, 182, f"CactusAgentRole{BR}ceiling: PowerUserAccess", at="top")
+    sso = p.icon("role", 520, 182, f"your permission set{BR}(administrator)", at="top")
+    role = p.icon("role", 680, 182, f"CactusAgentRole{BR}ceiling: PowerUser", at="top")
     p.box(DASHED, 770, 150, 360, 130)
     pol = p.icon("policy", 830, 170, f"session policy{BR}ReadOnlyAccess")
     p.icon("grant", 950, 170, f"+ grants{BR}just in time")
-    p.icon("deny", 1070, 170, f"− denies: no hopping,{BR}escalation guard")
+    p.icon("deny", 1070, 170, f"− denies:{BR}no hopping,{BR}escalation guard")
     container = p.icon("container", 680, 420, f"dev container{BR}profile dev only", at="right")
     p.edge(idc, sso, "sign in")
     p.edge(sso, role, "AssumeRole")
     p.edge(role, pol, "", "dashed=1;endArrow=none;")
-    p.edge(role, container, "1-hour credentials", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+    p.edge(role, container, f"1-hour credentials,{BR}delivered by cactus", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
     return p
 
 
 def request():
     """A permission request: drafted in the container, checked and approved on the host, applied by STS."""
-    p = Page("Request", 1080, 210)
-    p.box(CONTAINER, 10, 10, 470, 150, "Dev container")
-    p.box(COMPUTER, 510, 10, 360, 150, "Your computer")
-    p.box(group("group_account", "#CD2264"), 900, 10, 170, 150, "AWS account")
-    agent = p.icon("agent", 90, 90, f"agent: AccessDenied,{BR}or about to deploy", at="top")
-    draft = p.icon("draft", 240, 92, f"IAM Policy Autopilot{BR}drafts least privilege", at="top")
-    req = p.icon("request", 390, 92, f"cactus-perm{BR}reason · statements", at="top")
-    checks = p.icon("analyzer", 590, 90, f"checks: Access Analyzer,{BR}AI review (advice)", at="top")
-    you = p.icon("user", 780, 90, f"You: approve, always,{BR}edit or deny", at="top")
-    sts = p.icon("sts", 985, 90, f"new credentials{BR}at once", at="top")
+    p = Page("Request", 1160, 210, font=15)
+    p.box(CONTAINER, 10, 10, 520, 150, "Dev container")
+    p.box(COMPUTER, 560, 10, 380, 150, "Your computer")
+    p.box(group("group_account", "#CD2264"), 970, 10, 180, 150, "AWS account")
+    agent = p.icon("agent", 95, 90, f"agent: denied,{BR}or about to deploy", at="top")
+    draft = p.icon("draft", 270, 92, f"IAM Policy Autopilot{BR}drafts the policy", at="top")
+    req = p.icon("request", 440, 92, f"cactus-perm{BR}request", at="top")
+    checks = p.icon("analyzer", 660, 90, f"Access Analyzer,{BR}AI review: advice", at="top")
+    you = p.icon("user", 850, 90, f"You: approve,{BR}edit or deny", at="top")
+    sts = p.icon("sts", 1060, 90, f"new credentials{BR}at once", at="top")
     p.edge(agent, draft)
     p.edge(draft, req)
     p.edge(req, checks)
     p.edge(checks, you)
     p.edge(you, sts, "grant")
     p.edge(sts, agent, "within the ceiling, never past a deny", "exitX=0.5;exitY=1;entryX=0.5;entryY=1;",
-           [(985, 195), (90, 195)])
+           [(1060, 195), (95, 195)])
     return p
 
 
 def observability():
     """Evidence the agent cannot change, read by rules and by a model with no tools: a report, live alerts."""
-    p = Page("Observability", 1060, 340)
+    p = Page("Observability", 1060, 340, font=15)
     ev = p.box(MUTED.replace("#879196", "#232F3E"), 10, 10, 330, 320, "The session's evidence")
-    p.icon("journal", 90, 60, f"chat journal: each prompt{BR}and call, before it runs")
+    p.icon("journal", 90, 60, f"chat journal:{BR}each prompt and call,{BR}before it runs")
     p.icon("trail", 260, 56, f"CloudTrail: the{BR}session's own events")
     p.icon("request", 90, 200, f"permission requests{BR}and answers")
     p.icon("proxy", 260, 196, f"refused connections,{BR}git review")
@@ -324,7 +326,7 @@ def observability():
 
 def governance():
     """Guardrails around the container: its tools, git, budget, and the only way out."""
-    p = Page("Governance", 940, 380)
+    p = Page("Governance", 940, 380, font=15)
     p.box(CONTAINER, 10, 10, 560, 360, "Dev container")
     agent = p.icon("agent", 120, 150, "coding agent")
     p.icon("budget", 300, 34, f"budget: tokens and{BR}estimated AWS spend", at="right")
@@ -342,7 +344,7 @@ def governance():
 
 def remote():
     """A remote session: the whole host moves to an instance, reached only by SSH through an endpoint."""
-    p = Page("Remote", 1180, 400)
+    p = Page("Remote", 1230, 400, font=15)
     p.box(COMPUTER, 10, 60, 200, 230, "Your computer")
     laptop = p.icon("laptop", 110, 130, f"cactus: starts it,{BR}brings the work back")
     p.box(group("group_account", "#CD2264"), 250, 10, 700, 380, "AWS account (remote.profile)")

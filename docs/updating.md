@@ -17,8 +17,8 @@ The check runs daily, from the Web UI's server or behind `cactus start`, never b
 cactus update
 ```
 
-1. **Refuses** while a session runs or your checkout has local changes.
-2. **Fetches the release tags** from the repository you cloned. Refuses a tag that changed since your last fetch, or a release that does not follow from your commit: merge or rebase that one [by hand](#by-hand).
+1. **Refuses** while a session runs (its code would change under it) or your checkout has local changes.
+2. **Fetches the release tags** from the repository you cloned. Refuses a tag that changed since your last fetch, or a release that does not follow from your commit (your own commits, another branch): merge or rebase that one [by hand](#by-hand).
 3. **Checks** that the newest tag is signed by a key in `.github/release-signers` **of the version you have now**.
 4. **Shows** the version, changes, commit count and notes, and asks.
 5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you built it, rebuilds the Web UI with `npm ci`.
@@ -43,8 +43,8 @@ venv/bin/pip install -e '.[ui]'
 
 - **Signers come from the version you have**: whoever could change the repository could change the new list too. Trust goes from release to release, starting with the clone you reviewed.
 - **A bad signature changes nothing**: report it ([SECURITY.md](../SECURITY.md)). A version from before signed releases lists no signers: you are warned and decide. `-y` skips the question, never the check.
-- **What the check sends**: one anonymous HTTPS request to `api.github.com` for the releases of the repository you cloned (a fork checks its own), or of [f-lucini/Cactus](https://github.com/f-lucini/Cactus) otherwise. No version, identifier or account data. `HTTPS_PROXY` applies.
-- **The answer is untrusted**: shown as plain text; the *Updates* page builds its links from the repository and the tag.
+- **What the check sends**: one anonymous HTTPS request to `api.github.com` for the releases of the repository you cloned (a fork checks its own), or of [f-lucini/Cactus](https://github.com/f-lucini/Cactus) otherwise. No version, identifier or account data; your network sees you contacted GitHub. `HTTPS_PROXY` applies.
+- **The answer is untrusted**: shown as plain text; the *Updates* page builds its links from the repository and the tag, never from the answer.
 
 ## How it works
 

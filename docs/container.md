@@ -19,7 +19,7 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 ```
 
 - **Names** are the agent's own, as the report's chat shows them (`Read`, `Bash`; MCP: `mcp__<server>__<tool>`). `*` and `?` are wildcards; an empty list allows nothing.
-- **Other calls are refused before they run**, by your machine: the agent reads why, you see `Tool call refused (allowed_tools)`, the report counts them.
+- **Other calls are refused before they run**, by your machine: the agent reads why, you see `Tool call refused (allowed_tools)`, the report counts them. The agent is told the list.
 - **MCP servers**: Claude Code starts only those listed, unless `*` or `mcp__*` could name any; the per-call check enforces the list either way.
 - **Codex and the editor's AI** follow it with their own names. Claude Code and Codex hook every call.
 
@@ -36,7 +36,7 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 | Extensions | The agent's, Live Preview (VS Code), *Cactus session window* (closes the window at stop), yours |
 | `cactus-record` | The [journal](reports.md#the-chat-journal)'s hook, mounted read-only |
 
-It runs as `vscode`, without `sudo`; `pip install` works under `~/.local` until the container is recreated.
+It runs as `vscode`, without `sudo`; `pip install` works under `~/.local` until the container is recreated; put what every session needs in the image.
 
 ## Extensions and Ubuntu packages
 
@@ -45,10 +45,10 @@ extensions: [hashicorp.terraform, ms-python.python]
 tools: [jq, ripgrep, postgresql-client]
 ```
 
-- **Ids** as `code --list-extensions` lists them (Cursor: its marketplace; Kiro: Open VSX). Each package set gets its own image, built once.
+- **Ids** as `code --list-extensions` lists them (Cursor: its marketplace; Kiro: Open VSX). Each package set gets its own image, built once (a few minutes).
 - **Where**: *Local › Configure*, *Launch options › Container*, or a per-project `--config`.
-- **Leave out a built-in one** with `-`: `-ms-vscode.live-server`, `-aws-cli`, `-terraform` (Web UI: ✕ on its chip). git and Python always stay.
-- **Other tools**: add them, pinned and verifiable, to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile); the next session rebuilds the image.
+- **Leave out a built-in one** with `-`: `-ms-vscode.live-server`, `-aws-cli`, `-terraform` (Web UI: ✕ on its chip, ↺ to restore). The agents' extensions go with the [agents](agents-and-editors.md). git and Python always stay: git access and IAM Policy Autopilot need them.
+- **Other tools**: add them as root into `/usr/local/bin`, pinned and verifiable, to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile); the next session rebuilds the image.
 
 ## Rebuilding the image
 
@@ -56,7 +56,7 @@ It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI any
 
 ## Security
 
-- **Hardened**: capabilities dropped, no new privileges, no `sudo`, Docker socket, gpg-agent or display; `.devcontainer/` is read-only.
+- **Hardened**: capabilities dropped but the few the start needs, no new privileges, no `sudo`, Docker socket, gpg-agent or display; `.devcontainer/` is read-only.
 - **What you add runs with the session's access**, and extensions can ask your editor for your accounts ([Git security](git.md#security)).
 - **`allowed_tools` covers hooked calls only**: the editor's own AI has weaker hooks ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
 

@@ -26,7 +26,7 @@ aws sts get-caller-identity --profile <name>      # the permission set or ARN th
 cactus setup -p <name>=poweruser      # =readonly for a read-only ceiling; -t <permission set> to trust another one
 ```
 
-Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md).
+Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). No role at all: [not recommended](cli.md#without-the-cactus-role).
 
 ## Step 4: Start a session
 
@@ -34,18 +34,18 @@ Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy 
 cactus ~/my-project -p <name>                 # read-only (ReadOnlyAccess); -p <name>=poweruser for more
 ```
 
-Cactus shows the accounts, role and policies, and waits for `y`:
+Cactus asks before creating a missing folder, shows the accounts, role and policies, and waits for `y`:
 
 ```
 Profile  Account       Role             Session policies (managed)  Inline
 default  111122223333  CactusAgentRole  ReadOnlyAccess              (deny sts:AssumeRole* only)
 ```
 
-It assumes the role with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials and shows the agent's requests, and warns half an hour before your SSO sign-in ends. Every option: [Using the terminal](cli.md#starting-a-session).
+It assumes the role with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials and shows the agent's requests, and warns half an hour before your SSO sign-in ends: run `aws sso login` again. Every option: [Using the terminal](cli.md#starting-a-session).
 
 ## Step 5: Sign in to the agent
 
-Click the Claude icon in the sidebar and sign in once, with a claude.ai plan or a Claude Console account; every session reuses it ([Agent sign-in](sign-in.md)). Then, in the container's terminal:
+Click the Claude icon in the sidebar and sign in once, with a claude.ai plan or a Claude Console account; every session reuses it, and a login already on your machine is picked up ([Agent sign-in](sign-in.md)). Then, in the container's terminal:
 
 ```bash
 aws sts get-caller-identity          # assumed-role/CactusAgentRole/session-<session id>
@@ -85,7 +85,7 @@ What this protects and what it does not: [Security at a glance](security.md).
 
 ## Installing by hand
 
-You need the AWS CLI v2; a container engine the `docker` CLI reaches ([Platforms](platforms.md)); VS Code with [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), or Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches)), its command on the `PATH`; Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`); the OpenSSH client; Python 3.10+ with `venv`. On Windows, all but the editor go inside WSL.
+You need the AWS CLI v2 (`aws --version`); a container engine the `docker` CLI reaches (`docker run --rm hello-world`; [Platforms](platforms.md)); VS Code with [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), or Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches)), its command on the `PATH` of the shell you will use (`code --version`); Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`); the OpenSSH client; Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
 
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus

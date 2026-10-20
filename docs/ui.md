@@ -19,7 +19,7 @@ cactus-ui                                     # starts the server and opens the 
 
 [Installing Cactus](getting-started.md#step-1-install-cactus) installs the server and `cactus-ui`; the page and the extension need Node.js with npm (Node 22 or later to package the extension). Without the page build, the address shows only the API's JSON.
 
-`cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same. Closing the browser stops neither the server nor its sessions. While it runs, the server also ends sessions whose process was killed, runs the [schedule](cli.md#the-schedule) and, with `channel.commands`, your cactus chat's commands.
+`cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same. Closing the browser stops neither the server nor its sessions. At start, the server ends any session whose process was killed; while it runs, it runs the [schedule](cli.md#the-schedule) and, with `channel.commands`, your cactus chat's commands.
 
 The API is on `127.0.0.1:8420`; the page gets a new port at every start, so open it from the shortcut, `cactus-ui` or VS Code.
 
@@ -55,7 +55,7 @@ A count on a page's link says something waits there: requests, alerts, usage lim
 ### Each page's settings
 
 - **The bar** under the title holds the page's most-changed settings (Local: agents and editor; Remote: template, instance, idle stop; Monitoring: live checks and budgets…). A choice there is not saved: the next sessions started from this window get it, shown in the start panel's fields and command. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
-- **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md), with plain-words labels; an empty field shows the value that applies. Changes wait for **Save**, which checks the file first.
+- **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md), with plain-words labels; an empty field shows the value that applies. Changes wait for **Save**, which checks the file first, and stay while you visit other pages.
 - **Configuration**, at the top of the sidebar, is the file every page edits: yours or an [organization's](cli.md#settings-per-organization).
 
 The address names the page and tab (`#/remote/configure`), for bookmarks and links.
@@ -64,16 +64,16 @@ The address names the page and tab (`#/remote/configure`), for bookmarks and lin
 
 **New session** and **New remote session** open `cactus start` as a panel, with its **Equivalent command** (**Copy**) next to **Start**:
 
-- **Workspace**, **coding agents**, **editor** and how it **attaches** ([how](agents-and-editors.md#how-the-editor-attaches)). Remote: **A remote instance** (your folder goes) or **Remote, on a new folder**, with **Template**, **Task** and **Check what is sent**.
+- **Workspace**, **coding agents**, **editor** and how it **attaches** ([how](agents-and-editors.md#how-the-editor-attaches)). Remote: **A remote instance** (your folder goes) or **Remote, on a new folder** (nothing of yours goes), with **Template**, **Task** and **Check what is sent**.
 - **Configuration**: an organization (`--org`), or **Main config only** (`--org ''`).
-- **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, `/n` and `/n@SOURCE` ([from a management profile](cli.md#from-a-management-profile)).
-- **Launch options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only. **Reset all** goes back.
+- **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)).
+- **Launch options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only: an empty field keeps the configuration's value, **Reset all** goes back.
 
 Local lists running sessions, then each workspace's latest run. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
 
 Remote has a card per session with its state (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and its actions: **Stop and bring back**, **Continue…**, **Bring back**, **Apply**, **Terminate**. **Templates** edits `remote.templates`; **Configure** has the account, **Set up…** and **Clean up…**.
 
-**Schedule**: an agent at its usage limit offers **Resume at …**, **Other time…**, **Not now** (**Move…**, **Cancel resume** when set by itself); below, the continuations set for later and what the last ones did.
+**Schedule**: an agent at its usage limit offers **Resume at …**, **Other time…**, **Not now** (**Move…**, **Cancel resume** when set by itself); below, the continuations set for later (**Cancel**) and what the last ones did. The header says whether a cactus process runs the schedule.
 
 ### Session timeline
 
@@ -81,8 +81,8 @@ Remote has a card per session with its state (*starting*, *running*, *stopped*, 
 
 | Lane | Shows |
 |---|---|
-| Chat | Your messages, the agent's replies and tool calls, from the [journal](reports.md#the-chat-journal) |
-| AWS calls | CloudTrail events once the session is [scanned](reports.md#getting-a-report) (**Scan now** after it ends). Denied calls are red diamonds |
+| Chat | Your messages, the agent's replies and tool calls (not their output), from the [journal](reports.md#the-chat-journal) |
+| AWS calls | CloudTrail events once the session is [scanned](reports.md#getting-a-report) (the timeline never calls AWS; **Scan now** after it ends). Denied calls are red diamonds |
 | Requests | [Permission requests](permission-requests.md) when answered, and those waiting |
 | Refused | Hosts the [allowlist](egress.md) refused, tool calls `allowed_tools` refused |
 
@@ -96,14 +96,15 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 - **Reports**: **Scan** at a level, and read the report. **Configure**: when, at which level, on which model, from which CloudTrail source.
 - **Mobile**: **Status** pairs Telegram, the authenticator and the companion; **Configure** says what reaches your phone.
 - **Settings**: **Configuration files** (**Use for new sessions**, a new organization, **Delete**), **AWS access**, **Advanced**, **Raw YAML**, **Updates**. **Find a setting** searches every key and opens its page.
+- **Documentation**: the search lists matching titles, then sections holding every word typed (as the start of a word).
 
 ## The help assistant
 
 **Ask the assistant** answers questions about Cactus, in any language, from this documentation, with links to its sources. It answers nothing else, and never how to get around Cactus's controls.
 
-- **Runs on** the analyses' cheapest model: Claude Haiku or Codex at low effort in the [analysis sandbox](reports.md#which-model-runs-the-analyses), or Nova Micro with `analysis.engine: bedrock`.
+- **Runs on** the analyses' cheapest model: Claude Haiku or Codex at low effort in the [analysis sandbox](reports.md#which-model-runs-the-analyses), or Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
 - **Is sent** your question, the last turns and matching documentation sections; no session data, configuration or credentials. Do not paste secrets.
-- The page keeps the conversation until you reload or *Clear*. `assistant: false` (*Settings › Advanced*) hides it.
+- Only the page keeps the conversation, until you reload or *Clear*. `assistant: false` (*Settings › Advanced*) hides it.
 
 ## The VS Code extension
 
@@ -116,7 +117,7 @@ code --install-extension cactus-*.vsix          # or: cursor / kiro --install-ex
 
 With an older Node (Ubuntu 24.04 ships 18): `npx -p node@22 -- node node_modules/@vscode/vsce/vsce package`. Cursor and Kiro take the same file (tested in VS Code only).
 
-It calls the API at `cactus.apiUrl` (default `http://127.0.0.1:8420`) with the token in `~/.cactus/api-token`; **Cactus: Start API Server** starts the server. From Windows with the server in WSL: [Platforms](platforms.md#the-web-ui-and-the-extension-from-windows).
+It calls the API at `cactus.apiUrl` (default `http://127.0.0.1:8420`, loopback only) with the token in `~/.cactus/api-token`; **Cactus: Start API Server** starts the server. From Windows with the server in WSL: [Platforms](platforms.md#the-web-ui-and-the-extension-from-windows).
 
 | View | What it does |
 |---|---|
@@ -124,7 +125,7 @@ It calls the API at `cactus.apiUrl` (default `http://127.0.0.1:8420`) with the t
 | Permissions | Approve, always, edit or deny, from the list or the notification |
 | Reports | **Scan Session…** and open the report |
 
-Alerts offer **Revoke AWS session** or **Stop session**; a usage limit, **Resume at …** or **Cancel resume**. **Cactus: Open Web UI Page…** opens any Web UI page; **Cactus: Edit Config File** opens the settings file.
+Alerts offer **Revoke AWS session** or **Stop session**; a usage limit, **Resume at …**, **Resume at…** (`18:30`, `+2h`, `now`) or, set by itself, **Cancel resume**. **Cactus: Open Web UI Page…** (also in each view's *…* menu) opens any Web UI page, by the groups of its sidebar; **Cactus: Edit Config File** opens the settings file.
 
 ## Updating
 

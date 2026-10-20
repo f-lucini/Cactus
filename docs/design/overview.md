@@ -61,7 +61,7 @@ Revoking needs `iam:PutRolePolicy`, which could also add an `Allow`. So the ceil
 
 - **One `credential_process` per profile**, in a session directory mounted read-only as the container's `~/.aws`, listing only the session's profiles. No HTTP server, no token to steal, no `~/.aws/credentials`: the AWS CLI v2, SDKs, Terraform, CDK and SDK-based MCP servers work; tools needing a static credentials file do not, by design.
 - **Renewed every 45 minutes**, each file written atomically, since role chaining caps credentials at one hour.
-- **SSO reminders.** Half an hour before the SSO sign-in behind a profile ends, the terminal and Web UI name the `aws sso login` to run; a new sign-in is noticed within half a minute.
+- **SSO reminders.** Half an hour before the SSO sign-in behind a profile ends, the terminal and Web UI name the `aws sso login` to run; a new sign-in is noticed within half a minute and the credentials renewed at once.
 
 ### How the agent asks for permissions
 
@@ -122,10 +122,10 @@ Counted on the host, like everything that decides something. Tokens come from th
 | EC2 instances (Linux, shared tenancy) | `RunInstances`/`StartInstances` to `StopInstances`/`TerminateInstances` |
 | EBS volumes, NAT gateways, public IPv4 addresses, interface endpoints, load balancers | `CreateVolume`, `CreateNatGateway`, `AllocateAddress`… to the matching `Delete…`/`Release…` |
 | RDS, DocumentDB, Neptune, ElastiCache, Redshift, OpenSearch, EKS control planes | `CreateDBInstance`, `CreateCluster`, `CreateDomain`… to the matching stop, pause or delete |
-| KMS keys, Secrets Manager secrets, Route 53 hosted zones (monthly fee, per hour) | `CreateKey`, `CreateSecret`, `CreateHostedZone` to their deletion |
+| KMS keys, Secrets Manager secrets, Route 53 hosted zones (monthly fee, per hour) | `CreateKey`, `CreateSecret`, `CreateHostedZone` to `ScheduleKeyDeletion`, `DeleteSecret`, `DeleteHostedZone` |
 
-- **Prices** come from the AWS Price List on a host profile (never the agent's credentials), or for EC2 from AWS's public pricing data; otherwise the model estimates them. Cached a week in `~/.cactus/pricing-cache.json`.
-- **Everything else** is estimated by live monitoring's model in its existing review, with no tool or web access. Costly commitments are flagged deterministically, whatever the budget.
+- **Prices** come from the AWS Price List on a host profile (never the agent's credentials), or for EC2 from AWS's public pricing data; otherwise the model estimates them, and it checks the host's figures too. Cached a week in `~/.cactus/pricing-cache.json`.
+- **Everything else** (resources the session did not create, other calls) is estimated by live monitoring's model in its existing review, with no tool or web access. Costly commitments are flagged deterministically, whatever the budget.
 - **Only with `budget.enforce`** does Cactus act on its own, and only as you could: stopping the session or revoking its AWS credentials.
 
 User guide: [Session budget](../budget.md).
@@ -146,7 +146,7 @@ User guide: [Usage limits and the schedule](../usage-limits.md).
 
 The Web UI and the VS Code extension are front ends to `cactus-ui`, which runs sessions with the same code as `cactus start`, on `127.0.0.1` only. A container can reach that address on some engines (Docker Desktop, colima), so every call needs a token.
 
-- **The API token.** 32 random bytes in `~/.cactus/api-token`, new at every server start, readable by you only. The extension and `cactus-ui --stop` send it only after the server proves it holds it (an HMAC challenge).
+- **The API token.** 32 random bytes in `~/.cactus/api-token`, new at every server start, readable by you only. The extension and `cactus-ui --stop` send it only after the server proves it holds it (an HMAC challenge), so a program posing as the server never gets it.
 - **A one-time sign-in code for the browser.** A page cannot read your files, so the launcher opens it with a code after the `#` (`#/?login=…`), never in a request line. Valid once, for five minutes, it is traded for the token, kept in the origin's local storage: a cookie would also reach every other port on `127.0.0.1`.
 - **A new page address at every start**, apart from the API's, so a page or service worker left on an old address never sees the token.
 - **Its own page only.** The server refuses a non-local `Host` and other origins, even one forwarded from a container. The page runs only its own scripts and cannot be framed.

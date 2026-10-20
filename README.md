@@ -18,16 +18,16 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🔐 [Narrower than your own access](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, with credentials that last an hour and rotate.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): when the agent needs more, it asks for exact permissions and says why; you approve, edit or deny, and take them back at any time.
 - 🎯 [Least privilege, proposed](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its requests with AWS's IAM Policy Autopilot, from the code it is about to run.
-- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): deny by default against lateral movement and privilege escalation on privileged roles.
+- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): hopping to another role is always denied; on privileged roles, denies against privilege escalation, proposed at start when a session could rewrite IAM.
 
 ## Observability
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
 <!-- cards -->
-- 📜 [A record the agent cannot change](docs/reports.md#the-chat-journal): the session's own CloudTrail events, and every prompt and tool call journaled on your machine before it runs.
+- 📜 [A record the agent cannot erase](docs/reports.md#the-chat-journal): the session's own CloudTrail events, and every prompt and tool call journaled on your machine before it runs.
 - 🤖 [AI comparison](docs/reports.md#what-a-report-contains): what you asked against what was done, to find unrequested or destructive actions and prompt injection.
-- 🚨 [Security alerts](docs/reports.md#live-monitoring): critical and high issues against AWS best practices, with a button to revoke the session.
+- 🚨 [Security alerts](docs/reports.md#live-monitoring): live monitoring interrupts you on unrequested, destructive or out-of-bounds actions, with a button to revoke the session; the report also flags resources that break AWS best practices.
 - 📊 [A report, or live monitoring](docs/reports.md#getting-a-report): a final report after the session, or a review every N minutes while it runs.
 
 ## Governance
@@ -62,7 +62,7 @@ Cactus runs on your machine; in AWS it needs only the role. It works alongside y
 - 🛡️ [Security at a glance](docs/security.md): what Cactus protects, what it does not, what each setting changes.
 - ⚙️ [Configuration](docs/configuration.md): every setting, with its default.
 
-In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
+In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`cactus update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Is it vibe coded?
 

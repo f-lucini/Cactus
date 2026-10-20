@@ -86,7 +86,7 @@ Start sessions again with Cactus (`cactus start`, **Start again**), not from the
 - **macOS**: untick **Reopen windows when logging back in**; run `colima start` before the next session.
 - **Linux**: only if you set up desktop session saving.
 
-**"Reopen in Container": do not accept.** The workspace keeps its last `.devcontainer/devcontainer.json`, so opened outside a session it offers a container with no credentials, rules or journal. To silence it: VS Code, **Don't Show Again…**; Cursor, `"dev.containers.showReopenInContainerPrompt": false`; Kiro does not ask.
+**"Reopen in Container": do not accept.** The workspace keeps its last `.devcontainer/devcontainer.json`, so opened outside a session it offers a container with no credentials, rules or journal. To silence it (sessions are unaffected): VS Code, **Don't Show Again…** (**Current Folder** or **Any Folder**); Cursor, `"dev.containers.showReopenInContainerPrompt": false`; Kiro does not ask.
 
 A window that reopened anyway leaves a container in the *Created* state (the next session there removes it too):
 
@@ -98,7 +98,7 @@ docker rm <id>
 ## Known differences
 
 - **Capabilities**: Docker shows `ALL` dropped, Podman lists what it removed; the set is the same.
-- **Resource limits**: an engine with no cgroup controller (Podman without systemd) cannot limit memory, processes or CPU. Cactus warns once and runs its helpers (egress proxy, analysis sandbox) without limits; their isolation is unchanged.
+- **Resource limits**: an engine with no cgroup controller (Podman without systemd) cannot limit memory, processes or CPU. Cactus warns once and runs its helpers (egress proxy, analysis sandbox) without limits; their isolation (no capabilities, read-only root, own network) is unchanged.
 - **colima file ownership**: any container user can write shared files, except read-only mounts.
 - **Reaching the host**: on Docker Desktop and colima (`host.lima.internal`, `host.docker.internal`), containers reach your `127.0.0.1`, where the API's [token](design/overview.md#the-web-ui-and-its-tokens) keeps them out.
 

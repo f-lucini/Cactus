@@ -21,7 +21,7 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 
 ## End-to-end tests
 
-Opt-in, with real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, or `npx`). A test missing what it needs is skipped, with the reason. On macOS, colima shares only your home: add `--basetemp ~/e2e-tmp`.
+Opt-in, with real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, or `npx`). A test missing what it needs is skipped, with the reason. On macOS, colima shares only your home, not pytest's `/var/folders`: add `--basetemp ~/e2e-tmp`.
 
 ```bash
 CACTUS_E2E=1 pytest tests/e2e -v -s                        # everything this machine can run
@@ -58,7 +58,7 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 
 ### What the AWS tests call
 
-Nothing is created: `sts:GetCallerIdentity`, `sts:AssumeRole`, EC2 `--dry-run` calls, IAM reads or refused calls, Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The one write is `CACTUS_E2E_AWS_WRITE=1`'s inline policy. The tests use the real `~/.cactus` and remove what they create.
+Nothing is created: `sts:GetCallerIdentity`, `sts:AssumeRole`, EC2 `--dry-run` calls, IAM reads or refused calls, Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The one write is `CACTUS_E2E_AWS_WRITE=1`'s inline policy. The tests use the real `~/.cactus` and remove what they create. Run the whole set on each platform you ship to.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
@@ -115,13 +115,13 @@ npx tsc --noEmit -p ui/web                    # type-check both
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload. For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page, and sign in with the `cactus-ui --url` address on port 3000:
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload (no server restart). For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page (the API otherwise accepts only its own), and sign in with the `cactus-ui --url` address on port 3000:
 
 ```bash
 CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser
 ```
 
-**An API change** raises together `API_REVISION` (`api/main.py`), `REQUIRED_API_REVISION` (`ui/web/src/App.tsx`) and the `cactus-api-revision` tag (`ui/web/index.html`); a test checks they agree.
+**An API change** raises together `API_REVISION` (`api/main.py`), `REQUIRED_API_REVISION` (`ui/web/src/App.tsx`) and the `cactus-api-revision` tag (`ui/web/index.html`); a test checks they agree. An older server then asks for a restart, an older page for a rebuild.
 
 **API** (`api/`): restart after a change. Only `/api/health` is public; the rest needs the token. Schema: `/api/openapi.json` (no Swagger page: it would load CDN scripts into the origin holding the token).
 

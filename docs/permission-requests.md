@@ -33,7 +33,7 @@ terraform plan -out=plan.tfplan && terraform show -json plan.tfplan > plan.json
 iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
 ```
 
-The draft is generous: the agent trims it to the task and fills in real ARNs before asking. It is told to avoid `--upload-policies` and `fix-access-denied`, which call AWS.
+The draft is generous: the agent trims it to the task and fills in real ARNs before asking. It is told to avoid `--upload-policies` and `fix-access-denied`, which call AWS and can create IAM policies.
 
 ## Answering a request
 
@@ -58,19 +58,19 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 - **Warnings** (`!` lines) flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls. Nothing is refused for you.
 - **Rejected** back to the agent: only what cannot be applied (not JSON, unknown profile, no `Action` or `Resource`, too large).
-- **The session's own role**: a grant allowing changes to it brings a deny on that.
-- **Long-running tools** (an MCP server, a notebook, an SDK client) need a restart to see a grant; the agent is told so.
+- **The session's own role**: a grant allowing changes to it brings a deny on that, so the session cannot rewrite its role's denies.
+- **Long-running tools** (an MCP server, a notebook, an SDK client) need a restart to see a grant (the AWS CLI sees it at once); the agent is told so.
 
 ## Checks before you answer
 
 With `analysis.auto_minutes` set (off by default: it sends session data to a model), two checks advise; if one fails or times out, you answer anyway.
 
-- **AI review**: does the request follow from your task, could it be narrower? On the [analysis engine](reports.md#which-model-runs-the-analyses), three minutes at most.
-- **IAM Access Analyzer** (`policy_validation`): `ValidatePolicy` finds unknown actions, ARNs that cannot match and conditions that never apply, and offers corrected statements. `CheckAccessNotGranted` (critical actions) is billed per call: `policy_validation.check_access_not_granted: true`.
+- **AI review**: does the request follow from your task, could it be narrower? In depth only for broad or risky permissions; on the [analysis engine](reports.md#which-model-runs-the-analyses), three minutes at most.
+- **IAM Access Analyzer** (`policy_validation`, on with the analysis): `ValidatePolicy` finds unknown actions, ARNs that cannot match and conditions that never apply, and offers corrected statements when deleting what it flags is enough. `CheckAccessNotGranted` (critical actions) is billed per call: `policy_validation.check_access_not_granted: true`.
 
 ## Requests for a host
 
-With `egress: allowlist`, the agent can ask for up to 10 hosts, or `*.domain` patterns (warned about). `y` lets them through at once; `a` also saves them in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete a line to stop); `n` denies.
+With `egress: allowlist`, the agent can ask for up to 10 hosts, or `*.domain` patterns (warned about). `y` lets them through at once; `a` also saves them in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete a line to stop); `n` denies. Nothing to edit: deny, and the agent can ask for a narrower host.
 
 Sent back without asking you: hosts on the deny list (only `egress.undeny` lifts it), hosts already allowed (the proxy's `403` gave the real reason), and any request while the network is open. Approved hosts never reach private addresses; use `egress.allow`.
 
@@ -94,7 +94,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 The agent can give back its own grants (`"remove": ["<id>"]` in a request), never session policies or [guard](session-policies.md#escalation-guard) denies.
 
-Each action also revokes credentials already issued, within seconds, by AWS's clock; one that does not stay in the role's policy is reported as failed. It needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)). In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
+Each action also revokes credentials already issued (otherwise valid up to an hour), within seconds, by AWS's clock; one that does not stay in the role's policy is reported as failed. It needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns. In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 
 ## Turning requests off
 
