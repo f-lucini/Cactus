@@ -13,7 +13,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 ## How it works
 
 <!-- cards -->
-- 🧱 **Isolated**: the agent works in a container that sees only the project and the session's credentials, never your AWS configuration or SSO login.
+- 🧱 **Isolated**: the agent works in a container that sees only the project and the session's credentials, never your AWS configuration, SSO login, SSH agent or git credentials: the editor attaches over SSH and forwards nothing.
 - 🔐 **Restricted**: each session gets a policy you choose, read-only by default. Its credentials last an hour at most and rotate on their own.
 - 🙋 **Granted**: when the agent needs more, it asks for the exact permissions and says why. You approve, edit or deny, and can take them back at any time.
 - 🔍 **Audited**: CloudTrail records AWS calls, your machine records the chat, and a model alerts you to dangerous, unrequested, or insecure actions.

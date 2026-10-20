@@ -13,7 +13,7 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 | | Claude Code | Codex (`agent: codex`) | Kiro's own AI (`ide: kiro`) |
 |---|---|---|---|
-| Sign in | The Claude icon in the session's sidebar | **Sign in with ChatGPT** in the Codex panel; with `agent_cli: true`, also `codex login --device-auth` or `--with-api-key` | In a session window, once you [trust the remote host](agents-and-editors.md#kiro) |
+| Sign in | The Claude icon in the session's sidebar | **Sign in with ChatGPT** in the Codex panel; with `agent_cli: true`, also `codex login --device-auth` or `--with-api-key` | In a session window, once you [trust the remote host](agents-and-editors.md#over-ssh) |
 | Picked up at start from | `~/.claude` (or `$CLAUDE_CONFIG_DIR`); on WSL, also `%USERPROFILE%\.claude` | `~/.codex/auth.json` (or `$CODEX_HOME`); on WSL, also `%USERPROFILE%\.codex\auth.json` | `~/.aws/sso/cache/kiro-auth-token.json`; on WSL, also `%USERPROFILE%\.aws\sso\cache` |
 | Kept in | `~/.cactus/claude-auth/` | `~/.cactus/codex-auth/auth.json` | `~/.cactus/kiro-auth/` |
 

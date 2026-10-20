@@ -11,7 +11,7 @@ Every session runs in a container made from a **tools image**, built once on you
 | Base image | Microsoft's devcontainers image |
 | AWS CLI v2 | The official installer, GPG-checked |
 | Terraform | HashiCorp's signed APT repository |
-| git, curl, Python 3, pip, `sshd` | Ubuntu (`sshd` only for [Kiro](agents-and-editors.md#kiro), not as a service) |
+| git, curl, Python 3, pip, `sshd` | Ubuntu (`sshd` only for the editor's [SSH attach](agents-and-editors.md#over-ssh), not as a service) |
 | IAM Policy Autopilot | A pinned release ([below](#generating-iam-policies)) |
 | The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
 | Extensions | The agent's, Live Preview (VS Code only), *Cactus session window* (closes the window at stop), yours |
@@ -53,7 +53,7 @@ Trim the output and replace placeholder ARNs. Avoid `--upload-policies` and `fix
 It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway:
 
 1. List the images with `docker images 'cactus-devcontainer*'` and remove them with `docker rmi`.
-2. Start a session and run **Dev Containers: Rebuild Container**.
+2. Start a session: the image is built again (with Dev Containers, also run **Dev Containers: Rebuild Container**).
 
 ## Security
 

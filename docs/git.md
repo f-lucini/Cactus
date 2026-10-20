@@ -8,7 +8,7 @@ Git works in the container for everyday use and, with a token you give it, for p
 
 A read-only file Cactus writes for the session (`GIT_CONFIG_GLOBAL`), plus the repository's own `.git/config`. So `git config --global` fails, as does `git config` in the workspace's repository ([why](#protecting-your-machines-git)).
 
-The Dev Containers extension (VS Code's, Cursor's) would bring in your git access; Cactus keeps it from git, Kiro included. Git does not use your `~/.gitconfig`, credential helpers or SSH agent, and git prompts get no answer from your signed-in editor account (`GIT_ASKPASS`). A push uses the session's token or fails. Other programs can still reach what VS Code and Cursor forward ([Security](#security)).
+Git does not use your `~/.gitconfig`, credential helpers or SSH agent, and git prompts get no answer from your signed-in editor account (`GIT_ASKPASS`). A push uses the session's token or fails. Attached over SSH (the default), none of them reaches the container at all; with Dev Containers, other programs can still reach what it forwards ([Security](#security)).
 
 ## Identity
 
@@ -120,7 +120,7 @@ They are read from your global git config at start (unset ones skipped), before 
 
 - **The token's scope is the real limit**: the container can read the token or key, and `remotes` only guides an honest agent. Keep tokens narrow and short-lived, and protect your default branches.
 - **The workspace is riskier than clone mode**: planted files are only listed afterwards.
-- **What VS Code and Cursor forward**: your editor's SSH agent and its git and Docker credential helpers stay reachable from the container, by programs other than git. Keep no keys or credentials there for that editor, or use Kiro ([Security at a glance](security.md#what-it-does-not-protect)).
+- **With Dev Containers** (`attach: dev-container`): your SSH agent and, with VS Code, your git and Docker credential helpers stay reachable from the container, by programs other than git. The start lists what they reach; attach over SSH, the default, to avoid it ([With Dev Containers](agents-and-editors.md#with-dev-containers)).
 - **Extensions you add** (`-w ext=`, `extensions`) can ask your editor for an account you are signed in to. The editor asks once (*Accounts › Manage Trusted Extensions* takes it back); Cactus names them at start: add only trusted ones.
 
 ### Limits

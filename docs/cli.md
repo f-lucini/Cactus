@@ -46,7 +46,8 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `-c`, `--config PATH` | Configuration file |
 | `-y`, `--yes` | Do not ask to confirm the policies or a new workspace |
 | `--agent claude-code\|codex\|none` | The [agent](agents-and-editors.md); both: `claude-code,codex`; `none`: the editor's own AI (default with Cursor and Kiro) |
-| `--ide vscode\|cursor\|kiro` | The editor (default VS Code); Kiro connects over SSH |
+| `--ide vscode\|cursor\|kiro` | The editor (default VS Code) |
+| `--attach ssh\|dev-container` | How it attaches: over SSH (default), or with VS Code's or Cursor's Dev Containers, which forwards your SSH agent and credentials ([how](agents-and-editors.md#how-the-editor-attaches)) |
 | `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`, your network's proxy |
 | `--git KEY=VALUE,…` | [Git](#the---git-option) in the container |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: a [report](reports.md) after the session; `every=MINUTES` (5 to 240): reviews while it runs; `0`: off |

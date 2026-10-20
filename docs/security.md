@@ -6,7 +6,7 @@ What Cactus protects, what it leaves to you, and what each optional setting chan
 
 These hold whatever the agent, editor or platform. A way around one of them is a vulnerability: report it privately ([SECURITY.md](../SECURITY.md)).
 
-- **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login and Cactus's configuration never enter a container. Only the agents' logins do, Kiro's copied from `~/.aws/sso/cache`, scoped to the model provider, not to AWS. VS Code and Cursor forward some access of their own ([below](#what-it-does-not-protect)).
+- **Your credentials stay on your machine.** Your `~/.aws` (no AWS CLI SSO token), SSO login, SSH agent, git and Docker credentials and Cactus's configuration never enter a container. Only the agents' logins do, Kiro's copied from `~/.aws/sso/cache`, scoped to the model provider, not to AWS. The editor attaches over SSH and forwards nothing; with Dev Containers it does ([below](#what-it-does-not-protect)).
 - **Only the session's profiles, each narrowed.** Each gets a session policy decided on your machine; one whose policy cannot be resolved gets no credentials. Credentials last an hour at most, and only while the session runs.
 - **You decide.** The agent can only ask for more; only you approve. Checks and reviews advise. Cactus never approves or widens access on its own. The one action against your session that you set beforehand is `budget.enforce`. Timeouts also act: a remote tool call unanswered in 15 minutes is denied, and a remote session ends on its own ([When it ends](remote.md#when-it-ends-and-bringing-the-work-back)).
 - **No hopping, no self-escalation.** A session cannot assume another role, nor change its own.
@@ -25,7 +25,8 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 - **What sessions share.** What one session pushes, writes to AWS or leaves in the agent's home can run in another. Cactus flags it; it blocks only nested workspaces ([Several sessions at once](cli.md#several-sessions-at-once)).
 - **The journal against additions.** The agent can add a forged record, not remove one. Killing the recording hook lets a call through, marked unrecorded. Codex's web search appears only in its transcript. Cursor's and Kiro's own AI have weaker hooks and no recorded replies.
 - **Secrets you hand the container.** Git tokens, an SSH key and the Bedrock agent profile are readable inside it.
-- **What VS Code and Cursor forward.** Their Dev Containers extension forwards the editor's SSH agent into the container and answers git and Docker credential requests there with your credential helpers (Docker's can include ECR tokens). Git ignores them; other programs need not. Keep no keys or credentials there for that editor, or use Kiro, attached over SSH with every forwarding refused.
+- **What Dev Containers forwards** (`attach: dev-container`). VS Code's extension forwards your SSH agent into the container and answers git and Docker credential requests there with your credential helpers (Docker's can include ECR tokens); Cursor's forwards the agent. No setting turns VS Code's off. Git ignores them; other programs need not. The start lists what they reach on your machine ([With Dev Containers](agents-and-editors.md#with-dev-containers)).
+- **The editor's own channel.** Whatever the way it attaches, the editor's server runs in the container next to the agent, and its remote features reach your machine: a program there can open a URL in your browser, and an extension it installs can ask your editor for a sign-in or, as a public report showed, open a terminal on your machine. Cactus keeps git from using your editor's sign-in; the rest is how remote development works in these editors ([why](design/container.md#editors)).
 - **The network, by default.** It is open until you turn on the [allowlist](egress.md#turning-on-the-allowlist). Even then, allowed services such as S3 are a way out.
 - **The Web UI's token from programs running as you**, as with your SSO cache.
 - **The Web UI's sign-in code from other users** of a shared Linux machine: mount `/proc` with `hidepid=2`, or skip the Web UI there.
@@ -36,6 +37,7 @@ These hold whatever the agent, editor or platform. A way around one of them is a
 
 | Choice | What you gain | What it exposes | Safer default |
 |---|---|---|---|
+| **Attach** (`attach`) | `dev-container`: VS Code's and Cursor's Dev Containers extension | Your SSH agent (any key it holds) and, with VS Code, your git and Docker credentials, to anything in the container | `ssh` (default): nothing forwarded |
 | **Network** (`egress.mode`) | `open` (default): every tool and download works | The container reaches any host: data out, instructions in | `allowlist`, plus a data perimeter in the session policy ([Network access](egress.md), [Session policies](session-policies.md)) |
 | **A wider session policy** (`-p …=poweruser`) or **ceiling** | Fewer requests | More damage from a mistake or a prompt injection | Read-only sessions (default); the narrowest ceiling ([Setting up AWS](aws-setup.md)) |
 | **Grants by request** | The agent goes on | *Always* carries a grant into every later session on the workspace | `y` (this session), narrowed with `e`; revoke when done ([Permission requests](permission-requests.md)) |

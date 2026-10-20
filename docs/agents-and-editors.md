@@ -2,19 +2,21 @@
 
 A session runs a coding agent (or two, or none) in the container and opens an editor on it; the rest works the same whatever you pick.
 
-**In short:** Claude Code in VS Code is the default. Pick others per user or organization (`agent:`, `ide:`), per session (`--agent`, `--ide`, the Web UI's start form, *Customize* in the VS Code extension):
+**In short:** Claude Code in VS Code, attached over SSH, is the default. Pick others per user or organization (`agent:`, `ide:`, `attach:`), per session (`--agent`, `--ide`, `--attach`, the Web UI's start form, *Customize* in the VS Code extension):
 
 ```bash
 cactus start ~/my-project --agent codex --ide cursor -p dev=readonly
 cactus start ~/my-project --agent claude-code,codex       # both agents in one session
 cactus start ~/my-project --ide kiro                       # Kiro's own AI, no agent installed
 cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude Code next to its AI
+cactus start ~/my-project --attach dev-container           # VS Code's Dev Containers instead of SSH
 ```
 
 | | Choices |
 |---|---|
 | Agent | `claude-code` (default with VS Code) · `codex` · both: `[claude-code, codex]` · `none` (default with Cursor and Kiro): only the editor's own AI |
 | Editor | `vscode` (default) · `cursor` · `kiro` |
+| Attach | `ssh` (default) · `dev-container`: VS Code and Cursor only, and it forwards your SSH agent and credentials ([below](#how-the-editor-attaches)) |
 
 ## Support status
 
@@ -22,9 +24,9 @@ cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude C
 
 | | Status | Tested on |
 |---|---|---|
-| Claude Code in VS Code | Supported | WSL, Ubuntu, macOS (colima): every feature, on every [platform](platforms.md) |
+| Claude Code in VS Code | Supported | With Dev Containers: WSL, Ubuntu, macOS (colima), every feature, on every [platform](platforms.md). Over SSH (the default): Ubuntu, WSL; macOS not yet |
 | Codex | Experimental | CLI: WSL, Ubuntu. Extension: VS Code on WSL, Ubuntu; Cursor and Kiro on WSL |
-| Cursor | Experimental | WSL: works. Ubuntu, macOS: works, but the window can stay open at stop |
+| Cursor | Experimental | WSL: works, over SSH and with Dev Containers. Ubuntu: works over SSH. Ubuntu, macOS: the window can stay open at stop |
 | Kiro | Experimental | With Open Remote - SSH 0.4.0 or later. WSL: works. Ubuntu, macOS: works, but the window can stay open at stop |
 | Both agents together | Experimental | WSL (CLIs) |
 
@@ -40,27 +42,46 @@ Extension `openai.chatgpt`; state in `~/.codex` (`CODEX_HOME`), kept per workspa
 
 Codex runs in **full access mode**: its own sandbox cannot run in the locked-down container, so the container is its sandbox. `workspace-write` is refused; read-only works.
 
-## VS Code and Cursor
+## How the editor attaches
 
-Both open the session as a dev container with their Dev Containers extension: `ms-vscode-remote.remote-containers` (VS Code) or `anysphere.remote-containers` (Cursor, offered when you install "Dev Containers"). `code` or `cursor` must be on the `PATH`.
+**Over SSH, by default, for every editor.** VS Code and Cursor can use their Dev Containers extension instead (`attach: dev-container`, `--attach dev-container`), which hands the container your SSH agent and credentials.
 
-**The window at stop** is closed by the *Cactus session window* extension. Outside WSL the Cursor window can stay open: on Ubuntu, Cursor 3 asks *Close this window?* (**Close**, or *Don't ask again*). Cursor also recreates the container as its window closes; it cannot start, and the stop removes it seconds later. Close Cursor before you stop, and [keep it from reopening](platforms.md#keep-the-editor-from-reopening-a-finished-session).
+| | `ssh` (default) | `dev-container` |
+|---|---|---|
+| Editors | VS Code, Cursor, Kiro | VS Code, Cursor |
+| Extension on your machine | Remote - SSH (`ms-vscode-remote.remote-ssh`, Cursor's `anysphere.remote-ssh`); Kiro: Open Remote - SSH 0.4.0 or later | Dev Containers (`ms-vscode-remote.remote-containers`, `anysphere.remote-containers`) |
+| Starts the container | Cactus, with the Dev Containers CLI | The editor |
+| Reaches the container from your machine | Nothing: no SSH agent, no credentials, no display | VS Code: your SSH agent, git and Docker credentials. Cursor: your SSH agent |
 
-## Kiro
+`./install.sh --ide <editor>` installs what SSH needs; add `--attach dev-container` for the other way. The editor's command (`code`, `cursor`, `kiro`) must be on the `PATH`; on macOS, run **Shell Command: Install '…' command in PATH** from its command palette.
 
-Kiro cannot open dev containers, so Cactus starts the container with the Dev Containers CLI and installs Kiro's server and extensions from Open VSX. Kiro connects with **Open Remote - SSH** to the host `cactus-<workspace hash>` through `docker exec`: no SSH port opens.
+### Over SSH
 
-**Before the first session** (`./install.sh --ide kiro` does all three):
+Cactus starts the container, installs the editor's server and the session's extensions in it, and the editor connects to the host `cactus-<workspace hash>` through `docker exec`. No SSH port opens, on your machine or in the container, and nothing is forwarded either way: Cactus's SSH entry and the container's SSH server both refuse it.
 
-- [Open Remote - SSH](https://open-vsx.org/extension/jeanp413/open-remote-ssh) 0.4.0 or later: `kiro --install-extension jeanp413.open-remote-ssh --force`. Earlier releases lack a security fix; Cactus warns at start.
-- `npm install -g @devcontainers/cli` (needs Node.js); otherwise Cactus runs a pinned release through `npx`.
-- `kiro` on the `PATH`. On macOS: **Shell Command: Install 'kiro' command in PATH** in Kiro's command palette.
+- **Needs** the editor's SSH extension (Kiro's: `kiro --install-extension jeanp413.open-remote-ssh --force`; earlier releases lack a security fix, Cactus warns at start), the OpenSSH client, and the Dev Containers CLI: `npm install -g @devcontainers/cli` (Node.js), else Cactus runs a pinned release through `npx`.
+- **Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf`: one `Host cactus-????????????` entry, Cactus's own key (`~/.cactus/ssh/id_ed25519`; on WSL a copy, `~/.ssh/cactus_ed25519` on Windows, since Windows' OpenSSH refuses keys under `\\wsl.localhost`), no agent, no display. Do not name your own hosts `cactus-` plus 12 characters: Cactus's entry comes first. To undo, remove them. The editors' `remote.SSH.configFile` is not used.
+- **On Windows, VS Code asks for the remote host's platform** the first time it opens a workspace: choose **Linux**; it remembers it for that workspace. To never be asked, add `"remote.SSH.remotePlatform": {"cactus-*": "linux"}` to VS Code's user settings. Cursor may ask too, once per workspace (it takes no `*`).
+- **Kiro asks to trust the remote host**, because an extension in the container can act on your machine (open a local terminal, say). Answer **Trust and Connect** (tick *Always trust* to be asked once per workspace). With **Don't Connect** nothing starts in the container: no agent, no window closing, and Kiro's own sign-in waits forever.
+- **Ports**: none is forwarded on its own; use the editor's *Ports* view. The editor gets the session's editor settings.
+- **`--no-ide`** starts the container all the same. Without the editor on this machine, its server and extensions are not installed.
 
-**Your SSH config.** The first session adds `Include cactus.conf` at the top of `~/.ssh/config` (on WSL, the Windows one) and writes `~/.ssh/cactus.conf`, one `Host cactus-????????????` entry using Cactus's own key, `~/.cactus/ssh/id_ed25519`, without agent forwarding. Do not name your own hosts `cactus-` plus 12 characters: Cactus's entry comes first. To undo, remove both. Kiro's `remote.SSH.configFile` is not used.
+### With Dev Containers
 
-**Trust the remote host.** Kiro asks because an extension in the container can act on your machine (open a local terminal, say). Answer **Trust and Connect** (tick *Always trust* to be asked once per workspace). With **Don't Connect** nothing starts in the container: no agent, no window closing, and Kiro's own sign-in waits forever.
+The editor builds and starts the container from `.devcontainer/devcontainer.json`. Its Dev Containers extension also forwards, on its own:
 
-**Ports**: none is forwarded on its own, as in VS Code sessions; use Kiro's *Ports* view. Kiro gets VS Code's editor settings.
+- **your SSH agent**: anything in the container can sign in with your keys (GitHub, your servers) while the session runs;
+- **VS Code only, your git and Docker credentials**: the container can ask your credential helpers (Git Credential Manager, the macOS keychain, `docker-credential-*`, ECR's included) for any host's token. Tokens outlive the session.
+
+Git in the container never uses them, but any other program can, and a prompt injection can make the agent do it. VS Code has no setting that turns this off; Cursor turns its agent forwarding off with `"dev.containers.enableSSHAgentForwarding": false` in its settings.
+
+**Before the editor opens, Cactus says what they reach on your machine**: the agent's keys (on WSL, Windows' agent too), the git credentials your helpers hold for github.com, gitlab.com, bitbucket.org, dev.azure.com, your repository's remotes and `git.credentials` hosts, and the Docker registries. It says so in the terminal and as a notification (hosts only), then goes on. To avoid it, use SSH, or empty the agent (`ssh-add -D`) and sign out of those helpers while the session runs.
+
+**Cursor recreates the container** as its window closes; it cannot start, and the stop removes it seconds later.
+
+### The window at stop
+
+The *Cactus session window* extension closes it. Outside WSL a Cursor or Kiro window can stay open: on Ubuntu, Cursor 3 asks *Close this window?* (**Close**, or *Don't ask again*). Close the editor before you stop, and [keep it from reopening](platforms.md#keep-the-editor-from-reopening-a-finished-session).
 
 ## Both agents in one session
 

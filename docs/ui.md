@@ -37,7 +37,7 @@ Five pages, and the [help assistant](#the-help-assistant) at the bottom of the s
 
 **Start a session** is `cactus start` as a form, with its **Equivalent command** (**Copy**) next to **Start session**.
 
-- **Workspace**, **coding agents** (none ticked: the configuration's) and **editor**.
+- **Workspace**, **coding agents** (none ticked: the configuration's), **editor** and how it **attaches** (SSH, or Dev Containers with what it forwards; [how](agents-and-editors.md#how-the-editor-attaches)).
 - **Configuration**: an [organization](cli.md#settings-per-organization) laid over yours (`--org`), preselected as in **Settings**, or **Main config only** (`--org ''`).
 - **AWS profiles**, each with a [session policy](session-policies.md). **Role and inline policy per profile** adds, for each profile, its role, its inline policy file, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). **Each profile's own role** (`-n`, in the **AWS** tab) runs [without the cactus role](cli.md#without-the-cactus-role), which is not recommended. In **Settings** it is `no_role`.
 - **Launch options**: every other `cactus start` option, in tabs: **AWS** (role, region, requests, escalation guard, inline policy), **Container** (extensions, tools, agent CLI, no editor), **Network**, **Git** ([clone mode](git.md#clone-mode), branches it may push, identity, tokens), **Scans and budget**, and **More** (config file, any key as `KEY=VALUE`).

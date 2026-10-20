@@ -71,7 +71,7 @@ Inside the session:
 
 ## What is tested where
 
-Claude Code in VS Code is tested with every feature on WSL, Ubuntu and macOS (colima). Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, not every feature everywhere ([Support status](agents-and-editors.md#support-status)). A report on an unlisted combination is a useful issue.
+Claude Code in VS Code is tested with every feature on WSL, Ubuntu and macOS (colima), attached both ways. Codex, Cursor and Kiro are experimental: covered by unit and end-to-end tests, not every feature everywhere ([Support status](agents-and-editors.md#support-status)). A report on an unlisted combination is a useful issue.
 
 ## Where help is most useful
 
@@ -79,7 +79,7 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 
 - **Agents, editors and sign-in**: Gemini CLI; JetBrains Gateway; the sign-in modes [above](#adding-a-sign-in-mode-an-agent-or-an-editor), and Claude on Bedrock's Mantle endpoint.
 - **Closing the window at stop** outside WSL, with Cursor signed in and Kiro's workspace trusted ([Support status](agents-and-editors.md#support-status)); Kiro's own AI signed in inside the container, and Cursor's hooks in its window, checked in the editor, not only the end-to-end suite.
-- **The container**: further hardening against reaching the host.
+- **The container**: further hardening against reaching the host; the agent in a container of its own, apart from the editor's server, so it cannot drive the editor's channel to your machine ([Editors](design/container.md#editors)).
 - **Live monitoring**: alerts outside the Web UI, VS Code and the terminal (e-mail, chat).
 - **Sessions side by side**: telling a push from a fetch at stop; finding sessions sharing a git token by the token, not its `remotes`; following code one session wrote to AWS into the session that runs it ([Sessions side by side](design/container.md#sessions-side-by-side)).
 - **The journal**: telling a forged record from a real one (today the agent can add records, not remove them).

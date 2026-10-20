@@ -13,7 +13,7 @@ Part of [Architecture and design](overview.md). User guide: [Container tools](..
 
 ### Git
 
-The Dev Containers extension would copy your `~/.gitconfig`, forward your git credentials and answer git prompts with your editor account. In a session:
+VS Code's Dev Containers extension would copy your `~/.gitconfig`, forward your git credentials and answer git prompts with your editor account; any editor's remote server answers them with the editor's GitHub sign-in. In a session:
 
 - **Git reads only the session's read-only config.** A small credential helper serves only the tokens and repositories you listed. With no token for a remote, a push fails instead of using your account.
 - **`.git/hooks` and `.git/config` are read-only.** At stop, Cactus lists hooks, risky settings and repositories the session added, before your machine's git runs them. The rest of `.git` stays writable, because git in the container writes there.
@@ -23,7 +23,7 @@ The Dev Containers extension would copy your `~/.gitconfig`, forward your git cr
 
 **Clone mode** removes that exposure: the container gets a copy of the repository, never the workspace. The copy is made without hardlinks, which would share object files the container could rewrite in place. Your machine never runs git inside the copy, whose config, hooks and attributes the container controls. Your repository fetches from it over git's ordinary transport, designed for untrusted repositories, into a ref of its own, and the diff is computed there before any branch of yours moves.
 
-**What the editor forwards, a known limit.** VS Code's and Cursor's Dev Containers forward the SSH agent of the editor's process and answer git and Docker credential requests from inside the container with the host's helpers; no setting turns that off. Git in the container never asks them, but another program can. Kiro is attached over SSH with every forwarding refused.
+**What Dev Containers forwards, a known limit of that way.** VS Code's Dev Containers forwards the SSH agent of the editor's process and answers git and Docker credential requests from inside the container with the host's helpers; no setting turns that off (its settings only leave the helpers out of the container's config, and the socket still answers). Cursor's forwards the agent, with a setting of its own. Git in the container never asks them, but another program can. That is why editors attach over SSH by default ([Editors](#editors)).
 
 ### Sessions side by side
 
@@ -81,13 +81,24 @@ Expiry says nothing about the account: when the API refuses the shared Claude lo
 
 | | VS Code | Cursor | Kiro |
 |---|---|---|---|
-| Attaches with | Dev Containers | Cursor's Dev Containers | Open Remote - SSH over `docker exec` |
-| Starts the container | The editor | The editor | Cactus, with the Dev Containers CLI |
+| Attaches with (default) | Remote - SSH over `docker exec` | Cursor's Remote - SSH over `docker exec` | Open Remote - SSH over `docker exec` |
+| Or, with `attach: dev-container` | Dev Containers | Cursor's Dev Containers | (none: Kiro has no Dev Containers support) |
+| Starts the container | Cactus, with the Dev Containers CLI (Dev Containers: the editor) | The same | Cactus |
 | Extensions from | Microsoft's marketplace | Cursor's | Open VSX |
 
-**Kiro** has no Dev Containers support. Cactus starts the container, installs Kiro's server and adds one SSH host per workspace: `sshd` over `docker exec`, no daemon, no port. Kiro's AI reads its login from `~/.aws/sso/cache`, the one writable place under the read-only `~/.aws`, holding only Kiro's token. DevPod was not used: no stable release since March 2025, and it forwards git credentials and the SSH agent by default.
+**Over SSH, by default.** The Dev Containers extensions build bridges from the container to your machine on their own, through their own channel to the editor, so nothing in the container's configuration can close them: VS Code's forwards the SSH agent and answers git and Docker credential requests with your helpers, Cursor's forwards the agent. An SSH attach has no such channel. Cactus starts the container with the Dev Containers CLI (Microsoft's reference implementation, the same code the extensions run), installs the editor's server and the session's extensions where the editor's SSH extension looks for them, and adds one SSH host per workspace: `sshd -i` over `docker exec`, no daemon, no port, on your machine or in the container. Being able to run `docker exec` is the authentication; Cactus's own key only satisfies `sshd`.
 
-**Closing the window at stop.** An extension in the image, *Cactus session window*, closes the editor's window when the host signals it through a read-only directory, asking first about unsaved files. Cactus does not set `window.restoreWindows` (it applies to all your work): beyond what a session needs, it changes only a separate SSH config file and one `Include` line, for Kiro.
+- **Forwarding is refused twice.** Cactus's SSH entry sets `IdentityAgent none`, `ForwardAgent no`, `ForwardX11 no`, and is included first in your SSH config, ahead of a `Host *` that would forward. The container's `sshd`, with a root-owned configuration, refuses the agent, X11, remote forwards and tunnels, and lets the editor forward only to the container's loopback (its own server). The client's side is the one that holds: `sshd` runs as the container's user, like the agent, and a client that did not ask for a forwarding refuses one.
+- **The SSH extensions add nothing of their own.** Microsoft's Remote - SSH and Cursor's carry no git or Docker credential bridge: their agent setting only makes an agent that ssh forwarded visible to the editor's server, and Cursor's GPG forwarding (off by default) is an `ssh` remote forward, which `sshd` refuses. Checked in their packages and in a session with an agent holding a key: nothing of the host's reached the container. A new release could change that, so the desktop checks look for a forwarded agent in every SSH session.
+- **The editor's settings are left alone.** On Windows, Remote - SSH asks for a new host's platform (each workspace is a host of its own); Cursor's may too. Cactus does not write the answer into your editor's settings, which it never edits: you answer once per workspace, or set one wildcard entry for VS Code.
+- **The server is installed before the editor connects**, for the exact version of the editor on your machine, so a session opens with its extensions. Remote - SSH's own CLI and its server are both put where it reuses them, so it downloads nothing at connect.
+- **What the editor's channel still reaches.** Every way of attaching runs the editor's server in the container, as the agent's user, and remote development lets that server reach your machine: the remote `code` command opens URLs in your browser, git's askpass asks your editor for a sign-in, and an extension can run the editor's commands, a local terminal among them (a public report showed it). Cactus turns off git's use of the editor's sign-in and forwards no port on its own; the rest needs a different design, such as the agent in a container of its own, apart from the editor's server.
+
+**Dev Containers stays available** (`attach: dev-container`) for VS Code and Cursor, for what it does better: "Reopen in Container", rebuilds from the editor. Before the editor opens, Cactus looks at what its bridges would reach on your machine: the agent's keys (`ssh-add -l`; on WSL, Windows' agent too, which the editor on Windows forwards), the git credentials a helper hands out for the well-known hosts, the workspace's remotes and `git.credentials` (`git credential fill`, never interactive, the secret dropped at once) and the Docker registries in your Docker config. It says so in the terminal and as a notification, with hosts only (a notification can reach the channel), and goes on: the tool warns, the user decides.
+
+**Kiro** has no Dev Containers support. Its AI reads its login from `~/.aws/sso/cache`, the one writable place under the read-only `~/.aws`, holding only Kiro's token. DevPod was not used: no stable release since March 2025, and it forwards git credentials and the SSH agent by default.
+
+**Closing the window at stop.** An extension in the image, *Cactus session window*, closes the editor's window when the host signals it through a read-only directory, asking first about unsaved files. Cactus does not set `window.restoreWindows` (it applies to all your work): beyond what a session needs, it changes only a separate SSH config file and one `Include` line.
 
 ## The same session everywhere
 

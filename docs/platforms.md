@@ -27,12 +27,12 @@ Only a client: start the engine (`colima start`, Docker Desktop, `sudo systemctl
 
 Cactus, Python, the AWS CLI and git run inside WSL 2; the editor and browser on Windows. Projects live in the WSL file system (`/home/...`), not under `/mnt/c`. From PowerShell, in Windows' own Python, Cactus stops with a message pointing here.
 
-Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), WSL 2 with Ubuntu 24.04, Docker Engine inside WSL, VS Code on Windows.
+Tested on: Windows Server 2025 (build 26100, the code base of Windows 11 24H2), WSL 2 with Ubuntu 24.04, Docker Engine inside WSL, VS Code and Cursor on Windows, attached over SSH (with Windows' OpenSSH) and with Dev Containers.
 
 1. **WSL 2**: `wsl --install` from an elevated PowerShell, then restart. In a virtual machine, turn on nested virtualization.
 2. **systemd**: `[boot]` and `systemd=true` in `/etc/wsl.conf`, then `wsl --shutdown`.
 3. **Docker Engine inside WSL** (`sudo apt-get install docker.io`, join the `docker` group), or Docker Desktop with WSL integration on for your distribution.
-4. **The editor on Windows**: Cactus opens it with its Windows settings. One installed after WSL started is on the `PATH` only in a new WSL terminal.
+4. **The editor on Windows**: Cactus opens it with its Windows settings. One installed after WSL started is on the `PATH` only in a new WSL terminal. Attached over SSH, it uses Windows' own OpenSSH client and your Windows `~/.ssh`, whose session entry reaches Docker through `wsl.exe`. VS Code asks once per workspace for the remote platform (**Linux**), unless its settings say so ([how](agents-and-editors.md#over-ssh)).
 5. **Cactus inside WSL** ([Getting started](getting-started.md#step-1-install-cactus)): sign in to AWS there (`aws sso login`) and run `cactus` from the WSL shell.
 
 Agent logins made on Windows work in WSL ([Agent sign-in](sign-in.md)). The desktop shortcut is a `.lnk` on your Windows Desktop (OneDrive's too) that starts the server in WSL.
@@ -56,7 +56,7 @@ colima becomes the current Docker context; Docker Desktop works where licensed. 
 
 ## Linux
 
-Tested on: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1, Dev Containers 0.469.0, Python 3.12.
+Tested on: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1, Dev Containers 0.469.0, Python 3.12; VS Code and Cursor over SSH (Remote - SSH 0.128, Cursor's 1.1.16).
 
 Install Docker Engine (`sudo apt-get install docker.io`, or Docker's packages) and VS Code, then `sudo usermod -aG docker $USER` and sign in again. The desktop shortcut is an application entry, copied to the desktop if there is one (trusted on GNOME).
 

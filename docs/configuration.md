@@ -47,6 +47,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 |---|---|---|
 | `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | `claude-code`, `codex`, both (`[claude-code, codex]`, the first is the primary), or `none`: the [editor's own AI](agents-and-editors.md). CLI: `--agent` |
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
+| `attach` | `ssh` | How the editor attaches: `ssh`, or `dev-container` (VS Code and Cursor; it forwards your SSH agent and credentials into the container). Kiro attaches over SSH whatever it says ([how](agents-and-editors.md#how-the-editor-attaches)). CLI: `--attach` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent. See [Agent sign-in](sign-in.md) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview in VS Code. `-ms-vscode.live-server` leaves Live Preview out ([Container tools](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |

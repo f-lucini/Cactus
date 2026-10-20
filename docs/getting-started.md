@@ -73,7 +73,7 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 By default the agent gets:
 
 - **In AWS**: read-only access in the accounts you named, within the ceiling, rotated hourly. It can ask for more; only you approve.
-- **On your machine**: the workspace and its own agent home. Never your `~/.aws`, SSO login, SSH keys or git credentials, except what VS Code and Cursor forward ([see](security.md#what-it-does-not-protect)).
+- **On your machine**: the workspace and its own agent home. Never your `~/.aws`, SSO login, SSH agent or git credentials, unless you [attach with Dev Containers](agents-and-editors.md#with-dev-containers).
 - **Git**: your git name and email; no push until you give it a [token](git.md).
 - **The network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist).
 - **The record**: every prompt and tool call on your machine before it runs; AWS calls in CloudTrail. No budget until you [set one](reports.md#session-budget).
@@ -86,7 +86,7 @@ What this protects and what it does not: [Security at a glance](security.md).
 
 ## Installing by hand
 
-You need the AWS CLI v2 (`aws --version`), a container engine reached with the `docker` CLI (`docker run --rm hello-world`; see [Platforms](platforms.md)), VS Code with the [Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), [Cursor](agents-and-editors.md#vs-code-and-cursor) or [Kiro](agents-and-editors.md#kiro) (`code --version`, `cursor --version` or `kiro --version` from the shell you will use), and Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
+You need the AWS CLI v2 (`aws --version`), a container engine reached with the `docker` CLI (`docker run --rm hello-world`; see [Platforms](platforms.md)), VS Code with the [Remote - SSH extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches); `code --version`, `cursor --version` or `kiro --version` from the shell you will use), Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`), the OpenSSH client, and Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
 
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
