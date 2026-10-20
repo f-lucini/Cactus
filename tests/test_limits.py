@@ -395,3 +395,30 @@ def test_a_time_across_the_change_of_summer_time_keeps_its_zone():
     """Saturday before the change, 07:30 on Monday is CET (+01:00), not today's CEST offset."""
     saturday = datetime(2026, 10, 24, 10, 0, tzinfo=timezone.utc)
     assert parse_when("2026-10-26T07:30", saturday, ROME) == datetime(2026, 10, 26, 6, 30, tzinfo=timezone.utc)
+
+
+# --- the editors' own CLIs (remote sessions) -----------------------------------------------------
+
+
+def test_kiro_monthly_limit_with_its_reset_day():
+    text = ("Kiro rate limit reached: Monthly request limit reached\nThe monthly usage limit has been reached. "
+            "The limits reset on Oct 23, 2026")
+    hit = text_hit("kiro", text, "last", now=NOW)
+    assert (hit.agent, hit.kind, hit.retry_later) == ("kiro", "monthly", False)
+    assert hit.resets_at == datetime(2026, 10, 23, tzinfo=timezone.utc)
+    far = text_hit("kiro", "The monthly usage limit has been reached. The limits reset on Nov 01, 2026", now=NOW)
+    assert far.resets_at is None and not far.retry_later  # beyond the horizon: told, not waited for
+
+
+def test_cursor_usage_limit():
+    hit = text_hit("cursor", '{"type":"result","is_error":true,"result":"You\'ve hit your usage limit. Get Cursor Pro '
+                             'for more."}', "t-9", now=NOW)
+    assert (hit.agent, hit.thread_id, hit.retry_later, hit.resets_at) == ("cursor", "t-9", False, None)
+    assert text_hit("cursor", "ERROR PRO_USER_USAGE_LIMIT", now=NOW) is not None
+
+
+def test_the_editors_throttling_is_not_a_limit():
+    for agent, text in (("kiro", "Too many requests have been sent recently, please wait and try again later"),
+                        ("kiro", "Request quota exceeded. Please wait a moment and try again."),
+                        ("cursor", "We're experiencing high demand, try again"), ("kiro", "the rate limit of my API")):
+        assert text_hit(agent, text, now=NOW) is None, text

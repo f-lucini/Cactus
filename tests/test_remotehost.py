@@ -1111,3 +1111,33 @@ class TestUsageLimit:
         h = host(bundle_extra={"setup": "npm ci", "continued": True})
         h.run_setup()
         assert h.commands == []
+
+
+class TestEditorCliLimits:
+    """Kiro's and Cursor's CLIs: their own words say the limit; a plan's credits are not tried again by themselves."""
+
+    def native(self, host, agent):
+        h = host()
+        h.agent, h.native = agent, True
+        h.session = FakeSession()
+        return h
+
+    def test_kiro_monthly_limit_asks_for_credits_not_a_wait(self, host):
+        h = self.native(host, "kiro")
+        h.on_turn(remotehost.Turn(ok=True, reply="The monthly usage limit has been reached.", thread_id="last"))
+        text, buttons = h.client.sent[-1]
+        assert h.limit.kind == "monthly" and h.resume_at is None
+        assert "Add credits" in text and "/resume now" in text and buttons[-1][0] == "End the session"
+        h.on_event(Event(kind="text", text="/resume now", message_id="3"))
+        assert h.resume_at is not None
+
+    def test_kiro_success_is_not_a_limit(self, host):
+        h = self.native(host, "kiro")
+        h.on_turn(remotehost.Turn(ok=True, reply="Done: I raised the rate limit of the API to 100.", thread_id="last"))
+        assert h.limit is None and "Turn 1 done" in h.client.sent[-1][0]
+
+    def test_cursor_limit_from_its_failed_turn(self, host):
+        h = self.native(host, "cursor")
+        h.on_turn(remotehost.Turn(ok=False, reply="You've hit your usage limit", thread_id="c-1", detail="error"))
+        assert h.limit is not None and h.limit.agent == "cursor" and h.resume_at is None
+        assert "Cursor's CLI reached its usage limit" in h.client.sent[-1][0]

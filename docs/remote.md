@@ -187,6 +187,8 @@ Claude Code or Codex on a plan stops at its usage limit ([locally too](agents-an
 
 Waiting keeps the instance running, billed by the hour as when the agent works.
 
+**Cursor's and Kiro's CLIs** (no agent, the editor's own AI): their output says the limit, in their own words. Their plans count credits, mostly by the month, so trying again later would only fail again: the chat says so (with Kiro's reset day), and you add credits or raise the limit, then `/resume now`. A reset within the session's time is waited for as above.
+
 ## When it ends, and bringing the work back
 
 A session ends `remote.idle_minutes` (15) after the agent's last turn with no reply, at `remote.max_hours` (8, held at every boot), or with `/stop`. The instance commits the work, deletes every secret, tells you, and stops. Its work and the agent's conversation wait on the stopped instance, which costs only its disk.

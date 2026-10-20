@@ -129,6 +129,7 @@ When Claude Code or Codex reaches its plan's usage limit, the host reads it as i
 - **The resume runs the agent's CLI in the container,** on the same conversation, as a remote session does: an editor cannot be given a turn from outside, and nobody may be at it. So the CLI runs in a mode that never prompts, limited by `resume.permissions` to file edits and `cactus-perm` unless the user chose every tool.
 - **The user is told, and decides.** Resuming by itself is a setting the user turns on (`resume.local`), and stays movable and cancellable. A conversation that goes on in the editor first cancels it.
 - **An answer is a file, not a call:** the Web UI, `cactus resume` and the phone write it to the session's directory, where the session's own process reads it, whichever process runs the session.
+- **The editors' own AI:** in a remote session their CLIs say the limit in their output, read by the host; their plans' credits come back with the month or with credits the user adds, so nothing tries again by itself without a reset in sight. In the editor, nothing tells cactus: their hooks report an error without its cause, and their chat stays outside the container. Guessing from undocumented files was weighed and dropped.
 
 ## The Web UI and its tokens
 

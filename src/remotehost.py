@@ -1420,7 +1420,8 @@ class RemoteHost:
     def on_turn(self, turn: Turn) -> None:
         self.busy = False
         self.turns += 1
-        hit = None if turn.ok or self.native else self.limit_of(turn)
+        # The editors' CLIs: Kiro's may end a turn its limit stopped as a success, in its own words.
+        hit = self.limit_of(turn) if not turn.ok or self.agent == "kiro" else None
         if turn.ok:
             self.limit, self.resume_at = None, None
         print(f"Turn {self.turns}: {'done' if turn.ok else 'ended with a problem'} after {int(turn.seconds)} s"
@@ -1458,6 +1459,9 @@ class RemoteHost:
         from .limits import text_hit
 
         found = None
+        if self.native:  # no transcript the host reads: the CLI's own output says it
+            return text_hit(self.agent, "\n".join(p for p in (turn.reply, turn.detail) if p), self.thread_id,
+                            zone=self.zone)
         if self.limit_scanner is not None:
             try:
                 hits = self.limit_scanner.update()
@@ -1499,6 +1503,15 @@ class RemoteHost:
         head = f"cactus · {self.workspace.name}: {_title(hit.agent)} reached its usage limit ({hit.kind}): it {when}."
         said = untrusted(hit.text, 300) if hit.text else ""
         stop = ("End the session", self.buttons.issue("stop", ""))
+        if hit.resets_at is None and not hit.retry_later:
+            # A plan's credits (Kiro's, Cursor's): trying again in a while would only fail again.
+            self.resume_at = None
+            self.idle_since = _now()
+            self.send(message(head, said, "Add credits or raise the plan's limit, then /resume now; or wait for "
+                                          "its reset. Without a reply the session ends at "
+                                          f"{self._hhmm(self.idle_since + self.idle)}, its work waiting on the "
+                                          f"instance."), [stop])
+            return
         if at > self.ends_by - END_MARGIN:
             self.resume_at = None
             self.idle_since = _now()

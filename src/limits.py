@@ -39,9 +39,16 @@ anyway, with the instruction the user configured, inside the same session and
 its limits. A reset time is bounded (RESUME_HORIZON), and a forged one in the
 past resumes nothing.
 
-Not covered: the editor's own AI (Cursor, Kiro: no transcript the host reads),
-an agent on Bedrock or an API key (no plan limit; throttling is retried by the
-agent itself).
+The editors' own AI as their CLIs, in a remote session (Kiro's, Cursor's: no
+transcript the host reads): their turn's output says the limit, in their own
+words (native_hit). Their limits are a plan's credits, mostly monthly, so with
+no reset in sight nothing is tried again by itself: the user adds credits and
+resumes it.
+
+Not covered: the editor's own AI in a local session, inside the editor (its
+hooks say a turn ended in an error, never why, and its chat is not in the
+container); an agent on Bedrock or an API key (no plan limit; throttling is
+retried by the agent itself).
 """
 
 import json
@@ -111,6 +118,9 @@ class LimitHit:
     text: str = ""
     thread_id: Optional[str] = None
     seen_at: datetime = field(default_factory=_now)
+    # Whether trying again in a while can help when the reset is not known: not for a plan's monthly credits
+    # (Kiro's, Cursor's), which come back only with the month or with credits the user adds.
+    retry_later: bool = True
 
     @property
     def key(self) -> str:
@@ -127,7 +137,7 @@ class LimitHit:
 
     def to_dict(self) -> dict[str, Any]:
         return {"agent": self.agent, "resets_at": _iso(self.resets_at), "kind": self.kind, "text": self.text,
-                "thread_id": self.thread_id, "seen_at": _iso(self.seen_at)}
+                "thread_id": self.thread_id, "seen_at": _iso(self.seen_at), "retry_later": self.retry_later}
 
 
 def _iso(moment: Optional[datetime]) -> Optional[str]:
@@ -306,9 +316,46 @@ def codex_hit(record: dict[str, Any], window_reset: Optional[datetime], thread_i
                     text=_clean(text), thread_id=thread_id, seen_at=_record_time(record, now))
 
 
+# The editors' own CLIs, which a remote session runs with no editor (remotehost.py): their limits are a plan's
+# credits, mostly monthly. Kiro's CLI says so in its own words; Cursor's passes on its service's error (its codes
+# FREE_USER_USAGE_LIMIT, PRO_USER_USAGE_LIMIT, USAGE_PRICING_REQUIRED, and their text). Their API throttling
+# ("too many requests", "request quota exceeded") is retried by the CLIs themselves: not a limit.
+_KIRO_LIMIT = re.compile(r"(?i)(monthly usage limit has been reached|monthly request limit reached)")
+_KIRO_RESET = re.compile(r"(?i)limits reset on\s+([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})")
+_CURSOR_LIMIT = re.compile(r"(?i)((?:free|pro)_user_usage_limit|usage_pricing_required|hit your (?:usage |free |monthly )?"
+                           r"limit|usage limit (?:reached|exceeded|has been reached)|reached your (?:usage|monthly) limit|"
+                           r"usage[- ]based pricing (?:is )?required)")
+
+
+def native_hit(agent: str, text: str, thread_id: Optional[str] = None, now: Optional[datetime] = None,
+               zone: Any = None) -> Optional[LimitHit]:
+    """An editor's own CLI (Kiro's, Cursor's) stopped by its plan's limit, from its turn's output; else None."""
+    now = now or _now()
+    text = text or ""
+    if agent == "kiro" and _KIRO_LIMIT.search(text):
+        resets = None
+        found = _KIRO_RESET.search(text)
+        if found and found.group(1).lower() in MONTHS:
+            try:
+                # A day, no time: the plan's month starts at its beginning (UTC).
+                resets = _believable(datetime(int(found.group(3)), MONTHS[found.group(1).lower()],
+                                              int(found.group(2)), tzinfo=timezone.utc), now)
+            except ValueError:
+                resets = None
+        return LimitHit(agent=agent, resets_at=resets, kind="monthly", text=_clean(text[_KIRO_LIMIT.search(text).start():]),
+                        thread_id=thread_id, seen_at=now, retry_later=False)
+    if agent == "cursor" and _CURSOR_LIMIT.search(text):
+        return LimitHit(agent=agent, resets_at=reset_from_text(text, now, zone), kind="usage",
+                        text=_clean(text[_CURSOR_LIMIT.search(text).start():]), thread_id=thread_id, seen_at=now,
+                        retry_later=False)
+    return None
+
+
 def text_hit(agent: str, text: str, thread_id: Optional[str] = None, now: Optional[datetime] = None,
              zone: Any = None) -> Optional[LimitHit]:
     """A failed turn's own words (a remote session's CLI output) that are the usage limit, or None."""
+    if agent in ("kiro", "cursor"):
+        return native_hit(agent, text, thread_id, now, zone)
     if not looks_like_limit(text):
         return None
     now = now or _now()
@@ -764,4 +811,4 @@ def agent_binary(container: str, agent: str, run: Optional[Callable[..., Any]] =
 
 
 def _title(agent: str) -> str:
-    return {"claude-code": "Claude Code", "codex": "Codex", "kiro": "Kiro", "cursor": "Cursor"}.get(agent, agent)
+    return {"claude-code": "Claude Code", "codex": "Codex", "kiro": "Kiro's CLI", "cursor": "Cursor's CLI"}.get(agent, agent)

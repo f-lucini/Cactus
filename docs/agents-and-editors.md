@@ -157,7 +157,7 @@ resume:
 - **You carried on first?** If the conversation goes on in the editor before that time, the resume is cancelled.
 - **No reset time said:** it is offered half an hour later. **Not reset yet** at that time: you are told again.
 - **The computer must be on** and the session running. A computer asleep at that time resumes the agent when it wakes.
-- **Not covered:** Cursor's and Kiro's own AI, and agents on Bedrock or an API key (no plan limit).
+- **Not covered:** Cursor's and Kiro's own AI in the editor (their hooks say a turn ended in an error, never why, and their chat is not in the container: cactus cannot tell a limit), and agents on Bedrock or an API key (no plan limit). In a [remote session](remote.md#when-the-agent-reaches-its-usage-limit) their CLIs are covered.
 
 A remote session waits for the reset on its instance: [Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit).
 
