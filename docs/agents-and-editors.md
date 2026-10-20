@@ -150,6 +150,24 @@ resume:
   # message: "Carry on with the task where you left off."
 ```
 
+### What is supported
+
+The editor does not matter for an agent of cactus's: Claude Code and Codex are covered in VS Code, Cursor and Kiro alike. What differs is the AI that works.
+
+| The AI that works | Locally: told | Locally: resumed | Remotely: told | Remotely: resumed | Remote *Continue*, now or scheduled |
+|---|---|---|---|---|---|
+| Claude Code, signed in to a plan (claude.ai) | Yes | Yes, at the reset or a time you choose | Yes, in the chat | Yes: waits on the instance, within `remote.max_hours` | Yes |
+| Codex, signed in to a plan (ChatGPT) | Yes | Yes | Yes | Yes | Yes |
+| Claude Code or Codex on Bedrock or an API key | No plan limit to reach | — | No plan limit | — | Yes |
+| Cursor's own AI (no agent) | No: nothing tells cactus | No | Yes: its CLI says it | Only with `/resume`, once you add credits; by itself when the reset falls within the session | Yes |
+| Kiro's own AI (no agent) | No: nothing tells cactus | No | Yes, with its reset day | As Cursor's | Yes |
+
+- **Two agents in one local session** (`agent: [claude-code, codex]`): each one's limit is told and resumed on its own. A remote session runs one agent.
+- **Cursor's and Kiro's own AI in the editor:** their hooks say a turn ended in an error, never why, and their chat is not in the container, so cactus cannot tell a limit from another error. Their plans count credits by the month: check them in the editor.
+- **Remote *Continue*** does not depend on the limit at all: any remote session whose run ended carries on its conversation on its instance ([Continuing a session on its instance](remote.md#continuing-a-session-on-its-instance)).
+
+### When the resume runs
+
 **At that time** the session runs the agent's CLI in its container, in the same conversation (`claude -p --resume`, `codex exec resume`), with `resume.message` as the instruction. Open the conversation in the editor to see the turn.
 
 - **The agent's CLI** in the container: the one `agent_cli: true` installs, else the one the agent's extension brings, once the editor has opened on the container. With neither, the resume says so and does nothing.
@@ -157,7 +175,7 @@ resume:
 - **You carried on first?** If the conversation goes on in the editor before that time, the resume is cancelled.
 - **No reset time said:** it is offered half an hour later. **Not reset yet** at that time: you are told again.
 - **The computer must be on** and the session running. A computer asleep at that time resumes the agent when it wakes.
-- **Not covered:** Cursor's and Kiro's own AI in the editor (their hooks say a turn ended in an error, never why, and their chat is not in the container: cactus cannot tell a limit), and agents on Bedrock or an API key (no plan limit). In a [remote session](remote.md#when-the-agent-reaches-its-usage-limit) their CLIs are covered.
+- **Not covered:** see [What is supported](#what-is-supported).
 
 A remote session waits for the reset on its instance: [Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit).
 

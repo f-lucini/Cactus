@@ -178,7 +178,7 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 
 ## When the agent reaches its usage limit
 
-Claude Code or Codex on a plan stops at its usage limit ([locally too](agents-and-editors.md#when-the-agent-reaches-its-usage-limit)). The session's chat says when it resets.
+Claude Code or Codex on a plan stops at its usage limit ([locally too](agents-and-editors.md#when-the-agent-reaches-its-usage-limit)). The session's chat says when it resets. What is covered for each agent and editor: [What is supported](agents-and-editors.md#what-is-supported).
 
 - **With `resume.remote`** (default) the session waits on its instance and the agent resumes when the limit resets, with `resume.message`, in the same conversation. Meanwhile the idle end does not count; the chat offers *Cancel the resume*.
 - **Off,** the chat asks: *Resume at 16:52*, or no answer and it ends as after any turn.
