@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from api import session_manager as sm_module
 from api.routes import channel as routes
+from api.routes import config as config_routes
 from api.session_manager import SessionManager
 from cactus import totp
 from cactus.channel import ChannelError, ChannelStore, Pairing, PairingStart, Provider
@@ -129,6 +130,7 @@ def test_a_new_key_that_fails_records_no_page(client, store, fake_service, monke
     from cactus import companion, remotesetup, sessionbots
 
     store.save_pairing(routes._service(None), Pairing(chat="42", user="42", username="jane", bot="cactus_bot"))
+    companion.Pairing.create(store.dir, [("https://d-1234567890.awsapps.com/start", "eu-west-1")])  # the one in use
     monkeypatch.setattr(botocore.session, "get_session", lambda: type("S", (), {"full_config": {"profiles": {"dev": {
         "sso_start_url": "https://d-1234567890.awsapps.com/start", "sso_region": "eu-west-1",
         "sso_account_id": "111122223333", "sso_role_name": "Dev"}}}})())
@@ -147,6 +149,7 @@ def test_a_new_key_that_fails_records_no_page(client, store, fake_service, monke
     monkeypatch.setattr(companion, "open_from_chat", fails)
     assert client.post("/api/channel/companion", json={"new_key": True}).status_code == 400
     assert len(prepared) == 1 and recorded == []
+    monkeypatch.setattr(config_routes, "Layout", lambda: layout)  # the status reads this layout, not the real home's
     status = client.get("/api/config").json()["channel"]
     assert status["companion_paired"] is True
 
